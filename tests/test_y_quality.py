@@ -47,12 +47,13 @@ def test_hidden_quality_drift_raises_quality_alarm(broken_xy, tmp_path):
 
 
 def test_sparse_y_honest_none_not_fake_green(tmp_path):
-    """誠實邊界：Y 稀疏（synthetic 5%）→ 窗觀測不足 → y_map_health=None、y_flagged=False（不假綠）。"""
+    """Y 稀疏時，未能驗證 X→Y 關係必須是未知，不能與已判讀且未超界的 False 混淆。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2)
     assert tl["has_y_mapping"]
     insufficient = [p for p in tl["points"] if (not p["y_observed"]) or p["y_map_health"] is None]
-    assert insufficient and all(p["y_flagged"] is False for p in insufficient)  # 不可判時不旗標
+    assert insufficient and all(p["y_flagged"] is None for p in insufficient)
+    assert all(p["quality_status"] == "unavailable" for p in insufficient)
 
 
 def test_scalar_y_discloses_no_dist_dimension(tmp_path):

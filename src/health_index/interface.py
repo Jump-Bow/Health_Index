@@ -5,7 +5,7 @@
   - 衍生欄 (derived): pipeline（preprocess）計算後填入。
   - 設定 (config)   : 不入資料列，見 ``config.py``。
 
-雙軌樣本（見 docs/continuous_process_segmentation.md）：
+雙軌樣本（見 docs/research/continuous_process_segmentation.md）：
   - 穩態 pseudo-run：以 ``run_id`` 標記 SSD/ruptures 切出的穩態段（campaign/MSPC 比較）。
   - 逐時刻 lagged 樣本：動態建模/軟測量用（lag 階數見 config.x_lag_order）。
 

@@ -36,14 +36,20 @@ class AlarmEvent:
     triggered: bool  # 單窗 raw_alarm
     persisted: bool  # 連續 persistence_k 窗
     consecutive: int
-    health_index: float
+    health_index: float | None
     layer_unhealthy: dict[str, bool]  # 各層是否異常（L1/L2/L4）
     top_contributors: list[tuple[str, float]]  # [(變數名, RBC 分數)] 降序
     p_values: dict[str, float] | None
     model_version: str
+    status: str = "evaluated"
+    reasons: list[str] = field(default_factory=list)
 
     def operator_view(self) -> str:
         """操作員視圖：紅綠燈 + 去查哪裡 + 持續窗數，零術語。"""
+        if self.health_index is None or self.status == "unavailable":
+            return "— 無法判斷：" + "、".join(self.reasons or ["資料不足"])
+        if self.triggered and not self.persisted:
+            return f"⚠ 待確認：已出現偏移訊號（連續 {self.consecutive} 窗），尚未達持續告警條件。"
         if not self.persisted:
             return f"✅ 正常（健康度 {self.health_index:.2f}）"
         where = "、".join(v for v, _ in self.top_contributors[:3]) or "（待查）"
@@ -74,6 +80,8 @@ class AlarmEvent:
             },
             "rbc_ranking": self.top_contributors,
             "model_version": self.model_version,
+            "status": self.status,
+            "reasons": self.reasons,
         }
 
 
@@ -85,6 +93,9 @@ def build_alarm_event(bundle: ModelBundle, score: WindowScore, x_window: np.ndar
     """
     hi = bundle.health
     Xw = np.asarray(x_window, dtype=float)
+    if score.status == "unavailable":
+        return AlarmEvent(bundle.product, score.start, score.end, False, False, 0, None, {}, [], None,
+                          bundle.created_at, status="unavailable", reasons=score.reasons)
     # RBC（reconstruction-based contribution）SPE 肇因：窗平均後降序取變數名
     rbc = hi.mspc_.rbc_spe(Xw).mean(axis=0)
     order = np.argsort(rbc)[::-1]
@@ -108,6 +119,8 @@ def build_alarm_event(bundle: ModelBundle, score: WindowScore, x_window: np.ndar
         top_contributors=top,
         p_values=score.fwer,
         model_version=bundle.created_at,
+        status=score.status,
+        reasons=score.reasons,
     )
 
 

@@ -18,6 +18,7 @@ import pandas as pd
 from ..config import DEFAULT, Config
 from ..interface import GRADE_LABEL, TIMESTAMP, Y_TIMESTAMP, Y_VALUE, ContractError, ProcessDataset
 from ..preprocess.segment import detect_change_points, seg_ramp, seg_std
+from ..preprocess.temporal import time_index
 from .base import GroundTruth, Segment
 
 
@@ -160,11 +161,11 @@ def _segments_from_grade(grades: np.ndarray) -> tuple[Segment, ...]:
     return tuple(segs)
 
 
-def _impute_x(x_block: pd.DataFrame, method: str) -> np.ndarray:
+def _impute_x(x_block: pd.DataFrame, method: str, reference: pd.DataFrame | None = None) -> np.ndarray:
     """填補 X 缺值（不改原）。
 
-    - ``"median"``：逐欄中位數（隱含 MCAR；穩健於離群）。
-    - ``"ffill"``：前向填 + 後向補首段（時序自然，假設缺值期間值維持）。
+    - ``"median"``：僅用明確提供的訓練 reference 估計，禁止全輸入估計。
+    - ``"ffill"``：僅前向填；首段缺值拒絕，不向未來借值。
 
     Raises:
         ValueError: 未知策略；或某欄**全為 NaN**（無可填基礎，fail loud）。
@@ -173,9 +174,18 @@ def _impute_x(x_block: pd.DataFrame, method: str) -> np.ndarray:
         allnan = x_block.columns[x_block.isna().all(axis=0)].tolist()
         raise ValueError(f"X 欄全為 NaN，無法填補: {allnan}")
     if method == "median":
-        return x_block.fillna(x_block.median(numeric_only=True)).to_numpy()
+        if reference is None:
+            raise ValueError("median requires impute_reference containing training data only")
+        ref = reference.loc[:, list(x_block.columns)].astype(float)
+        medians = ref.median()
+        if not np.isfinite(medians.to_numpy()).all() or np.isinf(ref.to_numpy()).any():
+            raise ValueError("impute_reference has no finite median for every X column")
+        return x_block.fillna(medians).to_numpy()
     if method == "ffill":
-        return x_block.ffill().bfill().to_numpy()
+        filled = x_block.ffill()
+        if filled.isna().any().any():
+            raise ValueError("ffill: 首段 leading gaps have no past observation")
+        return filled.to_numpy()
     raise ValueError(f"未知 impute 策略 '{method}'（須 'median' 或 'ffill'）")
 
 
@@ -187,8 +197,10 @@ def from_frame(
     grade: str | None = None,
     y_value: str | None = None,
     y_timestamp: str | None = None,
+    y_available_at: str | None = None,
     golden=None,
     impute: str | None = None,
+    impute_reference: pd.DataFrame | None = None,
     name: str = "custom",
     config: Config = DEFAULT,
 ) -> tuple[ProcessDataset, GroundTruth]:
@@ -208,8 +220,10 @@ def from_frame(
             ``"median"``/``"ffill"`` ＝填補並發 ``RuntimeWarning``。**嚴正警告（紅隊實證，Rule 12）**：填補
             **製造假陰性**——median 把缺值塞到邊際中心（正是 golden 相關結構認為「合規」之處）→ **系統性
             拉高飄移段健康度、遮蔽飄移**（實測 drift health 可 +0.20）。此遮蔽是任何填補的**本質風險**、
-            非可調；缺值率高時偵測力嚴重受損。另：median 取自**全序列**（含 drift 列）→ golden↔drift 統計
-            滲漏。故僅在缺值少且知情下使用，重缺值請改清理或丟棄該段。Y/yq_ 的 NaN 是**稀疏量測語義**、不處理。
+            非可調；缺值率高時偵測力嚴重受損。median 必須指定僅含訓練資料的 impute_reference；
+            ffill 不後向填首段。Y/yq_ 的 NaN 是**稀疏量測語義**、不處理。
+        impute_reference: 已分離的訓練 X DataFrame；只用它估計 median，不能包含測試資料。
+        y_available_at: 檢驗結果可取得時間欄，保留為 y_available_at；y_timestamp 仍是採樣时间。
         name: 資料集識別。
 
     Returns:
@@ -226,6 +240,11 @@ def from_frame(
     if n == 0:
         raise ValueError("from_frame: df 為空（n=0），無法建立資料集")  # 紅隊 B#2 fail loud
     x_columns = tuple(x_columns)
+    roles = {c for c in (timestamp, grade, y_value, y_timestamp, y_available_at) if c is not None}
+    if roles.intersection(x_columns):
+        raise ContractError("X 欄不能同時作為時間、產品或品質角色")
+    if timestamp is not None:
+        time_index(df[timestamp], name="timestamp", ordered=True)
     # --- X 欄驗證（全在邊界、且先於任何警告/建構）---
     absent = [c for c in x_columns if c not in df.columns]
     if absent:
@@ -243,7 +262,7 @@ def from_frame(
             raise ContractError(
                 f"X 含 {n_nan} 個缺值（NaN）；指定 impute='median'/'ffill' 或先清理（不靜默補值）。"
             )
-        x_arr = _impute_x(x_block, impute)  # 先驗策略/全 NaN（raises），成功才警告（錯誤路徑不漏警告）
+        x_arr = _impute_x(x_block, impute, impute_reference)
         warnings.warn(
             f"from_frame: X 缺值以 impute='{impute}' 填補（{n_nan} 個）；**填補製造假陰性**——imputed 樣本落在 "
             "golden 認為合規處 → 系統性拉高飄移段健康度、遮蔽飄移（缺值率越高越嚴重）。重缺值請改清理（Rule 12）。",
@@ -261,11 +280,11 @@ def from_frame(
         golden = 0.3
     out = pd.DataFrame(index=range(n))
     ts = (
-        pd.to_datetime(df[timestamp].to_numpy())
+        time_index(df[timestamp], name="timestamp", ordered=True)
         if timestamp is not None
         else pd.date_range("2026-01-01", periods=n, freq="min")
     )
-    out[TIMESTAMP] = np.asarray(ts, dtype="datetime64[ns]")
+    out[TIMESTAMP] = ts
     out[GRADE_LABEL] = df[grade].astype(str).to_numpy() if grade is not None else "A"
     for j, c in enumerate(x_columns):
         out[c] = x_arr[:, j]
@@ -273,12 +292,12 @@ def from_frame(
     yv = df[y_value].to_numpy(dtype=float) if y_value is not None else np.full(n, np.nan)
     out[Y_VALUE] = yv
     if y_timestamp is not None:
-        out[Y_TIMESTAMP] = np.asarray(pd.to_datetime(df[y_timestamp].to_numpy()), dtype="datetime64[ns]")
+        out[Y_TIMESTAMP] = time_index(df[y_timestamp], name="y_timestamp")
     else:  # 有 Y 觀測處取對應 timestamp、否則 NaT
-        yts = np.full(n, np.datetime64("NaT"), dtype="datetime64[ns]")
         obs = np.isfinite(yv)
-        yts[obs] = np.asarray(out[TIMESTAMP].to_numpy())[obs]
-        out[Y_TIMESTAMP] = yts
+        out[Y_TIMESTAMP] = out[TIMESTAMP].where(obs)
+    if y_available_at is not None:
+        out["y_available_at"] = time_index(df[y_available_at], name="y_available_at")
 
     ds = ProcessDataset(frame=out, x_columns=x_columns, name=name)  # __post_init__ 驗 raw 契約
     gt = GroundTruth(

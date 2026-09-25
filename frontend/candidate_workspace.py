@@ -1,0 +1,287 @@
+"""Guided new-data candidate training; no activation control in this offline workflow."""
+from __future__ import annotations
+
+import json
+from uuid import uuid4
+
+from dash import Input, Output, State, dcc, html, no_update
+import plotly.graph_objects as go
+
+from health_index.deploy.candidate_workspace import CandidateWorkspace
+
+try:
+    from frontend import workbench as wb
+except ImportError:
+    import workbench as wb
+
+
+def field(label, component, hint=None):
+    return html.Div([html.Label(label, htmlFor=component.id), component,
+                     html.Small(hint, className='pg-help') if hint else None], className='dm-field')
+
+
+def choices(records):
+    return [dict(label=f"{r['title']} · {r['created_at'][:19]} · {r['id'][:8]}", value=r['id']) for r in records]
+
+
+def plan_inputs(snapshot, report, start, end, compare_start, compare_end):
+    return dict(snapshot_id=snapshot, report_id=report, train_start=start, train_end=end,
+                compare_start=compare_start, compare_end=compare_end)
+
+
+def layout():
+    return html.Div([
+        dcc.Store(id='cw-plan'), dcc.Download(id='cw-download'),
+        html.Section([
+            html.H2('③ 用新資料建立候選模型'),
+            wb.notice('先試建，確認後再評估是否更換', '候選是待評估的新基準，未啟用。先完成這份資料的原模型檢查，再沿用它的參數與設定建立候選。'),
+            html.Ol([html.Li('選原模型報告，帶入建議時間，再看曲線調整。'),
+                     html.Li('確認訓練段穩態、產品合格，建立候選。'),
+                     html.Li('用較晚資料比較新舊模型，保存結果供工程師審查。')], className='cw-steps'),
+            field('這份資料的原模型檢查報告', dcc.Dropdown(id='cw-reference', placeholder='先切換「用原模型檢查」，完成一次檢查')),
+            html.Div(id='cw-reference-info', role='status'),
+            wb.button('帶入建議時間', 'cw-suggest'),
+            html.Div(id='cw-suggest-message', role='status'),
+            html.Div([
+                field('訓練開始（含時區）', dcc.Input(id='cw-train-start', type='text')),
+                field('訓練結束（含時區）', dcc.Input(id='cw-train-end', type='text')),
+                field('比較開始（含時區）', dcc.Input(id='cw-compare-start', type='text')),
+                field('比較結束（含時區）', dcc.Input(id='cw-compare-end', type='text')),
+            ], className='dm-grid'),
+            html.P('建議時間只按順序分段，不會自動認定合格。訓練必須連續、同產品、同生產段且無缺值；比較段較晚，中間至少隔一個評分窗。', className='pg-help'),
+            wb.button('預覽訓練與比較範圍', 'cw-prepare', primary=True),
+            html.Div(id='cw-prepare-message', role='status'),
+            field('預覽參數', dcc.Dropdown(id='cw-param', placeholder='選擇原模型報告後可選參數')),
+            html.Div(id='cw-preview'),
+            html.Fieldset([
+                html.Legend('確認訓練依據'),
+                html.Div([
+                    field('候選名稱（選填）', dcc.Input(id='cw-title', placeholder='例如：A 線 9 月候選')),
+                    field('核對人姓名／工號', dcc.Input(id='cw-actor')),
+                ], className='dm-grid'),
+                field('穩態與產品合格的依據', dcc.Textarea(id='cw-note', placeholder='填寫製程紀錄與品檢紀錄的日期、編號，以及本段符合條件的原因。')),
+                dcc.Checklist(id='cw-confirm', options=[
+                    dict(label='已核對預覽範圍：這段是穩定生產，可代表要監控的正常製程', value='stable'),
+                    dict(label='已有產品合格依據，並已排除次級品；不只依曲線平穩判定', value='qualified')], value=[]),
+                html.Button('建立候選模型', id='cw-fit', className='pg-button primary', disabled=True),
+                html.Div(id='cw-fit-message', role='status'),
+            ], className='dm-fieldset cw-approval'),
+        ], className='dm-section'),
+        html.Section([
+            html.H2('④ 比較候選與原模型'),
+            field('已保存的候選（本資料版本）', dcc.Dropdown(id='cw-candidate', placeholder='建模成功後自動選取')),
+            html.Div(id='cw-candidate-info', role='status'),
+            html.Button('用較晚資料比較', id='cw-compare', className='pg-button primary', disabled=True),
+            html.Div(id='cw-compare-message', role='status'),
+            html.P('比較會載入已保存的兩個模型；不再訓練、不更換現役版本。觸發減少可能是基準變寬，不能直接視為模型較好。', className='pg-help'),
+        ], className='dm-section'),
+        html.Section([
+            html.H2('已保存的新舊比較'),
+            field('比較報告（可重開其他資料版本的報告）', dcc.Dropdown(id='cw-comparison', placeholder='比較完成後自動保存')),
+            html.Div(id='cw-comparison-body'),
+            wb.button('下載比較報告（JSON）', 'cw-export'),
+            html.Div(id='cw-export-message', role='status'),
+        ], className='dm-section'),
+    ], id='cw-panel', style={'display': 'none'})
+
+
+def comparison_view(report):
+    candidate = report['candidate']; plan = candidate['plan']; summary = report['summary']
+    figure = go.Figure()
+    for key, label, color in [('reference_result', '原模型', '#64748b'), ('candidate_result', '候選模型', '#2457a7')]:
+        groups = {}
+        for p in report[key]['points']: groups.setdefault(p['segment'], []).append(p)
+        for i, points in enumerate(groups.values()):
+            figure.add_trace(go.Scatter(x=[p['timestamp'] for p in points], y=[p['health_index'] for p in points],
+                mode='lines+markers', name=label, legendgroup=key, showlegend=i == 0, connectgaps=False,
+                line={'color': color}, customdata=[[str(p['raw_alarm']), ', '.join(p['reasons'])] for p in points],
+                hovertemplate='%{x}<br>健康度 %{y:.3f}<br>X 觸發 %{customdata[0]}<br>%{customdata[1]}<extra></extra>'))
+    figure.update_layout(template='plotly_white', height=370, margin=dict(l=45, r=20, t=55, b=75),
+                         yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]),
+                         xaxis=dict(title='資料時間（UTC）', nticks=4, tickangle=0),
+                         legend=dict(orientation='h', y=1.12, yanchor='bottom', x=0))
+    rows = []
+    for key, label in [('reference', '原模型'), ('candidate', '候選模型')]:
+        stats = summary[key]
+        rate = '無法計算' if stats['raw_alarm_rate'] is None else f"{stats['raw_alarm_rate']:.1%}"
+        rows.append(html.Tr([html.Th(label, scope='row'), html.Td(str(stats['raw_alarm_windows'])), html.Td(rate),
+                             html.Td(str(stats['persisted_alarm_windows']))]))
+    calibration = report.get('calibration', {})
+    calibration_notes = []
+    for key, label in [('reference', '原模型'), ('candidate', '候選模型')]:
+        state = calibration.get(key)
+        if state is None:
+            text = '這份舊報告未保存校準資訊；不能確認校準狀態。'
+        elif not state['enabled']:
+            text = '沿用設定：未啟用 FWER。'
+        elif state['split'] is False:
+            text = 'FWER 使用訓練內校準，非獨立校準；誤報率控制不保證。'
+        elif state['split'] is None:
+            text = '尚無可確認的 FWER 校準狀態。'
+        else:
+            text = 'FWER 使用訓練資料內的保留樣本校準；不等同通過上線驗收。'
+        calibration_notes.append(html.P(f'{label}：{text}', className='pg-help'))
+        if state and state['warnings']:
+            calibration_notes.append(wb.notice(label + ' 的計算提示', '；'.join(state['warnings']), 'warning'))
+    return html.Div([
+        html.H3(report['title']),
+        wb.notice('描述比較已保存' if summary['common_valid_windows'] else '無法比較：沒有共同可判讀的視窗', report['limitations'],
+                  'info' if summary['common_valid_windows'] else 'warning'),
+        html.P(f"資料：{plan['title']} · {plan['snapshot_id']}"),
+        html.P(f"原模型：{plan['reference']['id']} · 候選：{candidate['id']}（此為建立時的比較紀錄）", className='pg-help'),
+        html.P(f"訓練 {plan['training']['start']} ～ {plan['training']['end']}（{plan['training']['rows']} 列）；"
+               f"比較 {plan['comparison']['start']} ～ {plan['comparison']['end']}（{plan['comparison']['rows']} 列）", className='pg-help'),
+        html.P(f"共同可判讀 {summary['common_valid_windows']} 窗；判斷不同 {summary['different_decisions']} 窗；"
+               f"不可判讀或校準不完整 {summary['unavailable_or_degraded_windows']} 窗；未配對 {summary['unmatched_windows']} 窗。"),
+        html.Div(html.Table([html.Thead(html.Tr([html.Th(x, scope='col') for x in ['模型', 'X 觸發窗', '觸發比例', '持續觸發窗']])),
+                            html.Tbody(rows)], className='cw-result-table'), className='cw-table-wrap'),
+        html.P('比例只使用兩者共同可判讀的相同視窗。健康度相對各自基準，不能跨模型直接判定品質優劣。觸發少不代表較好。', className='pg-help'),
+        html.P(f"原模型／候選未納入列數：{report['reference_result']['excluded_rows']}／{report['candidate_result']['excluded_rows']}；"
+               f"無法判讀完整窗：{report['reference_result']['unavailable_windows']}／{report['candidate_result']['unavailable_windows']}。", className='pg-help'),
+        dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
+        wb.notice('下一步：切換「驗證與使用版本」', '可選另一批資料驗證，或保留原模型只換資料。確認後能套用至首頁的離線回播；真實製程仍需獨立資料與已知異常案例驗收。品質 Y、預測 Ŷ 均未判定。', 'unknown'),
+        *calibration_notes,
+        html.Details([html.Summary('模型指紋、校準狀態與確認依據'),
+            html.Pre(json.dumps(dict(reference_sha256=plan['reference']['sha256'], candidate_sha256=candidate['artifact']['sha256'],
+                calibration=calibration, approval=candidate.get('approval'), settings=plan.get('settings')),
+                ensure_ascii=False, indent=2), className='dm-evidence')]),
+    ])
+
+
+def register(app, *, data_dir):
+    def store(): return CandidateWorkspace(data_dir)
+    range_ids = ['cw-train-start', 'cw-train-end', 'cw-compare-start', 'cw-compare-end']
+
+    @app.callback(Output('cw-reference', 'options'), Output('cw-candidate', 'options'), Output('cw-comparison', 'options'),
+                  Input('dm-snapshot', 'value'), Input('dm-refresh', 'data'), Input('screen', 'data'))
+    def candidate_catalog(snapshot_id, refresh, screen):
+        w = store()
+        reports = [r for r in w.reports() if r['snapshot_id'] == snapshot_id]
+        refs = [dict(label=f"{r['title']} · 原模型 {r['model_id']} · {r['created_at'][:19]}", value=r['id']) for r in reports]
+        return refs, choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), choices(w.comparisons())
+
+    @app.callback(Output('cw-reference-info', 'children'), Output('cw-param', 'options'), Output('cw-param', 'value'),
+                  Input('cw-reference', 'value'), Input('dm-snapshot', 'value'))
+    def reference_info(report_id, snapshot_id):
+        if not report_id or not snapshot_id:
+            return wb.notice('先選原模型檢查報告', '若沒有選項，請先用原模型檢查上方所選資料，保存報告後再回來。'), [], None
+        try:
+            report, _, _, _ = store().context(report_id, snapshot_id)
+            d = report['declaration']; settings = report['result']['settings']; cols = list(d['feature_map'].values())
+            return wb.notice(f"{d['machine']}／{d['product']} · 原模型 {report['model']['id']}",
+                f"沿用 {len(cols)} 個參數、每 {d['sample_seconds']:g} 秒取樣、{settings['window']} 筆／窗，"
+                f"連續 {settings['persistence_k']} 窗確認。可按「帶入建議時間」開始；模型設定無須重填。"), cols, cols[0]
+        except Exception as exc:
+            return wb.notice('報告無法使用', str(exc), 'warning'), [], None
+
+    @app.callback(*[Output(i, 'value') for i in range_ids], Output('cw-suggest-message', 'children'),
+                  Input('cw-suggest', 'n_clicks'), State('cw-reference', 'value'), State('dm-snapshot', 'value'), prevent_initial_call=True)
+    def suggest_times(n, report_id, snapshot_id):
+        try:
+            p = store().suggest(report_id, snapshot_id)
+            return *[p[k] for k in ['train_start', 'train_end', 'compare_start', 'compare_end']], wb.notice('已帶入建議，尚未確認合格', '請按預覽，看曲線並核對生產與品檢紀錄。時間皆顯示 UTC。')
+        except Exception as exc:
+            return '', '', '', '', wb.notice('無法帶入建議', str(exc), 'warning')
+
+    @app.callback(Output('cw-plan', 'data'), Output('cw-prepare-message', 'children'), Output('cw-confirm', 'value'),
+                  Input('cw-prepare', 'n_clicks'), State('dm-snapshot', 'value'), State('cw-reference', 'value'),
+                  *[State(i, 'value') for i in range_ids], prevent_initial_call=True)
+    def prepare_plan(n, snapshot_id, report_id, start, end, cstart, cend):
+        try:
+            plan = store().prepare(plan_inputs(snapshot_id, report_id, start, end, cstart, cend))
+            return plan['id'], wb.notice('範圍可用，請核對下方曲線與合格依據',
+                f"訓練 {plan['training']['rows']} 列；比較 {plan['comparison']['rows']} 列、{plan['comparison_complete_windows']} 個完整窗。"
+                '此處只檢查可運算性，不代表訓練資料已合格。'), []
+        except Exception as exc:
+            return None, wb.notice('範圍尚不可用', str(exc), 'warning'), []
+
+    @app.callback(Output('cw-plan', 'data', allow_duplicate=True), Output('cw-confirm', 'value', allow_duplicate=True),
+                  Output('cw-prepare-message', 'children', allow_duplicate=True),
+                  Input('dm-snapshot', 'value'), Input('cw-reference', 'value'), *[Input(i, 'value') for i in range_ids], prevent_initial_call=True)
+    def invalidate_plan(*changed):
+        return None, [], wb.notice('請重新預覽範圍', '資料或時間已變更；上一次確認已清除。')
+
+    @app.callback(Output('cw-preview', 'children'), Input('cw-plan', 'data'), Input('cw-param', 'value'))
+    def preview_plan(plan_id, param):
+        if not plan_id or not param: return ''
+        try:
+            w = store(); plan = w.plan(plan_id); _, frame = w.read_snapshot(plan['snapshot_id'])
+            frame = frame[frame.machine_id == plan['declaration']['machine']]
+            if param not in plan['declaration']['feature_map'].values(): raise ValueError('參數不在此模型中。')
+            figure = go.Figure()
+            # Do not draw a line through operation boundaries or missing cadence.
+            breaks = frame[['grade_label', 'mode', 'campaign_id']].ne(frame[['grade_label', 'mode', 'campaign_id']].shift()).any(axis=1)
+            breaks |= frame.timestamp.diff().dt.total_seconds().sub(plan['declaration']['sample_seconds']).abs().gt(1e-6)
+            for i, (_, group) in enumerate(frame.groupby(breaks.cumsum(), sort=False)):
+                stride = max(1, len(group) // 3000); sample = group.iloc[::stride]
+                figure.add_trace(go.Scatter(x=sample.timestamp, y=sample[param], mode='lines', name=param,
+                    legendgroup=param, showlegend=i == 0, line={'color': '#64748b'}, connectgaps=False))
+            for key, label, color in [('training', '訓練', '#2457a7'), ('comparison', '比較', '#b7791f')]:
+                figure.add_vrect(x0=plan[key]['start'], x1=plan[key]['end'], fillcolor=color, opacity=.13, line_width=1,
+                                 annotation_text=label, annotation_position='top left')
+            figure.update_layout(template='plotly_white', height=300, margin=dict(l=45, r=20, t=30, b=45),
+                xaxis_title='資料時間（UTC）', yaxis_title=f"{param} ({plan['snapshot']['mapping']['units'][param]})")
+            return [html.P('藍色：只用於建模。金色：只用於新舊比較。圖形可能降採樣，建模與比較使用完整選取資料。', className='pg-help'),
+                    dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False})]
+        except Exception as exc: return wb.notice('預覽無法讀取', str(exc), 'warning')
+
+    @app.callback(Output('cw-fit', 'disabled'), Input('cw-plan', 'data'), Input('cw-confirm', 'value'),
+                  Input('cw-actor', 'value'), Input('cw-note', 'value'))
+    def allow_build(plan, confirmed, actor, note):
+        return not (plan and set(confirmed or []) == {'stable', 'qualified'} and str(actor or '').strip() and str(note or '').strip())
+
+    @app.callback(Output('cw-fit-message', 'children'), Output('cw-candidate', 'options', allow_duplicate=True),
+                  Output('cw-candidate', 'value'), Output('dm-refresh', 'data', allow_duplicate=True),
+                  Input('cw-fit', 'n_clicks'), State('cw-plan', 'data'),
+                  State('dm-snapshot', 'value'), State('cw-reference', 'value'), *[State(i, 'value') for i in range_ids],
+                  State('cw-title', 'value'), State('cw-actor', 'value'), State('cw-note', 'value'), State('cw-confirm', 'value'),
+                  prevent_initial_call=True, running=wb.busy_controls('candidate_fit'))
+    def fit_candidate(n, plan_id, snapshot_id, report_id, start, end, cstart, cend, title, actor, note, confirmed):
+        try:
+            if not plan_id: raise ValueError('請先預覽訓練與比較範圍。')
+            w = store(); approval = dict(actor=actor, note=note, stable='stable' in (confirmed or []), qualified='qualified' in (confirmed or []))
+            candidate = w.build_candidate(plan_id, plan_inputs(snapshot_id, report_id, start, end, cstart, cend), approval, title=title)
+            return wb.notice('候選已保存，未啟用', '下一步：在下方按「用較晚資料比較」。現役模型不變。'), \
+                choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), candidate['id'], uuid4().hex
+        except Exception as exc: return wb.notice('候選建立未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex
+
+    @app.callback(Output('cw-candidate-info', 'children'), Output('cw-compare', 'disabled'),
+                  Input('cw-candidate', 'value'), Input('dm-snapshot', 'value'))
+    def candidate_info(candidate_id, snapshot_id):
+        if not candidate_id: return wb.notice('還沒有選擇候選', '完成上方建模，或選擇先前保存的候選。'), True
+        try:
+            c = store().candidate(candidate_id)
+            if c['snapshot_id'] != snapshot_id: raise ValueError('候選屬於另一資料版本，請重新選擇。')
+            calibration = c['calibration']
+            warning = calibration['warnings'] or ([] if calibration['enabled'] else ['沿用原模型設定：未啟用 FWER。'])
+            if calibration['enabled'] and not calibration['split']: warning.append('FWER 採訓練內校準，並非獨立校準。')
+            return [wb.notice(c['title'] + ' · 候選建立紀錄', '建立時不自動啟用。現在是否使用，請到「驗證與使用版本」查看產線版本紀錄。'),
+                    html.P('；'.join(warning), className='pg-help') if warning else None,
+                    html.P(f"固定比較時間：{c['plan']['comparison']['start']} ～ {c['plan']['comparison']['end']}", className='pg-help')], False
+        except Exception as exc: return wb.notice('候選無法使用', str(exc), 'warning'), True
+
+    @app.callback(Output('cw-compare-message', 'children'), Output('cw-comparison', 'options', allow_duplicate=True),
+                  Output('cw-comparison', 'value'), Output('dm-refresh', 'data', allow_duplicate=True),
+                  Input('cw-compare', 'n_clicks'), State('cw-candidate', 'value'),
+                  State('dm-snapshot', 'value'), prevent_initial_call=True, running=wb.busy_controls('candidate_compare'))
+    def compare_candidate(n, candidate_id, snapshot_id):
+        try:
+            w = store(); candidate = w.candidate(candidate_id)
+            if candidate['snapshot_id'] != snapshot_id: raise ValueError('候選與目前資料版本不同，請重新選擇。')
+            report = w.compare(candidate_id)
+            return wb.notice('比較已保存', '下方結果只描述差異；沒有自動評定較佳模型或啟用。'), choices(w.comparisons()), report['id'], uuid4().hex
+        except Exception as exc: return wb.notice('比較未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex
+
+    @app.callback(Output('cw-comparison-body', 'children'), Input('cw-comparison', 'value'))
+    def display_comparison(identity):
+        if not identity: return wb.notice('還未選擇比較報告', '完成比較後自動顯示，或選擇已保存報告；重開不會重算。')
+        try: return comparison_view(store().comparison(identity))
+        except Exception as exc: return wb.notice('報告無法讀取', str(exc), 'warning')
+
+    @app.callback(Output('cw-download', 'data'), Output('cw-export-message', 'children'), Input('cw-export', 'n_clicks'),
+                  State('cw-comparison', 'value'), prevent_initial_call=True)
+    def download_comparison(n, identity):
+        try:
+            report = store().comparison(identity)
+            return dcc.send_string(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), f'comparison-{identity}.json'), ''
+        except Exception as exc: return no_update, wb.notice('無法下載', str(exc), 'warning')

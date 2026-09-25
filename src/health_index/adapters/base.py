@@ -3,7 +3,7 @@
 加法層（Rule 3：**不動 ``interface.py`` 骨架**）：把現況各自為政的 adapter（``generate``/``load``
 入口名不一 + 三個欄位重疊的 ``*GroundTruth``）收斂到單一 **builder 型別** + **共用 ``GroundTruth``**，
 供 ``registry`` 與後續 benchmark harness 統一消費。既有 adapter **不必改**；``registry`` 以轉換器包裝
-其 bespoke 真值即合規（方案 A 鴨子型別，見 ``docs/generalization_roadmap.md`` §3）。
+其 bespoke 真值即合規（方案 A 鴨子型別，見 ``docs/plans/generalization_roadmap.md`` §3）。
 
 不變式：``GroundTruth`` 的 mask 長度一致、``segments`` 不越界。
 """

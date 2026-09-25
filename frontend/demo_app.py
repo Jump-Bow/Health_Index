@@ -1,11 +1,11 @@
 """製程健康監控 — 產品 UI（總覽 → 新建精靈 → 結果下鑽）。
 
-依 docs/frontend_design_guide.md（design-advisor）：三屏對應 Shneiderman overview→zoom→details。
+依 docs/design/frontend_design_guide.md（design-advisor）：三屏對應 Shneiderman overview→zoom→details。
 瓶子優先：公開資料集線上模擬，PI 為 stub。本檔為**呈現殼**——所有邏輯在已單元測試的
 ``health_index.deploy.demo``；UI 不含演算法。直接展示系統前端（無銷售頁，使用者 2026-06-16 定）。
 
 啟動：``PYTHONPATH=src python frontend/demo_app.py``，開 http://127.0.0.1:8051
-注意：UI 視覺/點擊未在本環境渲染驗證（NOT VERIFIED-visual）；callback 邏輯由 tests/test_demo.py + 直呼驗證。
+2026-09-16 已完成瀏覽器流程與桌面／窄螢幕檢查；範圍見 docs/devlog/2026-09-16.md。
 """
 
 from __future__ import annotations
@@ -13,10 +13,17 @@ from __future__ import annotations
 import datetime as _dt
 import glob
 import os
+import sys
 import tempfile
+
+# Direct script execution puts frontend/, not the project root, on sys.path.
+# Keep package imports (including callbacks loaded later) available for this entry point.
+if not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import plotly.graph_objects as go
 from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
+from flask import send_file
 
 from health_index.deploy import catalog, demo
 from health_index.deploy.assets import AssetStore
@@ -25,19 +32,34 @@ from health_index.deploy.events import IncidentStore
 try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_app.py）兩種啟動方式
     from frontend import batch_wizard as _bw
     from frontend import fleet as _fleet
+    from frontend import workbench as wb
+    from frontend import batch_onboarding as _bq, batch_analysis as _ba
+    from frontend import data_workspace as _dw
 except ImportError:
     import batch_wizard as _bw
     import fleet as _fleet
+    import workbench as wb
+    import batch_onboarding as _bq
+    import batch_analysis as _ba
+    import data_workspace as _dw
 
-_MODELS_DIR = os.path.join(tempfile.gettempdir(), "health_index_demo_models")
+_MODELS_DIR = os.environ.get("HEALTH_INDEX_MODELS_DIR") or os.path.join(tempfile.gettempdir(), "health_index_demo_models")
 _INCIDENTS = os.path.join(_MODELS_DIR, "incidents.json")  # 事件閉環持久化
 _REGISTRY = os.path.join(_MODELS_DIR, "registry.json")  # 增量7 製程/模型 registry
-_ACCENT = "#4338ca"  # 單一品牌 accent（taste-skill：靛藍）
+_DATA_DIR = os.environ.get('HEALTH_INDEX_DATA_DIR') or os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'workspace'))
+_ACCENT = "#2457a7"
 _OK, _BAD, _CONF = "#16a34a", "#dc2626", "#1565c0"  # 語義狀態色：綠健康/紅告警/藍可信度
 _REGION_COLOR = {"golden": _OK, "clean_reentry": "#66bb6a", "drift": _BAD, "other": "#ef6c00"}
 _REGION_ZH = {"golden": "黃金基準", "clean_reentry": "乾淨回歸", "drift": "殘留飄移", "other": "換產品/其他"}
 
-app = Dash(__name__, title="ProcessGuard 製程健康監控")
+app = Dash(__name__, title="ProcessGuard 製程健康監控", assets_folder=os.path.join(os.path.dirname(__file__), "assets"))
+
+
+@app.server.route("/operator-manual")
+def operator_manual():
+    return send_file(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "docs", "operator_manual.html")))
+
+
 app.index_string = """<!DOCTYPE html>
 <html><head>{%metas%}<meta name="viewport" content="width=device-width, initial-scale=1">{%favicon%}{%css%}
 <style>@media (max-width:640px){.pg-grid{grid-template-columns:1fr !important}}
@@ -60,8 +82,8 @@ def _btn(label, bid, primary=False, **kw):
 
 _LEGEND = html.Div([
     html.Span("圖例：", style={"color": "#51607a"}),
-    html.Span("● 健康", style={"color": _OK, "marginRight": "12px"}),
-    html.Span("● 告警", style={"color": _BAD, "marginRight": "12px"}),
+    html.Span("● 圓點為資料情境標記", style={"color": "#51607a", "marginRight": "12px"}),
+    html.Span("× 持續告警", style={"color": _BAD, "marginRight": "12px"}),
     html.Span("┈ 可信度", style={"color": _CONF}),
 ], style={"fontSize": "13px", "margin": "6px 0"})
 
@@ -72,6 +94,7 @@ app.layout = html.Div(
         dcc.Store(id="screen", data="home"),
         dcc.Store(id="wstep", data=1),
         dcc.Store(id="bundle-store"),
+        dcc.Store(id="wizard-bundle"),  # The in-progress wizard never borrows a model viewed on another process.
         dcc.Store(id="nrows", data=1500),
         dcc.Store(id="events-refresh", data=0),
         dcc.Store(id="registry-refresh", data=0),  # 建製程/建模/刪除後刷新總覽
@@ -100,6 +123,9 @@ app.layout = html.Div(
                          _btn("事件", "nav-events", style={"marginRight": "8px"}), _btn("總覽", "nav-home")]),
                  ]),
         html.Div(id="scr-home"),
+        html.Div(id="scr-settings", style={"display": "none"}),
+        html.Div(id="scr-analysis", style={"display": "none"}),
+        html.Div(_dw.layout(), id="scr-data", style={"display": "none"}),
         html.Div(id="scr-wizard", style={"display": "none"}),
         html.Div(id="scr-results", style={"display": "none"}),
         html.Div(id="scr-events", style={"display": "none"}),
@@ -107,6 +133,7 @@ app.layout = html.Div(
         html.Div(id="scr-segview", style={"display": "none"}),
         html.Div(_fleet.layout(), id="scr-fleet", style={"display": "none"}),
         html.Div(_bw.layout(), id="scr-batchwiz", style={"display": "none"}),
+        html.Div(_bq.layout(), id="scr-batchquick", style={"display": "none"}),
         dcc.Download(id="dl-incidents"),
         dcc.Download(id="dl-timeline"),
     ],
@@ -116,26 +143,66 @@ app.layout = html.Div(
 # ---------- Home（監控總覽）----------
 def _home_view():
     return [
-        html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "flex-start"}, children=[
-            html.Div([html.H2("監控總覽", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("各製程（監控點）的現役模型與健康狀態", style={"color": "#51607a", "fontSize": "14px"})]),
-            html.Div([_btn("＋ 新建製程", "btn-newproc", style={"marginRight": "8px"}),
-                      _btn("＋ 新建監控模型", "btn-new", primary=True)]),
-        ]),
+        html.Div([html.Div([html.H2("先確認需要處理的製程"),
+            html.P("選一條製程，查看趨勢、異常證據與待辦。", className="pg-help")]),
+            wb.button("設定監控製程", "home-setup")], className="pg-page-heading"),
+        html.Div(id="home-summary"),
+        html.Div([dcc.Input(id="home-search", type="text", placeholder="搜尋製程、區域或資料來源", debounce=True),
+                  dcc.Dropdown(id="home-filter", value="all", clearable=False, options=[
+                      {"label": "全部製程", "value": "all"}, {"label": "需要處理", "value": "attention"},
+                      {"label": "製程告警", "value": "alarm"}, {"label": "資料無法判斷", "value": "data_unavailable"},
+                      {"label": "待建模", "value": "placeholder"}])], className="pg-toolbar"),
+        dcc.Loading(html.Div(id="home-metrics")),
+        html.P("這裡顯示資料末窗的判斷；未結事件是另外需要處理的紀錄。實際資料時間請進入製程核對。", className="pg-help"),
+    ]
+
+
+def _settings_view():
+    return [dcc.Store(id="settings-focus"),
+        html.Div([html.H2("建立與維護製程監控"),
+            html.P("每條製程建立一份正常基準，供日常判斷偏移；已有製程請從下方原列設定。", className="pg-help")]),
+        html.Section([html.Div([html.H3("加入一條要監看的製程"),
+            html.P("選資料與製程參數 → 確認正常資料 → 建立並驗收基準 → 回到製程監控。"),
+            html.Small("完成後會新增製程名冊及模型版本。目前使用歷史資料回播。")]),
+            wb.button("新增監控製程", "btn-new", primary=True)], className="pg-setup-start"),
+        html.Div([html.Button("繼續上次的基準設定", id="settings-resume", n_clicks=0, disabled=True, className="pg-button"),
+            wb.button("只登記製程，稍後建模", "btn-newproc")], className="pg-toolbar"),
         html.Div(id="newproc-form", style={"display": "none", "margin": "12px 0"}, children=[_card([
-            html.Div("新建製程（先佔名，可稍後熱插拔監控模型）", style={"fontWeight": 500, "marginBottom": "8px"}),
+            html.H3("先建立製程名冊"),
+            html.P("只登記名稱與資料來源，暫時不建立模型。稍後從下方該列按「建立監控基準」。", className="pg-help"),
             html.Div(style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "alignItems": "center"}, children=[
                 dcc.Input(id="np-name", type="text", placeholder="製程名稱（如 1號常壓蒸餾塔）", style={"width": "240px"}),
                 dcc.Dropdown(id="np-dataset", clearable=False, value="tep_tp",
                              options=[{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()],
                              style={"width": "260px"}),
                 dcc.Input(id="np-area", type="text", placeholder="區域（選填，如 常壓蒸餾）", style={"width": "180px"}),
-                _btn("建立", "btn-np-create", primary=True, style={"padding": "6px 14px"}),
+                _btn("登記製程", "btn-np-create", primary=True, style={"padding": "6px 14px"}),
             ]),
-            html.Div(id="np-status", style={"fontSize": "13px", "marginTop": "6px"}),
         ])]),
-        html.Div(id="home-metrics", style={"margin": "16px 0"}),
-        _LEGEND,
+        html.Div(id="np-status", role="status"),
+        html.Div([html.H3("已登記的製程"), html.Small("同一製程的重建與版本查核，都從原列繼續。")], className="pg-section-head"),
+        html.Div([dcc.Input(id="settings-search", placeholder="搜尋要設定的製程", debounce=True),
+                  wb.button("顯示全部製程", "settings-clear")], className="pg-toolbar"),
+        dcc.Loading(html.Div(id="settings-metrics")),
+    ]
+
+
+def _analysis_view():
+    return [html.H2("先選你要回答的問題"),
+        html.P("這裡是歷史資料的分析工具。結果供工程判斷，不會自動更新監控基準或建立告警待辦。", className="pg-help"),
+        html.Div([
+            html.Section([html.Span("批次模型訓練", className="pg-tool-label"), html.H3("製程參數能預測這一批的品質嗎？"),
+                html.P("用每批或固定時段的參數與量測，建立品質模型，再用較晚資料驗證。"),
+                html.Div([html.Small("你會得到"), html.Strong("批次模型與可回看的驗證報告")], className="pg-tool-output"),
+                wb.button("訓練批次品質模型", "home-build-batch", primary=True),
+                html.Small("先用簡易設定；需要逐批挑選資料時，再切換逐步設定。")], className="pg-analysis-tool"),
+            html.Section([html.Span("歷史差異", className="pg-tool-label"), html.H3("這段資料與基準差在哪裡？"),
+                html.P("比較資料源預設時段的參數曲線、平均與波動，找出值得調查的差異。"),
+                html.Div([html.Small("你會得到"), html.Strong("時段曲線與參數差異排序")], className="pg-tool-output"),
+                wb.button("開始時段差異比較", "nav-segview"),
+                html.Small("獨立比較，不使用現役模型，也不產生告警。")], className="pg-analysis-tool"),
+        ], className="pg-analysis-tools"),
+        _ba.history_layout(),
     ]
 
 
@@ -180,39 +247,34 @@ def _asset_card(r):
     ], style=style)
 
 
-@app.callback(Output("home-metrics", "children"), Input("screen", "data"), Input("events-refresh", "data"),
-              Input("registry-refresh", "data"), Input("tick", "n_intervals"))
-def _home_metrics(screen, _r, _rr, _t):
-    pv = demo.assets_overview(_REGISTRY, _MODELS_DIR, incidents_path=_INCIDENTS)  # registry：含 placeholder，三態
-    assets = pv["assets"]
-    pcol = {"alarm": _BAD, "healthy": _OK, "empty": "#888"}[pv["plant_status"]]
-    ptxt = {"alarm": "⚠ 有製程告警", "healthy": "✅ 全廠健康", "empty": "尚無監控中製程"}[pv["plant_status"]]
-    banner = html.Div(f"全廠狀態：{ptxt}　·　{pv['n_monitored']} 監控中／{pv['n_alarm']} 告警／{pv['n_placeholder']} 待建模",
-                      className="pg-flash" if pv["plant_status"] == "alarm" else "",  # 告警閃示（聲音替代，作業員）
-                      style={"borderLeft": f"4px solid {pcol}", "background": "#f6f7f9", "padding": "10px 14px",
-                             "color": pcol, "fontWeight": 500, "marginBottom": "12px"})
-    tiles = html.Div(className="pg-grid", style={"display": "grid", "gridTemplateColumns": "repeat(3,1fr)", "gap": "12px"},
-                     children=[_tile("監控中", str(pv["n_monitored"])), _tile("告警中", str(pv["n_alarm"])),
-                               _tile("待建模", str(pv["n_placeholder"]))])
-    if assets:
-        blocks = []
-        for area in pv["areas"]:  # 依區域分組（處長階層視圖）
-            ac = _BAD if area["n_alarm"] else "#0f172a"
-            blocks.append(html.Div([
-                html.Div(f"區域：{area['area']}" + (f"（{area['n_alarm']} 告警）" if area["n_alarm"] else ""),
-                         style={"fontWeight": 500, "margin": "10px 0 6px", "color": ac}),
-                html.Div([_asset_card(r) for r in area["assets"]]),
-            ]))
-        note = html.Span() if pv["configured"] else html.Div(
-            "（製程未設區域；新建製程時填「區域」欄即依 廠→區→製程 分組）",
-            style={"color": "#888", "fontSize": "12px", "marginTop": "8px"})
-        body = html.Div([html.Div("製程清單（待建模不計入綠紅健康燈）— 操作見各卡按鈕",
-                                  style={"fontWeight": 500, "margin": "8px 0"}),
-                         html.Div(blocks), note])
-    else:
-        body = html.Div("尚無製程。點右上「＋ 新建監控模型」走精靈直接建，或「＋ 新建製程」先佔名稍後熱插拔模型。",
-                        style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px", "borderRadius": "10px"})
-    return html.Div([banner, tiles, html.Div(body, style={"marginTop": "14px"})])
+@app.callback(Output("home-summary", "children"), Output("home-metrics", "children"), Input("screen", "data"), Input("events-refresh", "data"),
+              Input("registry-refresh", "data"), Input("tick", "n_intervals"),
+              Input("home-search", "value"), Input("home-filter", "value"))
+def _home_metrics(screen, _r, _rr, _t, search=None, status="all"):
+    if screen != "home":
+        return no_update, no_update
+    try:
+        overview = demo.assets_overview(_REGISTRY, _MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)
+        return wb.status_summary(overview), wb.overview(overview, search, status, summary=False)
+    except Exception as exc:
+        return "", wb.notice("目前無法載入監控資料", f"請檢查資料與模型路徑後重試。{exc}", "unknown")
+
+
+@app.callback(Output("settings-metrics", "children"), Input("screen", "data"), Input("registry-refresh", "data"),
+              Input("settings-search", "value"), Input("settings-focus", "data"))
+def _settings_metrics(screen, _refresh, search, selected):
+    if screen != "settings":
+        return no_update
+    try:
+        store = AssetStore(_REGISTRY)
+        items = [(p, store.current_model(p["id"])) for p in store.list_processes(include_deleted=True)]
+        from health_index.deploy.replay_workspace import ReplayWorkspace
+        workspace = ReplayWorkspace(_DATA_DIR)
+        for p, _model in items:
+            p['workspace_binding'] = workspace.asset(_REGISTRY, p['id'])
+        return wb.settings_list(items, search, selected)
+    except Exception as exc:
+        return wb.notice("無法載入製程設定", str(exc), "unknown")
 
 
 def _tile(k, v, small=False):
@@ -223,13 +285,13 @@ def _tile(k, v, small=False):
 
 
 # ---------- Wizard（新建精靈）----------
-_STEPS = ["選資料源", "訓練資料範圍", "測試資料範圍", "建立模型", "完成"]
+_STEPS = ["選製程資料", "確認正常基準", "設定評分窗長", "建立與驗收", "完成"]
 
 
 def _wizard_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
-            html.H2("新建監控模型", style={"margin": 0, "fontWeight": 500}),
+            html.H2("建立連續監控基準", style={"margin": 0, "fontWeight": 500}),
             html.Span(id="wstep-left", style={"background": "#eef2ff", "color": _ACCENT, "padding": "4px 12px",
                       "borderRadius": "999px", "fontSize": "13px"}),
         ]),
@@ -252,10 +314,10 @@ def _wizard_view():
             html.Div(id="wp2", style={"display": "none"}, children=[
                 html.Div("② 挑一段「正常」的資料當健康樣板", style={"fontWeight": 500, "marginBottom": "4px"}),
                 html.Div("系統要先看過一段「設備一切正常」的歷史資料，才能學會「正常長怎樣」，之後才抓得出異常。"
-                         "不確定就用「自動」（推薦）——系統會自動挑最乾淨的一段。",
+                         "不確定就用「自動」（推薦）——系統會提出統計上較平穩的候選段，仍須核對製程與品質紀錄。",
                          style={"fontSize": "12.5px", "color": "#51607a", "marginBottom": "8px"}),
                 dcc.RadioItems(id="golden-mode", value="auto", inline=True,
-                               options=[{"label": " ✓ 自動挑最乾淨段（推薦）", "value": "auto"},
+                               options=[{"label": " ✓ 自動建議平穩候選段", "value": "auto"},
                                         {"label": " 進階：自選連續區間", "value": "range"},
                                         {"label": " 進階：勾選生產批次", "value": "segments"}],
                                style={"marginBottom": "8px", "fontSize": "13px"}),
@@ -270,7 +332,7 @@ def _wizard_view():
                                   style={"fontSize": "13px"}, labelStyle={"display": "block", "margin": "2px 0"}),
                 ]),
                 html.Div(id="gm-auto", children=[
-                    html.Div("✓ 系統已自動挑好最乾淨平穩的一段當健康樣板——大多數情況直接「下一關」即可。",
+                    html.Div("系統已提出平穩候選段。請先核對操作與品質紀錄；本流程的自動選段不等於品質放行。",
                              style={"fontSize": "13px", "color": _OK}),
                     _btn("重新自動挑選", "btn-auto-golden", style={"marginTop": "6px", "padding": "6px 14px"}),
                 ]),
@@ -280,10 +342,10 @@ def _wizard_view():
                 dcc.Loading(dcc.Graph(id="golden-preview", config={"displayModeBar": False})),
             ]),
             html.Div(id="wp3", style={"display": "none"}, children=[
-                html.Div("③ 測試資料範圍與評分窗長", style={"fontWeight": 500, "marginBottom": "10px"}),
-                html.Div("測試＝全程重放（含訓練段外的後續資料），模型在其上找隱性飄移。",
+                html.Div("③ 設定評分窗長", style={"fontWeight": 500, "marginBottom": "10px"}),
+                html.Div("結果會重播資料源全程，包含基準與後續資料。窗長以資料筆數計，不是分鐘；此頁沒有獨立的測試起訖設定。",
                          style={"fontSize": "13px", "color": "#51607a", "marginBottom": "10px"}),
-                html.Label("評分窗長：", style={"marginRight": "8px"}),
+                html.Label("每窗資料筆數：", style={"marginRight": "8px"}),
                 dcc.Input(id="window", type="number", value=60, min=10, step=10, style={"width": "100px"}),
             ]),
             html.Div(id="wp4", style={"display": "none"}, children=[
@@ -293,11 +355,12 @@ def _wizard_view():
             ]),
             html.Div(id="wp5", style={"display": "none"}, children=[
                 html.Div("⑤ 完成", style={"fontWeight": 500, "marginBottom": "8px"}),
-                html.Div("模型已上線。點下方查看它套用在測試資料上的健康指標。",
+                html.Div("模型已保存至此示範工作區。下一步回播歷史資料，確認趨勢與異常；此動作不代表已接入現場。",
                          style={"fontSize": "14px", "color": "#51607a", "marginBottom": "12px"}),
                 _btn("查看健康指標 →", "go-results", primary=True),
             ]),
         ], style={"minHeight": "180px", "margin": "12px 0"}),
+        html.Div(id="legacy-navmsg", className="pg-inline-feedback", role="status"),
         html.Div(style={"display": "flex", "justifyContent": "space-between"}, children=[
             _btn("← 上一關", "btn-back"), _btn("下一關 →", "btn-next"),
         ]),
@@ -307,12 +370,16 @@ def _wizard_view():
 def _results_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
-            html.Div([html.H2("健康指標", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("綠＝健康　紅＝超標告警　虛線＝可信度", style={"color": "#51607a", "fontSize": "14px"})]),
-            _btn("← 回總覽", "btn-results-home"),
+            html.Div([html.H2("異常證據與品質趨勢", style={"margin": "0 0 4px", "fontWeight": 500}),
+                      html.Div("核對資料時間與量測，再判斷需要處理的訊號。", className="pg-help")]),
+            _btn("← 製程監控", "btn-results-home"),
         ]),
         _LEGEND,
         dcc.Loading(html.Div(id="run-status", style={"margin": "8px 0", "fontSize": "18px", "fontWeight": 500})),
+        html.Details([html.Summary("判讀顯示與門檻試算（選用）"),
+            dcc.RadioItems(id="role-sel", value="operator", inline=True, options=[
+                {"label": " 操作指引", "value": "operator"}, {"label": " 工程師指標", "value": "engineer"}]),
+            html.P("只切換下方點選時間窗的詳情。門檻試算不會改變模型告警或待辦。", className="pg-help"),
         html.Div(style={"display": "flex", "alignItems": "center", "gap": "10px", "margin": "4px 0"}, children=[
             html.Span("告警門檻試算：", style={"fontSize": "13px", "color": "#51607a", "whiteSpace": "nowrap"}),
             html.Div(style={"flex": "1"}, children=[
@@ -321,9 +388,10 @@ def _results_view():
                            updatemode="mouseup")]),
         ]),
         html.Div(id="thr-readout", style={"fontSize": "13px", "color": "#51607a", "marginBottom": "4px"}),
+        ], className="pg-optional-tools"),
         dcc.Loading(dcc.Graph(id="timeline")),
         dcc.Loading(dcc.Graph(id="ymap")),
-        html.P("點選時間線上任一窗 → 下方顯示該窗超標的製程參數（GSI/T²/SPE、RBC 肇因、各層 p-value、Ŷ vs 實際 Y）。",
+        html.P("點選時間線上的點，查看該時段的偏移參數、預測品質與實際量測。參數排行是查核線索，不能直接當成調整設備的指令。",
                style={"color": "#51607a", "fontSize": "13px"}),
         _btn("匯出時間線 CSV", "btn-export-timeline"),
         dcc.Loading(html.Div(id="window-detail")),
@@ -333,31 +401,37 @@ def _results_view():
 def _events_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
-            html.Div([html.H2("事件", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("告警事件閉環：偵測 → 認領 → 關閉（含 MTTR、處置留痕）",
+            html.Div([html.H2("待辦與處置紀錄", style={"margin": "0 0 4px", "fontWeight": 500}),
+                      html.Div("優先處理高嚴重度與未認領事件，保留每次確認結果。",
                                style={"color": "#51607a", "fontSize": "14px"})]),
             html.Div([_btn("匯出事件 CSV", "btn-export-incidents", style={"marginRight": "8px"}),
-                      _btn("← 回總覽", "btn-events-home")]),
+                      _btn("← 製程監控", "btn-events-home")]),
         ]),
         html.Div(style={"margin": "10px 0"}, children=[
             html.Label("操作者（記入稽核軌跡）：", style={"fontSize": "13px", "color": "#51607a"}),
             dcc.Input(id="event-actor", type="text", placeholder="姓名 / 工號",
                       style={"width": "200px", "marginLeft": "8px"}),
-            html.Span("　處置記錄與原因填在各事件卡上再按「關閉」。", style={"fontSize": "12px", "color": "#888"}),
+            html.Span("　處置記錄與原因填在各事件卡上，再按「記錄並關案」。", className="pg-help"),
         ]),
-        html.Div(style={"margin": "10px 0"}, children=[
-            html.Label("每次非計畫停車損失（ROI 假設）：", style={"fontSize": "13px", "color": "#51607a"}),
+        html.Details([html.Summary("效益估算設定（選填）"), html.Div(children=[
+            html.Label("每次非計畫停車損失（估算假設）：", style={"fontSize": "13px", "color": "#51607a"}),
             dcc.Input(id="roi-loss", type="number", value=1000000, step=100000, min=0,
                       style={"width": "160px", "marginLeft": "8px"}),
             html.Span("　元；ROI 為情境估算非實測。", style={"fontSize": "12px", "color": "#888"}),
-        ]),
+        ])], className="pg-help"),
         html.Div(style={"margin": "10px 0"}, children=[
             html.Label("篩選狀態：", style={"fontSize": "13px", "color": "#51607a"}),
-            dcc.Dropdown(id="evt-filter", value="all", clearable=False,
-                         options=[{"label": "全部", "value": "all"}, {"label": "未結 open", "value": "open"},
-                                  {"label": "處理中 ack", "value": "ack"}, {"label": "已關閉", "value": "closed"}],
+            dcc.Dropdown(id="evt-filter", value="active", clearable=False,
+                         options=[{"label": "待處理（含認領中）", "value": "active"}, {"label": "全部紀錄", "value": "all"},
+                                  {"label": "待認領", "value": "open"}, {"label": "處理中", "value": "ack"}, {"label": "已關閉", "value": "closed"}],
                          style={"width": "160px", "display": "inline-block", "marginLeft": "8px", "verticalAlign": "middle"}),
         ]),
+        dcc.Store(id="evt-product"),
+        html.Div([dcc.Input(id="evt-query", type="text", placeholder="搜尋事件編號、產線或偏移參數", debounce=True),
+                  html.Div(id="evt-scope"), wb.button("顯示全部產線", "evt-clear")], className="pg-toolbar"),
+        html.Div(id="event-feedback", role="status", **{"aria-live": "polite"}),
+        dcc.Store(id="event-focus"),
+        dcc.Loading(html.Div(id="event-evidence", role="region", tabIndex=-1, **{"aria-label": "事件異常證據"})),
         dcc.Loading(html.Div(id="events-body")),
     ]
 
@@ -368,7 +442,7 @@ def _history_view():
             html.Div([html.H2("製程歷史 / 稽核", style={"margin": "0 0 4px", "fontWeight": 500}),
                       html.Div("模型版本、驗收快照、稽核 log、服役期事件（已軟刪除製程可在此還原）",
                                style={"color": "#51607a", "fontSize": "14px"})]),
-            _btn("← 回總覽", "btn-hist-home"),
+            _btn("← 監控設定", "btn-hist-home"),
         ]),
         dcc.Loading(html.Div(id="history-body", style={"marginTop": "12px"})),
     ]
@@ -381,10 +455,10 @@ def _segview_view():
     """段分析（可解釋視圖）：兩 step——① 段定義（method）② [參數×統計] 偏離視覺化。非告警（is_advisory）。"""
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
-            html.Div([html.H2("段分析（可解釋視圖）", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("穩態段定義 + [參數×統計] 偏離——可解釋／品質溝通，非告警",
+            html.Div([html.H2("比較歷史時段的差異", style={"margin": "0 0 4px", "fontWeight": 500}),
+                      html.Div("選資料與比較方法，再看參數曲線及差異排序。",
                                style={"color": "#51607a", "fontSize": "14px"})]),
-            _btn("← 回總覽", "btn-segview-home"),
+            _btn("← 歷史分析", "btn-segview-home"),
         ]),
         html.Div("⚠ 此頁為可解釋視圖、非告警。逐參數段統計對「保邊際、破相關」型隱性飄移天生鈍——主訊號仍看健康指標(L2 "
                  "SPE)。偏離排序已做 Holm 多重比較校正；落在雜訊帶內＝統計上與 golden 無異，勿當告警依據。",
@@ -425,7 +499,8 @@ def _segview_view():
 
 # 初始填入各屏內容（依 id 對應，避免索引脆弱）
 _VIEWS = {"scr-home": _home_view, "scr-wizard": _wizard_view, "scr-results": _results_view,
-          "scr-events": _events_view, "scr-history": _history_view, "scr-segview": _segview_view}
+          "scr-events": _events_view, "scr-history": _history_view, "scr-segview": _segview_view,
+          "scr-settings": _settings_view, "scr-analysis": _analysis_view}
 for _child in app.layout.children:
     if getattr(_child, "id", None) in _VIEWS:
         _child.children = _VIEWS[_child.id]()
@@ -434,19 +509,85 @@ for _child in app.layout.children:
 # ---------- 路由與步進 ----------
 @app.callback(Output("screen", "data"),
               Input("nav-home", "n_clicks"),
-              Input("go-results", "n_clicks"), Input("btn-results-home", "n_clicks"),
-              Input("nav-events", "n_clicks"), Input("btn-events-home", "n_clicks"),
+              Input("btn-results-home", "n_clicks"),
+              Input("btn-events-home", "n_clicks"), Input("nav-analysis", "n_clicks"),
+              Input('nav-data', 'n_clicks'),
               Input("btn-hist-home", "n_clicks"),
               Input("nav-segview", "n_clicks"), Input("btn-segview-home", "n_clicks"),
-              Input("nav-batchwiz", "n_clicks"),
-              Input("nav-fleet", "n_clicks"), Input("btn-fleet-home", "n_clicks"),
+              Input("home-build-batch", "n_clicks"), Input("settings-resume", "n_clicks"),
+              Input('bq-advanced', 'n_clicks'), Input('bw-quick', 'n_clicks'),
+              Input("btn-fleet-home", "n_clicks"),
               prevent_initial_call=True)
 def _route(*_):
     t = ctx.triggered_id
-    return {"nav-home": "home", "btn-results-home": "home", "go-results": "results",
-            "nav-events": "events", "btn-events-home": "home", "btn-hist-home": "home",
-            "nav-segview": "segview", "btn-segview-home": "home", "nav-batchwiz": "batchwiz",
-            "nav-fleet": "fleet", "btn-fleet-home": "home"}.get(t, no_update)
+    return {"nav-home": "home", "btn-results-home": "home",
+            "nav-analysis": "analysis", "btn-events-home": "home", "btn-hist-home": "settings",
+            'nav-data': 'data',
+            "nav-segview": "segview", "btn-segview-home": "analysis", "home-build-batch": "batchquick",
+            "settings-resume": "wizard",
+            'bq-advanced': 'batchwiz', 'bw-quick': 'batchquick',
+            "btn-fleet-home": "home"}.get(t, no_update)
+
+
+@app.callback(Output("screen", "data", allow_duplicate=True), Output("fleet-line", "data", allow_duplicate=True),
+              Input({"type": "ui-line", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
+def _open_line(clicks):
+    t = ctx.triggered_id
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not any(clicks or []):
+        return no_update, no_update
+    return "fleet", t["pid"]
+
+
+@app.callback(Output("screen", "data", allow_duplicate=True), Output("settings-focus", "data"),
+              Output("settings-search", "value"), Input("nav-settings", "n_clicks"), Input("home-setup", "n_clicks"),
+              Input({"type": "ui-config", "pid": ALL, "source": ALL}, "n_clicks"), Input("settings-clear", "n_clicks"),
+              prevent_initial_call=True)
+def _open_settings(_nav, _home, clicks, _clear):
+    t = ctx.triggered_id
+    if not ctx.triggered or not ctx.triggered[0].get("value"):
+        return (no_update,) * 3
+    return "settings", (t.get("pid") or None) if isinstance(t, dict) else None, ""
+
+
+def _registered_process_active(context):
+    pid = (context or {}).get("process_id")
+    if not pid:
+        return True
+    try:
+        return not AssetStore(_REGISTRY).get_process(pid)["deleted"]
+    except (KeyError, OSError, ValueError):
+        return False
+
+
+def _workspace_head(context):
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    pid = (context or {}).get('process_id')
+    return ReplayWorkspace(_DATA_DIR).head(_REGISTRY, pid) if pid else None
+
+
+def _workspace_result(context):
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    from frontend.replay_workspace import bound_panel
+    pid = context['process_id']
+    try:
+        view = ReplayWorkspace(_DATA_DIR).current(_REGISTRY, pid)
+        return bound_panel(view, pid), go.Figure(), go.Figure(), {'binding_id': view['binding']['id']}
+    except Exception as exc:
+        return wb.notice('使用版本無法讀取', f'{exc}。請到資料管理的「驗證與使用版本」檢查或回退。', 'unknown'), go.Figure(), go.Figure(), []
+
+
+@app.callback(Output("settings-resume", "disabled"), Input("wiz-proc", "data"),
+              Input("registry-refresh", "data"), Input("wizard-bundle", "data"))
+def _resume_ready(process, _refresh=0, bundle=None):
+    return not bool(process) or not _registered_process_active(process) or not _registered_process_active(bundle)
+
+
+@app.callback(Output("bundle-store", "data", allow_duplicate=True), Output("screen", "data", allow_duplicate=True),
+              Input("go-results", "n_clicks"), State("wizard-bundle", "data"), prevent_initial_call=True)
+def _built_results(clicks, bundle):
+    if not clicks or not (bundle or {}).get("bundle_path") or not _registered_process_active(bundle):
+        return no_update, no_update
+    return bundle, "results"
 
 
 @app.callback(Output("bundle-store", "data", allow_duplicate=True), Output("screen", "data", allow_duplicate=True),
@@ -454,8 +595,10 @@ def _route(*_):
 def _open_model(clicks):
     """點製程卡「查看結果」→ 載入該製程**現役模型** bundle（帶 dataset，供評分用正確資料源）+ 進結果頁。"""
     t = ctx.triggered_id
-    if not t or not clicks or not any(c for c in clicks if c):
+    if not t or not ctx.triggered[0].get("value") or not clicks:
         return no_update, no_update
+    if _workspace_head({'process_id': t['pid']}):
+        return {'process_id': t['pid'], 'offline_binding': True}, 'results'
     store = AssetStore(_REGISTRY)
     cur = store.current_model(t["pid"])
     if cur is None:
@@ -472,11 +615,15 @@ def _open_model(clicks):
 def _enter_wizard(_new, _cta):
     """進精靈：btn-new＝全新製程（可命名/選源）；build-cta＝為既有製程建模/更換（資料源鎖定）。"""
     t = ctx.triggered_id
+    if not ctx.triggered or not ctx.triggered[0].get("value"):
+        return no_update, no_update, no_update
     if t == "btn-new":
         return {"mode": "new"}, "wizard", 1
     if not isinstance(t, dict) or not any(c for c in (_cta or []) if c):
         return no_update, no_update, no_update
     p = AssetStore(_REGISTRY).get_process(t["pid"])
+    if _workspace_head({'process_id': t['pid']}):
+        return no_update, 'data', no_update
     return ({"mode": "build", "process_id": t["pid"], "dataset": p["dataset"], "display_name": p["display_name"]},
             "wizard", 1)
 
@@ -486,19 +633,19 @@ def _enter_wizard(_new, _cta):
 def _enter_history(clicks):
     """點製程卡「歷史」→ 進歷史/稽核頁（含已軟刪除製程的還原入口）。"""
     t = ctx.triggered_id
-    if not isinstance(t, dict) or not clicks or not any(c for c in clicks if c):
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks:
         return no_update, no_update
     return t["pid"], "history"
 
 
-@app.callback(Output("wstep", "data"),
+@app.callback(Output("wstep", "data"), Output("legacy-navmsg", "children"),
               Input("btn-next", "n_clicks"), Input("btn-back", "n_clicks"),
-              State("wstep", "data"), prevent_initial_call=True)
-def _wstep(_nx, _bk, cur):
-    t = ctx.triggered_id
-    if t == "btn-next":
-        return min(len(_STEPS), (cur or 1) + 1)
-    return max(1, (cur or 1) - 1)
+              State("wstep", "data"), State("wizard-bundle", "data"), State("feature-sel", "value"),
+              prevent_initial_call=True)
+def _wstep(_nx, _bk, cur, bundle=None, features=None):
+    if ctx.triggered_id == "btn-next":
+        return wb.legacy_next(cur or 1, bundle, features)
+    return max(1, (cur or 1) - 1), ""
 
 
 @app.callback(Output("dataset", "value"), Output("dataset", "disabled"), Output("wiz-name", "style"),
@@ -507,7 +654,7 @@ def _wiz_bind(wp):
     """精靈綁定：全新製程→可命名/自選源；為既有製程建模/更換→資料源鎖定、隱藏命名（重建基準語意）。"""
     name_show = {"width": "320px", "marginBottom": "8px", "display": "block"}
     if not wp or wp.get("mode") == "new":
-        return no_update, False, name_show, "新製程：可命名並自選資料源（建立後即開始監控）。"
+        return no_update, False, name_show, "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
     return (wp["dataset"], True, {"display": "none"},
             f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wp['dataset']}（鎖定）。"
             "更換＝以新黃金段重建基準，舊版自動轉為歷史版本。")
@@ -516,13 +663,18 @@ def _wiz_bind(wp):
 @app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"), Output("scr-results", "style"),
               Output("scr-events", "style"), Output("scr-history", "style"), Output("scr-segview", "style"),
               Output("scr-fleet", "style"), Output("scr-batchwiz", "style"),
+              Output('scr-batchquick', 'style'),
+              Output('scr-settings', 'style'), Output('scr-analysis', 'style'),
+              Output('scr-data', 'style'),
               Input("screen", "data"))
 def _show_screen(screen):
     vis, hid = {"display": "block"}, {"display": "none"}
     return (vis if screen == "home" else hid, vis if screen == "wizard" else hid,
             vis if screen == "results" else hid, vis if screen == "events" else hid,
             vis if screen == "history" else hid, vis if screen == "segview" else hid,
-            vis if screen == "fleet" else hid, vis if screen == "batchwiz" else hid)
+            vis if screen == "fleet" else hid, vis if screen == "batchwiz" else hid,
+            vis if screen == 'batchquick' else hid, vis if screen == 'settings' else hid,
+            vis if screen == 'analysis' else hid, vis if screen == 'data' else hid)
 
 
 @app.callback(Output("stepper", "children"), Output("wstep-left", "children"),
@@ -633,8 +785,8 @@ def _golden_preview(mode, rng, segs, auto_runs, pv):
             except Exception:
                 runs = []
         spec, n_sel = "auto", sum(e - s for s, e in runs)
-        readout = (f"✓ 已自動挑好最乾淨的訓練段：{len(runs)} 段、共 {n_sel} 筆（可直接下一關）"
-                   if runs else "系統會自動挑最乾淨的訓練段")
+        readout = (f"已建議訓練候選段：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）"
+                   if runs else "系統會建議平穩訓練候選段")
     else:  # range
         s, e = (rng or [0, 0])
         runs, spec = [[s, e]], {"range": [s, e]}
@@ -674,12 +826,12 @@ def _build_scorecard(acc):
     return rows
 
 
-@app.callback(Output("bundle-store", "data"), Output("build-result", "children"),
+@app.callback(Output("wizard-bundle", "data"), Output("build-result", "children"),
               Output("registry-refresh", "data", allow_duplicate=True),
               Input("btn-build", "n_clicks"), State("wiz-proc", "data"), State("wiz-name", "value"),
               State("dataset", "value"), State("golden-spec", "data"), State("golden-range", "value"),
               State("window", "value"), State("feature-sel", "value"), State("feature-sel", "options"),
-              prevent_initial_call=True)
+              prevent_initial_call=True, running=wb.busy_controls("build"))
 def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
     """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。FAIL gate 物理擋存檔。"""
     wp = wp or {"mode": "new"}
@@ -687,12 +839,14 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
     golden = gspec or {"range": list(grange or [0, 600])}  # 連續/勾選/自動 規格；無則退回 RangeSlider 連續
     feats = feats or []
     if feats and len(feats) < 2:  # 子集至少 2（PCA 需求）——前端先擋，給友善訊息
-        return no_update, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update
+        return None, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats  # 全選→None（全用）；子集→傳清單
     try:
         if wp.get("mode") == "build" and wp.get("process_id"):
             pid, dataset = wp["process_id"], wp["dataset"]
+            if _workspace_head(wp):
+                raise ValueError('此製程已有工作區使用版本，請從「資料管理 → 建立候選／驗證與使用版本」更換。')
         else:  # 全新製程：選資料源即隱式建製程（item3 快路，不強制先建 placeholder）
             dataset = name
             disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
@@ -700,15 +854,15 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
                                          window=int(window or 60), at=at, features=features)
     except Exception as e:
-        return no_update, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update
+        return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update
     acc = r.get("acceptance", {})
     recall_txt = (f"、事故 recall {acc['drift_recall']}" if acc.get("drift_recall") is not None else "")
     y_txt = (f"、Y 側品質誤報率 {acc['y_holdout_fpr']}" if acc.get("y_holdout_fpr") is not None else "")
     if not r["saved"]:  # X 或 Y 側誤報率過高 → 物理擋存檔（誤報治理；recall 低改走警告不擋）
-        return no_update, html.Div([
+        return None, html.Div([
             html.Div("⛔ 這段基準資料波動太大，模型連「正常」也會誤判成異常，無法上線。",
                      style={"color": _BAD, "fontWeight": 500}),
-            html.Div("最快解法：回上一關②把訓練段改回「✓ 自動挑最乾淨段（推薦）」再按建立——系統會自動選出平穩的一段。",
+            html.Div("最快解法：回上一關②把訓練段改回「✓ 自動建議平穩候選段」再按建立——系統會自動選出平穩的一段。",
                      style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
             html.Details([
                 html.Summary("技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
@@ -778,55 +932,75 @@ def _timeline_fig(pts, threshold):
 # ---------- 結果（進入 results 屏時評分）----------
 @app.callback(Output("run-status", "children"), Output("timeline", "figure"), Output("ymap", "figure"),
               Output("tl-store", "data"),
-              Input("screen", "data"), State("bundle-store", "data"), State("dataset", "value"),
-              State("window", "value"), prevent_initial_call=True)
+              Input("screen", "data"), Input("bundle-store", "data"), State("dataset", "value"),
+              State("window", "value"), prevent_initial_call=True, running=wb.busy_controls("replay"))
 def _run(screen, bundle, name, window):
     if screen != "results":
-        return no_update, no_update, no_update, no_update
+        return "", go.Figure(), go.Figure(), []
     if not bundle:
-        return html.Span("⚠ 請先建立模型", style={"color": "#ef6c00"}), go.Figure(), go.Figure(), no_update
+        return html.Span("⚠ 請先建立模型", style={"color": "#ef6c00"}), go.Figure(), go.Figure(), []
+    if _workspace_head(bundle):
+        return _workspace_result(bundle)
+    if not _registered_process_active(bundle):
+        return wb.notice("此製程已移除或無法讀取", "請回監控設定確認製程。這次不會回播或建立告警。", "unknown"), go.Figure(), go.Figure(), []
     name = bundle.get("dataset") or name      # 製程綁定的資料源（解耦後評分用 dataset，非 process_id）
     pid = bundle.get("process_id") or name    # incident 綁 process_id（解孤兒事件對齊）
     try:
         tl = demo.score_timeline(bundle["bundle_path"], name, window=None)  # A20：用 bundle.window 單一真相（非精靈輸入）
     except Exception as e:
-        return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), no_update
+        return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), []
     pts = tl["points"]
+    evidence = tl.get("all_points", pts)
+    if _workspace_head(bundle):
+        return _workspace_result(bundle)
     # 增量5：持續告警 → 開事件（同裝置防重複；reuse 已算 pts，不重複評分）。最嚴重窗取 RBC 首位當肇因。
     worst_top = None
-    alarmed = [p for p in pts if p["persisted_alarm"]]
+    inc_store = IncidentStore(_INCIDENTS)
+    all_alarmed = [p for p in evidence if p["persisted_alarm"]]
+    alarmed = inc_store.unseen_windows(pid, all_alarmed)
     if alarmed:
         worst = min(alarmed, key=lambda p: p["health_index"])
         n_bad = 0
         try:
-            dd = demo.window_detail(bundle["bundle_path"], name, worst["start"], worst["end"], compute_fwer=False,
+            dd = demo.window_detail(bundle["bundle_path"], name, worst["start"], worst["end"],
                                     tag_map=demo.tag_map_for(_MODELS_DIR, name))  # 事件肇因也顯 DCS 位號（紅隊現場工程師）
             worst_top = dd["rbc_ranking"][0][0] if dd.get("rbc_ranking") else "(見窗下鑽)"
             n_bad = sum(1 for k in ("L1", "L2", "L4") if dd.get("layers", {}).get(k, {}).get("unhealthy"))  # A19 層一致數
         except Exception:
             worst_top = "(見窗下鑽)"
-        IncidentStore(_INCIDENTS).open_incident(product=pid, window=[worst["start"], worst["end"]],
-            health=worst["health_index"], confidence=worst["confidence"], top_cause=worst_top,
-            detected_at=worst.get("ts"), n_layers_consistent=n_bad)
-    # 增量8：Y 側品質飄移持續告警 → 開「品質」事件（kind=quality，與製程事件分流不互壓；防重複）
-    q_alarmed = [p for p in pts if p.get("y_quality_persisted")]
-    if q_alarmed:
-        qw = min(q_alarmed, key=lambda p: p["y_map_health"] if p.get("y_map_health") is not None else 1.0)
-        mh = qw.get("y_map_health")
-        qcause = ("品質飄移：X→Y 殘差超界（X 正常、實際 Y 偏，隱性）" if mh is not None
-                  else "品質飄移：預測品質 Ŷ 水準偏移（純預測外推、窗內無實際 Y）")
-        qd = demo.quality_incident_decision(qw)  # A14/A15：後端決策（純 Ŷ 不升 critical、不借 X confidence、去 magic 9）
-        IncidentStore(_INCIDENTS).open_incident(product=pid, window=[qw["start"], qw["end"]], health=qd["health"],
-            confidence=qd["confidence"], top_cause=qcause, detected_at=qw.get("ts"), kind="quality",
-            severity=qd["severity"])
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    with ReplayWorkspace(_DATA_DIR).legacy_write_guard(_REGISTRY, pid) as may_write:
+        if may_write:
+            # Recheck deduplication inside the same lock that excludes activation.
+            alarmed = inc_store.unseen_windows(pid, all_alarmed)
+            if alarmed:
+                incident = inc_store.open_incident(product=pid, window=[worst["start"], worst["end"]],
+                health=worst["health_index"], confidence=worst["confidence"], top_cause=worst_top,
+                detected_at=worst.get("ts"), n_layers_consistent=n_bad,
+                model_version=tl.get("model_version"), evidence_id=worst.get("evidence_id"))
+                inc_store.record_evidence(incident.id, [p["evidence_id"] for p in alarmed])
+            # Quality event writes share the same exclusion boundary.
+            q_alarmed = inc_store.unseen_windows(pid, [p for p in evidence if p.get("y_quality_persisted")], kind="quality")
+            if q_alarmed:
+                qw = min(q_alarmed, key=lambda p: p["y_map_health"] if p.get("y_map_health") is not None else 1.0)
+                mh = qw.get("y_map_health")
+                qcause = ("品質飄移：X→Y 殘差超界（X 正常、實際 Y 偏，隱性）" if mh is not None
+                      else "品質飄移：預測品質 Ŷ 水準偏移（純預測外推、窗內無實際 Y）")
+                qd = demo.quality_incident_decision(qw)
+                incident = inc_store.open_incident(product=pid, window=[qw["start"], qw["end"]], health=qd["health"],
+                confidence=qd["confidence"], top_cause=qcause, detected_at=qw.get("ts"), kind="quality",
+                severity=qd["severity"], model_version=tl.get("model_version"), evidence_id=qw.get("quality_evidence_id"))
+                inc_store.record_evidence(incident.id, [p["quality_evidence_id"] for p in q_alarmed])
+    if not may_write:
+        return _workspace_result(bundle)
     xs = [p.get("ts") or p["start"] for p in pts]  # wall-clock（對齊 DCS/historian）；ymap 也用
     fig = _timeline_fig(pts, 0.6)
     ymap = go.Figure()
     if tl.get("has_y_mapping"):
         yhat = [p.get("yhat_mean") for p in pts]
         band = [p.get("yhat_band") or 0 for p in pts]
-        up = [h + b for h, b in zip(yhat, band)]
-        lo = [h - b for h, b in zip(yhat, band)]
+        up = [h + b if h is not None else None for h, b in zip(yhat, band)]
+        lo = [h - b if h is not None else None for h, b in zip(yhat, band)]
         ymap.add_trace(go.Scatter(x=xs + xs[::-1], y=up + lo[::-1], fill="toself",
                        fillcolor="rgba(21,101,192,0.12)", line={"color": "rgba(0,0,0,0)"},
                        name="conformal 帶（近似覆蓋）", hoverinfo="skip"))
@@ -851,15 +1025,20 @@ def _run(screen, bundle, name, window):
                            xaxis={"visible": False}, yaxis={"visible": False})
     n_alarm = tl["n_alarms"]
     title = bundle.get("display_name") or name
-    msg = f"⚠ {title}：偵測到 {n_alarm} 個告警窗（製程關係偏移）" if n_alarm else f"✅ {title}：全程健康"
-    note = (f"　·　⚠ 高維/長資料集已降採樣：僅 {tl['n_windows']} 窗、約 {tl.get('coverage_frac', 1) * 100:.0f}% 資料被評分，"
-            "窗間空隙未評分（該段飄移可能漏抓）；要全覆蓋請縮小窗長或指定 max_windows"
-            "　·　另：『連續 N 窗』為被抽樣窗、非物理相鄰，持續告警濾毛刺語義已改變、n_alarms 不可跨不同降採樣設定比較（A6）"
+    msg = f"{title}：{demo.timeline_status(tl)}"
+    note = (f"　·　圖表顯示 {len(pts)} 窗；已完整計算 {tl.get('n_evaluated_windows', len(evidence))} 窗。"
             if tl.get("subsampled") else "")
     # 粗→細中層：最嚴重窗摘要（① 健康指標總覽 → ② 為什麼超標 → ③ 點窗看製程參數）
     worst_line = html.Span()
-    if alarmed:
-        w = min(alarmed, key=lambda p: p["health_index"])
+    if all_alarmed:
+        w = min(all_alarmed, key=lambda p: p["health_index"])
+        if not alarmed or w is not worst:
+            try:
+                dd = demo.window_detail(bundle["bundle_path"], name, w["start"], w["end"],
+                                        tag_map=demo.tag_map_for(_MODELS_DIR, name))
+                worst_top = dd["rbc_ranking"][0][0] if dd.get("rbc_ranking") else "(見窗下鑽)"
+            except Exception:
+                worst_top = "(見窗下鑽)"
         worst_line = html.Div(f"② 最嚴重：窗 [{w['start']}:{w['end']}]　主因 {worst_top}　健康 {w['health_index']}"
                               f"　可信 {w['confidence']}（點下方時間線該紅點看完整肇因與製程參數）",
                               style={"color": _BAD, "fontSize": "13px", "fontWeight": 400, "marginTop": "4px"})
@@ -868,25 +1047,32 @@ def _run(screen, bundle, name, window):
     if tl.get("has_y_mapping"):
         n_quality = tl.get("n_quality_alarms", 0)
         n_unreliable = tl.get("n_quality_unreliable", 0)  # A13：Ŷ 外推、無實際 Y 可驗證的窗
-        n_obs = sum(1 for p in pts if p.get("y_observed"))
-        sparse = n_obs < max(1, len(pts)) * 0.5  # Y 量測稀疏 → 誠實標隱性飄移只在有 Y 樣本的窗可判
+        n_obs = sum(1 for p in evidence if p.get("y_observed"))
+        sparse = n_obs < max(1, len(evidence)) * 0.5
+        n_pred = sum(1 for p in evidence if p.get("yhat_mean") is not None)
         if n_quality:
             qtxt = f"③ 品質維度：⚠ {n_quality} 個品質飄移窗（預測品質 Ŷ 偏移／X→Y 殘差超界）——恐量產次級品，建議查品質標的"
             qcol = _BAD
+        elif not n_pred:
+            qtxt = "③ 品質維度：無法判斷，目前沒有有效的品質預測"
+            qcol = "#b26a00"
         else:
-            qtxt = "③ 品質維度：✅ 預測品質穩定" + ("（Y 量測稀疏：隱性品質飄移僅在 Y 樣本到達的窗可判）" if sparse else "")
+            qtxt = "③ 品質維度：未觸發持續品質告警" + ("（Y 量測稀疏：尚不足以確認品質穩定）" if sparse else "")
             qcol = _OK if not sparse else "#b26a00"
         if n_unreliable:  # A13：外推窗 Ŷ→prior mean 使 z 縮小 → 不可當「品質穩定」憑據，誠實標「不可信、改看 X 側」
             qtxt += (f"　⚠ 另有 {n_unreliable} 窗 Ŷ 外推（X 離建模域），Ŷ-drift 判讀不可信、"
                      "非真穩定，品質改看 X 側告警（A13）")
             qcol = "#b26a00" if qcol == _OK else qcol
         q_line = html.Div(qtxt, style={"color": qcol, "fontSize": "13px", "marginTop": "6px"})
+    uncertain = not evidence or any(p.get("status") in ("unavailable", "pending") for p in evidence)
+    status_color = _BAD if n_alarm else ("#b26a00" if uncertain else _OK)
     status = html.Div([
         html.Div("① 健康指標", style={"color": "#94a3b8", "fontSize": "12px"}),
-        html.Span([html.Span(msg, style={"color": _BAD if n_alarm else _OK}),
+        html.Span([html.Span(msg, style={"color": status_color}),
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
         worst_line,
         q_line,
+        wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
     ])
     return status, fig, ymap, pts
 
@@ -895,18 +1081,20 @@ def _run(screen, bundle, name, window):
               Input("hi-thr", "value"), State("tl-store", "data"), prevent_initial_call=True)
 def _recolor(thr, pts):
     """門檻 what-if：移動門檻線 + 算「此門檻下幾窗低於門檻」，不重新評分、不改模型實際告警（製程工程師調靈敏度）。"""
-    if not pts:
+    if not pts or isinstance(pts, dict):
         return no_update, ""
-    n = sum(1 for p in pts if p["health_index"] < thr)
+    n = sum(1 for p in pts if p["health_index"] is not None and p["health_index"] < thr)
     return _timeline_fig(pts, thr), f"門檻 {thr} 試算：{n}/{len(pts)} 窗低於門檻（what-if，不改模型實際告警）"
 
 
 @app.callback(Output("window-detail", "children"), Input("timeline", "clickData"), Input("role-sel", "value"),
               State("bundle-store", "data"), State("dataset", "value"), State("window", "value"),
-              prevent_initial_call=True)
+              prevent_initial_call=True, running=wb.busy_controls("window"))
 def _detail(click, role, bundle, name, window):
     if not bundle or not click:
         return ""
+    if _workspace_head(bundle):
+        return wb.notice('請使用固定驗證證據', '此製程已切換工作區版本，請到驗證報告選擇視窗查看；舊圖不再重算。')
     name = bundle.get("dataset") or name  # 與 _run 一致：評分用製程綁定的資料源
     pt = click["points"][0]
     cd = pt.get("customdata")  # 末兩位 = [窗 start, 窗長 win]（x 軸已改 wall-clock，不能用 x 反推）
@@ -919,10 +1107,12 @@ def _detail(click, role, bundle, name, window):
     start, win = int(cd[-2]), int(cd[-1])
     end = start + win
     try:
-        d = demo.window_detail(bundle["bundle_path"], name, start, end, compute_fwer=True,
+        d = demo.window_detail(bundle["bundle_path"], name, start, end,
                                tag_map=demo.tag_map_for(_MODELS_DIR, name))
     except Exception as e:
         return html.Span(f"❌ 詳細指標載入失敗：{e}", style={"color": _BAD})
+    if d.get("status") == "unavailable":
+        return html.Span("無法判斷：" + d["verdict"]["reason"], style={"color": "#777"})
     mspc, pv = d["mspc"], (d["fwer_pvalues"] or {})
     rows = [html.Tr([html.Td(d["layers"][k]["name"]), html.Td(k),
                      html.Td("⚠" if d["layers"][k]["unhealthy"] else "✅"), html.Td(str(pv.get(k, "—"))),
@@ -944,27 +1134,23 @@ def _detail(click, role, bundle, name, window):
     v = d.get("verdict", {})
     vcol = {"ok": _OK, "warn": "#b26a00", "bad": _BAD}.get(v.get("tone"), "#51607a")
     top_var = d["rbc_ranking"][0][0] if d.get("rbc_ranking") else "(待查)"
-    sop = (f"建議動作：現場確認「{top_var}」相關設備，必要時依 SOP 通報工程師（分機填於 SOP）。"
-           if d["alarm"] else "建議動作：維持監看，無需處置。")  # 一行白話 SOP（作業員）
+    label, tone, sop = wb.window_guidance(d)
+    identity = f"{bundle.get('display_name') or name} · 窗 [{start}:{end}]"
     if role == "operator":  # 作業員視圖：只給紅綠/可信/源頭/動作，藏 GSI/T²/SPE/p-value/Ŷ 等術語（漸進揭露）
-        op_reason = {"bad": "警報可信，請依下方動作處理。",
-                     "warn": "警報可信度偏低，先觀察、別急著動手，必要時通報工程師。",
-                     "ok": "目前正常，維持監看。"}.get(v.get("tone"), "")  # 白話，不複用工程師術語 reason
         return _card([
-            html.H5(f"窗 [{start}:{end}]　{'⚠ 異常' if d['alarm'] else '✅ 正常'}", style={"margin": "0 0 8px"}),
-            html.Div([html.Span(v.get("label", ""), style={"fontWeight": 500, "fontSize": "16px"}),
-                      html.Div("　" + op_reason, style={"marginTop": "2px"}),
-                      html.Div(sop, style={"marginTop": "6px", "fontWeight": 500})],
-                     style={"background": "#f6f7f9", "borderLeft": f"5px solid {vcol}", "padding": "10px 14px",
-                            "color": vcol, "marginBottom": "8px"}),
-            html.Div(f"可信度 {d['confidence']}（高＝此警報可信，低＝先觀察）", style={"marginBottom": "4px"}),
-            html.Div(f"最可能源頭：{top_var}", style={"fontWeight": 500}),
-            html.Div("（切換右上「工程師」可看完整統計指標與肇因排行）",
+            html.H5(identity, style={"margin": "0 0 8px"}),
+            wb.notice(label, sop, tone),
+            html.Div(f"製程參數：{'已觸發' if d['alarm'] else '未觸發'}；適用域可信度 {d['confidence']}（低值須先確認外推風險）"),
+            wb.quality_evidence(ss),
+            html.Div(f"優先核對的製程參數：{top_var}"),
+            html.Div(f"模型版本：{d['model_version']}", className="pg-help"),
+            html.Div("切換導覽列的「工程師指標」可看完整統計與參數排序。",
                      style={"color": "#888", "fontSize": "12px", "marginTop": "6px"}),
         ])
     return _card([
-        html.H5(f"窗 [{start}:{end}] 詳細指標　{'⚠ 告警' if d['alarm'] else '✅ 正常'}", style={"margin": "0 0 8px"}),
-        html.Div([html.Span(v.get("label", ""), style={"fontWeight": 500}), html.Span("　" + v.get("reason", "")),
+        html.H5(identity + " · " + label, style={"margin": "0 0 8px"}),
+        wb.notice(label, sop, tone),
+        html.Div([html.Span("製程 X 判讀：" + v.get("label", ""), style={"fontWeight": 500}), html.Span("　" + v.get("reason", "")),
                   html.Div(sop, style={"marginTop": "4px"})],
                  style={"background": "#f6f7f9", "borderLeft": f"4px solid {vcol}", "padding": "8px 12px",
                         "color": vcol, "marginBottom": "8px"}),
@@ -989,81 +1175,29 @@ _SEV_COL = {"critical": _BAD, "warning": "#b26a00", "info": "#51607a"}
 
 
 @app.callback(Output("events-body", "children"), Input("screen", "data"), Input("events-refresh", "data"),
-              Input("tick", "n_intervals"), Input("roi-loss", "value"), Input("evt-filter", "value"))
-def _events_body(screen, _r, _t, roi_loss, flt):
+              Input("roi-loss", "value"), Input("evt-filter", "value"), Input("evt-product", "data"), Input("evt-query", "value"))
+def _events_body(screen, refresh, roi_loss, status, product=None, query=None):
     if screen != "events":
         return no_update
-    ov = demo.event_overview(_INCIDENTS, avg_loss_per_unplanned_stop=float(roi_loss or 1_000_000))
-    st, roi, incs = ov["stats"], ov["roi"], ov["incidents"]
-    mttr = st["mean_mttr_hr"]
-    handover = html.Div(f"交接班摘要：未結 {st['open']}、處理中 {st['ack']}、已關閉 {st['closed']}、誤報 "
-                        f"{st.get('false_alarm', 0)}｜平均 MTTR {('—' if mttr is None else str(mttr) + ' 小時')}",
-                        style={"background": "#eef2ff", "color": _ACCENT, "padding": "8px 12px",
-                               "borderRadius": "8px", "margin": "8px 0", "fontWeight": 500})
-    if flt and flt != "all":  # 狀態篩選（現場工程師）——清單篩，KPI/ROI 仍全量
-        incs = [it for it in incs if it["status"] == flt]
-    tiles = html.Div(className="pg-grid", style={"display": "grid", "gridTemplateColumns": "repeat(5,1fr)",
-                     "gap": "12px", "margin": "12px 0"},
-                     children=[_tile("未結 open", str(st["open"])), _tile("處理中 ack", str(st["ack"])),
-                               _tile("已關閉", str(st["closed"])), _tile("誤報", str(st.get("false_alarm", 0))),
-                               _tile("平均 MTTR(小時)", "—" if mttr is None else str(mttr))])
-    roi_card = _card([
-        html.Div("導入效益估算（情境假設，非實測損益）", style={"fontWeight": 500}),
-        html.Div(f"critical {roi['n_critical_events']} 件 → 假設避免 {roi['assumed_prevented_stops']} 次非計畫停車 → 估省 ${roi['est_savings']:,.0f}",
-                 style={"color": _OK, "margin": "4px 0"}),
-        html.Div(f"假設：每次停車損失 ${roi['assumptions']['avg_loss_per_unplanned_stop']:,.0f}、避免比例 "
-                 f"{roi['assumptions']['prevented_fraction']}。{roi['assumptions']['note']}",
-                 style={"fontSize": "12px", "color": "#888"}),
-    ], style={"margin": "10px 0"})
-    if not incs:
-        body = html.Div("尚無事件。在『查看健康指標』偵測到持續告警時自動開案。",
-                        style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px", "borderRadius": "10px"})
-    else:
-        cards = []
-        for it in incs:
-            sev = _SEV_COL.get(it["severity"], "#51607a")
-            acts = []
-            if it["status"] == "open":
-                acts.append(_btn("認領 ACK", {"type": "ack-inc", "id": it["id"]}, style={"marginRight": "8px", "padding": "5px 12px"}))
-            if it["status"] in ("open", "ack"):
-                acts.append(dcc.Input(id={"type": "note-inc", "id": it["id"]}, type="text", placeholder="本案處置記錄",
-                                      style={"width": "220px", "marginRight": "8px"}))
-                acts.append(dcc.Dropdown(id={"type": "reason-inc", "id": it["id"]}, clearable=False, value="real",
-                            options=[{"label": "真實處置", "value": "real"}, {"label": "誤報", "value": "false_alarm"},
-                                     {"label": "已知忽略", "value": "ignore"}],
-                            style={"width": "130px", "display": "inline-block", "marginRight": "8px", "verticalAlign": "middle"}))
-                acts.append(_btn("關閉", {"type": "close-inc", "id": it["id"]}, primary=True, style={"padding": "5px 12px"}))
-            mttr_line = f"MTTR {it['mttr_sec'] / 3600:.2f} 小時｜處置：{it.get('close_note')}" if it.get("mttr_sec") else ""
-            kind = it.get("kind", "process")  # 增量8：品質 vs 製程 事件分流標籤
-            ktxt, kcol = ("品質飄移", "#7c3aed") if kind == "quality" else ("製程異常", _ACCENT)
-            nlc = it.get("n_layers_consistent", 0)  # A19：層一致數（多層一致＝可信告警，依此自動定級）
-            layer_txt = f"｜{nlc} 層一致（依此自動定級）" if (kind == "process" and nlc) else ""
-            cards.append(_card([
-                html.Div([html.Span(it["id"] + "　", style={"fontWeight": 500}),
-                          html.Span(ktxt, style={"background": kcol, "color": "#fff", "borderRadius": "6px",
-                                    "padding": "1px 8px", "fontSize": "12px", "marginRight": "8px"}),
-                          html.Span(it["severity"], style={"color": sev, "fontWeight": 500}),
-                          html.Span("　" + it["status"], style={"color": "#51607a"})]),
-                html.Div(f"{it['product']}｜肇因 {it['top_cause']}｜健康 {it['health']}｜可信 {it['confidence']}{layer_txt}｜{it['detected_at']}",
-                         style={"fontSize": "13px", "color": "#51607a", "margin": "4px 0"}),
-                html.Div(mttr_line, style={"fontSize": "12px", "color": "#888"}),
-                html.Div(acts, style={"marginTop": "6px"}),
-            ], style={"margin": "8px 0"}))
-        body = html.Div(cards)
-    return html.Div([handover, tiles, roi_card, body])
+    try:
+        ov = demo.event_overview(_INCIDENTS, avg_loss_per_unplanned_stop=float(roi_loss or 1_000_000))
+        names = {p["id"]: p["display_name"] for p in AssetStore(_REGISTRY).list_processes(include_deleted=True)}
+        return wb.event_list(ov, names, status or "active", product, query)
+    except Exception as exc:
+        return wb.notice("事件紀錄無法載入", f"請檢查事件檔案後重試。{exc}", "unknown")
 
 
-@app.callback(Output("events-refresh", "data"),
+@app.callback(Output("events-refresh", "data"), Output("event-feedback", "children"),
               Input({"type": "ack-inc", "id": ALL}, "n_clicks"), Input({"type": "close-inc", "id": ALL}, "n_clicks"),
               State({"type": "note-inc", "id": ALL}, "value"), State({"type": "reason-inc", "id": ALL}, "value"),
               State("event-actor", "value"), State("events-refresh", "data"), prevent_initial_call=True)
 def _event_action(_a, _c, _notes, _reasons, actor, refresh):
     if not ctx.triggered or not ctx.triggered[0].get("value"):
-        return no_update
+        return no_update, no_update
     t = ctx.triggered_id
     if not isinstance(t, dict):
-        return no_update
-    actor = (actor or "").strip() or "未具名"  # 記入稽核軌跡（取代寫死「工程師」；真 auth 為 P2）
+        return no_update, no_update
+    actor = (actor or "").strip()  # 記入稽核軌跡（取代寫死「工程師」；真 auth 為 P2）
     store = IncidentStore(_INCIDENTS)
 
     def _by_id(group_idx, default=""):  # 依事件 id 取本案卡片的值（note/reason group）
@@ -1073,13 +1207,12 @@ def _event_action(_a, _c, _notes, _reasons, actor, refresh):
         return default
 
     try:
-        if t["type"] == "ack-inc":
-            store.ack(t["id"], by=actor)
-        else:
-            store.close(t["id"], note=_by_id(0) or "已處置", by=actor, reason=_by_id(1, "real"))
-    except Exception:
-        return no_update
-    return (refresh or 0) + 1
+        action = "ack" if t["type"] == "ack-inc" else "close"
+        wb.act_on_incident(_INCIDENTS, t["id"], action, actor, note=_by_id(0), reason=_by_id(1, "real"))
+    except Exception as exc:
+        return no_update, wb.notice("未完成操作", str(exc), "warning")
+    return (refresh or 0) + 1, wb.notice("已更新事件", f"{t['id']} 已{'認領' if action == 'ack' else '記錄並關案'}。")
+
 
 
 @app.callback(Output("dl-incidents", "data"), Input("btn-export-incidents", "n_clicks"), prevent_initial_call=True)
@@ -1089,14 +1222,23 @@ def _dl_incidents(_n):
 
 
 @app.callback(Output("dl-timeline", "data"), Input("btn-export-timeline", "n_clicks"),
-              State("bundle-store", "data"), prevent_initial_call=True)
-def _dl_timeline(_n, bundle):
+              State("bundle-store", "data"), State('tl-store', 'data'), prevent_initial_call=True)
+def _dl_timeline(_n, bundle, displayed=None):
     if not bundle:
         return no_update
+    if _workspace_head(bundle):
+        from health_index.deploy.replay_workspace import ReplayWorkspace
+        from frontend.replay_workspace import csv_report
+        if not isinstance(displayed, dict) or not displayed.get('binding_id'): return no_update
+        store = ReplayWorkspace(_DATA_DIR); binding = store.binding(displayed['binding_id'])
+        if binding['process']['id'] != bundle['process_id']: return no_update
+        report, result = store._evidence(binding['evidence'])
+        role = binding['evidence']['role']
+        return {'content': csv_report({**report, 'results': {role: result}}), 'filename': f"{binding['id']}_timeline.csv"}
     name = bundle.get("dataset")
     fname = bundle.get("process_id") or name
     tl = demo.score_timeline(bundle["bundle_path"], name)
-    return {"content": demo.timeline_to_csv(tl["points"]), "filename": f"{fname}_timeline.csv"}
+    return {"content": demo.timeline_to_csv(tl.get("all_points", tl["points"])), "filename": f"{fname}_timeline.csv"}
 
 
 # ---------- 新建製程 / 製程刪除 / 歷史頁（增量7）----------
@@ -1110,20 +1252,21 @@ def _toggle_newproc(_n, st):
 
 @app.callback(Output("np-status", "children"), Output("registry-refresh", "data", allow_duplicate=True),
               Output("newproc-form", "style", allow_duplicate=True),
+              Output("settings-focus", "data", allow_duplicate=True), Output("settings-search", "value", allow_duplicate=True),
               Input("btn-np-create", "n_clicks"), State("np-name", "value"), State("np-dataset", "value"),
               State("np-area", "value"), prevent_initial_call=True)
 def _np_create(_n, name, dataset, area):
     """建立 placeholder 製程（先佔名，稍後熱插拔模型）。"""
     nm = (name or "").strip()
     if not nm:
-        return html.Span("請填製程名稱", style={"color": _BAD}), no_update, no_update
+        return html.Span("請填製程名稱", style={"color": _BAD}), no_update, no_update, no_update, no_update
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     try:
         p = demo.create_process(_REGISTRY, display_name=nm, dataset=dataset, at=at, area=(area or "").strip() or None)
     except Exception as e:
-        return html.Span(f"建立失敗：{e}", style={"color": _BAD}), no_update, no_update
+        return html.Span(f"建立失敗：{e}", style={"color": _BAD}), no_update, no_update, no_update, no_update
     return (html.Span(f"✅ 已建立製程「{p['display_name']}」（待建模）", style={"color": _OK}),
-            _dt.datetime.now().timestamp(), {"display": "none", "margin": "12px 0"})
+            _dt.datetime.now().timestamp(), {"display": "none", "margin": "12px 0"}, p["id"], "")
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True),
@@ -1132,7 +1275,7 @@ def _np_create(_n, name, dataset, area):
 def _del_proc(clicks, actor):
     """軟刪除製程（完全隱藏，只在歷史可見）+ 關閉孤兒事件。"""
     t = ctx.triggered_id
-    if not isinstance(t, dict) or not clicks or not any(c for c in clicks if c):
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
         return no_update
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     demo.delete_process(_REGISTRY, t["pid"], reason="使用者刪除", by=(actor or "").strip() or "未具名",
@@ -1152,9 +1295,13 @@ def _history_body(pid, _r):
         return html.Span(f"❌ 載入歷史失敗：{e}", style={"color": _BAD})
     p = h["process"]
     cur = p.get("current_model_id")
+    bound = _workspace_head({'process_id': pid})
     head = [html.H3(f"製程歷史：{p['display_name']}", style={"margin": "0 0 4px"}),
             html.Div(f"資料源 {p['dataset']}　·　狀態 {'已刪除' if p['deleted'] else '使用中'}"
-                     f"　·　現役 {cur or '（無，待建模）'}", style={"color": "#51607a", "fontSize": "13px"})]
+                     f"　·　原登錄 {cur or '（無，待建模）'}", style={"color": "#51607a", "fontSize": "13px"})]
+    if bound:
+        head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '以下是原登錄版本歷史；工作區的使用版本與回退紀錄請從資料管理查看。'))
+        head.insert(1, wb.button('查看工作區使用版本', {'type': 'ui-validation', 'pid': pid}))
     if p["deleted"]:
         head.append(_btn("還原此製程", {"type": "restore-proc", "pid": pid}, primary=True, style={"marginTop": "8px"}))
     # 版本清單（含 acceptance 快照 + 是否現役 + 服役期事件數）
@@ -1166,7 +1313,7 @@ def _history_body(pid, _r):
         acc = m.get("acceptance") or {}
         accs = (f"驗收 {'PASS' if acc.get('passed') else 'FAIL'}（FPR {acc.get('holdout_golden_fpr')}"
                 f"，recall {acc.get('drift_recall')}）") if acc else "（無驗收快照）"
-        tag = "　← 現役" if m["id"] == cur else ("　（已刪）" if m["deleted"] else "")
+        tag = ("　← 原登錄版本" if bound else "　← 現役") if m["id"] == cur else ("　（已刪）" if m["deleted"] else "")
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(str(m.get("golden_range"))),
                               html.Td(accs), html.Td(m["created_at"][:19]), html.Td(m.get("created_by", ""))]))
     vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "golden", "驗收快照", "建立時間", "建立者")])),
@@ -1191,7 +1338,7 @@ def _history_body(pid, _r):
 def _restore_proc(clicks, actor):
     """還原被軟刪除的製程（歷史頁入口）。"""
     t = ctx.triggered_id
-    if not isinstance(t, dict) or not clicks or not any(c for c in clicks if c):
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
         return no_update
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     demo.restore_process(_REGISTRY, t["pid"], by=(actor or "").strip() or "未具名", at=at)
@@ -1267,8 +1414,122 @@ def _segview_run(_n, name, method, params, stats):
     return status, fig, table
 
 
+@app.callback([Output("pg-page-title", "children"), Output("pg-page-subtitle", "children")]
+              + [Output(id, "className") for id, *_ in wb.NAV], Input("screen", "data"))
+def _shell_state(screen):
+    title, subtitle = wb.TITLES.get(screen, wb.TITLES["home"])
+    return title, subtitle, *["pg-nav-item active" if target == wb.PARENTS.get(screen, screen) else "pg-nav-item" for _, target, *_ in wb.NAV]
+
+
+@app.callback(Output("screen", "data", allow_duplicate=True), Output("evt-product", "data"),
+              Output("evt-scope", "children"), Output("evt-filter", "value"),
+              Output("evt-query", "value"),
+              Input({"type": "ui-events", "pid": ALL, "source": ALL}, "n_clicks"), Input("evt-clear", "n_clicks"),
+              Input("nav-events", "n_clicks"),
+              prevent_initial_call=True)
+def _events_for_line(clicks, clear, _nav=0):
+    t = ctx.triggered_id
+    if not ctx.triggered or not ctx.triggered[0].get("value"):
+        return (no_update,) * 5
+    if t in ("evt-clear", "nav-events"):
+        return "events", None, "全部製程", "active", ""
+    if not isinstance(t, dict) or not any(clicks or []):
+        return (no_update,) * 5
+    try:
+        name = AssetStore(_REGISTRY).get_process(t["pid"])["display_name"]
+    except KeyError:
+        name = t["pid"]
+    return "events", t["pid"], f"目前篩選：{name}", "active", ""
+
+
+@app.callback(Output("event-evidence", "children"), Input({"type": "ui-evidence", "id": ALL}, "n_clicks"),
+              prevent_initial_call=True, running=wb.busy_controls("event"))
+def _event_evidence(clicks):
+    if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get("value"):
+        return no_update
+    try:
+        it = next(i for i in IncidentStore(_INCIDENTS).list() if i["id"] == ctx.triggered_id["id"])
+        store = AssetStore(_REGISTRY)
+        p = store.get_process(it["product"])
+        models = store.list_models(it["product"], include_deleted=True)
+        version = it.get("model_version")
+        m = next((m for m in models if m["created_at"] == version), None) if version else store.current_model(it["product"])
+        if m is None:
+            raise ValueError("找不到事件對應的模型版本，請先查看模型歷史。")
+        d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), p["dataset"], *it["window"],
+                               tag_map=demo.tag_map_for(_MODELS_DIR, p["dataset"]))
+        if d.get("status") == "unavailable":
+            return wb.notice("此窗目前無法判讀", str(d.get("reasons") or d.get("verdict")), "unknown")
+        causes = d.get("rbc_ranking", [])[:8]
+        return html.Section([html.H3(f"{it['id']} · 異常證據"),
+            wb.notice("核對當時的製程與量測", f"{p['display_name']} · 資料窗 {it['window']} · 模型 v{m['version']}"
+                      + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version else "。使用事件對應模型重算。")),
+            html.P(f"原事件：{it.get('top_cause') or '待查'}", className="pg-help"),
+            wb.quality_evidence(d.get("soft_sensor") or {}) if it.get("kind") == "quality" else html.Div(),
+            html.Table([html.Thead(html.Tr([html.Th("優先核對的製程參數"), html.Th("偏移貢獻")]))] +
+                       [html.Tr([html.Td(c), html.Td(f"{v:.3f}")]) for c, v in causes], className="pg-evidence-table"),
+            html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。", className="pg-help"),
+        ], className="pg-panel")
+    except Exception as exc:
+        return wb.notice("無法載入異常證據", str(exc), "unknown")
+
+
+@app.callback(Output("wizard-bundle", "data", allow_duplicate=True), Output("build-result", "children", allow_duplicate=True),
+              Output("wstep", "data", allow_duplicate=True),
+              Input("wiz-proc", "data"), Input("dataset", "value"), Input("feature-sel", "value"),
+              Input("golden-spec", "data"), Input("window", "value"), Input("wiz-name", "value"),
+              State("wstep", "data"), prevent_initial_call=True)
+def _invalidate_legacy(*values):
+    step = values[-1] or 1
+    return None, "設定已更新，請重新建立並驗收模型。", 1 if ctx.triggered_id == "wiz-proc" else min(step, 4)
+
+
+@app.callback(Output("go-results", "disabled"), Input("wizard-bundle", "data"), Input("registry-refresh", "data"))
+def _legacy_result_ready(bundle, _refresh=0):
+    return not bool((bundle or {}).get("bundle_path")) or not _registered_process_active(bundle)
+
+
+@app.callback(Output("window-detail", "children", allow_duplicate=True), Output("timeline", "clickData"),
+              Output("thr-readout", "children", allow_duplicate=True),
+              Input("bundle-store", "data"), prevent_initial_call=True)
+def _clear_model_evidence(bundle):
+    return "", None, ""
+
+
+@app.callback(Output("event-evidence", "children", allow_duplicate=True),
+              Input("evt-product", "data"), Input("screen", "data"), Input("evt-filter", "value"),
+              Input("evt-query", "value"), prevent_initial_call=True)
+def _clear_event_evidence(*_):
+    return ""
+
+
+app.clientside_callback("""function(children, controlClass) {
+    if (children && controlClass === 'pg-controls') requestAnimationFrame(function() {
+        var pane = document.getElementById('event-evidence');
+        var screen = document.getElementById('scr-events');
+        if (pane && screen && getComputedStyle(screen).display !== 'none') {
+            pane.scrollIntoView({block:'start'}); pane.focus({preventScroll:true});
+        }
+    });
+    return window.dash_clientside.no_update;
+}""", Output("event-focus", "data"), Input("event-evidence", "children"), Input("pg-controls", "className"), prevent_initial_call=True)
+
+
+app.clientside_callback("""function() {
+    var busy = Array.prototype.slice.call(arguments).some(Boolean);
+    var controls = document.getElementById('pg-controls');
+    if (controls) controls.inert = !!busy;
+    return [busy ? 'pg-controls busy' : 'pg-controls', busy ? '計算中，請稍候。完成後即可繼續操作。' : ''].concat(Array(CONTROL_COUNT).fill(busy));
+}""".replace('CONTROL_COUNT', str(len(wb.COMPOSITE_CONTROLS))), [Output("pg-controls", "className"), Output("ui-busy-message", "children")]
+    + [Output(id, "disabled") for id in wb.COMPOSITE_CONTROLS],
+    [Input(f"ui-busy-{op}", "data") for op in wb.BUSY_OPERATIONS])
+
+
+app.layout = wb.shell(app.layout)
 _bw.register(app)  # batch-AVM 9 步精靈 callbacks（INC-5；與 5 步精靈並存）
-_fleet.register(app, registry_path=_REGISTRY, models_dir=_MODELS_DIR, incidents_path=_INCIDENTS)  # #4 產線總覽
+_bq.register(app, os.path.join(_MODELS_DIR, 'batch_analyses'))
+_dw.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR)
+_fleet.register(app, registry_path=_REGISTRY, models_dir=_MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)  # #4 產線總覽
 
 if __name__ == "__main__":
-    app.run(debug=False, port=8051)
+    app.run(debug=False, port=int(os.environ.get("HEALTH_INDEX_PORT", "8051")))

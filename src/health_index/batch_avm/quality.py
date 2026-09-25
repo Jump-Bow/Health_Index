@@ -20,6 +20,29 @@ from ..preprocess.batch_features import batch_indicator_matrix
 _META_COLS = ("batch", "start", "end", "len")
 
 
+def golden_eligibility(selected, stable_batches, qualified_batches, y) -> dict:
+    """Explicit engineering review, separate from statistical DQI suggestions.
+
+    Unconfirmed is not failed and never implicitly qualified. Keep every row and
+    its exclusion reasons so off-spec batches remain available for validation.
+    """
+    y = np.asarray(y, dtype=float)
+    groups = [set(v if v is not None else []) for v in (selected, stable_batches, qualified_batches)]
+    if any(any(not isinstance(i, (int, np.integer)) or i < 0 or i >= len(y) for i in g) for g in groups):
+        raise ValueError("golden batch index out of range")
+    selected_set, stable, qualified = groups
+    records = []
+    for i, value in enumerate(y):
+        reasons = []
+        for condition, reason in ((i in selected_set, "not_selected"), (i in stable, "stability_not_confirmed"),
+                                   (i in qualified, "quality_not_confirmed"), (np.isfinite(value), "y_missing")):
+            if not condition:
+                reasons.append(reason)
+        records.append({"batch": i, "stable_confirmed": i in stable,
+                        "quality_confirmed": i in qualified, "eligible": not reasons, "reasons": reasons})
+    return {"eligible": [r["batch"] for r in records if r["eligible"]], "per_batch": records}
+
+
 def _y_bound_flags(y: np.ndarray, present: np.ndarray, k: float) -> list:
     """robust 界限旗標：present 且 |y−median| > k·(1.4826·MAD) → True；absent → None。
 

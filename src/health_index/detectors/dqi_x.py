@@ -1,6 +1,6 @@
 """L1 資料效度閘：sanity check + FastMCD 抗污染協方差 + DQI_x（PCA Euclidean 距離）。
 
-依 ``docs/avm_metrics_definitions.md`` §2：
+依 ``docs/research/avm_metrics_definitions.md`` §2：
 - **DQI_x**：PCA 取 k 顯著主成分投影，DQI_x = 在 k 維特徵空間對模型集中心的 **Euclidean**
   距離（不加權，非 Mahalanobis；與 GSI 區別）。
 

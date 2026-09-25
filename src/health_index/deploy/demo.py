@@ -1,6 +1,6 @@
 """線上模擬 demo 的可測 orchestration（4 步流程的邏輯核心；UI 殼只呼叫本層）。
 
-四步（docs/deployment_plan.md §7）：選定資料範圍 → 建立模型 → 確認模擬資料 → 查看健康指標。
+四步（docs/plans/deployment_plan.md §7）：選定資料範圍 → 建立模型 → 確認模擬資料 → 查看健康指標。
 本層回傳**可序列化** dict（UI 框架無關、可單元測試）；UI（Dash）只負責呈現。
 
 瓶子優先：資料源用公開資料集（registry），PI 為 stub。
@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import warnings
@@ -26,7 +27,7 @@ from .assets import AssetStore
 from .bundle import build_bundle, load, save
 from .events import IncidentStore
 from .roi import estimate_roi
-from .runner import WindowScore, run_replay
+from .runner import RunnerState, WindowScore, poll_once, run_replay
 from .sources import FrameSource
 
 
@@ -353,7 +354,9 @@ def build_and_save_model(
             except (ValueError, RuntimeError) as e:  # 訓練不足/常數X等 → 無 Y 健康；warn surface 不靜默（Rule 12）
                 warnings.warn(f"YHealthIndex fit 失敗（{e}）→ bundle 無 Y 健康", RuntimeWarning, stacklevel=2)
                 y_health = None
-    bundle = build_bundle(product or name, hi, cols, golden=Xg, created_at=created_at, y_health=y_health, window=window)
+    bundle = build_bundle(product or name, hi, cols, golden=Xg, created_at=created_at, y_health=y_health,
+                          window=window, compute_fwer=False)
+    bundle.training_rows = np.flatnonzero(gm).tolist()
     os.makedirs(models_dir, exist_ok=True)
     path = os.path.join(models_dir, f"{product or name}.joblib")
     save(bundle, path)
@@ -389,7 +392,7 @@ def score_timeline(
     name: str,
     *,
     window: int | None = None,
-    compute_fwer: bool = False,
+    compute_fwer: bool | None = None,
     persistence_k: int | None = None,
     max_windows: int | None = None,
     **build_kwargs,
@@ -397,8 +400,9 @@ def score_timeline(
     """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（含已知 drift 標記供對照）。
 
     window：None→讀 **bundle.window**（A20 單一真相）→ 仍無則 60。確保時間線/下鑽/匯出用同一窗長口徑。
-    max_windows：時間線最多窗數（None→自動：高維 p>64 取 40、否則 150）。超過則加大 step **降採樣**，
-    使高維資料集（如 uci p=128，逐窗 L4 permutation 昂貴）也能在互動時間內渲染，不卡 LOADING。
+    max_windows：圖表最多顯示窗數（None→高維 40、其餘 150）。全部完整窗仍會計算，
+    all_points 保留完整結果，points 僅供畫圖；此為離線完整回放，長資料的計算時間隨窗數增加。
+    需限制單次工作量時使用 poll_once(max_windows_per_poll=...) 接續，不能跳窗冒充連續監控。
 
     Returns:
         {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows}。
@@ -406,16 +410,17 @@ def score_timeline(
     bundle = load(bundle_path)  # verify=True：指紋不符即拒載
     window = window if window is not None else (getattr(bundle, "window", None) or 60)  # A20：單一真相
     ds, gt = registry.build(name, **build_kwargs)
-    src = FrameSource(ds.frame, list(bundle.x_columns))  # 用模型實際監控的特徵子集（非全集）→ 子集模型維度對齊
+    src = FrameSource(ds.frame, list(bundle.x_columns), y_value=Y_VALUE if Y_VALUE in ds.frame else None,
+                      y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
     n = len(ds.frame)
-    if max_windows is None:  # 高維逐窗評分昂貴 → 自動降採樣保互動（低維維持高解析）
+    if max_windows is None:  # 高維圖表限制顯示點數；仍須評估全部完整窗。
         max_windows = 40 if len(bundle.x_columns) > 64 else 150
     full_windows = max(1, (n - window) // window + 1)
     step = window
     subsampled = False
-    if full_windows > max_windows:
-        step = max(window, n // max_windows)  # 加大 step → 非重疊抽樣，窗數受限
-        subsampled = True
+    if max_windows <= 0:
+        raise ValueError("max_windows must be positive")
+    subsampled = full_windows > max_windows  # Display only; every window is evaluated.
     scores = run_replay(bundle, src, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k)
     gm = np.asarray(gt.golden_mask)
     dm = np.asarray(gt.drift_mask) if gt.drift_mask is not None else np.zeros(len(ds.frame), bool)
@@ -437,10 +442,8 @@ def score_timeline(
     yvals = ds.frame[Y_VALUE].to_numpy(dtype=float) if (yh is not None and Y_VALUE in ds.frame.columns) else None
     ts_col = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None  # wall-clock（對齊 DCS/historian）
     gy_mu = gy_sd = None  # 增量8：golden 期預測品質 Ŷ 基準（供 Ŷ 水準漂移 z）
-    if yh is not None and gm.any():
-        Xg = ds.frame.loc[gm, list(bundle.x_columns)].to_numpy(dtype=float)
-        gyh = yh.ss_.predict(Xg)
-        gy_mu, gy_sd = float(np.mean(gyh)), float(np.std(gyh))
+    if yh is not None and getattr(bundle, "y_reference", None) is not None:
+        gy_mu, gy_sd = bundle.y_reference
     points = []
     for s in scores:
         Xw = src.x_slice(s.start, s.end)
@@ -448,18 +451,32 @@ def score_timeline(
             "start": s.start,
             "end": s.end,
             "ts": str(ts_col.iloc[s.start]) if ts_col is not None else None,  # 窗起點真實時間戳
-            "health_index": round(s.health_index, 4),
+            "health_index": round(s.health_index, 4) if s.health_index is not None else None,
             "raw_alarm": s.raw_alarm,
             "persisted_alarm": s.persisted_alarm,
             "consecutive": s.consecutive,
             "region": region(s.start, s.end),
             "subscores": {k: round(v, 3) for k, v in s.subscores.items()},
+            "status": s.status, "reasons": s.reasons, "model_version": bundle.created_at,
+            "evaluated_at": str(ts_col.iloc[s.end - 1]) if ts_col is not None else None,
+            "evidence_id": hashlib.sha256((str(getattr(bundle, "model_id", bundle.created_at)) + name
+                                             + str(s.start) + str(s.end)
+                                             + (str(ts_col.iloc[s.start]) if ts_col is not None else "")).encode()
+                                            + np.ascontiguousarray(Xw).tobytes()).hexdigest(),
+        }
+        if s.status == "unavailable":
+            pt.update(spe_mean=None, t2_mean=None, gsi_mean=None, confidence=None,
+                      y_observed=False, y_actual_mean=None, y_map_health=None, y_flagged=None,
+                      quality_status="unavailable", y_quality_raw=False)
+            points.append(pt)
+            continue
+        pt.update({
             # X-only 多變量指標（cheap，無 permutation）：供時間線呈現「SPE 升起」等 AVM 細節（C1）
             "spe_mean": round(float(m.spe(Xw).mean()), 4),
             "t2_mean": round(float(m.t2(Xw).mean()), 4),
             "gsi_mean": round(float(m.gsi(Xw).mean()), 4),
             "confidence": round(float(bundle.health.confidence(Xw)), 4),  # C2：HI 判讀可信度（域相似度）
-        }
+        })
         if yh is not None:  # L3 映射：Ŷ + conformal 帶 + 實際 Y（窗內有觀測才有）→ Ŷ vs Y 對照
             yhat = yh.ss_.predict(Xw)
             wy_mean = float(np.mean(yhat))
@@ -468,20 +485,24 @@ def score_timeline(
             # A13：GPR 外推（X 離建模域＝confidence 低）時 Ŷ→prior mean 使 Ŷ-drift z **縮小** → 隱性品質漏報。
             # 以 confidence（域相似度）判外推 → 該窗 Ŷ-drift z **不可信為健康**（不以 z 縮小當健康憑據，紅隊 A13）。
             pt["yhat_drift_reliable"] = bool(pt["confidence"] >= cfg.y_extrap_confidence_min)
-            yw = yvals[s.start : s.end] if yvals is not None else np.array([])
+            yw = src.y_values_asof(s.end)[s.start:s.end] if yvals is not None else np.array([])
             obs = np.isfinite(yw)
             pt["y_actual_mean"] = round(float(yw[obs].mean()), 4) if bool(obs.any()) else None
             # 增量8 品質維度——① Ŷ 水準漂移（預測品質飄，半隱性）：窗均值相對 golden Ŷ 的 z（golden-σ）
             z = (wy_mean - gy_mu) / (gy_sd + 1e-9) if (gy_mu is not None and gy_sd is not None) else None
             pt["yhat_drift_z"] = round(z, 3) if z is not None else None
-            # ② X→Y 殘差超界（真隱性：X 正常、實際 Y 偏）——需窗內有足夠 Y 觀測才可判，否則誠實標 None/False
-            mh, yflag = None, False
+            # ② X→Y 殘差超界需窗內有足夠 Y 觀測才可判，否則標 None（未知）。
+            mh, yflag = None, None
             if int(obs.sum()) >= cfg.y_map_min_obs:
                 mh = yh.map_health(Xw, yw)
                 yflag = bool(yh.y_flagged(Xw, yw))
             pt["y_map_health"] = round(mh, 4) if mh is not None else None
             pt["y_flagged"] = yflag
             pt["y_observed"] = bool(obs.any())
+            pt["quality_evidence_id"] = hashlib.sha256(pt["evidence_id"].encode()
+                                                       + np.ascontiguousarray(yw).tobytes()).hexdigest()
+            pt["quality_status"] = "observed" if mh is not None else "unavailable"
+            pt["prediction_status"] = "in_domain" if pt["yhat_drift_reliable"] else "out_of_domain"
             level_drift = z is not None and abs(z) >= cfg.y_trend_z_max
             pt["y_quality_raw"] = bool(level_drift or yflag)  # 任一品質訊號（Ŷ 漂移 或 殘差超界）
         points.append(pt)
@@ -490,29 +511,32 @@ def score_timeline(
         for pt in points:
             run = run + 1 if pt.get("y_quality_raw") else 0
             pt["y_quality_persisted"] = bool(run >= k)
+    all_points = points
+    if subsampled:
+        points = [points[i] for i in np.linspace(0, len(points) - 1, max_windows, dtype=int)]
     return {
         "product": bundle.product,
         "window": int(window),
         "points": points,
-        "n_alarms": int(sum(p["persisted_alarm"] for p in points)),
+        "all_points": all_points,
+        "n_evaluated_windows": len(all_points),
+        "n_unavailable": sum(p["status"] == "unavailable" for p in all_points),
+        "mode": "historical_replay", "y_availability": src.availability_assumption,
+        "model_version": bundle.created_at,
+        "n_alarms": int(sum(p["persisted_alarm"] for p in all_points)),
         "has_y_mapping": yh is not None,  # 前端據此決定是否畫 Ŷ vs Y 子圖
-        "n_quality_alarms": int(sum(p.get("y_quality_persisted", False) for p in points)),  # 增量8 品質飄移持續告警窗
+        "n_quality_alarms": int(sum(p.get("y_quality_persisted", False) for p in all_points)),
         # A13：Ŷ 外推（帶膨脹）且窗內無足夠實際 Y 可驗證的窗數——該段 Ŷ-drift 判讀不可信（z 縮小非真健康、隱性品質可能漏報）
-        "n_quality_unreliable": int(sum(1 for p in points if p.get("yhat_drift_reliable") is False
+        "n_quality_unreliable": int(sum(1 for p in all_points if p.get("yhat_drift_reliable") is False
                                         and p.get("y_map_health") is None)) if yh is not None else 0,
         "golden_yhat_mean": round(gy_mu, 4) if gy_mu is not None else None,
         "golden_yhat_std": round(gy_sd, 4) if gy_sd is not None else None,
-        "subsampled": subsampled,         # 高維/長資料集降採樣（step>window，窗間有未評分空隙）
-        "coverage_frac": round(min(1.0, len(points) * window / n), 3) if n else 1.0,  # 實際被評分的資料比例
+        "subsampled": subsampled,  # Display only.
+        "coverage_frac": round(min(1.0, len(all_points) * window / n), 3) if n else 0.0,
         "n_windows": len(points),
-        "step": int(step),  # 評分步距（=window 連續；>window 降採樣）
-        # A6：降採樣下 persistence/consecutive 跨**非相鄰**窗（相隔 step）→ 持續語義（濾單窗毛刺）失真、
-        # n_alarms 不可跨不同降採樣設定的資料集直接比較。揭露口徑、不靜默。
-        "persistence_spans_gaps": bool(subsampled),
-        "persistence_note": (
-            f"降採樣中（step={step}>窗長{window}）：『連續 N 窗』是 N 個被抽樣窗、非物理相鄰窗，persistence 濾毛刺"
-            "語義已改變，n_alarms 不可與不同降採樣的資料集直接比較。要嚴格物理相鄰請縮小資料或調大 max_windows。"
-            if subsampled else None),
+        "step": int(step),  # 全部相鄰窗評估；顯示限點不改 persistence。
+        "persistence_spans_gaps": False,
+        "persistence_note": None,
     }
 
 
@@ -536,7 +560,9 @@ def window_detail(
     start: int,
     end: int,
     *,
-    compute_fwer: bool = True,
+    compute_fwer: bool | None = None,
+    as_of_cursor: int | None = None,
+    as_of_time=None,
     tag_map: dict | None = None,
     **build_kwargs,
 ) -> dict:
@@ -560,26 +586,23 @@ def window_detail(
     ds, _gt = registry.build(name, **build_kwargs)
     cols = list(bundle.x_columns)
     X = ds.frame.iloc[int(start) : int(end)][cols].to_numpy(dtype=float)
+    compute_fwer = getattr(bundle, "compute_fwer", True) if compute_fwer is None else compute_fwer
+    if as_of_cursor is not None and (as_of_cursor < end or as_of_cursor > len(ds.frame)):
+        raise ValueError("as_of_cursor must be between window end and source length")
+    if int(start) < 0 or int(end) <= int(start) or int(end) > len(ds.frame):
+        raise ValueError("invalid window bounds")
+    scores, _ = poll_once(bundle, FrameSource(ds.frame.iloc[:int(end)], cols), RunnerState(cursor=int(start)),
+                          window=int(end) - int(start), compute_fwer=compute_fwer)
+    score = scores[0]
+    if score.status == "unavailable":
+        return {"status": "unavailable", "alarm": None, "confidence": None, "health_index": None,
+                "rbc_ranking": [], "layers": {}, "subscores": {}, "mspc": {}, "fwer_pvalues": None,
+                "soft_sensor": {"available": False, "status": "unavailable", "n_y_obs": 0},
+                "verdict": {"label": "無法判斷", "tone": "warn", "reason": "資料缺漏或非有限值"}}
     hi = bundle.health
     m = hi.mspc_
     t2, spe, gsi = m.t2(X), m.spe(X), m.gsi(X)
-    fwer = None
-    if compute_fwer:
-        try:
-            fwer = {k: float(v) for k, v in hi.fwer_pvalues(X).items()}
-        except Exception:  # 校準不可用（golden 太小等）→ p_value 留 None，不中斷下鑽
-            fwer = None
-    score = WindowScore(
-        start=int(start),
-        end=int(end),
-        health_index=float(hi.health_index(X)),
-        subscores={k: float(v) for k, v in hi.subscores(X).items()},
-        hard_gates={k: bool(v) for k, v in hi.hard_gates(X).items()},
-        raw_alarm=bool(hi.alarm(X, compute_fwer=compute_fwer, _pvalues=fwer)),
-        persisted_alarm=False,
-        consecutive=0,
-        fwer=fwer,
-    )
+    fwer = score.fwer
     detail = build_alarm_event(bundle, score, X).engineer_view()  # layers + rbc_ranking + model_version
     tm = tag_map or {}  # 位號對照：RBC 肇因欄名 → 現場 DCS 位號（無 config 則維持欄名）
     detail["rbc_ranking"] = [[tm.get(v, v), s] for v, s in detail["rbc_ranking"]]
@@ -603,7 +626,10 @@ def window_detail(
     if yh is None:
         detail["soft_sensor"] = {"available": False}
     else:
-        yw = ds.frame.iloc[int(start) : int(end)][Y_VALUE].to_numpy(dtype=float)
+        ysrc = FrameSource(ds.frame, cols, y_value=Y_VALUE,
+                           y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
+        yw = ysrc.y_values_asof(as_of_cursor if as_of_cursor is not None else int(end),
+                                as_of=as_of_time)[int(start):int(end)]
         obs = np.isfinite(yw)
         n_obs = int(obs.sum())
         # 誠實揭露品質維度涵蓋（紅隊 blocker：勿隱含「全品質涵蓋」）：純量 Y 只有 map(X→Y 關係)分量，
@@ -612,7 +638,7 @@ def window_detail(
         coverage = ("含 X→Y 關係(map) + 多維品質分布(dist)" if dist_avail
                     else "純量品質：僅監控 X→Y 關係(map)；無多維品質分布(dist)維度")
         ss_block: dict = {"available": True, "n_y_obs": n_obs, "cp_available": bool(yh.ss_.cp_available),
-                          "y_flagged": False, "dist_available": dist_avail, "coverage": coverage}
+                          "y_flagged": None, "status": "unavailable", "dist_available": dist_avail, "coverage": coverage}
         if n_obs > 0:
             Xo = X[obs]
             yhat = yh.ss_.predict(Xo)
@@ -624,7 +650,8 @@ def window_detail(
                     "y_actual_mean": round(float(np.mean(yw[obs])), 4),
                     "band_half_mean": round(float(np.mean(band)), 4),
                     "map_health": round(float(mh), 4) if mh is not None else None,
-                    "y_flagged": bool(yh.y_flagged(X, yw)),  # 增量8：品質旗標（殘差超界＝X→Y 斷，隱性品質飄移）
+                    "status": "observed" if mh is not None else "unavailable",
+                    "y_flagged": bool(yh.y_flagged(X, yw)) if mh is not None else None,
                 }
             )
         detail["soft_sensor"] = ss_block
@@ -643,6 +670,9 @@ def window_detail(
         verdict = {"label": "存疑（單層/邊緣）", "tone": "warn",
                    "reason": f"僅 {n_bad} 層異常；建議持續觀察、確認非雜訊"}
     detail["verdict"] = verdict
+    detail["as_of_cursor"] = as_of_cursor if as_of_cursor is not None else int(end)
+    detail["as_of_time"] = str(as_of_time) if as_of_time is not None else None
+    detail["reassessment"] = as_of_time is not None or (as_of_cursor is not None and as_of_cursor > int(end))
     return detail
 
 
@@ -659,6 +689,10 @@ def acceptance_summary(name: str, *, holdout_frac: float = 0.5, window: int = 60
                                     features=features, golden=golden, **build_kwargs)
     except Exception as e:  # 資料缺/golden 太短等 → 誠實標不可驗收，不假裝可上線（Rule 12）
         return {"available": False, "error": str(e)}
+    return _acceptance_dict(r)
+
+
+def _acceptance_dict(r) -> dict:
     return {
         "available": True,
         "holdout_golden_fpr": round(float(r.holdout_golden_fpr), 4),
@@ -671,8 +705,7 @@ def acceptance_summary(name: str, *, holdout_frac: float = 0.5, window: int = 60
         "passed": bool(r.passed),
         "verdict": r.verdict(),
         # #2（Option A）：誠實標 FPR 為保守 out-of-sample 估計，非部署模型實測值
-        "estimate_note": "FPR 為『前半 golden 模型』在後半 golden 的 out-of-sample 估計；部署模型用全 golden"
-                         "（資料更多→基準通常更穩），故此值為保守上界、非部署模型實測。",
+        "estimate_note": "FPR 為前段 golden 模型在後段未參與訓練資料的估計；不保證真實產線效果。",
     }
 
 
@@ -689,9 +722,15 @@ def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list
             b = load(p)
             ds, gt = registry.build(product)
             X = ds.frame[list(b.x_columns)].to_numpy(dtype=float)
-            Xw = X[-window:] if len(X) >= window else X
+            w = b.window or window
+            if len(X) < w or not np.isfinite(X[-w:]).all():
+                raise ValueError("incomplete or invalid monitoring window")
+            Xw = X[-w:]
             rec["health"] = round(float(b.health.health_index(Xw)), 3)
-            rec["alarm"] = bool(b.health.alarm(Xw, compute_fwer=False))
+            result, _ = poll_once(b, FrameSource(ds.frame.iloc[-w:], b.x_columns), RunnerState(), window=w)
+            if result[0].status == "unavailable":
+                raise ValueError("monitoring score unavailable")
+            rec["alarm"] = result[0].raw_alarm
             rec["status"] = "alarm" if rec["alarm"] else "healthy"
         except Exception:  # 資料源不在 registry / 檔損 → 誠實標，不杜撰健康度
             rec["status"] = "data_unavailable"
@@ -706,7 +745,7 @@ def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: in
     """
     tl = score_timeline(bundle_path, name, window=window, **build_kwargs)
     store = IncidentStore(store_path)
-    alarmed = [p for p in tl["points"] if p["persisted_alarm"]]
+    alarmed = store.unseen_windows(tl["product"], [p for p in tl["all_points"] if p["persisted_alarm"]])
     if not alarmed:
         return {"opened": False, "incident_id": None}
     worst = min(alarmed, key=lambda p: p["health_index"])
@@ -719,7 +758,9 @@ def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: in
         top = "(見窗下鑽)"
     inc = store.open_incident(product=tl["product"], window=[worst["start"], worst["end"]],
                               health=worst["health_index"], confidence=worst["confidence"],
-                              top_cause=top, detected_at=worst.get("ts"), n_layers_consistent=n_bad)
+                              top_cause=top, detected_at=worst.get("ts"), n_layers_consistent=n_bad,
+                              model_version=tl["model_version"], evidence_id=worst["evidence_id"])
+    store.record_evidence(inc.id, [p["evidence_id"] for p in alarmed])
     return {"opened": True, "incident_id": inc.id}
 
 
@@ -773,7 +814,8 @@ def plant_overview(models_dir: str = "models", *, incidents_path: str | None = N
         for a in assets:
             a["active_incidents"] = sum(1 for i in st.list(product=a["product"]) if i["status"] in ("open", "ack"))
     n_alarm = sum(1 for a in assets if a["status"] == "alarm")
-    plant_status = "empty" if not assets else ("alarm" if n_alarm else "healthy")
+    unknown = any(a["status"] == "data_unavailable" for a in assets)
+    plant_status = "empty" if not assets else ("alarm" if n_alarm else ("data_unavailable" if unknown else "healthy"))
     return {"plant_status": plant_status, "n_assets": len(assets), "n_alarm": n_alarm, "assets": assets}
 
 
@@ -817,7 +859,7 @@ def timeline_to_csv(points: list[dict]) -> str:
     import io
 
     cols = ["ts", "start", "end", "region", "health_index", "confidence", "spe_mean", "t2_mean", "gsi_mean",
-            "raw_alarm", "persisted_alarm"]
+            "raw_alarm", "persisted_alarm", "status", "reasons", "model_version", "evaluated_at", "evidence_id"]
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
@@ -826,8 +868,19 @@ def timeline_to_csv(points: list[dict]) -> str:
     return buf.getvalue()
 
 
+def timeline_status(timeline: dict) -> str:
+    points = timeline.get("all_points", timeline.get("points", []))
+    if timeline.get("n_alarms", 0):
+        return f"⚠ {timeline['n_alarms']} 個持續告警窗"
+    if not points or any(p.get("status") == "unavailable" for p in points):
+        return "— 部分或全部資料無法判斷，不能確認全程健康"
+    if any(p.get("raw_alarm") for p in points):
+        return "⚠ 偏移訊號待確認，尚未達持續告警條件"
+    return "已評分時段未觸發製程告警"
+
+
 # ====== 增量7：模型 registry orchestration（製程/模型解耦；UI 殼只呼叫本層）======
-# 設計與不變式見 docs/model_registry_design.md（已 3 紅隊複審）。assets.AssetStore 管狀態，本層接資料集評分。
+# 設計與不變式見 docs/design/model_registry_design.md（已 3 紅隊複審）。assets.AssetStore 管狀態，本層接資料集評分。
 
 def create_process(registry_path: str, *, display_name: str, dataset: str, by: str = "未具名",
                    at: str, area: str | None = None) -> dict:
@@ -850,7 +903,15 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     garg = golden_arg_from_spec(dataset, golden)  # spec → build 引數（連續/勾選 mask/自動）
     version = int(p["next_version"])  # peek：build_and_save_model 不動 registry，record_build 會給同號（下方 assert）
     # 驗收對齊使用者選的 golden + 子集（非固定真值段）→ 季節性/時序資料圈平穩段即可過 FPR gate
-    acc = acceptance_summary(dataset, holdout_frac=holdout_frac, window=int(window), features=features, golden=garg)
+    stem = f"{process_id}__v{version}"
+    try:
+        report, bundle = acceptance_from_dataset(dataset, holdout_frac=holdout_frac, window=int(window),
+                                                 features=features, golden=garg, compute_fwer=False,
+                                                 created_at=at, product=stem, return_bundle=True)
+        acc = _acceptance_dict(report)
+    except (ValueError, RuntimeError) as exc:
+        return {"saved": False, "acceptance": {"available": False, "error": str(exc)},
+                "process_id": process_id, "block_reason": "acceptance_unavailable"}
     # 治理 gate（Rule 7：兩準則風險不同，不平均成一個硬擋）：
     #   FPR 過高＝誤報→操作員警報疲勞→危險，**硬擋不存檔**；
     #   recall 偏低＝漏抓部分 drift，多半是「監控子集」時丟掉帶訊號的參數——是使用者**知情的靈敏度取捨**，
@@ -859,9 +920,13 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     if acc.get("available") and (not acc.get("fpr_ok", True) or acc.get("y_fpr_ok") is False):
         reason = "fpr" if not acc.get("fpr_ok", True) else "y_fpr"
         return {"saved": False, "acceptance": acc, "process_id": process_id, "block_reason": reason}
-    stem = f"{process_id}__v{version}"
-    m = build_and_save_model(dataset, golden=garg, models_dir=models_dir, created_at=at, product=stem,
-                             features=features, window=int(window))  # A20：部署窗長存入 bundle 作單一真相
+    os.makedirs(models_dir, exist_ok=True)
+    path = os.path.join(models_dir, f"{stem}.joblib")
+    save(bundle, path)  # Save the exact accepted artifact; never refit on holdout.
+    rows = bundle.training_rows
+    m = {"bundle_path": path, "product": stem, "golden_range": [rows[0], rows[-1] + 1],
+         "n_golden": len(rows), "fingerprint_hi": bundle.fingerprint_hi,
+         "has_y_health": bundle.y_health is not None, "x_columns": list(bundle.x_columns), "window": bundle.window}
     rec = store.record_build(process_id, path=f"{stem}.joblib", dataset=dataset, golden_range=m["golden_range"],
                              fingerprint_hi=m["fingerprint_hi"], has_y_health=m["has_y_health"],
                              acceptance=acc if acc.get("available") else None, by=by, at=at)
@@ -901,14 +966,19 @@ def _score_current(models_dir: str, model_rec: dict, window: int) -> tuple:
         w = getattr(b, "window", None) or window  # A20：燈用該模型 bundle.window（單一真相），無則退回傳入
         ds, _gt = registry.build(model_rec["dataset"])
         X = ds.frame[list(b.x_columns)].to_numpy(dtype=float)
-        Xw = X[-w:] if len(X) >= w else X
-        alarm = bool(b.health.alarm(Xw, compute_fwer=False))
+        if len(X) < w or not np.isfinite(X[-w:]).all():
+            raise ValueError("incomplete or invalid monitoring window")
+        Xw = X[-w:]
+        result, _ = poll_once(b, FrameSource(ds.frame.iloc[-w:], b.x_columns), RunnerState(), window=w)
+        if result[0].status == "unavailable":
+            raise ValueError("monitoring score unavailable")
+        alarm = result[0].raw_alarm
         return round(float(b.health.health_index(Xw)), 3), alarm, ("alarm" if alarm else "healthy")
     except Exception:  # 檔損/指紋漂移/資料源不可得 → 誠實標，不杜撰健康度
         return None, None, "data_unavailable"
 
 
-def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60) -> dict:
+def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60, workspace_dir=None) -> dict:
     """總覽資料源（取代 plant_hierarchy 接 registry）：列非刪製程（含 placeholder「待建模」），健康燈**三態**
     （綠健康/紅告警/灰待建模或不可得），依 area 分組。placeholder 不進綠紅分母（紅隊：避免污染全廠健康語意）。
 
@@ -918,13 +988,32 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     store = AssetStore(registry_path)
     inc_store = IncidentStore(incidents_path) if incidents_path else None
     assets = []
+    if workspace_dir is not None:
+        from .replay_workspace import ReplayWorkspace
+        workspace = ReplayWorkspace(workspace_dir)
+        with workspace._connect() as con:
+            bound_rows = con.execute('SELECT process_id FROM replay_heads WHERE namespace=?',
+                                     (workspace._namespace(registry_path),)).fetchall()
+        if bound_rows:
+            try:
+                with open(registry_path, encoding='utf-8') as f:
+                    registered_ids = {p['id'] for p in json.load(f)['processes']}
+                if any(row['process_id'] not in registered_ids for row in bound_rows):
+                    raise ValueError('有工作區使用版本的製程已從登錄消失')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise ValueError(f'工作區綁定尚在，但製程登錄無法核對：{exc}') from exc
+    else:
+        workspace = None
     for p in store.list_processes():  # 預設不含已軟刪除（完全隱藏）
         cur = store.current_model(p["id"])
         a = {"process_id": p["id"], "display_name": p["display_name"], "dataset": p["dataset"],
              "area": p["area"], "current_model_id": p["current_model_id"], "version": None,
              "health": None, "alarm": None, "status": "placeholder", "bundle_path": None,
              "active_incidents": 0}
-        if cur is not None:
+        binding = workspace.asset(registry_path, p['id']) if workspace else None
+        if binding is not None:
+            a.update(binding)
+        elif cur is not None:
             a["version"] = cur["version"]
             a["bundle_path"] = os.path.join(models_dir, cur["path"])
             a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window)
@@ -934,7 +1023,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     n_alarm = sum(1 for a in assets if a["status"] == "alarm")
     n_monitored = sum(1 for a in assets if a["status"] in ("healthy", "alarm"))
     n_placeholder = sum(1 for a in assets if a["status"] in ("placeholder", "data_unavailable"))
-    plant_status = "alarm" if n_alarm else ("healthy" if n_monitored else "empty")  # 只看已監控者，灰不進分母
+    unavailable = any(a["status"] == "data_unavailable" for a in assets)
+    plant_status = "alarm" if n_alarm else ("data_unavailable" if unavailable else ("healthy" if n_monitored else "empty"))
     groups: dict = {}
     for a in assets:
         groups.setdefault(a["area"] or "未分區", []).append(a)

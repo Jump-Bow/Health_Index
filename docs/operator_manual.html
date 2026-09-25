@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="ProcessGuard 一線值班與工程人員操作手順。釐清製程、連續監控模型、批次分析與歷史段落分析的關係。">
+<title>ProcessGuard 操作手順｜先看產線，再處理異常</title>
+<style>
+:root{--ink:#182b40;--muted:#526579;--blue:#235497;--pale:#edf3fa;--line:#d5dfe9;--paper:#fff;--bg:#f4f6f8;--amber:#805512;--amber-bg:#fff6e3;--red:#a42b39;--green:#226644}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif;font-size:16px;line-height:1.8}a{color:var(--blue);text-underline-offset:4px}a:hover{text-decoration-thickness:2px}a:focus-visible,button:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #b47715;outline-offset:4px}button,select,input{font:inherit}button{cursor:pointer}button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:9px 17px;border:1px solid #adbdd0;border-radius:5px;background:white;color:var(--blue);text-decoration:none;font-weight:600}.primary{background:var(--blue);border-color:var(--blue);color:white}.skip{position:fixed;top:-90px;left:20px;z-index:20;background:white;padding:12px}.skip:focus{top:8px}
+.layout{max-width:1480px;margin:auto;display:grid;grid-template-columns:240px minmax(0,1fr)}aside{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;background:#172d43;color:#e6edf6;padding:30px 23px}.brand{font-size:22px;font-weight:750;letter-spacing:.2px}.edition{font-size:12px;color:#afc4db;margin:6px 0 28px}.nav-label{font-size:12px;color:#b4c8df;margin:24px 0 8px;letter-spacing:.08em}nav a{display:block;color:#e6edf6;padding:8px 0;text-decoration:none;font-size:14px;border-bottom:1px solid #ffffff18}nav a:hover{color:white;text-decoration:underline}.side-note{font-size:12px;color:#b4c8df;margin-top:32px}.main{min-width:0;padding:38px 44px 64px;max-width:1170px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}.eyebrow{font-size:12px;letter-spacing:.08em;color:var(--muted);font-weight:700}.tools{display:flex;gap:9px;flex-wrap:wrap}.tools button{font-size:13px;min-height:40px;padding:7px 13px}.hero{padding:32px;background:white;border-top:5px solid var(--blue);border-radius:5px;box-shadow:0 1px 4px #223d5a0b}h1{font-size:clamp(28px,3.2vw,40px);line-height:1.35;margin:6px 0 17px;letter-spacing:-.02em}h2{font-size:25px;line-height:1.45;margin:0 0 16px}h3{font-size:19px;line-height:1.5;margin:0 0 10px}h4{font-size:16px;margin:16px 0 7px}p{margin:0 0 14px}strong{font-weight:700}.lead{font-size:18px;color:#354c65;max-width:760px}.mode{padding:12px 16px;background:#eef2f6;border:1px solid var(--line);font-size:14px;margin:20px 0 0}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:23px}.section{margin-top:34px;padding:28px 30px;background:var(--paper);border:1px solid var(--line);border-radius:5px}.number{font-size:12px;color:var(--blue);font-weight:750;letter-spacing:.08em;margin-bottom:7px}.small{font-size:14px;color:var(--muted)}.note{border-left:3px solid var(--blue);background:var(--pale);padding:15px 18px;margin:18px 0}.note p:last-child{margin:0}.attention{border-color:#ae7a1d;background:var(--amber-bg);color:#664714}.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border:1px solid #becde0;border-radius:3px;color:var(--blue);background:#f5f8fc;margin-right:5px}.tag.research{color:#725010;border-color:#dfc995;background:#fff9e9}.table-wrap{overflow:auto;margin:18px 0}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}th{background:#edf2f7;color:#344e68;font-weight:700}td,th{padding:13px 14px;vertical-align:top;border-bottom:1px solid var(--line)}td:first-child{font-weight:650}caption{text-align:left;font-weight:700;margin-bottom:9px}.relationship{border:1px solid var(--line);padding:20px;margin:20px 0}.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin:14px 0}.node{position:relative;padding:15px 12px;border:1px solid #a9c0db;background:#f0f5fb;line-height:1.55;font-size:14px}.node strong,.node small{display:block}.node small{font-size:12px;color:var(--muted);margin-top:7px}.node:not(:last-child):after{content:'→';position:absolute;right:-18px;top:40%;font-weight:750;color:var(--blue)}.branch{display:grid;grid-template-columns:1fr 1fr;gap:14px}.branch>div{padding:17px;background:#f7f8fa;border:1px solid var(--line);font-size:14px}.bridge{margin:14px 0 0;font-size:14px;color:var(--muted)}.steps{list-style:none;counter-reset:step;padding:0;margin:16px 0}.steps>li{counter-increment:step;position:relative;padding:0 0 22px 49px;margin-bottom:15px;border-bottom:1px solid #e6ecf2}.steps>li:before{content:counter(step);position:absolute;left:0;top:0;display:grid;place-items:center;width:31px;height:31px;border:1px solid #9bb5d4;border-radius:50%;font-size:14px;font-weight:700;color:var(--blue)}.steps>li:last-child{border:0;padding-bottom:0}.steps strong{display:block;font-size:17px;margin-bottom:6px}.steps p{margin:0 0 7px}.outcome{font-size:14px;color:var(--muted)}.outcome b{color:#354c65}.key{font-weight:650;color:#203f66;background:#edf3fa;padding:1px 5px;border-radius:3px}.status-label{font-weight:750;white-space:nowrap}.red{color:var(--red)}.green{color:var(--green)}.amber{color:var(--amber)}.gray{color:var(--muted)}details{border-top:1px solid var(--line);margin-top:18px;padding-top:13px}summary{cursor:pointer;font-weight:650;color:#274c78;min-height:38px;line-height:1.6;padding:5px 0}details[open]>summary{margin-bottom:12px}.mini-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:17px}.mini-grid>div{padding:17px;border:1px solid var(--line);font-size:14px}.mini-grid h3{font-size:17px}.checks{background:#f5f8fb;border:1px solid var(--line);padding:18px;margin-top:20px}.checks label{display:flex;gap:11px;align-items:flex-start;padding:8px 0;cursor:pointer;font-size:15px}.checks input{width:20px;height:20px;margin-top:4px;flex-shrink:0}.progress{font-size:13px;color:var(--blue);font-weight:700}.choose{padding:18px;background:#f1f5fa;margin:20px 0}.choose select{display:block;width:100%;min-height:47px;border:1px solid #aebed0;background:white;border-radius:4px;padding:8px;color:var(--ink);margin:8px 0 14px}.answer{font-size:15px}.answer strong{display:block;margin-bottom:6px}.glossary{display:grid;grid-template-columns:150px 1fr;gap:8px 20px;font-size:14px}.glossary dt{font-weight:700}.glossary dd{margin:0;padding-bottom:9px;border-bottom:1px solid #edf1f5}.recommendation{border:2px dashed #b3c2d4}.source-list{font-size:13px;color:var(--muted);overflow-wrap:anywhere}.source-list li{margin-bottom:9px}code{font-family:Consolas,monospace;font-size:.92em;overflow-wrap:anywhere}footer{font-size:12px;color:var(--muted);padding:30px 4px 0}.no-break{break-inside:avoid}.print-only{display:none}ul{padding-left:23px}li{margin-bottom:6px}
+@media(max-width:1100px){.layout{grid-template-columns:205px 1fr}.main{padding:26px 24px 45px}aside{padding:25px 18px}.flow{grid-template-columns:1fr 1fr;gap:14px}.node:after{display:none}.mini-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.layout{display:block}aside{position:static;height:auto;padding:19px 20px}.edition{margin-bottom:10px}.side-note,.nav-label{display:none}nav{display:flex;gap:8px 18px;flex-wrap:wrap}nav a{padding:5px 0;font-size:13px}.brand{font-size:19px}.main{padding:23px 15px 40px}.hero,.section{padding:23px 20px}.section{margin-top:22px}.flow,.branch{grid-template-columns:1fr}.node:not(:last-child):after{display:block;content:'↓';right:50%;top:auto;bottom:-22px}.flow{gap:24px}.lead{font-size:17px}.glossary{grid-template-columns:1fr;gap:0}.glossary dd{margin-bottom:12px}.top{align-items:flex-start}.actions .button{width:100%}td,th{min-width:135px;padding:10px;font-size:13px}h2{font-size:23px}.steps>li{padding-left:40px}.checks{padding:14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{@page{size:A4;margin:15mm}body{background:white;font-size:10pt;line-height:1.6}.layout{display:block}.main{padding:0;max-width:none}aside,.tools,.actions,.choose,.checks,.skip,.no-print{display:none!important}.print-only{display:block}.hero{padding:0 0 15px;border-top:0;box-shadow:none}.section{padding:16px 0 0;margin-top:18px;border:0;border-top:1px solid #b5c4d4;border-radius:0}h1{font-size:24pt}h2{font-size:17pt;break-after:avoid}h3{font-size:12pt;break-after:avoid}.lead{font-size:11pt}.table-wrap{overflow:visible}table{font-size:9pt}td,th{padding:7px;min-width:0}tr,.node,.branch>div,.note,.steps>li{break-inside:avoid}thead{display:table-header-group}.flow{grid-template-columns:repeat(4,1fr);gap:10px}.node{font-size:9pt}.node:after{display:none}.branch{grid-template-columns:1fr 1fr}.small,.outcome,.note,.bridge,.branch>div{font-size:9pt}.mini-grid{grid-template-columns:repeat(3,1fr)}details>summary{font-size:11pt;color:#182b40}details:not([open])>*:not(summary){display:block!important}.recommendation{border:1px dashed #aaa;padding:14px}a{color:inherit;text-decoration:none}footer{font-size:8pt}.source-list{font-size:8pt}}
+#relationship th:first-child,#relationship td:first-child{min-width:115px;white-space:nowrap}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">跳至操作手順</a>
+<div class="layout">
+<aside>
+  <div class="brand">ProcessGuard</div>
+  <div class="edition">一線值班／工程人員操作手順<br>依 2026-09-23 現有介面核對</div>
+  <nav aria-label="手順目錄">
+    <div class="nav-label">先讀這裡</div>
+    <a href="#start">從哪裡開始</a><a href="#relationship">各入口的關係</a><a href="#daily">值班操作 5 步</a><a href="#signals">燈號與告警怎麼看</a>
+    <div class="nav-label">需要時再看</div>
+    <a href="#setup">工程師：建立監控</a><a href="#data">匯入另一份資料</a><a href="#batch">批次模型的用途</a><a href="#history">歷史段落分析</a><a href="#pages">所有頁面功能表</a><a href="#faq">卡關與常見問題</a><a href="#direction">新版導覽原則</a><a href="#sources">詞彙與查核依據</a>
+  </nav>
+  <p class="side-note">本檔可離線開啟與列印。<br>手順上的互動不會操作監控系統。</p>
+</aside>
+<main class="main" id="main">
+  <div class="top"><span class="eyebrow">操作文件 · PG-UI-01 · 2026.09.23</span><div class="tools"><button id="expand" type="button" aria-expanded="false">展開全部說明</button><button id="print" type="button">列印／另存 PDF</button></div></div>
+  <header class="hero" id="start">
+    <span class="tag">日常操作主線</span>
+    <h1>先看產線，<br>再處理異常。</h1>
+    <p class="lead">一線值班不需要每天建立模型。先到「製程監控」選產線，查看證據；有待辦再到「告警待辦」留下確認與處置紀錄。</p>
+    <p>本系統要回答的是：<strong>這條製程是否偏離已知正常狀態、品質預測是否還可信、工程師應先查哪些參數。</strong>畫面上的分數與偏移排行提供檢查線索，設備調整仍依現場既定程序。</p>
+    <div class="actions"><a class="button primary" href="#daily">我要開始值班 →</a><a class="button" href="#setup">我要建立監控</a><a class="button" href="#history">我要調查歷史差異</a></div>
+    <div class="mode"><strong>目前版本：歷史資料／模擬模式。</strong>尚未接入現場持續採集，也未串接 SMTP 自動通知。頁面每分鐘刷新，不等於現場資料每分鐘流入。</div>
+  </header>
+
+  <section class="section" id="relationship">
+    <div class="number">01 / 先釐清用途</div><h2>依工作目的選入口，不必每區都做</h2>
+    <p>「製程」是要追蹤的對象；「模型」是判斷正常與偏移的參考；「事件」是需要追蹤的待辦。<strong>新增對象、建立判斷工具、每天使用工具，是不同工作。</strong></p>
+    <div class="table-wrap"><table><caption>依工作目的分成五區；不用依序全部走一遍</caption><thead><tr><th scope="col">導覽名稱</th><th scope="col">要回答的問題</th><th scope="col">主要動作</th><th scope="col">誰在什麼時候用</th></tr></thead><tbody>
+      <tr><td>製程監控</td><td>哪條製程需要我確認？</td><td>選製程 → 核對資料時間與趨勢 → 查看異常證據。</td><td>一線值班與工程師日常查看。</td></tr>
+      <tr><td>告警待辦</td><td>哪些事件還沒處理？</td><td>核對證據 → 認領 → 留紀錄關案。</td><td>負責處置與交班的人員。</td></tr>
+      <tr><td>監控設定</td><td>要監看誰，以哪份正常資料作基準？</td><td>新增監控製程、建立／重建基準、版本與驗收紀錄。</td><td>工程師首次設定與維護時。</td></tr>
+      <tr><td>資料管理</td><td>新資料有沒有 X 偏移？需要試建新基準嗎？</td><td>匯入、原模型檢查；必要時確認合格訓練段，建立候選並比較。</td><td>工程師收到新 CSV／Excel 時。</td></tr>
+      <tr><td>歷史分析</td><td>每批品質能否預測？兩段資料差在哪？</td><td>批次品質分析、時段差異比較、回看保存報告。</td><td>工程師研究與調查歷史資料時。</td></tr>
+    </tbody></table></div>
+    <div class="relationship" aria-label="目前功能關係圖">
+      <span class="tag">目前有實際連動</span><h3>監控主線</h3>
+      <div class="flow">
+        <div class="node"><strong>登記製程</strong><small>「監控設定」內建立<br>也可只登記、稍後建模</small></div>
+        <div class="node"><strong>登錄連續模型</strong><small>建模／驗收<br>保存目前使用的版本</small></div>
+        <div class="node"><strong>查看製程狀態</strong><small>製程監控／製程明細<br>開啟證據頁回播歷史</small></div>
+        <div class="node"><strong>處理告警事件</strong><small>認領 → 核對紀錄<br>處置 → 留紀錄關案</small></div>
+      </div>
+      <span class="tag research">獨立的分析支線</span>
+      <div class="branch"><div><strong>批次建模 → 每批品質預測 → 保存報告</strong><br>簡易三段與進階九步是同一條批次分析管線的兩種操作方式。</div><div><strong>歷史段落分析 → 曲線／統計差異</strong><br>直接使用所選資料源分析，不會自動沿用製程監控某個模型的基準。</div></div>
+      <p class="bridge">兩條分析支線可提供工程判斷的參考；目前沒有「批次報告一鍵發布成連續模型」，也沒有「段落分析結果自動改寫模型」的連線。</p>
+    </div>
+    <div class="note"><strong>第一次想看到製程監控的製程狀態？</strong><p>到「監控設定」按「新增監控製程」。已有名冊則從原列「建立監控基準」繼續；不必先跑批次九步或時段比較，也不用再次新增同名製程。</p></div>
+    <div class="choose no-print"><label for="task-select"><strong>不知道這次要點哪裡？</strong></label><select id="task-select"><option value="daily">我只想知道哪條產線需要確認</option><option value="new">我要讓一條新製程出現在監控清單</option><option value="placeholder">名冊已經有製程，但顯示「待建模」</option><option value="data">我要用原模型檢查另一份 CSV／Excel</option><option value="batch">我要研究每批品質預測</option><option value="compare">我要知道兩段資料差在哪裡</option></select><div class="answer" id="task-answer" role="status" aria-live="polite"><strong>從「製程監控」開始。</strong>查看「需要確認」與「未結事件」，依該列動作進入證據或待辦。</div></div>
+  </section>
+
+  <section class="section" id="daily">
+    <div class="number">02 / 一線值班手順</div><h2>從看盤到留下處置紀錄</h2>
+    <p class="small">前提：工程師已登錄該製程的連續監控模型。以下是建議作業順序；現有系統沒有以角色限制這些按鈕。</p>
+    <ol class="steps">
+      <li><strong>開「製程監控」，確認製程與資料來源</strong><p>搜尋製程名稱或區域。先看「製程告警」「未結事件」「資料待確認」「待建立模型」四項摘要，再核對自己負責的那一列。</p><p class="outcome"><b>要確認：</b>是正確製程、正確資料源。首頁顯示資料末窗判斷；下一步製程明細會列出圖示資料時間。資料源未提供時間戳時，不能把窗序號當成現場時間。</p></li>
+      <li><strong>依狀態選擇該列的動作</strong><p>按該列的 <span class="key">查看製程與異常</span> 或 <span class="key">查看製程</span>，直接打開該製程明細，核對名稱、資料時間及歷史趨勢。需要下鑽時按 <span class="key">查看異常證據與完整趨勢</span>。</p><p class="outcome"><b>例外：</b>「待建模」交由工程師設定；「無法判斷」先查資料／模型，不能視為正常。</p></li>
+      <li><strong>對照異常發生的時間與證據</strong><p>進入「異常證據與品質趨勢」頁後，先從時間線核對資料時間，再點選時間線上的點，查看偏移參數、預測品質 Ŷ 與實際量測 Y。歷史資料不能當成目前的現場狀態。先核對感測資料、換產品／維修紀錄與品質檢驗，再把線索交由負責工程師判斷。</p><p class="outcome"><b>要記下：</b>製程、資料時間、事件編號（若已有）、偏移參數、實際量測是否足夠。排名第一不代表已證明物理原因。</p></li>
+      <li><strong>進入「告警待辦」，認領自己的待辦</strong><p>按該列 <span class="key">處理事件 (件數)</span>，或結果頁的 <span class="key">前往此製程的告警待辦</span>。填「姓名／工號」，核對製程及事件，再按 <span class="key">認領此事件</span>。事件卡的「資料時間」是當時資料的時間，「開案」是建立待辦的時間，兩者可能不同。</p><p class="outcome"><b>看到什麼：</b>事件由「待認領」變成「處理中」，並顯示負責人。本手順建議先認領；程式目前也允許未認領就填紀錄關案。</p><p>按事件卡的 <span class="key">查看異常證據</span>，核對本案資料窗與模型版本。若提示舊事件未保存版本、本次用現役模型重算，須連同原事件與檢驗紀錄核對，不能當作原模型當時的結果。</p></li>
+      <li><strong>確認處置後，填紀錄並關案</strong><p>在本案填「確認結果與採取的動作」，選「完成處置」「確認誤報」或「已知情境，註記忽略」，按 <span class="key">記錄並關案</span>。尚未確認完畢就保留「處理中」，交班時交代。</p><p class="outcome"><b>完成判準：</b>畫面顯示「已更新事件」，在「篩選狀態」選「已關閉」，可看見處置紀錄。關案只更新案件狀態，不表示設備已自動調整、模型已修好或品質已放行。</p></li>
+    </ol>
+    <div class="note attention"><strong>製程監控有紅燈，事件列表卻是空的？</strong><p>目前事件是在開啟「查看異常證據與完整趨勢」並完成歷史回播時，依持續告警條件建立。製程監控紅燈與製程明細並不自行開案；單窗偏移也可能尚未達持續告警條件。</p></div>
+    <div class="checks no-print"><strong>閱讀後自我確認</strong><p class="small">這只是本手順的閱讀勾選，不會認領或關閉系統事件；重開檔案後不保留。</p><label><input type="checkbox" data-check>我會先確認製程與資料時間。</label><label><input type="checkbox" data-check>我知道資料不足不等於正常。</label><label><input type="checkbox" data-check>我會對照實際量測及現場紀錄，再判斷偏移。</label><label><input type="checkbox" data-check>我知道認領與關案要留下姓名及處置紀錄。</label><label><input type="checkbox" data-check>我知道批次建模不是每日值班前置作業。</label><div class="progress" id="check-progress" role="status">已確認 0 / 5 項</div></div>
+  </section>
+
+  <section class="section" id="signals">
+    <div class="number">03 / 判讀與下一步</div><h2>先讀狀態文字，再看顏色與分數</h2>
+    <div class="table-wrap"><table><thead><tr><th scope="col">畫面狀態</th><th scope="col">代表什麼</th><th scope="col">接下來做什麼</th></tr></thead><tbody>
+      <tr><td class="status-label red">需要確認／告警</td><td>已出現偏移訊號，尚需核對資料及製程情境。</td><td>查看時間與證據；有事件就追蹤處置。</td></tr>
+      <tr><td class="status-label green">未觸發告警</td><td>本次可判讀範圍未觸發條件；不等於全程合格。</td><td>看是否仍有未結事件，持續核對資料時間與量測覆蓋。</td></tr>
+      <tr><td class="status-label gray">無法判斷／資料不足</td><td>缺資料、品質量測不足，或模型／資料源無法使用。</td><td>補資料或請工程師查模型；不能把空白當正常。</td></tr>
+      <tr><td class="status-label amber">待建模</td><td>已有製程名冊，還沒有目前可用的監控模型。</td><td>工程師按「完成監控設定」，再從該製程「建立監控基準」。</td></tr>
+    </tbody></table></div>
+    <details open><summary>為什麼高於 0.6 還可能有紅色？</summary>
+      <p>健康度圖的「告警門檻試算」只移動示意線、統計線下窗數，<strong>不會修改模型的實際判斷、紅色 × 或已建立的事件</strong>。因此不能靠拉動這條線解除告警。</p><p><strong>實際告警也會檢查各類指標是否超限。</strong>即使健康總分高於 0.6，某類指標仍可能超限，或在啟用時通過額外的統計告警檢定；再達到持續窗條件，就會出現真正的告警 ×。不要只憑總分或示意線否定告警，也不能只歸因於使用示範資料。</p>
+      <ul><li><strong>健康指標結果頁：</strong>一般圓點顏色來自示範資料的段落標記；紅色 <strong>×</strong> 才是已滿足持續告警條件的標記。</li><li><strong>製程明細：</strong>圓點紅色＝持續告警；黃褐色＝偏移待確認；灰色＝無法判斷。兩頁目前的顏色語意並未完全統一。</li><li><strong>批次分析圖：</strong>看的是 T²／控制限、SPE／控制限等比值，與「健康度 1＝較健康」不是同一個刻度。比值高於 1 表示該統計量超限；控制限不可用時會另行提示。</li></ul>
+    </details>
+    <details><summary>批次報告的 G1／G2／G3 是什麼？</summary><div class="mini-grid"><div><h3>G1｜實際品質變了嗎</h3><p>將實際量測 Y 與歷史品質比較。沒有足夠的真實量測，就不能下結論。</p></div><div><h3>G2｜參數與品質的關係變了嗎</h3><p>檢查實際品質與預測的差異，並提供相關參數線索。不同頁面的品質監控實作不完全相同。</p></div><div><h3>G3｜這次預測還適用嗎</h3><p>輸入或預測超出模型熟悉範圍時，提醒工程師先確認預測能否採信。</p></div></div></details>
+  </section>
+
+  <section class="section" id="setup">
+    <div class="number">04 / 工程師首次設定</div><h2>要讓製程監控有製程可看，走連續監控主線</h2>
+    <p><span class="tag">工程設定</span>這是對「連續型化學製程健康監控」最直接的現有 UI 路徑；此處的「登錄」是登錄本工作區使用的版本，並不等於已接好現場設備。</p>
+    <div class="branch"><div><h3>第一次建立</h3><span class="key">監控設定 → 新增監控製程</span> → 填名稱、選資料源 → 完成五步。<p class="small">按下「建立模型」時同時新增名冊。已有製程請直接從原列「建立監控基準」或「重建基準」繼續。</p></div><div><h3>只想先整理名冊</h3><span class="key">監控設定 → 只登記製程，稍後建模</span> → 填名稱、資料源、區域 → <span class="key">登記製程</span>。<p class="small">這一步只有登記，還沒有分數；稍後從原列「建立監控基準」繼續。</p></div></div>
+    <p>暫時去看別的製程後，可在「監控設定」按「繼續上次的基準設定」返回原進度。此按鈕只在有進度時可用；重新整理或重啟服務不保證保留未保存工作。</p>
+    <details open><summary>連續監控模型的五步手順</summary><ol class="steps">
+      <li><strong>選資料源、命名製程並選參數</strong><p>先確認資料屬於哪條製程與產品，至少選兩個要監控的參數。替既有製程建模時，資料源依原登記綁定。</p></li>
+      <li><strong>挑合格正常資料作基準</strong><p>可用「自動建議平穩候選段」，或自選連續區間／生產段。核對圖與操作、檢驗紀錄；自動平穩不等於品質合格。此五步流程目前沒有九步中兩份確認名單的完整紀錄機制。</p></li>
+      <li><strong>設定評分窗長</strong><p>這個欄位以<strong>資料筆數</strong>計，不是分鐘。60 筆只有在每分鐘一筆時才對應 60 分鐘。這一步稱為「設定評分窗長」，結果會重播資料源全程；沒有獨立的測試起訖選擇器。</p></li>
+      <li><strong>按「建立模型」，看驗收與警告</strong><p>成功時會保存並登錄模型版本。驗收不可計算或誤報檢查不合格會擋住模型保存；<strong>偵測力不合格仍可能保存並成為目前使用的版本</strong>，所以不能只看「已存檔」就認定可放心使用。</p><p class="outcome">若失敗，先回「監控設定」檢查是否留下「待建立基準」列，從原列重試，避免反覆新增同名製程。</p></li>
+      <li><strong>完成後按「查看健康指標 →」</strong><p>檢查歷史回播、品質量測覆蓋與告警，再回製程監控確認該列的模型版本。當前顯示的歷史回播不是獨立的完整現場效能驗收。</p></li>
+    </ol></details>
+    <details><summary>已有製程，要重建模型或看版本怎麼做？</summary><p>「監控設定」該列的 <span class="key">重建基準</span>，會替<strong>同一製程</strong>建立新版本；成功後新版本成為目前使用的版本，舊版本保留在 <span class="key">版本與驗收紀錄</span>。不必刪除製程再新建。</p><p>模型紀錄可以看版本、驗收快照與稽核。目前 UI 沒有一般可點選的「指定版本回退」按鈕，不能把它當成已具備的功能。</p></details>
+    <div class="note attention"><strong>「移除製程」不是暫停告警。</strong><p>它會隱藏製程，並關閉相關未結事件。要找回名冊，從「監控設定」展開「已移除的製程」，按「查看紀錄與還原」後，再按「還原此製程」。已關閉的事件不會因此重新開案。這是管理維護操作，不能用來清掉看不懂的紅燈。</p></div>
+  </section>
+
+  <section class="section" id="batch">
+    <div class="number">05 / 工程分析支線</div><h2>批次模型是做「每批品質研究」，不是每日監控前置</h2>
+    <p>例如把一段固定時長內的製程參數，各自算平均值與波動，再學習「這一批的參數摘要 → 這一批的品質」。它適合比較不同批次或生產時段的品質映射、檢查可用基準，以及追查不可信的預測。</p>
+    <p>目前的「批」可由固定分鐘數切成分析批，<strong>不會自動代表真實批號或完整反應週期</strong>。分鐘數與頭尾修剪都須有工程理由；聚合後也可能遺失批內感測器關聯，不能因此取代連續資料路徑。</p>
+    <details open><summary>只想學操作：最快示範</summary><p><span class="key">歷史分析 → 訓練批次品質模型</span> → <span class="key">用示範資料體驗訓練</span> → 看 G1／G2／G3 與限制 → <span class="key">保存分析並完成</span> → 歷史分析的 <span class="key">已保存的批次分析</span>。</p><p class="small">固定使用示範基準，通常為機台 A、20 分鐘一批。這不是現場品質放行，也不代表示範沒有誤報或漏報。你不需要先把這份報告轉成連續模型。</p></details>
+    <details><summary>自行設定：簡易設定與逐步設定</summary><ol><li><strong>準備：</strong>選資料、機台、批長，按「準備基準與時間預覽」，看同產品的基準與較晚測試期間、曲線與量測批數。</li><li><strong>確認：</strong>分別確認穩定生產與品質合格、填依據，按「建立模型並驗證」。只有部分批次合格時，改用「逐步設定批次品質模型」逐批選取。</li><li><strong>完成：</strong>查看結果與不足項目，按「保存分析並完成」。出現告警也可保存；保存不等於驗證通過。</li></ol><p class="small">逐步設定就是原九步流程：選擇歷史資料 → 選擇機台 → 選擇製程參數 → 設定批次範圍 → 計算每批特徵 → 確認合格基準 → 訓練品質模型 → 驗證後段資料 → 查看結果並保存。第九步頁尾的保存按鈕才是此流程終點。</p><p>若第七步不能建模：至少兩批須同時符合「已選候選、確認穩態、品質合格、有有效量測」，並填確認依據。兩批只是最低操作門檻，不保證模型可靠。測試起點須晚於基準資料及量測可用時間；來源、機台、批長、參數、統計量與修剪設定須與建模一致。</p></details>
+    <div class="note"><strong>保存後會出現在哪裡？</strong><p>在「歷史分析 → 已保存的批次分析」回看；不會變成「製程監控」清單的現役模型，不會自動開案件或寄信。報告可在重啟後查看，但目前不能一鍵回填九步繼續編輯。</p></div>
+  </section>
+
+  <section class="section" id="data">
+    <div class="number">工程工具 / 資料管理</div><h2>換另一份資料，先沿用原模型檢查</h2>
+    <p>例如八月已建立模型，現在收到九月檔案：到側欄<strong>「資料管理」</strong>，不用先重建模型或再新增一條同名製程。</p>
+    <ol class="steps">
+      <li><strong>加入檔案，讀取預覽</strong><p>選 CSV／XLSX（10 MB 內），等「檔案已接收」。Excel 選工作表，必要時調整表頭列；CSV 核對編碼／分隔符。按「讀取欄位與預覽」，先確認時間、機台及產品有讀對。</p></li>
+      <li><strong>核對意義，保存資料版本</strong><p>選時間、時區、取樣間隔、機台／產品／操作模式，以及製程參數 X；沒有識別欄時才填整份資料的固定值。雙擊單位格輸入，按 Enter；只有無因次資料填 unitless。按「保存資料版本」，往下看實際時間曲線。</p><p class="outcome">日期用完整格式，例如 2026-09-01 08:30:00；不要只給 08:30 或月日不明的格式。模式中的「穩定生產」是操作狀態聲明，不表示品質合格。圖與保存摘要用 UTC 顯示。</p></li>
+      <li><strong>選原模型，核對適用範圍</strong><p>選已保存的連續模型版本，確認每個參數對到正確來源欄、訓練單位、機台／產品、取樣間隔與固定視窗起點。填核對人及依據，再勾確認；不確定模型原設定時，先查建模紀錄。</p></li>
+      <li><strong>執行檢查，保存報告供回看</strong><p>按「用所選模型檢查」，成功後自動顯示報告。看可評窗、觸發窗、持續觸發窗、排除列與無法判讀窗；必要時展開分段原因。下次從「已保存的檢查報告」重開，也可下載 JSON。</p></li>
+    </ol>
+    <h3>需要新基準時：建立候選並比較</h3>
+    <ol class="steps">
+      <li><strong>切換「建立候選並比較」</strong><p>先在上方選資料版本，再選這份資料已保存的原模型檢查報告。系統沿用原模型參數與設定，不用再填統計參數。</p></li>
+      <li><strong>帶入建議時間，預覽曲線</strong><p>依序按「帶入建議時間」「預覽訓練與比較範圍」。藍區較早，用於建模；金區較晚，用於比較，中間留間隔。可手動調整含時區的實際採樣起訖；建議時間不代表資料已合格。</p></li>
+      <li><strong>核對穩態與合格依據，建立候選</strong><p>填核對人與製程／品檢紀錄依據，分別勾穩定生產、產品合格且排除次級品，再按「建立候選模型」。缺值、跨生產段或時間缺口、其他產品、資料太少會被攔下，請依訊息調整。改資料或時間後需重新預覽確認。</p></li>
+      <li><strong>用較晚資料比較，保存供工程師審查</strong><p>看到「候選已保存，未啟用」，再按「用較晚資料比較」。看兩者共同可判讀窗的觸發比例、不同判斷與各自校準限制。報告可重開／下載 JSON，頁尾可看最近執行紀錄。</p><p class="outcome"><b>完成判準：</b>比較報告已保存，列出固定資料與兩模型。觸發變少不代表較好；沒有真值就不能判定誤報、漏報或驗收通過。候選仍未啟用。</p></li>
+    </ol>
+    <h3>讓首頁使用新資料或新模型：驗證與使用版本</h3>
+    <ol>
+      <li><strong>選模型來源及本次資料</strong><p>切換「驗證與使用版本」。只換資料就選原模型檢查報告；需要新基準才選候選。選另一批已保存資料，核對時間、機台／產品與參數對應，填人員及依據後執行工程驗證。</p></li>
+      <li><strong>分開看「能否運算」與「是否有效」</strong><p>工程可用不代表現場驗收。看可判讀窗、排除列與原因、校準限制；可選視窗看曲線及下載 JSON／CSV。沒有真實標註的誤報、漏報、提前告警與回歸辨識一律待驗證；換檔不等於獨立資料。</p></li>
+      <li><strong>預覽，確認後才切換首頁</strong><p>下方選製程及保留原模型／使用候選，按「預覽使用這份資料與模型」。核對新舊版本、填執行人與理由、勾選僅離線用途，再按「確認套用預覽的變更」。</p><p class="outcome"><b>完成判準：</b>出現「已套用工作區 rN」，首頁顯示新資料名稱、rN 與資料末窗時間；進產線頁看到同一份固定報告。此流程不新增正式告警。</p></li>
+      <li><strong>需要時回退</strong><p>展開「回退：查看已保存的使用版本」，選歷史版本、預覽回退、填理由並確認套用。第一次啟用會保留原模型與評分結果為 r0；回退會新增紀錄，不刪掉新版、不重新訓練。r0 只保留舊回播結果，沒有原始 X 曲線快照。</p></li>
+    </ol>
+    <div class="note attention"><strong>本版只評 X，品質與現場效能仍待驗證。</strong><p>支援跨檔工程驗證、離線版本啟用／回退與首頁資料連動。尚未評估 Y／Ŷ／G1／G2／G3、批次模型重用或現場接流；沒有真值就不能判定誤報／漏報或產品合格。模型、資料損壞或同名產線重建會拒用，不會悄悄改回舊資料。</p></div>
+    <details><summary>沒有結果、格式不符或要重開資料時</summary><p>沒有連續模型仍可保存與看曲線。取樣間隔／單位不符會阻擋；此版不自動換算。產品／模式／生產段／時間缺口會切開，不足整窗的部分明示排除，缺 X 的窗標無法判讀。相同內容與設定重傳沿用版本，內容或設定變更另存。已保存資料預設在專案 data/workspace，重啟後可重開；未保存表單不保證恢復，中斷任務不自動續跑。</p></details>
+  </section>
+
+  <section class="section" id="history">
+    <div class="number">06 / 工程分析支線</div><h2>歷史段落分析：找差異，輔助解釋</h2>
+    <p>這頁回答「哪個參數的平均、波動或範圍，與基準段不一樣」，方便工程師比較歷史情境。<strong>它不是模型版本歷史，也不是告警歷史。</strong></p>
+    <ol class="steps"><li><strong>「歷史分析 → 開始時段差異比較」，選資料源</strong><p>此頁獨立選資料源，沒有從製程監控事件自動帶入事件時間、目前模型或該模型的基準。</p></li><li><strong>選分段法、參數與統計量</strong><p>「去頭尾取中間」用中間資料；「穩態偵測」尋找平穩段；「小波高頻」依變動特徵分段。方法由工程師依目的選擇，結果差異不代表某一個一定較正確。</p></li><li><strong>按「分析」，讀曲線及偏離排序</strong><p>綠帶為本分析基準、紫帶為比較區；圖最多顯示前六個參數，表格顯示前二十筆排序。標「樣本不足」的格子不能當正常。</p></li><li><strong>把發現帶回原紀錄核對</strong><p>顯著差異只提供調查方向，不會開案、關案、修改控制限或更新模型。若要調整模型，另由工程師回該製程重建並驗證。</p></li></ol>
+    <p class="small">目前 UI 沒有自選比較起訖欄位；採資料源預設的基準與比較段。不要把它誤當成可直接調查任何一筆告警時間的通用工具，也不要因逐參數統計沒差異，就排除多參數關聯的偏移。</p>
+  </section>
+
+  <section class="section" id="pages">
+    <div class="number">07 / 需要時查表</div><h2>所有主要頁面與次要動作</h2>
+    <div class="table-wrap"><table><thead><tr><th scope="col">頁面／入口</th><th scope="col">現有功能</th><th scope="col">使用時記住</th></tr></thead><tbody>
+      <tr><td>製程監控</td><td>製程搜尋、狀態篩選、四項摘要、異常優先排序、各列建議動作。</td><td>資料來源最後一窗的判斷與未結案件是兩件事；沒有新告警仍可能有未結案。</td></tr>
+      <tr><td>製程明細</td><td>選一條製程，查看歷史健康記錄、告警歷史、模型建立資訊；進入該線事件處置。</td><td>目前「一條產線」對應一筆登記製程，不是自動把所有 machine_id 聚合成實體產線。</td></tr>
+      <tr><td>健康指標／異常證據</td><td>歷史回播、健康及品質趨勢、點窗詳情、門檻試算、時間線 CSV。</td><td>開啟結果會記錄持續告警事件；CSV 使用完整回播結果，圖表可能只顯示部分點。</td></tr>
+      <tr><td>告警待辦</td><td>狀態篩選、指定產線、搜尋事件／參數、看證據、認領、記錄關案、事件 CSV。</td><td>「匯出事件 CSV」目前匯出全部事件，不是只匯出畫面篩選結果。效益金額為假設估算。</td></tr>
+      <tr><td>版本與驗收紀錄</td><td>現役版本、歷史版本、驗收快照、建立時間、稽核動作與服役期事件數。</td><td>讀取既有紀錄；沒有任意選版本回退的 UI。</td></tr>
+      <tr><td>資料管理／候選及使用版本</td><td>外部資料、連續 X 檢查、候選／比較、工程驗證、預覽後啟用／回退、首頁連動及 JSON／CSV 證據。</td><td>只有確認套用才改首頁離線版本；Y 品質與現場效能待驗證，不新增正式事件。</td></tr>
+      <tr><td>已保存的批次分析</td><td>選擇已存報告，回看基準／測試時間、確認依據、品質預測與限制。</td><td>唯讀報告；與現役模型清單分開。</td></tr>
+      <tr><td>結果頁：判讀顯示與門檻試算（選用）</td><td>切換健康結果頁「點時間窗詳情」的白話／技術呈現。</td><td>不是登入權限，不會隱藏所有工程功能，也不會改變偵測結果。</td></tr>
+      <tr><td>新增製程／重建／移除</td><td>建立名冊、替同製程建立新版本、隱藏製程並關閉相關未結事件。</td><td>建議由負責模型與名冊的工程人員操作，這是分工建議，尚無角色授權強制。</td></tr>
+    </tbody></table></div>
+  </section>
+
+  <section class="section" id="faq">
+    <div class="number">08 / 卡關時</div><h2>先找對問題，不要反覆重建</h2>
+    <details><summary>新增製程後，為什麼沒有分數？</summary><p>只建立了名冊，狀態會是「待建模」。到「監控設定」，從原列按「建立監控基準」進連續五步；不是去做批次分析才會出分數。</p></details>
+    <details><summary>做完批次九步，為什麼產線還是待建模？</summary><p>批次分析保存到另一份報告清單，沒有登錄成該製程的連續監控模型。目前兩條管線沒有自動轉換入口。</p></details>
+    <details><summary>第九步要怎麼結束？</summary><p>確認結果屬於目前設定，在頁尾按「保存分析並完成」。成功會回「歷史分析」並開啟已保存報告；失敗依畫面原因修正後重試。改過基準或前處理時，須重新建模與評分後才能保存。</p></details>
+    <details><summary>按關案後，製程監控為什麼仍是紅色？</summary><p>關案是「案件已處理」；製程監控顏色是「資料的模型判斷」。它不會因你關案而把歷史異常改成正常。相同已處理證據不應被重複開案，但新的證據仍可產生待辦。</p></details>
+    <details><summary>圖上沒有實際 Y，或沒有可信帶，代表品質穩定嗎？</summary><p>不代表。可能只是還沒有量測、樣本太少，或模型無法提供可信帶。先補資料；無量測不能用預測自己證明品質合格。</p></details>
+    <details><summary>自動選段、建模完成、驗收 PASS，可以當放行依據嗎？</summary><p>不可以直接等同品質放行。自動選段是統計候選、模型完成是程式計算成功、驗收是指定資料與判準的結果。產品品質、現場資料適用性與製程處置仍須由負責人核對。</p></details>
+    <details><summary>重新開啟後，哪些東西還在？</summary><p>已登錄的連續模型、製程名冊、事件，以及已保存的批次分析會寫入檔案；未保存的精靈進度不保證恢復。預設檔案位於系統暫存目錄下 <code>health_index_demo_models</code>，可能被清理；工程師可用 <code>HEALTH_INDEX_MODELS_DIR</code> 指定持久位置。</p><p class="small">本頁是操作文件，沒有保存這些資料的功能。不要把閱讀勾選當成系統處置紀錄。</p></details>
+  </section>
+
+  <section class="section" id="direction">
+    <div class="number">09 / 2026-09-22 已套用</div><h2>日常工作在前，工程工具在後</h2>
+    <p>導覽依工作目的分組，不再把建模、登記、看盤與研究排成同一串步驟。主畫面提供製程及下一個動作，參數設定與管理操作放在需要時才進入的頁面。</p>
+    <div class="mini-grid"><div><h3>一線看盤</h3><p>「製程監控」選製程，明細先顯示資料時間、健康趨勢與事件。模型細節可展開查看。</p></div><div><h3>工程設定</h3><p>「監控設定」統一名冊及連續基準。已有製程從原列操作，避免重複登記。</p></div><div><h3>歷史研究</h3><p>「歷史分析」用兩個問題區分批次品質與時段差異，保存報告留在同一區回看。</p></div></div>
+    <p class="small" style="margin-top:16px">導覽分工沒有新增登入權限。此版完成程式與操作走查；仍需由真實值班人員試用，確認是否符合現場工作順序。</p>
+  </section>
+
+  <section class="section" id="sources">
+    <div class="number">10 / 詞彙與查核</div><h2>必要名詞，知道意思就夠</h2>
+    <dl class="glossary"><dt>製程／產線</dt><dd>本 UI 中的一個登記監控對象，綁定資料源；不等於按了按鈕就建立實體設備。</dd><dt>基準／Golden</dt><dd>經核對可代表合格正常狀態的歷史資料，用來教模型「正常長怎樣」。</dd><dt>X、Y、Ŷ</dt><dd>X 是製程參數；Y 是實際品質量測；Ŷ 是模型預測的品質。</dd><dt>模型</dt><dd>學過基準後的數學參考，不是資料源，也不是設備控制器。</dd><dt>時間窗／分析批</dt><dd>連續模型的窗長通常以資料筆數設定；批次頁的批長以分鐘設定。兩者不能直接混用。</dd><dt>DQI／資料品質</dt><dd>資料完整性與有效性線索；不等於產品品質已合格。</dd><dt>現役模型</dt><dd>本工作區對該製程目前使用的模型版本；不保證已接到現場資料或完成所有工程驗收。</dd><dt>告警事件</dt><dd>需追蹤處置的紀錄，具有待認領／處理中／已關案狀態。</dd></dl>
+    <details><summary>工程師查核：本文件依據與範圍</summary><p>以 2026-09-23 工作區實作為準，沒有把歷史設計文件的未完成功能寫成已提供。前端流程與後端資料流已分別核對；本文件不宣稱真實產線偵測率、提前量或誤報率已驗證。</p><ul class="source-list">
+      <li><code>frontend/workbench.py</code>：製程監控動作、事件處置卡、操作指引與頁面命名。</li>
+      <li><code>frontend/demo_app.py</code>：五步模型、建模保存、結果回播開案、門檻試算、事件 CSV、製程名冊與歷史段落分析回呼。</li>
+      <li><code>frontend/fleet.py</code>：逐製程明細、歷史健康趨勢、事件及版本讀取。</li>
+      <li><code>frontend/batch_onboarding.py</code>／<code>batch_wizard.py</code>／<code>batch_analysis.py</code>：批次三段／九步、獨立模型與報告保存。</li>
+      <li><code>src/health_index/deploy/demo.py</code>／<code>assets.py</code>／<code>events.py</code>：登錄、驗收門檻、版本及案件行為。</li>
+      <li><code>src/health_index/health.py</code>／<code>src/health_index/deploy/runner.py</code>：健康總分、各類超限與持續告警的關係。</li>
+      <li><code>docs/guides/deploy_guide.md</code>、<code>docs/design/batch_avm_design.md</code>：部署邊界及兩條模型路徑的設計背景；若與現有程式不一致，本手順採目前實作。</li>
+    </ul></details>
+  </section>
+  <footer>ProcessGuard 操作手順 · PG-UI-01 · 2026-09-23<br>離線 HTML｜一線閱讀主線＋工程師按需展開｜本文件不會操作設備、修改模型或寫入事件。</footer>
+</main>
+</div>
+<script>
+(()=>{
+  const answers={
+    daily:['從「製程監控」開始。','查看「需要確認」與「未結事件」，依該列動作進入證據或待辦。'],
+    new:['「監控設定 → 新增監控製程」。','完成連續五步建立基準。若只要整理名冊，改用「只登記製程，稍後建模」。不需要先跑批次九步。'],
+    placeholder:['「監控設定」找到原製程，再按「建立監控基準」。','這會替已登記製程建立連續監控模型；不用另建同名製程。'],
+    data:['「資料管理 → 加入另一份資料」。','先保存並用原模型檢查 X；要試建新基準才建立候選。到「驗證與使用版本」完成工程驗證、預覽並確認後，可更換或回退首頁離線版本；現場效能待驗證。'],
+    batch:['「歷史分析 → 訓練批次品質模型」。','用簡易三段或進階九步比較每批品質，保存到「已保存的批次分析」。目前不會自動發布成連續模型。'],
+    compare:['「歷史分析 → 開始時段差異比較」。','比較資料源預設基準與比較段的參數差異；若你要看某筆事件，應先從該事件的「查看異常證據」開始。']
+  };
+  document.getElementById('task-select').addEventListener('change',e=>{
+    const [title,text]=answers[e.target.value];const target=document.getElementById('task-answer');target.replaceChildren();const strong=document.createElement('strong');strong.textContent=title;target.append(strong,document.createTextNode(text));
+  });
+  const allDetails=()=>Array.from(document.querySelectorAll('details'));
+  const expand=document.getElementById('expand');
+  expand.addEventListener('click',()=>{const open=expand.getAttribute('aria-expanded')!=='true';allDetails().forEach(d=>d.open=open);expand.setAttribute('aria-expanded',String(open));expand.textContent=open?'收合全部說明':'展開全部說明';});
+  document.querySelectorAll('[data-check]').forEach(c=>c.addEventListener('change',()=>{document.getElementById('check-progress').textContent=`已確認 ${document.querySelectorAll('[data-check]:checked').length} / 5 項`;}));
+  document.getElementById('print').addEventListener('click',()=>window.print());
+  let beforePrint=[];
+  window.addEventListener('beforeprint',()=>{beforePrint=allDetails().map(d=>d.open);allDetails().forEach(d=>d.open=true);});
+  window.addEventListener('afterprint',()=>{allDetails().forEach((d,i)=>d.open=beforePrint[i]??false);});
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 """G4 模型生命週期：per-product 模型庫 + 模型時效評估（重建基準觸發）+ 哨兵。
 
-第一性原理（docs/deployment_plan.md §6 G4）：單一產品一個模型；製程**刻意變更**（新配方/換料）或基準
+第一性原理（docs/plans/deployment_plan.md §6 G4）：單一產品一個模型；製程**刻意變更**（新配方/換料）或基準
 **自然老化**後須重建 golden 基準。本模組提供 (a) per-product 模型庫（目錄式，重用 bundle save/load）；
 (b) 時效評估——以「現場確認為正常」的近期 golden 餵入現役模型，若仍持續判不健康 → 建議重建；
 (c) 重建便利（refit + 版本替換）。

@@ -10,7 +10,7 @@
 - **刻意排除**：``CO2(tCO2)``（與 Usage 相關 0.988＝Y 代理，當 X 會洩漏）、``NSM``（午夜起秒數＝時間索引、
   非製程感測器）、``Load_Type``/``WeekStatus``（類別 regime/日曆，非連續感測器）。誠實標：避免循環/時間洩漏。
 - **grade＝"A"（單一鋼廠＝單一產品）**；Load_Type（輕/中/最大負載）為日內操作循環，含於 golden 代表性段
-  （非換產品 campaign）。**timestamp 為真實 15 分鐘鏈**（異於 CCPP 的合成索引）。
+  （非換產品 campaign）。**timestamp 為來源標記時間**（異於 CCPP 的合成索引），整列依日期排序；不推改午夜日期。
 - p=4 低維 → L1 MinCovDet/L2 PCA/L4 全鏈皆可跑。
 
 兩個註冊變體（鏡像 ccpp）：
@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -68,7 +69,8 @@ def _ensure_csv(data_dir: str) -> str:
         return csv
     raise FileNotFoundError(
         f"Steel 資料未就緒（缺 {csv} 與 {raw}）。請下載 {_DOWNLOAD_URL} 解壓到 {data_dir}"
-        "（含 Steel_industry_data.csv），或直接放置 steel.csv（欄：lag_react,lead_react,lag_pf,lead_pf,Usage_kWh,date）。"
+        "（含 Steel_industry_data.csv），或直接放置 steel.csv（欄：lag_react,lead_react,lag_pf,lead_pf,Usage_kWh,date；"
+        "date 使用官方 DD/MM/YYYY HH:MM 格式）。"
     )
 
 
@@ -121,13 +123,21 @@ def load(
         FileNotFoundError: 資料未就緒（見 ``_ensure_csv``）。
     """
     df = pd.read_csv(_ensure_csv(data_dir))
+    if not all(isinstance(value, str) and re.fullmatch(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}", value)
+               for value in df["date"]):
+        raise ValueError("Steel 來源時間須為完整的 DD/MM/YYYY HH:MM；不接受數字或只有日期。")
+    ts = pd.to_datetime(df["date"], format="%d/%m/%Y %H:%M", errors="coerce")
+    if ts.isna().any() or ts.duplicated().any():
+        raise ValueError("Steel 來源時間有缺值、無法解析或重複；不可用合成時間取代。")
+    # The official CSV puts each day's 00:00 row after 23:45. Preserve the
+    # supplied date and whole X/Y row, rather than guessing it means next day.
+    order = ts.sort_values(kind="stable").index
+    df = df.loc[order].reset_index(drop=True)
+    ts = ts.loc[order].reset_index(drop=True)
     X = df[list(X_COLUMNS)].to_numpy(dtype=float)
     y = df[Y_COLUMN].to_numpy(dtype=float)
     n = len(df)
     g = max(2, int(golden_frac * n))
-    ts = pd.to_datetime(df["date"], dayfirst=True, errors="coerce")  # 真實 15 分鐘時序
-    if ts.isna().any():  # 格式異常 → 退回規則網格（誠實：仍為等距重放索引）
-        ts = pd.date_range("2018-01-01", periods=n, freq="15min")
     golden_mask = np.zeros(n, dtype=bool)
     golden_mask[:g] = True
 

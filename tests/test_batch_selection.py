@@ -105,7 +105,10 @@ def test_cut_batches_fixed_duration_and_y_aggregation():
     spans = res["spans"]
     assert len(spans) >= 3
     lens = [e - s for s, e in spans]
-    assert all(l == 60 for l in lens[:-1])  # freq=1min → 每批 60 列
+    assert all(0 < l <= 60 for l in lens)  # A grade change terminates a window early.
+    for s, e in spans:
+        rows = ds.frame.iloc[res["frame_positions"][s:e]]
+        assert rows["grade_label"].nunique() == 1  # Never average different products' Y.
     assert res["X"].shape[1] == len(ds.x_columns)
     assert len(res["y"]) == len(spans)
     assert np.isfinite(res["y"]).sum() >= len(spans) - 1  # y_every=5 → 幾乎每批有實驗室樣本
@@ -126,7 +129,8 @@ def test_cut_batches_requires_machine_when_ambiguous():
 def test_cut_batches_time_window_restricts_rows():
     ds, _ = _fleet()
     res = cut_batches(ds.frame, ds.x_columns, machine="A", start="2026-03-01 01:00", end="2026-03-01 03:00", batch_minutes=60)
-    assert len(res["spans"]) == 2  # 兩小時 → 兩批
+    assert len(res["spans"]) == 4  # Two clock buckets split again at product changes.
+    assert sum(e - s for s, e in res["spans"]) == 120
 
 
 def test_e2e_selection_to_quality_and_mapping():

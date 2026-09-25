@@ -1,6 +1,6 @@
 """L2 多變量統計製程管制（MSPC）：PCA → T² / SPE / GSI + 控制限 + RBC 肇因。
 
-依 ``docs/avm_metrics_definitions.md`` 與 ``redteam_reconciliation.md``：
+依 ``docs/research/avm_metrics_definitions.md`` 與 ``docs/audits/redteam_reconciliation.md``：
 - **T²**（Hotelling）：保留 k 主成分子空間內變異 = Σ t_i²/λ_i。
 - **SPE / Q**：殘差子空間 ‖x − x̂‖² —— **隱性多變量飄移的主訊號**（每變數在規格內、僅相關
   結構偏移時，偏移落在殘差空間 → SPE 升高，而單變數 SPC 抓不到）。這正是本 index 存在的理由。
@@ -40,7 +40,8 @@ class MSPCModel:
         self.std_ = X.std(axis=0) + 1e-9
         Xs = (X - self.mean_) / self.std_
         p = Xs.shape[1]
-        cov = np.cov(Xs, rowvar=False)
+        # np.cov returns a scalar for one feature (including a one-score projection).
+        cov = np.atleast_2d(np.cov(Xs, rowvar=False))
         eigvals, eigvecs = np.linalg.eigh(cov)
         order = np.argsort(eigvals)[::-1]
         self.eigvals_ = np.clip(eigvals[order], 1e-12, None)

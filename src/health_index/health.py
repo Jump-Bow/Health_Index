@@ -235,7 +235,7 @@ class HealthIndex:
     ) -> float:
         """門檻可移植性哨兵：只用 golden 算窗級 HI floor，逼近告警門檻則 fail-loud（Rule 12）。
 
-        桶5 調查結論（``docs/decision_threshold_calibration.md``，經 ≥2 紅隊複審）：固定
+        桶5 調查結論（``docs/design/decision_threshold_calibration.md``，經 ≥2 紅隊複審）：固定
         ``hi_alarm_threshold=0.6`` 下 golden FPR≈0，**per-dataset 自動校準 not warranted**（有 recall 收益
         但 hold-out FPR 代價不可接受；真實失效屬偵測力非門檻）。
 
@@ -264,7 +264,7 @@ class HealthIndex:
         if floor < thr + margin:
             warnings.warn(
                 f"golden HI floor={floor:.3f} 逼近告警門檻 {thr}（margin {margin}）→ 固定門檻可能不可移植/"
-                "對輕微 drift 漏報。見 docs/decision_threshold_calibration.md（校準經 ≥2 紅隊驗證 not warranted）。",
+                "對輕微 drift 漏報。見 docs/design/decision_threshold_calibration.md（校準經 ≥2 紅隊驗證 not warranted）。",
                 RuntimeWarning,
                 stacklevel=2,
             )

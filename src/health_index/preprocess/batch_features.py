@@ -7,7 +7,7 @@
 - ``batches``：以 ``(start, end)`` row span 表示一批（end exclusive），與 ``features.segment_statistics``
   的 segments 契約一致。
 - ``trim_frac``：每批**同法**丟頭丟尾比例（保留中間 1−2·frac；連續製程反應時間相近時各批點數近似，
-  極值統計偏差可忽略——見 ``docs/batch_avm_design.md`` §4）。
+  極值統計偏差可忽略——見 ``docs/design/batch_avm_design.md`` §4）。
 - ``count`` 走**原生格**（真實批長，餵 DQIx，不進 resample）；``cv`` 有 ``|mean|`` floor 防除零；
   ``min/max/range`` 為極值統計（跨批長度不一時偏差，UI/模型層應配 n 一致性閘或改 fixed-p 分位）。
 - resample 僅**畫圖層**用（疊圖中位/分位帶）；先算 count 再 resample（設計 §3）。

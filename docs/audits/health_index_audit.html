@@ -1,0 +1,458 @@
+<title>Health_Index 稽核台帳</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  :root{
+    --ground:#eef1f1;
+    --surface:#ffffff;
+    --surface-2:#f7f9f9;
+    --ink:#111a1d;
+    --ink-2:#3c4c52;
+    --muted:#697a80;
+    --rule:#d6dedf;
+    --rule-strong:#b8c4c6;
+    --accent:#0d6b74;
+    --accent-soft:#e3f0f0;
+    --crit:#a92d20;
+    --crit-soft:#fbeae8;
+    --warn:#8a5a10;
+    --warn-soft:#fbf1e2;
+    --ok:#2f6b45;
+    --ok-soft:#e7f2ea;
+    --dead:#7b6a86;
+    --dead-soft:#f1edf4;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+    --disp:Archivo,"Noto Sans TC",system-ui,sans-serif;
+    --body:"Noto Sans TC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){
+      --ground:#0d1315; --surface:#141d20; --surface-2:#182225;
+      --ink:#e8eeee; --ink-2:#b6c4c6; --muted:#8b9b9e;
+      --rule:#263437; --rule-strong:#3a4c50;
+      --accent:#4fb3ba; --accent-soft:#16302f;
+      --crit:#f08a7c; --crit-soft:#33201d;
+      --warn:#e0aa5c; --warn-soft:#2e2418;
+      --ok:#79c295; --ok-soft:#172c20;
+      --dead:#b7a3c4; --dead-soft:#241d29;
+    }
+  }
+  :root[data-theme="dark"]{
+    --ground:#0d1315; --surface:#141d20; --surface-2:#182225;
+    --ink:#e8eeee; --ink-2:#b6c4c6; --muted:#8b9b9e;
+    --rule:#263437; --rule-strong:#3a4c50;
+    --accent:#4fb3ba; --accent-soft:#16302f;
+    --crit:#f08a7c; --crit-soft:#33201d;
+    --warn:#e0aa5c; --warn-soft:#2e2418;
+    --ok:#79c295; --ok-soft:#172c20;
+    --dead:#b7a3c4; --dead-soft:#241d29;
+  }
+
+  *{box-sizing:border-box}
+  body{background:var(--ground);color:var(--ink);font-family:var(--body);line-height:1.7;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1040px;margin:0 auto;padding:40px 24px 96px}
+
+  /* ---- masthead ---- */
+  .mast{border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:8px}
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+           color:var(--accent);margin:0 0 10px}
+  h1{font-family:var(--disp);font-size:clamp(30px,5vw,46px);line-height:1.1;margin:0;
+     font-weight:700;letter-spacing:-.02em;text-wrap:balance}
+  .sub{color:var(--ink-2);margin:12px 0 0;max-width:62ch;font-size:15.5px}
+
+  .runmeta{display:flex;flex-wrap:wrap;gap:0;margin:0 0 44px;
+           border:1px solid var(--rule);border-top:none;background:var(--surface)}
+  .runmeta div{flex:1 1 150px;padding:12px 16px;border-right:1px solid var(--rule)}
+  .runmeta div:last-child{border-right:none}
+  .runmeta dt{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;
+              color:var(--muted);margin:0 0 3px}
+  .runmeta dd{margin:0;font-family:var(--disp);font-size:19px;font-weight:600;
+              font-variant-numeric:tabular-nums}
+
+  h2{font-family:var(--disp);font-size:13px;letter-spacing:.13em;text-transform:uppercase;
+     color:var(--ink);margin:56px 0 4px;font-weight:700}
+  h2 + .lede{color:var(--muted);margin:0 0 22px;font-size:14.5px;max-width:70ch}
+  h3{font-family:var(--disp);font-size:19px;margin:0;font-weight:600;letter-spacing:-.01em}
+
+  p{margin:0 0 14px}
+  a{color:var(--accent)}
+  code{font-family:var(--mono);font-size:.88em;background:var(--surface-2);
+       border:1px solid var(--rule);border-radius:3px;padding:1px 5px}
+
+  /* ---- headline verdict ---- */
+  .verdict{background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--crit);
+           padding:22px 26px;margin:0 0 12px}
+  .verdict p{margin:0;font-size:16.5px;color:var(--ink)}
+  .verdict strong{color:var(--crit)}
+
+  .tblwrap{overflow-x:auto;border:1px solid var(--rule);background:var(--surface)}
+  table{border-collapse:collapse;width:100%;font-size:14px;min-width:520px}
+  th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--rule)}
+  thead th{font-family:var(--mono);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+           color:var(--muted);background:var(--surface-2);font-weight:500;white-space:nowrap}
+  tbody tr:last-child td{border-bottom:none}
+  .num{font-variant-numeric:tabular-nums;font-family:var(--mono);font-size:13px;text-align:right}
+  .rowlab{font-weight:500}
+  .bad{color:var(--crit);font-weight:600}
+  .good{color:var(--ok);font-weight:600}
+  caption{caption-side:bottom;text-align:left;padding:9px 14px;font-size:12.5px;
+          color:var(--muted);border-top:1px solid var(--rule);background:var(--surface-2)}
+
+  /* ---- findings ledger ---- */
+  .item{background:var(--surface);border:1px solid var(--rule);border-left:4px solid var(--rule-strong);
+        margin:0 0 14px}
+  .item.p0{border-left-color:var(--crit)}
+  .item.p1{border-left-color:var(--warn)}
+  .item.p2{border-left-color:var(--accent)}
+  .item.p3{border-left-color:var(--muted)}
+  .item-hd{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:16px 22px 0}
+  .id{font-family:var(--mono);font-size:11.5px;color:var(--muted);letter-spacing:.06em;
+      white-space:nowrap;padding-top:3px}
+  .item-bd{padding:10px 22px 20px}
+  .item-bd > p:last-child{margin-bottom:0}
+
+  .tags{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;padding-top:2px}
+  .tag{font-family:var(--mono);font-size:10px;letter-spacing:.07em;text-transform:uppercase;
+       padding:3px 8px;border-radius:2px;white-space:nowrap}
+  .t-crit{background:var(--crit-soft);color:var(--crit)}
+  .t-warn{background:var(--warn-soft);color:var(--warn)}
+  .t-ok{background:var(--ok-soft);color:var(--ok)}
+  .t-acc{background:var(--accent-soft);color:var(--accent)}
+  .t-dead{background:var(--dead-soft);color:var(--dead)}
+
+  .ev{font-family:var(--mono);font-size:12.5px;line-height:1.65;background:var(--surface-2);
+      border:1px solid var(--rule);padding:11px 14px;margin:0 0 14px;overflow-x:auto;
+      white-space:pre-wrap;color:var(--ink-2)}
+  .fixlabel{font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;
+            color:var(--accent);margin:0 0 5px;font-weight:500}
+  .warnbox{border-left:3px solid var(--warn);background:var(--warn-soft);padding:11px 15px;
+           margin:14px 0 0;font-size:14px;color:var(--ink)}
+  .warnbox .fixlabel{color:var(--warn)}
+
+  ul{margin:0 0 14px;padding-left:20px}
+  li{margin-bottom:5px}
+  li:last-child{margin-bottom:0}
+
+  .refuted h3{color:var(--ink-2);font-size:16px}
+  .refuted .item{border-left-color:var(--dead);opacity:.94}
+
+  footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--rule);
+         font-size:13px;color:var(--muted)}
+  footer p{margin:0 0 8px;max-width:74ch}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<div class="wrap">
+
+  <header class="mast">
+    <p class="eyebrow">第一性原理稽核 · 2026-09-05</p>
+    <h1>Health_Index 稽核台帳</h1>
+    <p class="sub">從程式碼與實測重新推導，而非沿用既有文件結論。原始發現 210 筆，經三視角對抗性複審淘汰後，餘 <strong>7 個根因</strong>需處理。所有數字為本次實跑輸出。</p>
+  </header>
+
+  <dl class="runmeta">
+    <div><dt>子代理</dt><dd>68</dd></div>
+    <div><dt>原始發現</dt><dd>210</dd></div>
+    <div><dt>複審淘汰</dt><dd>11 / 18</dd></div>
+    <div><dt>測試現況</dt><dd>542 綠</dd></div>
+    <div><dt>程式規模</dt><dd>19.4k 行</dd></div>
+  </dl>
+
+  <h2>核心結論</h2>
+  <div class="verdict">
+    <p>在唯一保留真實時序的基準 <code>tep_tp</code> 上，用資料集自帶的 golden 真值段，<strong>DoD#1 與 DoD#2 同時不通過</strong>——而這是專案自己的 <code>acceptance</code> 模組量出來的。驗收 gate 只在時間結構被破壞的 <code>tep</code> 上通過。</p>
+  </div>
+
+  <div class="tblwrap">
+    <table>
+      <caption>實跑：<code>acceptance_from_dataset(name, window=60)</code>，資料集自帶 golden 真值段</caption>
+      <thead><tr>
+        <th>資料集</th><th>時序</th><th class="num">golden FPR</th><th class="num">HI 下限</th>
+        <th class="num">drift recall</th><th>fpr_ok</th>
+      </tr></thead>
+      <tbody>
+        <tr><td class="rowlab"><code>tep</code></td><td>iid 重抽，已破壞</td>
+            <td class="num good">0.00</td><td class="num">0.786</td>
+            <td class="num good">1.00</td><td class="good">通過</td></tr>
+        <tr><td class="rowlab"><code>tep_tp</code></td><td>保留真實自相關</td>
+            <td class="num bad">0.12</td><td class="num">0.549</td>
+            <td class="num bad">0.00</td><td class="bad">不通過</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p style="margin-top:14px;color:var(--ink-2);font-size:14.5px">
+    目標 FPR 為 0.05。<code>tep</code> 的預設 <code>time_preserving=False</code> 對各 campaign 做 iid 重抽——docstring 自述「消非平穩混淆，但<strong>毀時序</strong>」。我實測其 golden 段 lag-1 自相關由原始 <code>m1d00</code> 的 0.417 降至 0.007，PC1 ρ₁=0.041 未達門檻，自相關區塊化因此從未啟用。
+  </p>
+
+  <h2>P0 · 打穿 DoD，修法明確</h2>
+  <p class="lede">兩項皆經對抗複審存活，且我已獨立重現。</p>
+
+  <div class="item p0">
+    <div class="item-hd">
+      <span class="id">RC-A</span>
+      <h3>產品所有告警路徑關掉了唯一抓得到隱性飄移的那條腿</h3>
+      <div class="tags"><span class="tag t-crit">blocker</span><span class="tag t-ok">0/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p><code>health.py:365</code> 自述 <code>alarm()</code> 是「單一權威告警出口＝<code>is_alarm ∨ fwer_alarm</code>」，且最弱飄移只由 fwer 腿補。後端 <code>runner.py:61</code>、<code>acceptance.py:92</code> 預設都是 <code>True</code>，但每一個產品消費端都傳 <code>False</code>：<code>demo.py:392/658/694/715/905</code>、<code>lifecycle.py:93</code>、<code>demo_app.py:791/1098</code>、<code>fleet.py:42</code>。</p>
+      <div class="ev">實測 tep_tp / golden 0–3000 / window 60 / 70 窗
+
+                    compute_fwer=False      compute_fwer=True
+  golden   (50 窗)   raw 0  persisted 0     raw 1  persisted 0
+  clean_reentry (5)  raw 0  persisted 0     raw 0  persisted 0
+  drift    (5 窗)    raw 0  persisted 0  ←  raw 5  persisted 5  ✓
+  耗時                      6.3 s                  10.0 s</div>
+      <p>打開後 DoD#2 recall 由 0/5 變 5/5、DoD#1 誤報維持 0/50、DoD#3 乾淨回歸維持 0/5。<code>persistence_k=2</code> 吸收掉 raw 層的抖動。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>不要只改預設值——照專案自己的 A20 前例（window 凍進 bundle 當單一真相），在 <code>bundle.build_bundle</code> 加 <code>alarm_mode</code> 欄位，建模時凍結；<code>score_timeline</code> 與 <code>window_detail</code> 的參數預設改為 <code>None</code> → 讀 bundle。這樣時間線與下鑽面板<strong>結構上不可能</strong>再分岔（順帶消滅 RC-R 的自我矛盾）。</p>
+      <div class="warnbox">
+        <p class="fixlabel">耦合警告 · 不要一起改 acceptance</p>
+        <p style="margin:0">acceptance 量的是 <strong>raw</strong> 告警，沒有 persistence 保護。我實測不同 golden 段下開啟 fwer 的 raw FPR：<code>(0,1200)</code>→<strong>0.90</strong>、<code>(200,1000)</code>→<strong>0.50</strong>。<code>demo.py:658</code> 要等 FWER 小樣本校準（下方 P1）補上護欄後再改，否則驗收會開始亂擋。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="item p0">
+    <div class="item-hd">
+      <span class="id">RC-H</span>
+      <h3>驗收所評的 golden 段窄且不具代表性，且可跨次重選</h3>
+      <div class="tags"><span class="tag t-crit">blocker</span><span class="tag t-warn">1/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p>複審推翻了原本的「切分非獨立」歸因——改成隨機或 interleaved 切分後 hold-out FPR 完全一樣。真正的缺陷是 <code>'auto'</code> 只圈出 3000 列中最平穩的 735 列，而使用者可以一直換段直到通過。</p>
+      <div class="ev">我掃 4 個 golden 段（compute_fwer=True）
+  (0,3000)    FPR 0.12   recall 0.0    ← 資料集真值段
+  (0,1200)    FPR 0.90   recall 1.0
+  (0,800)     FPR 0.00   recall 1.0    ← 但 holdout 僅 400 列 ≈ 6 窗
+  (200,1000)  FPR 0.50   recall 1.0</div>
+      <p>專案已有 <code>selection_disclosure</code> 欄位明文警告這正是 p-hacking——這是好設計，但只是揭露，沒有量化。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>在 <code>acceptance.py:213-265</code> 多算一段「使用者<strong>未</strong>選到的 golden 列」：<code>out_idx = np.flatnonzero(gt.golden_mask &amp; ~gm)</code>，對它跑一次既有的 <code>poll_once</code>，得到 <code>unselected_golden_fpr</code>。成本是一次既有函式呼叫。<strong>先只納入報告與 verdict，不納入 <code>passed</code></strong>——沿用專案 A10 已定調的「誠實揭露不硬擋」，要不要升級成硬擋是產品決策。</p>
+    </div>
+  </div>
+
+  <h2>P1 · 驗證證據的效力問題</h2>
+  <p class="lede">這一層不修，上面修好了也無法證明有效。</p>
+
+  <div class="item p1">
+    <div class="item-hd">
+      <span class="id">EV-1</span>
+      <h3>「單變數 SPC 盲」是代數恆等式，不是量測結果</h3>
+      <div class="tags"><span class="tag t-crit">循環論證</span><span class="tag t-acc">本人查證</span></div>
+    </div>
+    <div class="item-bd">
+      <p><code>tep.py:110</code> 的 docstring 自己寫明：「每欄值為原值之重排 → 邊際分佈逐位元不變（<strong>單變數 SPC 必盲</strong>）」。注入用的是<strong>同欄內重排</strong>，所以任何以逐變數邊際為輸入的檢定，偵測力在數學上恆等於未注入時。</p>
+      <div class="ev">我實測 _inject_relationship_drift(strength=0.7)
+  逐欄邊際 multiset 完全相同   22 / 22 欄
+  1–99 百分位數最大差         0.000e+00
+  逐欄標準差最大差            6.66e-16
+  相關結構最大改變            0.981</div>
+      <p>因此 <code>benchmark.py</code> 的 <code>spc_blind_on_drift</code> 判準沒有鑑別力——它量到的是多重比較底噪（tep +0.0117、tep_tp −0.0123，一正一負即證）。而 <code>docs</code> 把「univ≈0.04（盲）」當成驗證證據引用。</p>
+      <p>子代理另發現：在 <code>tep_tp</code> 上，全域置換也摧毀了每個變數<strong>自身</strong>的自相關，因此一張純單變數的自相關管制圖能以 p=0.0037（clean 0.897）分離 drift——比整條多變量鏈更乾脆。「多變量必要性」在此刺激上未被建立。</p>
+      <p class="fixlabel">建議修法</p>
+      <ul>
+        <li>把 <code>spc_blind_on_drift</code> 從「通過判準」降級為「建構檢查」，並在報告中標明它是設計不變式而非證據。</li>
+        <li>新增一種<strong>保自相關</strong>的隱性飄移刺激（例如緩慢的相關係數漂移、或只改一對變數的相位），使單變數檢定的盲性成為量測結果而非構造前提。</li>
+        <li>加一條「單變數自相關管制圖」作為 benchmark 的對照基線——若它贏過多變量鏈，就該誠實記錄。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="item p1">
+    <div class="item-hd">
+      <span class="id">RC-P</span>
+      <h3>benchmark 用 in-sample 評 DoD-1，與產品 gate 結論相反</h3>
+      <div class="tags"><span class="tag t-warn">major</span><span class="tag t-warn">1/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p><code>benchmark.py:107-113</code> 在 fit 用的同一批 golden 列上評 DoD-1。四個 spec 中唯一保留時序的 <code>tep_tp</code> 因此被誤判 PASS；同一 metric 改成 out-of-sample 為 0.711 &lt; 0.8 而 FAIL，而產品 gate 給的是 FPR 0.12、recall 0.0、FAIL。此 in-sample 口徑<strong>未被任何紅隊文件記載</strong>，且 <code>tests/test_benchmark.py</code> 有一條會執行的 CI 斷言把它鎖住。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>把 <code>evaluate_dataset</code> 改成與 <code>acceptance.py:220-224</code> 同一套時序連續切分（保留 devlog B-D1 想要的索引口徑一致）。<strong>配套不可省</strong>：<code>test_benchmark.py:167-173</code> 對 <code>tep_tp</code> 的 <code>assert r.passed</code> 會由綠轉紅——那是正確的，不要放寬 <code>golden_health_min</code> 讓它變綠，那等於 Rule 12 所禁的「跳過測試卻說通過」。</p>
+    </div>
+  </div>
+
+  <div class="item p1">
+    <div class="item-hd">
+      <span class="id">RC-D</span>
+      <h3>batch-AVM 預投影使 SPE 退化成浮點雜訊</h3>
+      <div class="tags"><span class="tag t-warn">major</span><span class="tag t-warn">1/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p><code>mapping.py:121-123</code> 先把 X* 投影到 <code>r=⌊0.4n⌋</code> 維再建 MSPC。降維後 <code>k_=r_</code>，殘差空間為空，<code>spe_lim_</code> 落在 1e-30 量級，UI 渲染成「SPE / 限: 0.00 / 0.00 ⚠超限」。而 <code>mspc.py</code> 的 docstring 說 SPE 正是「本 index 存在的理由」。</p>
+      <p class="fixlabel">建議修法 · 核心洞見：SPE 不需要預投影</p>
+      <p>預投影是為了救 T²（Σt²/λ）與 L1 的 MinCovDet 奇異，這兩者需要反矩陣；<code>SPE=‖x−x̂‖²</code> 不需要，n&lt;p 完全良定義。所以不要動預投影，只要把 SPE 拉出被閹割的空間：<code>mspc_</code> 維持 fit 在 <code>Z</code>（T²/GSI 沿用），新增 <code>mspc_spe_ = MSPCModel(config).fit(Xk)</code> fit 在未投影的保留欄，只取用其 <code>spe / spe_lim_ / rbc_spe</code>。副效益是 <code>rbc_spe</code> 可重新命名 [param×stat]，歸因不必再回 None。</p>
+      <div class="warnbox">
+        <p class="fixlabel">不要照直覺拿掉預投影</p>
+        <p style="margin:0">複審實測：直接移除預投影會讓真實 TEP 的乾淨回歸誤報率由 0.00 升到 <strong>1.00</strong>（clean 156.9 vs drift 159.7 完全不可分）。若無法乾淨修好，次佳解是「誠實停用」：加 <code>spe_available_</code> 旗標，退化時回 <code>spe=None</code> 而非渲染假數字——這是專案已有的慣例（<code>conformal_cv.py:72</code>、<code>y_history.py:44</code>）。</p>
+      </div>
+    </div>
+  </div>
+
+  <h2>P2 · 產品完整性與可觀測性</h2>
+  <p class="lede">不影響偵測數學，影響北極星「多產線健康儀表板」能不能用。</p>
+
+  <div class="item p2">
+    <div class="item-hd">
+      <span class="id">RC-N</span>
+      <h3>失效原因被裸 except 吞掉，全廠燈號不反映失聯產線</h3>
+      <div class="tags"><span class="tag t-warn">major</span><span class="tag t-warn">1/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p><code>demo.py:896-908</code> 與 <code>:690-697</code> 用裸 <code>except Exception:</code>（無 <code>as e</code>）把「模型指紋不符」「資料源不在 registry」「檔案損毀」三種語意不同的失效塌縮成單一 <code>data_unavailable</code>，診斷訊息完全丟棄。<code>plant_status</code> 只由 <code>n_alarm</code> 決定，一條現役線失聯、其餘健康時，全廠 banner 仍顯示綠色。</p>
+      <p>複審修正：卡片層級<strong>有</strong>區分「待建模」與「資料源不可得」，所以不是完全靜默；缺的是失效<strong>原因</strong>不落地（不知該重建模型還是修資料源）與聚合語意。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>約 15 行、跨 3 檔，必須同批改前端否則 KeyError：<code>_score_current</code> 改回 4-tuple 保留 <code>f"{type(e).__name__}: {e}"</code>，把 <code>BundleIntegrityError</code> 分流成 <code>model_corrupt</code>；<code>assets_overview</code> 把 <code>n_placeholder</code> 與 <code>n_unavailable</code> 拆開，<code>plant_status</code> 加第三態 <code>degraded</code>。三處 try/except 抽成共用的 <code>_classify_score_failure(e)</code>，避免再度分歧。</p>
+    </div>
+  </div>
+
+  <div class="item p2">
+    <div class="item-hd">
+      <span class="id">RC-R</span>
+      <h3>同一個窗存在兩個告警謂詞；時間線用 ground truth 上色</h3>
+      <div class="tags"><span class="tag t-warn">major</span><span class="tag t-warn">1/3 反駁</span></div>
+    </div>
+    <div class="item-bd">
+      <p>時間線走 <code>compute_fwer=False</code>、下鑽面板走 <code>True</code>，實測 70 窗中 6 個不一致，且是<strong>雙向</strong>的——drift 5 個是時間線漏報，golden 1 個是下鑽面板誤報。作業員會看到綠點、點開寫「⚠ 告警」。</p>
+      <p>另一個原始發現沒抓到的問題：<code>demo_app.py:755</code> 依 <code>p["region"]</code> 上色，而 region 來自 <strong>ground truth</strong>。真實產線 <code>drift_mask=None</code> 時所有窗恆為 "other"，顏色帶不出任何健康資訊。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>謂詞不一致由 RC-A 的 bundle <code>alarm_mode</code> 一併解決，不需獨立修法。上色改依 <code>persisted_alarm</code> / <code>health_index</code>（與 <code>fleet.py:59</code> 對齊），region 降級為 hover 文字。<code>fleet.py:143</code> 的「點肇因看偏移的參數／量測」目前是不可點的 <code>html.Span</code>——北極星的最後一哩是假的可點性，要嘛接上 callback，要嘛改掉文案。</p>
+    </div>
+  </div>
+
+  <div class="item p2">
+    <div class="item-hd">
+      <span class="id">RC-M</span>
+      <h3>模型與稽核軌跡預設寫在 OS 暫存目錄</h3>
+      <div class="tags"><span class="tag t-acc">minor</span><span class="tag t-ok">單行可修</span></div>
+    </div>
+    <div class="item-bd">
+      <p>持久化層本身沒問題（<code>AssetStore</code>/<code>IncidentStore</code>/<code>build_and_save_model</code> 都是路徑注入），錯的只有 demo 殼的預設值 <code>demo_app.py:32-34</code>，且無環境變數覆寫點。本機 Storage Sense 已啟用且<strong>依檔案年齡</strong>清理，所以最可能的失效是舊 <code>.joblib</code> 先被清掉、<code>registry.json</code> 留著 → 全數 <code>data_unavailable</code>，零 warning。</p>
+      <p class="fixlabel">建議修法</p>
+      <div class="ev">_MODELS_DIR = os.environ.get("HEALTH_INDEX_HOME") or \
+              os.path.join(os.path.expanduser("~"), ".health_index", "models")</div>
+      <p>約 20 個消費點都已是變數引用，不需修改。順帶降低 <code>system_issues_review §8</code> 那筆 joblib.load RCE 的可達性——它的前提正是「同機任一使用者可寫的共用 temp」。</p>
+    </div>
+  </div>
+
+  <h2>P3 · 工程紀律</h2>
+  <p class="lede">本人獨立查證，不經子代理。</p>
+
+  <div class="item p3">
+    <div class="item-hd">
+      <span class="id">ENG-1</span>
+      <h3>綠燈門檻的「型別」關沒有任何強制機制</h3>
+      <div class="tags"><span class="tag t-acc">minor</span></div>
+    </div>
+    <div class="item-bd">
+      <p>CLAUDE.md 寫「unit test → <strong>型別</strong> → health check 全過才 <code>git commit</code>」。實測 repo 無 <code>.github/</code>、無 mypy/pyright/ruff 設定檔，<code>pyproject.toml</code> 只有 <code>[tool.setuptools.packages.find]</code> 與 <code>[tool.pytest.ini_options]</code> 兩段。唯一機制是 <code>.claude/hooks/anti_self_cert.sh</code>，而它是提醒式不是驗證式。</p>
+      <p class="fixlabel">建議修法</p>
+      <p>加 <code>[tool.mypy]</code> 段落先跑 <code>--ignore-missing-imports</code> 的寬鬆模式，配一個 GitHub Actions workflow 跑 pytest + mypy。專案紀律夠嚴，缺的只是確定性的執行點。</p>
+    </div>
+  </div>
+
+  <div class="item p3">
+    <div class="item-hd">
+      <span class="id">ENG-2</span>
+      <h3>文件失真：指令只在作者機器上成立、版本自相矛盾</h3>
+      <div class="tags"><span class="tag t-acc">minor</span></div>
+    </div>
+    <div class="item-bd">
+      <ul>
+        <li>README 說「需 Python 3.12」，<code>pyproject.toml</code> 寫 <code>requires-python = "&gt;=3.10"</code>。</li>
+        <li>README 說「缺 <code>data/tep/*.mat</code> 則 skip」，實測 16 個測試是直接 <strong>fail</strong> 不是 skip（缺 skip guard）。</li>
+        <li>README 的 <code>$env:PYTHONPATH="src"</code> 是 PowerShell 語法，未標明 shell，cmd 與 bash 下都不對。</li>
+        <li><code>startup_manual.md:94,97</code> 仍叫使用者跑 <code>frontend/app.py</code> 並稱其為「現行版面」，但 <code>deploy_guide.md:36</code> 已明文作廢該前端。</li>
+      </ul>
+      <p style="color:var(--ok);font-weight:500;margin-bottom:0">對照組：devlog 宣稱的 569 passed 完全可對帳（542 passed + 11 個別 skip + 2 個 module-level skip 摺疊了 16 個測試 = 569）。測試數字是誠實的。</p>
+    </div>
+  </div>
+
+  <h2 class="refuted-hd">複審淘汰 · 不要去修這些</h2>
+  <p class="lede">11 / 18 個根因被 ≥2 票反駁。列出以免浪費時間追鬼，也因為幾個「反駁理由」本身就是重要的系統知識。</p>
+
+  <div class="refuted">
+    <div class="item">
+      <div class="item-hd"><span class="id">RC-G</span>
+        <h3>golden='auto' 對 covert drift 結構性盲</h3>
+        <div class="tags"><span class="tag t-dead">3/3 反駁</span></div></div>
+      <div class="item-bd">
+        <p>PELT-rbf <strong>不是</strong>結構性盲——rbf 是 characteristic kernel，對純共變異數變化有響應，<code>Dynp(n_bkps=1)</code> 10/10 把切點精確放在真值 300。真因是 <code>ssd_penalty=10.0</code> 未校準（<code>config.py:37</code> 自己標「須 TEP 掃描定值，勿硬信此預設」）。更關鍵：產品路徑是 <strong>fail-closed</strong>——汙染的 golden 讓 acceptance FPR=1.0 → <code>saved=False, block_reason='fpr'</code>，檔案根本不落地。</p>
+        <p style="margin-bottom:0"><strong>殘留真問題</strong>：<code>ssd_penalty</code> 沒隨段長正規化（rbf cost_gain 隨段長近似線性成長），短序列會漏切。值得掃一次。</p>
+      </div>
+    </div>
+
+    <div class="item">
+      <div class="item-hd"><span class="id">RC-E</span>
+        <h3>MSPC 無 n/p 護欄，健康資料 FPR 47–100%</h3>
+        <div class="tags"><span class="tag t-dead">2/3 反駁</span></div></div>
+      <div class="item-bd">
+        <p>那些數字是逐樣本 <code>is_anomaly</code> 率，不是產品告警率。窗級 <code>is_alarm</code> 在 n=100/p=22 只有 0.05，n≥150 為 0.00。且再次 fail-closed：<code>build_model_for_process</code> 先跑 hold-out FPR 驗收，過高就擋，一個 <code>.joblib</code> 都不落地。</p>
+        <p style="margin-bottom:0"><strong>殘留真問題</strong>：<code>config.py:59</code> 的 <code>min_samples_per_dim</code> 註解自稱「硬 gate：n ≥ factor·p」但對 MSPC 從未接線——註解與實作不符，屬 Rule 12 誠實性瑕疵。</p>
+      </div>
+    </div>
+
+    <div class="item">
+      <div class="item-hd"><span class="id">RC-I / RC-K</span>
+        <h3>batch-AVM 的 X* 聚合摧毀資訊；4h 節拍下 Y 側全暗</h3>
+        <div class="tags"><span class="tag t-dead">3/3 反駁</span></div></div>
+      <div class="item-bd">
+        <p>X* 聚合<strong>不是</strong>根因——同一組 X* 在不預投影時偵測率 62–100%，排序正向。真因是 RC-D 的預投影。「必須重新設計 X*」的結論方向錯誤，照做會拆掉沒壞的東西（違反 Rule 3）。</p>
+        <p>4h → 8 批也是誤讀：精靈 UI 預設是 <strong>60 分鐘</strong>（<code>batch_wizard.py:284</code>），240 是<em>函式</em>預設；60 分鐘 → 30 批，CP 帶／G1／G2 全部正常上線。golden 批是逐批勾選、可跨非連續 campaign，「需 80 小時不換線」為假。</p>
+        <p style="margin-bottom:0"><strong>殘留真問題</strong>：<code>tep.generate()</code> 預設 + <code>cut_batches(batch_minutes=240)</code> 的函式預設組合會拋 <code>LinAlgError: 0-dimensional array given</code>（我已重現：8 批、2 golden 批）。精靈的護欄只檢查 <code>&lt;2</code>，讓 n=2 通過再炸在 numpy 深處——違反 Rule 12 fail-loud，值得補一個領域錯誤訊息。</p>
+      </div>
+    </div>
+
+    <div class="item">
+      <div class="item-hd"><span class="id">RC-B / RC-C</span>
+        <h3>FWER p-value 退化；conformal 用訓練集自校準</h3>
+        <div class="tags"><span class="tag t-dead">2/3 反駁</span></div></div>
+      <div class="item-bd">
+        <p><strong>RC-B</strong>：機制成立（<code>health.py:326</code> 的 <code>s=min(int(s),n)</code> 會讓 null 塌成常數、零 guard 零 warn），但觸發條件講錯——不是「cal ≤ 窗長」而是 w/n_cal 重疊比過高，且是連續光譜不是懸崖。目前不可達，因為產品路徑全走 <code>compute_fwer=False</code>。</p>
+        <p><strong>RC-C</strong>：0.33–0.78 的覆蓋率需把 <code>cp_min_calibration</code> 從 200 改成 2 才量得到。repo 內 6 個資料集的 golden 觀測 Y 皆 4–150 筆 &lt; 200，CP 從未上線；產品路徑實測 <code>y_flagged=True</code> 0/125 次。</p>
+        <div class="warnbox">
+          <p class="fixlabel">但 RC-B 與 P0 的 RC-A 耦合</p>
+          <p style="margin:0">RC-B 之所以「不可達」，正是因為 RC-A 把 fwer 腿關掉了。<strong>修好 RC-A 就會讓 RC-B 變成可達</strong>。這解釋了我在 RC-H 量到的 raw FPR 0.5–0.9。順序：先在 <code>_block_window_pvalue</code> 補一個有效獨立區塊數的 guard 與 warning，再把 acceptance 切到權威口徑。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="item">
+      <div class="item-hd"><span class="id">RC-F · RC-J · RC-L · RC-O · RC-Q</span>
+        <h3>其餘五項</h3>
+        <div class="tags"><span class="tag t-dead">2–3/3 反駁</span></div></div>
+      <div class="item-bd">
+        <p style="margin-bottom:0">L4 重疊窗 null（僅 campaign 級路徑、非產品預設）、G3 leverage 反向、severity 被 confidence 閘反轉、headless runner 缺席與 batch-AVM 模組級 dict、<code>validate_raw</code> 護欄過弱——皆因不可達、已明文記載且揭露充分、或影響鏈為臆測而被降級。細節在複審逐字稿。</p>
+      </div>
+    </div>
+  </div>
+
+  <h2>建議執行順序</h2>
+  <div class="tblwrap">
+    <table>
+      <thead><tr><th>#</th><th>動作</th><th>檔案</th><th>為什麼是這個順序</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td class="rowlab">EV-1 修驗證刺激</td><td><code>tep.py</code> / <code>benchmark.py</code></td>
+            <td>不先修這個，後面每一項的「修好了沒」都無法判定</td></tr>
+        <tr><td class="num">2</td><td class="rowlab">RC-B 補 FWER 護欄</td><td><code>health.py:313-331</code></td>
+            <td>RC-A 的前置——先讓 fwer 腿在小 golden 下不亂拒</td></tr>
+        <tr><td class="num">3</td><td class="rowlab">RC-A 凍結 alarm_mode</td><td><code>bundle.py</code> / <code>demo.py</code></td>
+            <td>DoD#2 recall 0→5/5，一併消滅 RC-R 的謂詞分岔</td></tr>
+        <tr><td class="num">4</td><td class="rowlab">RC-P benchmark 出樣本外</td><td><code>benchmark.py:107-113</code></td>
+            <td>讓驗證層與產品 gate 口徑一致；預期一條測試轉紅</td></tr>
+        <tr><td class="num">5</td><td class="rowlab">RC-H 代表性 FPR</td><td><code>acceptance.py:213-265</code></td>
+            <td>量化 p-hacking 空間，先報告不硬擋</td></tr>
+        <tr><td class="num">6</td><td class="rowlab">RC-D SPE 脫離預投影</td><td><code>mapping.py:104-123</code></td>
+            <td>batch-AVM 主線；風險最高，留到驗證層可信之後</td></tr>
+        <tr><td class="num">7</td><td class="rowlab">RC-N / RC-R / RC-M</td><td><code>demo.py</code> / <code>demo_app.py</code></td>
+            <td>可觀測性與持久化，不影響數學</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <footer>
+    <p><strong>方法與限制。</strong>8 個子系統讀者（唯讀原始碼）＋ 6 條實證探針（實跑量測）＋ 54 個對抗性反駁者（三視角：重現性／正當性／嚴重度校準，≥2 票反駁即降級）。所有 P0 與 EV-1 的數字經我本人獨立重跑確認，不僅採信子代理回報。</p>
+    <p><strong>未涵蓋。</strong>ccpp / steel / uci_gas_drift / indpensim 四個資料集未下載，相關路徑標 <code>CLAIM_UNTESTABLE</code>。AC-4「真實集不退化」目前 100% 不執行，所以三條 DoD 全部只靠 synthetic 與注入式 TEP 支撐。前端互動視覺未做人工驗證。</p>
+    <p><strong>未修改任何檔案。</strong>本次僅讀取與執行量測，暫存輸出寫在 scratchpad。</p>
+  </footer>
+
+</div>

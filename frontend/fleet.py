@@ -15,26 +15,34 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from health_index.deploy import demo
 
-_OK, _BAD, _CONF, _ACCENT = "#16a34a", "#dc2626", "#1565c0", "#4338ca"
-_STATUS = {"healthy": ("● 健康", _OK), "alarm": ("● 告警", _BAD), "placeholder": ("○ 待建模", "#b26a00"),
+_OK, _BAD, _CONF, _ACCENT = "#23734d", "#b42332", "#1565c0", "#2457a7"
+_STATUS = {"healthy": ("● 未觸發告警", _OK), "alarm": ("● 需要確認", _BAD), "placeholder": ("○ 待建模", "#b26a00"),
            "data_unavailable": ("○ 資料源不可得", "#888"), "unknown": ("○ 未知", "#888")}
 _UNAVAIL = {"placeholder": "尚未建立監控模型", "data_unavailable": "資料源不可得，無法評分"}
 
 
 # ---------- 純函數（資料層，已測；callback 只是薄殼）----------
-def fleet_overview(registry_path: str, models_dir: str, incidents_path: str, *, window: int = 60) -> dict:
+def fleet_overview(registry_path: str, models_dir: str, incidents_path: str, *, window: int = 60, workspace_dir=None) -> dict:
     """逐產線健康總覽（方案 B：沿用 assets_overview 的三態燈，零新計分）。"""
-    return demo.assets_overview(registry_path, models_dir, incidents_path=incidents_path, window=window)
+    return demo.assets_overview(registry_path, models_dir, incidents_path=incidents_path, window=window, workspace_dir=workspace_dir)
 
 
 def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, process_id: str, *,
-                     window: int = 60, max_windows: int = 60, overview: dict | None = None) -> dict:
+                     window: int = 60, max_windows: int = 60, overview: dict | None = None, workspace_dir=None) -> dict:
     """單一產線三部分資料（全部綁該 process_id）：realtime／alarms／model_info。
 
     realtime＝score_timeline 逐窗健康（無現役模型→誠實標 unavailable，不杜撰）；
     alarms＝該線告警歷史（含 top_cause 下鑽肇因）；model_info＝版本/驗收/稽核。
     """
-    ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window)
+    if workspace_dir is not None:
+        from health_index.deploy.replay_workspace import ReplayWorkspace
+        workspace = ReplayWorkspace(workspace_dir)
+        if workspace.head(registry_path, process_id):
+            try:
+                return dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id)
+            except (OSError, ValueError, KeyError) as exc:
+                return dict(workspace_error=str(exc), process_id=process_id)
+    ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
     asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
     alarms = history["incidents"]
@@ -56,7 +64,8 @@ def realtime_figure(rt: dict) -> go.Figure:
     pts = rt.get("points", [])
     xs = list(range(1, len(pts) + 1))
     ys = [p["health_index"] for p in pts]
-    colors = [_BAD if p["persisted_alarm"] else _OK for p in pts]
+    colors = [_BAD if p["persisted_alarm"] else "#946200" if p.get("raw_alarm") else
+              "#637080" if p.get("status") == "unavailable" else _OK for p in pts]
     custom = [[p["region"], p.get("spe_mean"), p.get("ts") or ""] for p in pts]
     fig.add_trace(go.Scatter(
         x=xs, y=ys, mode="lines+markers", name="健康指標",
@@ -66,14 +75,14 @@ def realtime_figure(rt: dict) -> go.Figure:
     fig.update_layout(margin={"l": 40, "r": 12, "t": 28, "b": 30}, height=240,
                       yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
                       xaxis={"title": "時間窗（近＝右）"}, showlegend=False,
-                      title={"text": "線上即時健康記錄", "font": {"size": 14}})
+                      title={"text": "歷史資料健康趨勢", "font": {"size": 14}})
     return fig
 
 
 # ---------- 呈現（layout-builds 驗證，視覺 NOT VERIFIED）----------
 def _line_card(a: dict, selected: bool) -> html.Div:
     txt, col = _STATUS.get(a["status"], _STATUS["unknown"])
-    hp = (f"健康度 {a['health']}　v{a['version']}" if a["health"] is not None
+    hp = (f"健康度 {a['health']}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
           else ("尚未建立監控模型" if a["status"] == "placeholder" else "（資料源不可得）"))
     ai = a.get("active_incidents", 0)
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
@@ -96,8 +105,9 @@ def _line_card(a: dict, selected: bool) -> html.Div:
 def line_cards(overview: dict, selected_pid: str | None = None) -> list:
     """逐產線卡片（總覽格）+ 全廠健康 banner。無產線→引導文案。"""
     assets = overview["assets"]
-    pcol = {"alarm": _BAD, "healthy": _OK, "empty": "#888"}[overview["plant_status"]]
-    ptxt = {"alarm": "⚠ 有產線告警", "healthy": "✅ 全部產線健康", "empty": "尚無監控中產線"}[overview["plant_status"]]
+    pcol = {"alarm": _BAD, "healthy": _OK, "empty": "#637080", "data_unavailable": "#637080"}[overview["plant_status"]]
+    ptxt = {"alarm": "有產線需確認", "healthy": "已監控產線未觸發告警", "empty": "尚無監控中產線",
+            "data_unavailable": "部分產線資料無法判斷，請檢查資料來源"}[overview["plant_status"]]
     banner = html.Div(f"全廠：{ptxt}　·　{overview['n_monitored']} 監控中／{overview['n_alarm']} 告警／"
                       f"{overview['n_placeholder']} 待建模",
                       className="pg-flash" if overview["plant_status"] == "alarm" else "",
@@ -117,18 +127,22 @@ def _section(title: str, body) -> html.Div:
 
 def _realtime_view(rt: dict) -> html.Div:
     if "unavailable" in rt:
-        return html.Div(f"（無即時記錄：{rt['unavailable']}）",
+        return html.Div(f"（歷史記錄無法判讀：{rt['unavailable']}）",
                         style={"color": "#51607a", "background": "#f6f7f9", "padding": "10px 14px", "borderRadius": "8px"})
     _t, col = _STATUS.get(rt["current_status"], _STATUS["unknown"])
-    head = html.Div(f"目前 {_t}　健康度 {rt['current_health']}　·　近 {len(rt['points'])} 窗、"
-                    f"{rt['n_alarms']} 告警窗" + (f"、{rt['n_quality_alarms']} 品質飄移窗" if rt["has_y_mapping"] else ""),
+    head = html.Div(f"資料末窗：{_t}　健康度 {rt['current_health']}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
+                    f"完整回播共 {rt['n_alarms']} 個製程告警窗" + (f"、{rt['n_quality_alarms']} 個品質飄移窗" if rt["has_y_mapping"] else ""),
                     style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
-    return html.Div([head, dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
+    timestamps = [p['ts'] for p in rt['points'] if p.get('ts')]
+    period = (f"圖示資料時間：{timestamps[0]} 至 {timestamps[-1]}（各窗起點）" if timestamps else
+              "此資料源未提供時間戳，圖表僅顯示時間窗順序。")
+    return html.Div([head, html.Div(period, className="pg-help"),
+                     dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
 
 
 def _alarm_history_view(alarms: list) -> html.Div:
     if not alarms:
-        return html.Div("此產線服役期間尚無告警。", style={"color": "#51607a", "fontSize": "13px"})
+        return html.Div("尚無已記錄的告警。開啟異常證據完成歷史回播後，才會記錄持續告警待辦。", className="pg-help")
     rows = []
     for it in sorted(alarms, key=lambda x: x.get("detected_at", ""), reverse=True):
         kind = it.get("kind", "process")
@@ -138,7 +152,7 @@ def _alarm_history_view(alarms: list) -> html.Div:
             html.Span(it["id"] + "　", style={"fontWeight": 500}),
             html.Span(ktxt, style={"background": kcol, "color": "#fff", "borderRadius": "6px",
                                    "padding": "1px 8px", "fontSize": "12px", "marginRight": "8px"}),
-            html.Span(f"{it['status']}　", style={"color": "#51607a", "fontSize": "12px"}),
+            html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
             # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
             html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
             html.Div(f"健康 {it['health']}｜可信 {it['confidence']}｜{it.get('detected_at', '')[:19]}",
@@ -169,12 +183,32 @@ def _model_info_view(history: dict) -> html.Div:
 
 def detail_panel(detail: dict) -> html.Div:
     """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）。"""
+    if 'workspace_view' in detail:
+        from frontend.replay_workspace import bound_panel
+        return bound_panel(detail['workspace_view'], detail['process_id'])
+    if 'workspace_error' in detail:
+        from frontend import workbench as wb
+        return html.Div([wb.notice('目前使用版本無法讀取', detail['workspace_error'], 'unknown'),
+                         wb.button('檢查與回退版本', {'type': 'ui-validation', 'pid': detail['process_id']})])
     name = detail["model_info"]["process"]["display_name"]
+    pid = detail["model_info"]["process"]["id"]
+    actions = []
+    if "unavailable" not in detail["realtime"]:
+        actions.append(html.Button("查看異常證據與完整趨勢", id={"type": "open-model", "pid": pid},
+                                   n_clicks=0, className="pg-button primary"))
+    actions.extend([
+        html.Button("查看與處理此製程事件", id={"type": "ui-events", "pid": pid, "source": "fleet"},
+                    n_clicks=0, className="pg-button"),
+        html.Button("管理此製程的監控基準", id={"type": "ui-config", "pid": pid, "source": "fleet"},
+                    n_clicks=0, className="pg-button"),
+    ])
     return html.Div([
-        html.Div(f"產線：{name}", style={"fontWeight": 500, "fontSize": "16px", "marginBottom": "4px"}),
-        _section("① 線上即時記錄", _realtime_view(detail["realtime"])),
-        _section("② 告警歷史紀錄（點肇因看偏移的參數／量測）", _alarm_history_view(detail["alarms"])),
-        _section("③ 模型建立詳細資訊", _model_info_view(detail["model_info"])),
+        html.H2(name),
+        html.P("歷史資料回播。下列時間與分數不代表現場已持續採集。", className="pg-help"),
+        html.Div(actions, className="pg-actions"),
+        _section("歷史健康趨勢", _realtime_view(detail["realtime"])),
+        _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
+        html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
     ], style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
               "background": "#fff", "marginTop": "8px"})
 
@@ -184,19 +218,19 @@ def layout() -> list:
     return [
         dcc.Store(id="fleet-line"),  # 目前選取的產線 process_id
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "flex-start"}, children=[
-            html.Div([html.H2("產線總覽", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("各產線健康一屏綜覽　→　點產線就地展開即時記錄／告警歷史／模型資訊",
+            html.Div([html.H3("製程明細", style={"margin": "0 0 4px", "fontWeight": 500}),
+                      html.Div("查看下方製程；需要詳細判讀時開啟異常證據。",
                                style={"color": "#51607a", "fontSize": "14px"})]),
-            html.Button("← 回總覽", id="btn-fleet-home", n_clicks=0,
+            html.Button("← 全部製程", id="btn-fleet-home", n_clicks=0,
                         style={"padding": "9px 18px", "borderRadius": "9px", "border": f"1px solid {_ACCENT}",
                                "cursor": "pointer", "background": "#fff", "color": _ACCENT, "fontWeight": 500}),
         ]),
-        html.Div(id="fleet-metrics", style={"margin": "14px 0"}),
-        html.Div(id="fleet-detail"),
+        html.Details([html.Summary("切換其他製程"), html.Div(id="fleet-metrics", style={"margin": "14px 0"})], className="pg-optional-tools"),
+        dcc.Loading(html.Div(id="fleet-detail")),
     ]
 
 
-def register(app, *, registry_path: str, models_dir: str, incidents_path: str) -> None:
+def register(app, *, registry_path: str, models_dir: str, incidents_path: str, workspace_dir=None) -> None:
     """把產線總覽 callbacks 掛上 app（demo_app 呼叫，傳入單一真相的 registry 路徑）。"""
 
     @app.callback(Output("fleet-metrics", "children"),
@@ -205,29 +239,29 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str) -
     def _fleet_metrics(screen, selected, _r, _e, _t):
         if screen != "fleet":  # 僅在本屏計算，避免每 tick 重評全廠
             return no_update
-        ov = fleet_overview(registry_path, models_dir, incidents_path)
+        ov = fleet_overview(registry_path, models_dir, incidents_path, workspace_dir=workspace_dir)
         return line_cards(ov, selected)
 
     @app.callback(Output("fleet-line", "data"),
                   Input({"type": "fleet-open", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
     def _fleet_select(clicks):
         t = ctx.triggered_id
-        if not isinstance(t, dict) or not clicks or not any(c for c in clicks if c):
+        if not isinstance(t, dict) or not ctx.triggered[0].get("value"):
             return no_update
         return t["pid"]
 
     @app.callback(Output("fleet-detail", "children"),
                   Input("fleet-line", "data"), Input("events-refresh", "data"), Input("tick", "n_intervals"),
-                  State("screen", "data"), prevent_initial_call=True)
-    def _fleet_detail(pid, _e, _t, screen):
+                  Input("screen", "data"), Input('registry-refresh', 'data'), prevent_initial_call=True)
+    def _fleet_detail(pid, _e, _t, screen, _r=None):
+        if screen != "fleet":
+            return no_update
         if not pid:
-            return html.Div("點上方任一產線 → 查看即時記錄／告警歷史／模型資訊。",
+            return html.Div("點上方任一產線 → 查看歷史健康記錄／告警歷史／模型資訊。",
                             style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px",
                                    "borderRadius": "10px", "marginTop": "8px"})
-        if ctx.triggered_id in ("tick", "events-refresh") and screen != "fleet":
-            return no_update  # 非本屏的定時刷新不重算
         try:
-            d = line_detail_data(registry_path, models_dir, incidents_path, pid)
+            d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir)
         except Exception as e:  # 誠實降級，不吞錯
             return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD})
         return detail_panel(d)

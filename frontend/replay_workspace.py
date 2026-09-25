@@ -1,0 +1,326 @@
+"""Operator-facing engineering validation and offline version switching."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from uuid import uuid4
+
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
+import plotly.graph_objects as go
+
+from health_index.deploy.assets import AssetStore
+from health_index.deploy.replay_workspace import ReplayWorkspace
+from frontend import workbench as wb
+from frontend.candidate_workspace import field, choices
+
+
+def selection(report, role, process, history):
+    return dict(report=report, role=role, process=process, history=history)
+
+
+def table(rows, columns):
+    return dash_table.DataTable(data=rows, columns=[dict(name=label, id=key) for key, label in columns],
+        page_size=10, style_table={'overflowX': 'auto'},
+        style_cell={'fontFamily': 'inherit', 'textAlign': 'left', 'whiteSpace': 'normal', 'height': 'auto', 'padding': '9px'},
+        style_header={'backgroundColor': '#f2f5f9', 'fontWeight': 600})
+
+
+def layout():
+    return html.Div([
+        dcc.Store(id='rv-plan'), dcc.Download(id='rv-download'),
+        html.Section([
+            html.H2('③ 驗證資料與模型'),
+            wb.notice('先完成工程檢查，再選擇首頁使用的資料與版本',
+                '保留原模型也能換資料。候選則可與原模型同段比較。這裡的「可使用」僅指離線回播；真實製程效能仍待驗證。'),
+            html.Ol([html.Li('選原模型報告或候選，指定這次要驗證的資料與時間。'),
+                     html.Li('核對欄位後執行，查看完整性、可判讀視窗及未驗證項目。'),
+                     html.Li('預覽變更並確認後，首頁與產線頁才會一起使用這份固定結果。')], className='cw-steps'),
+            field('要驗證的模型來源', dcc.Dropdown(id='rv-source', placeholder='原模型檢查報告，或已建立的候選')),
+            field('本次驗證資料（可選另一批）', dcc.Dropdown(id='rv-snapshot', placeholder='先在「加入另一份資料」保存資料版本')),
+            html.Div(id='rv-contract', role='status'),
+            html.Div([field('開始時間（含時區）', dcc.Input(id='rv-start')),
+                      field('結束時間（含時區）', dcc.Input(id='rv-end'))], className='dm-grid'),
+            html.P('時間包含起訖列，須對應真實採樣時間。沿用原模型的機台、產品、單位、取樣周期及視窗起點。', className='pg-help'),
+            dash_table.DataTable(id='rv-map', data=[], columns=[
+                dict(name='模型參數', id='model', editable=False),
+                dict(name='本份資料欄位', id='source', presentation='dropdown', editable=True),
+                dict(name='要求單位', id='unit', editable=False)], editable=True,
+                style_table={'overflowX': 'auto'}, style_cell={'textAlign': 'left', 'padding': '10px', 'fontFamily': 'inherit'}),
+            html.Div([field('核對人姓名／工號', dcc.Input(id='rv-v-actor')),
+                      field('核對依據', dcc.Input(id='rv-v-note', placeholder='位號、量項、單位及資料來源紀錄'))], className='dm-grid'),
+            dcc.Checklist(id='rv-v-confirm', options=[dict(label='已核對此份資料的欄位、機台、產品、單位與取樣周期', value='yes')], value=[]),
+            wb.button('執行工程驗證並保存', 'rv-validate', primary=True),
+            html.Div(id='rv-validate-message', role='status'),
+        ], className='dm-section'),
+        html.Section([
+            html.H2('④ 查看已保存的驗證報告'),
+            field('驗證報告', dcc.Dropdown(id='rv-report', placeholder='完成後自動選取；重開不會重算')),
+            html.Div(id='rv-report-body'),
+            field('查看單一視窗的參數與判定', dcc.Dropdown(id='rv-window', placeholder='選擇模型與資料時間')),
+            html.Div(id='rv-window-body'),
+            html.Div([wb.button('下載完整證據（JSON）', 'rv-export'), wb.button('下載各窗結果（CSV）', 'rv-csv')], className='pg-actions'),
+            html.Div(id='rv-export-message', role='status'),
+        ], className='dm-section'),
+        html.Section([
+            html.H2('⑤ 選擇首頁使用版本／回退'),
+            wb.notice('使用範圍：工作區離線回播', '不接管現場製程，不新增正式告警。首頁、產線趨勢與下載會使用同一份已保存結果。現場效能待驗證。'),
+            field('監控製程', dcc.Dropdown(id='rv-process', placeholder='選報告後帶入；也可選產線查看版本紀錄')),
+            html.Div(id='rv-current'),
+            field('這份驗證報告要使用的模型', dcc.RadioItems(id='rv-role', options=[], value='reference', className='cw-action-choice')),
+            wb.button('預覽使用這份資料與模型', 'rv-prepare', primary=True),
+            html.Details([html.Summary('回退：查看已保存的使用版本'),
+                html.P('回退會新增一筆版本紀錄，保留原模型、資料、評分結果與執行理由。', className='pg-help'),
+                field('要回退到的版本', dcc.Dropdown(id='rv-history', placeholder='首次啟用後會保留切換前快照')),
+                wb.button('預覽回退', 'rv-rollback')]),
+            html.Div(id='rv-preview', role='status'),
+            html.Div([field('執行人姓名／工號', dcc.Input(id='rv-actor')),
+                      field('本次更換／回退理由', dcc.Input(id='rv-note'))], className='dm-grid'),
+            dcc.Checklist(id='rv-confirm', options=[dict(label='已核對預覽；僅使用於離線回播，真實製程效能尚未驗證', value='yes')], value=[]),
+            html.Button('確認套用預覽的變更', id='rv-commit', disabled=True, className='pg-button primary'),
+            html.Div(id='rv-commit-message', role='status'),
+        ], className='dm-section'),
+    ], id='rv-panel', style={'display': 'none'})
+
+
+def figure(results):
+    fig = go.Figure()
+    for role, result in results.items():
+        groups = {}
+        for i, point in enumerate(result['points']): groups.setdefault(point.get('segment', 0), []).append((i, point))
+        for segment, values in groups.items():
+            label = '原模型' if role == 'reference' else '候選模型'
+            fig.add_trace(go.Scatter(x=[p.get('timestamp') or i + 1 for i, p in values],
+                y=[p['health_index'] for _, p in values], name=label, legendgroup=role,
+                showlegend=segment == next(iter(groups)), mode='lines+markers',
+                line=dict(color='#64748b' if role == 'reference' else '#2457a7'),
+                marker=dict(color=['#b42332' if p['persisted_alarm'] else '#946200' if p.get('raw_alarm') else '#23734d' for _, p in values]),
+                customdata=[['告警' if p['persisted_alarm'] else '原始觸發' if p.get('raw_alarm') else '未觸發' if p.get('raw_alarm') is False else '無法判讀'] for _, p in values],
+                hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<extra>%{fullData.name}</extra>'))
+    fig.update_layout(height=330, margin=dict(l=40, r=20, t=45, b=65),
+        legend=dict(orientation='h', y=1.15), yaxis=dict(title='健康度（1＝健康）', range=[0, 1.05]),
+        xaxis=dict(title='資料時間（缺時間戳時為視窗序號）', nticks=4))
+    return fig
+
+
+def window_rows(report):
+    rows = []
+    for role, result in report['results'].items():
+        for i, p in enumerate(result['points']):
+            rows.append(dict(role=role, window=i + 1, start=p.get('timestamp'), end=p.get('end_timestamp'),
+                health=p['health_index'], raw_alarm=p['raw_alarm'], persisted_alarm=p['persisted_alarm'],
+                status=p.get('status'), reasons='; '.join(p['reasons']), source_rows=json.dumps(p['source_rows'])))
+    return rows
+
+
+def csv_report(report):
+    rows = window_rows(report); out = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0])); writer.writeheader(); writer.writerows(rows)
+    return '\ufeff' + out.getvalue()
+
+
+def report_view(report, role=None):
+    results = report['results'] if role is None else {role: report['results'][role]}
+    artifact_text = [html.Li(f"{'原模型' if k == 'reference' else '候選'}：{a.get('id') or a.get('bundle_id')} · SHA256 {a['sha256']}")
+                     for k, a in report['artifacts'].items() if role is None or k == role]
+    summary = report.get('summary')
+    status = []
+    if summary:
+        status = [wb.notice('工程檢查：可供離線使用' if report['technical_ready'] else '工程檢查：尚不可使用',
+            f"共同可判讀 {summary['common_valid_windows']} 窗；降級／無法判讀 {summary['unavailable_or_degraded_windows']} 窗；未配對 {summary['unmatched_windows']} 窗。"),
+            wb.notice('製程效能：待資料驗證', '誤報率、漏報／召回、早於 SPC 告警及正常回歸辨識均未知，不能由告警數較少認定較好。', 'unknown'),
+            html.P('時間或 X 數值與候選訓練相同：可能重用資料，只可視為回歸檢查；相同數值不一定是同筆觀測。' if report['independence']['status'] == 'training_overlap'
+                   else '尚未確認統計獨立性；換檔或時間較晚不等於獨立驗證。', className='pg-help')]
+    return html.Div([html.H3(report['title']), html.P(f"報告 {report['id']} · 保存 {report['created_at']} · 固定離線結果", className='pg-help'),
+        *status, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
+        table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
+            alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
+              [('model', '模型'), ('windows', '完整評分窗'), ('alarm', '持續告警窗'), ('excluded', '排除列（不足窗／其他產品等）')]),
+        html.Details([html.Summary('模型、資料、校準與適用限制'), html.Ul(artifact_text),
+            html.P(f"資料版本：{report.get('snapshot_id') or report.get('source_dataset')}"),
+            html.Pre(json.dumps(dict(range=report.get('range'), declaration=report.get('declaration'),
+                calibration=report.get('calibration'), independence=report.get('independence')), ensure_ascii=False, indent=2), style={'whiteSpace': 'pre-wrap'}),
+            html.Ul([html.Li(s) for s in report.get('limitations', [])])]),
+        html.Details([html.Summary('資料段落與未評分原因'), table([
+            dict(model='原模型' if key == 'reference' else '候選', start=s['start'], end=s['end'],
+                 rows=s['rows'], evaluated=s['evaluated_rows'], reason={
+                     'different_product': '其他產品', 'nonsteady': '非穩態', 'off_sampling_grid': '偏離取樣網格',
+                     'complete_windows': '已評分完整窗；邊界不足窗排除', 'no_complete_window': '不足完整窗'}.get(s['reason'], s['reason']))
+            for key, result in results.items() for s in result.get('segments', [])],
+            [('model', '模型'), ('start', '開始'), ('end', '結束'), ('rows', '本段列數'), ('evaluated', '評分列數'), ('reason', '處理方式')])]),
+    ])
+
+
+def bound_panel(view, pid):
+    b = view['binding']; report = view['report']; role = b['evidence']['role']
+    return html.Section([html.H2(f"目前使用：工作區 r{b['revision']} · 離線回播"),
+        html.P(f"套用時間 {b['created_at']} · 執行人 {b['approval']['actor']} · 理由 {b['approval']['note']}"),
+        wb.notice('此頁使用固定證據，不是即時現場資料', '查看或下載不重新評分、不建立正式告警。既有正式事件仍可從事件頁查看。'),
+        html.Div([wb.button('驗證／更換／回退使用版本', {'type': 'ui-validation', 'pid': pid}),
+                  wb.button('下載目前使用的完整證據', {'type': 'rv-bound-export', 'id': b['id']})], className='pg-actions'),
+        report_view(report, role=role),
+        html.Details([html.Summary('逐窗判定'), table([r for r in window_rows(report) if r['role'] == role],
+            [('start', '起始時間'), ('end', '結束時間'), ('health', '健康度'), ('raw_alarm', '原始觸發'), ('persisted_alarm', '持續告警'), ('reasons', '原因')])]),
+    ], className='dm-section')
+
+
+def register(app, *, data_dir, registry_path, models_dir):
+    store = ReplayWorkspace(data_dir)
+
+    @app.callback(Output('rv-panel', 'style'), Output('dm-source-preview', 'style'), Output('dm-import-section', 'open'), Input('dm-action', 'value'))
+    def show(action):
+        return ({}, {'display': 'none'}, False) if action == 'validate' else ({'display': 'none'}, {}, True)
+
+    @app.callback(Output('rv-source', 'options'), Output('rv-snapshot', 'options'), Output('rv-report', 'options'),
+                  Output('rv-process', 'options'), Input('dm-refresh', 'data'), Input('registry-refresh', 'data'), Input('screen', 'data'))
+    def catalog(_r, _rr, screen):
+        if screen != 'data': return (no_update,) * 4
+        sources = [dict(label='候選｜' + r['title'] + ' · ' + r['id'][:8], value='candidate:' + r['id']) for r in store.candidates()]
+        sources += [dict(label='保留原模型｜' + r['title'] + ' · ' + r['id'][:8], value='report:' + r['id']) for r in store.reports()]
+        processes = [dict(label=p['display_name'], value=p['id']) for p in AssetStore(registry_path).list_processes()]
+        return sources, choices(store.snapshots()), choices(store.validations()), processes
+
+    @app.callback(Output('rv-contract', 'children'), Output('rv-map', 'data'), Output('rv-map', 'dropdown'),
+                  Output('rv-start', 'value'), Output('rv-end', 'value'), Input('rv-source', 'value'), Input('rv-snapshot', 'value'))
+    def setup(source, snapshot):
+        if not source or not snapshot: return '', [], {}, None, None
+        try:
+            artifacts, d, candidate = store.source(source); rec, frame = store.read_snapshot(snapshot)
+            frame = frame[frame.machine_id == d['machine']]
+            if frame.empty: raise ValueError(f"這份資料沒有模型所屬機台 {d['machine']}。")
+            start, end = frame.timestamp.iloc[0].isoformat(), frame.timestamp.iloc[-1].isoformat()
+            if candidate and candidate['snapshot_id'] == snapshot:
+                start, end = candidate['plan']['comparison']['start'], candidate['plan']['comparison']['end']
+            columns = rec['mapping']['features']
+            rows = [dict(model=c, source=d['feature_map'][c] if d['feature_map'][c] in columns else None, unit=d['model_units'][c]) for c in artifacts['reference']['x_columns']]
+            return wb.notice('沿用已確認的模型契約', f"機台 {d['machine']} · 產品 {d['product']} · 每 {d['sample_seconds']} 秒 · 起算 {d['anchor']}"), rows, \
+                {'source': {'options': [dict(label=c, value=c) for c in columns]}}, start, end
+        except Exception as exc: return wb.notice('請調整資料或模型', str(exc), 'unknown'), [], {}, None, None
+
+    @app.callback(Output('rv-v-confirm', 'value'), Input('rv-source', 'value'), Input('rv-snapshot', 'value'),
+                  Input('rv-start', 'value'), Input('rv-end', 'value'), Input('rv-map', 'data'), prevent_initial_call=True)
+    def changed_contract(*_): return []
+
+    @app.callback(Output('rv-validate-message', 'children'), Output('rv-report', 'options', allow_duplicate=True),
+        Output('rv-report', 'value'), Output('dm-refresh', 'data', allow_duplicate=True), Input('rv-validate', 'n_clicks'),
+        State('rv-source', 'value'), State('rv-snapshot', 'value'), State('rv-start', 'value'), State('rv-end', 'value'),
+        State('rv-map', 'data'), State('rv-v-actor', 'value'), State('rv-v-note', 'value'), State('rv-v-confirm', 'value'),
+        prevent_initial_call=True, running=wb.busy_controls('validation'))
+    def validate(_n, source, snapshot, start, end, rows, actor, note, confirmed):
+        try:
+            r = store.validate(dict(source=source, snapshot_id=snapshot, start=start, end=end,
+                feature_map={r['model']: r['source'] for r in rows or []}, actor=actor, note=note, confirmed='yes' in (confirmed or [])),
+                registry_path=registry_path, models_dir=models_dir)
+            return wb.notice('驗證報告已保存', '請往下查看結果，再決定是否套用到首頁。'), choices(store.validations()), r['id'], uuid4().hex
+        except Exception as exc: return wb.notice('尚未完成驗證', str(exc), 'unknown'), no_update, no_update, uuid4().hex
+
+    @app.callback(Output('rv-report-body', 'children'), Output('rv-role', 'options'), Output('rv-role', 'value'),
+                  Output('rv-process', 'value', allow_duplicate=True), Output('rv-window', 'options'), Output('rv-window', 'value'),
+                  Input('rv-report', 'value'), prevent_initial_call=True)
+    def display(identity):
+        if not identity: return '', [], 'reference', no_update, [], None
+        try:
+            r = store.validation(identity)
+            roles = [dict(label='保留原模型，使用這份資料' if k == 'reference' else '使用候選模型與這份資料', value=k) for k in r['results']]
+            windows = [dict(label=f"{'原模型' if role == 'reference' else '候選'} · {p['timestamp']}", value=f'{role}:{i}')
+                for role, result in r['results'].items() for i, p in enumerate(result['points'])]
+            return report_view(r), roles, 'reference', r['process_id'], windows, None
+        except Exception as exc: return wb.notice('報告無法讀取', str(exc), 'unknown'), [], 'reference', no_update, [], None
+
+    @app.callback(Output('rv-window-body', 'children'), Input('rv-window', 'value'), Input('rv-report', 'value'))
+    def window_detail(value, identity):
+        if not value or not identity: return ''
+        try:
+            r = store.validation(identity); role, number = value.split(':'); point = r['results'][role]['points'][int(number)]
+            _, frame = store.read_snapshot(r['snapshot_id'])
+            block = frame[frame.source_row.isin(point['source_rows'])]
+            fig = go.Figure()
+            for c, source in r['declaration']['feature_map'].items():
+                fig.add_trace(go.Scatter(x=block.timestamp, y=block[source], name=f"{c} ({r['declaration']['model_units'][c]})"))
+            fig.update_layout(height=300, margin=dict(l=40, r=10, t=35, b=45), xaxis=dict(nticks=4), legend=dict(orientation='h'))
+            verdict = '持續告警，請核對製程' if point['persisted_alarm'] else '原始觸發，尚未達持續告警條件' if point.get('raw_alarm') else '本窗未觸發；產品品質仍未判定' if point.get('raw_alarm') is False else '本窗無法判讀'
+            return html.Div([wb.notice(verdict, f"資料時間 {point['timestamp']} 至 {point['end_timestamp']} · 健康度 {point['health_index']}"),
+                dcc.Graph(figure=fig, responsive=True),
+                html.Details([html.Summary('工程明細：各層分數、原檔列號與旗標'),
+                    html.Pre(json.dumps(point, ensure_ascii=False, indent=2), style={'whiteSpace': 'pre-wrap'})])])
+        except Exception as exc: return wb.notice('無法顯示視窗', str(exc), 'unknown')
+
+    @app.callback(Output('rv-current', 'children'), Output('rv-history', 'options'), Input('rv-process', 'value'), Input('registry-refresh', 'data'))
+    def current(pid, _refresh):
+        if not pid: return '', []
+        try:
+            history = store.history(registry_path, pid)
+            options = [dict(label=f"r{r['revision']} · {r['title']} · {r['created_at'][:19]}", value=r['id']) for r in history]
+            head = store.head(registry_path, pid)
+            if not head: return wb.notice('目前沿用原登錄版本', '首次套用前，預覽會封存原模型與完整回播結果供回退。'), options
+            try:
+                view = store.current(registry_path, pid); b = view['binding']
+                role_label = '候選模型' if b['evidence']['role'] == 'candidate' else '原模型'
+                message = wb.notice(f"目前使用工作區 r{b['revision']}", f"{view['report']['title']} · {role_label} · 真實效能待驗證")
+            except Exception as exc: message = wb.notice('目前版本無法讀取', f'{exc}。可選可用的歷史版本預覽回退。', 'unknown')
+            return message, options
+        except Exception as exc: return wb.notice('無法讀取版本', str(exc), 'unknown'), []
+
+    @app.callback(Output('rv-plan', 'data'), Output('rv-preview', 'children'), Output('rv-confirm', 'value'),
+        Input('rv-prepare', 'n_clicks'), Input('rv-rollback', 'n_clicks'), State('rv-report', 'value'), State('rv-role', 'value'),
+        State('rv-process', 'value'), State('rv-history', 'value'), prevent_initial_call=True, running=wb.busy_controls('version_preview'))
+    def prepare(_use, _back, report, role, pid, history):
+        try:
+            if ctx.triggered_id == 'rv-rollback':
+                if not history: raise ValueError('請先選回退版本。')
+                target = store.binding(history)
+                if target['process']['id'] != pid: raise ValueError('回退目標不是所選產線，請重新選擇。')
+                plan = store.prepare_change(registry_path, models_dir, rollback_id=history)
+            else:
+                if not report: raise ValueError('請先選已保存的驗證報告。')
+                if store.validation(report)['process_id'] != pid: raise ValueError('報告所屬產線不同，不能跨產線套用。')
+                plan = store.prepare_change(registry_path, models_dir, validation_id=report, role=role)
+            token = dict(id=plan['id'], selection=selection(report, role, pid, history))
+            before = f"r{plan['expected_revision']}" if plan['expected_revision'] >= 0 else '原登錄版本（將封存為 r0）'
+            role_label = '候選模型' if plan['evidence']['role'] == 'candidate' else '原模型'
+            return token, wb.notice('請核對這次變更', f"產線 {plan['display_name']} · {before} → {plan['target_title']} / {role_label}。"
+                + ('這是回退。' if plan['action'] == 'rollback' else '這是啟用已保存的離線結果。') + '套用後首頁與產線趨勢同步切換。'), []
+        except Exception as exc: return None, wb.notice('尚未建立變更預覽', str(exc), 'unknown'), []
+
+    @app.callback(Output('rv-plan', 'data', allow_duplicate=True), Output('rv-preview', 'children', allow_duplicate=True),
+                  Output('rv-confirm', 'value', allow_duplicate=True), Input('rv-report', 'value'), Input('rv-role', 'value'),
+                  Input('rv-process', 'value'), Input('rv-history', 'value'), Input('registry-refresh', 'data'), prevent_initial_call=True)
+    def invalidate(*_): return None, '', []
+
+    @app.callback(Output('rv-commit', 'disabled'), Input('rv-plan', 'data'), Input('rv-confirm', 'value'), Input('rv-actor', 'value'), Input('rv-note', 'value'))
+    def allow(plan, confirmation, actor, note):
+        return not (plan and 'yes' in (confirmation or []) and str(actor or '').strip() and str(note or '').strip())
+
+    @app.callback(Output('rv-commit-message', 'children'), Output('registry-refresh', 'data', allow_duplicate=True),
+        Output('dm-refresh', 'data', allow_duplicate=True), Input('rv-commit', 'n_clicks'), State('rv-plan', 'data'),
+        State('rv-report', 'value'), State('rv-role', 'value'), State('rv-process', 'value'), State('rv-history', 'value'),
+        State('rv-confirm', 'value'), State('rv-actor', 'value'), State('rv-note', 'value'), prevent_initial_call=True,
+        running=wb.busy_controls('version_change'))
+    def commit(_n, token, report, role, pid, history, confirmed, actor, note):
+        try:
+            if not token or token['selection'] != selection(report, role, pid, history): raise ValueError('選項已改變，請重新預覽。')
+            b = store.commit_change(token['id'], registry_path, models_dir, dict(actor=actor, note=note, confirmed='yes' in (confirmed or [])))
+            return wb.notice(f"已套用工作區 r{b['revision']}", '可回首頁查看；產線趨勢、版本資訊及下載已使用同一份固定結果。'), uuid4().hex, uuid4().hex
+        except Exception as exc: return wb.notice('未切換版本', str(exc), 'unknown'), no_update, uuid4().hex
+
+    @app.callback(Output('rv-download', 'data'), Output('rv-export-message', 'children'),
+                  Input('rv-export', 'n_clicks'), Input('rv-csv', 'n_clicks'),
+                  Input({'type': 'rv-bound-export', 'id': ALL}, 'n_clicks'), State('rv-report', 'value'), prevent_initial_call=True)
+    def export(_json, _csv, _bound, identity):
+        if not ctx.triggered or not ctx.triggered[0].get('value'): return no_update, no_update
+        try:
+            if isinstance(ctx.triggered_id, dict):
+                b = store.binding(ctx.triggered_id['id']); report, _ = store._evidence(b['evidence'])
+                return dict(content=json.dumps(dict(binding=b, report=report), ensure_ascii=False, indent=2), filename=f"binding_{b['id']}.json"), f"已準備工作區 r{b['revision']} 的固定證據下載。"
+            if not identity: raise ValueError('請先選已保存的驗證報告。')
+            report = store.validation(identity)
+            if ctx.triggered_id == 'rv-csv': return dict(content=csv_report(report), filename=f'{identity}.csv'), '已準備這份報告的 CSV 下載。'
+            return dict(content=json.dumps(report, ensure_ascii=False, indent=2), filename=f'{identity}.json'), '已準備這份報告的 JSON 下載。'
+        except Exception as exc: return no_update, wb.notice('無法下載', str(exc), 'unknown')
+
+    @app.callback(Output('screen', 'data', allow_duplicate=True), Output('dm-action', 'value', allow_duplicate=True),
+                  Output('rv-process', 'value', allow_duplicate=True), Input({'type': 'ui-validation', 'pid': ALL}, 'n_clicks'), prevent_initial_call=True)
+    def navigate(clicks):
+        if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get('value'): return (no_update,) * 3
+        return 'data', 'validate', ctx.triggered_id['pid']

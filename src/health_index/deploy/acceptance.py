@@ -1,6 +1,6 @@
 """G3 生產驗收報告：部署前回答「這個模型能不能上線？」。
 
-第一性原理（docs/deployment_plan.md §6 G3）：交付流程的「驗收」步驟——使用者選定 golden 建模後，須在
+第一性原理（docs/plans/deployment_plan.md §6 G3）：交付流程的「驗收」步驟——使用者選定 golden 建模後，須在
 **hold-out golden**（與 fit 用的 golden disjoint、同分布）上確認 golden 誤報率 ≤ 目標，並（若有已知事故段）
 確認抓得到、且單變數 SPC 對該事故盲。改造桶6 benchmark 的 DoD 結構為**單模型部署 gate**。
 
@@ -19,6 +19,24 @@ from ..health import HealthIndex
 from .bundle import ModelBundle
 from .runner import RunnerState, poll_once
 from .sources import FrameSource
+
+
+def split_golden_indices(indices, fit_fraction: float):
+    """Split by rank within the selected rows, never by original row arithmetic."""
+    indices = np.asarray(indices, dtype=int)
+    if not 0 < fit_fraction < 1 or len(indices) < 2:
+        raise ValueError("golden requires >=2 rows and a split fraction in (0, 1)")
+    count = int(len(indices) * fit_fraction)
+    if count == 0 or count == len(indices):
+        raise ValueError("empty training/holdout split")
+    return indices[:count], indices[count:]
+
+
+def _runs(indices, length):
+    if indices is None:
+        return [(0, length)]
+    edges = np.r_[0, np.flatnonzero(np.diff(indices) != 1) + 1, length]
+    return [(int(s), int(e)) for s, e in zip(edges[:-1], edges[1:]) if e > s]
 
 
 @dataclass
@@ -93,6 +111,9 @@ def acceptance_report(
     persistence_k: int = 1,
     y_holdout: np.ndarray | None = None,
     golden_selected_by_user: bool = False,
+    golden_indices=None,
+    drift_indices=None,
+    y_available_rows=None,
 ) -> AcceptanceReport:
     """對已建模型在 hold-out golden（+選配事故段）評估部署 gate。
 
@@ -115,12 +136,20 @@ def acceptance_report(
         AcceptanceReport。
     """
     hi = bundle.health
-    w = int(window or bundle.config.drift_window)
+    w = int(window or bundle.window or bundle.config.drift_window)
     cols = bundle.x_columns
     G = np.asarray(golden_holdout, dtype=float)
 
-    gsrc = _frame_source(G, cols)
-    gscores, _ = poll_once(bundle, gsrc, RunnerState(), window=w, persistence_k=persistence_k, compute_fwer=compute_fwer)
+    def score_runs(values, indices):
+        scores = []
+        for start, end in _runs(indices, len(values)):
+            part, _ = poll_once(bundle, _frame_source(values[start:end], cols), RunnerState(), window=w,
+                                persistence_k=persistence_k, compute_fwer=compute_fwer)
+            scores.extend(part)
+        return scores
+    gscores = score_runs(G, golden_indices)
+    if any(s.status == "unavailable" for s in gscores):
+        raise ValueError("holdout contains unavailable windows; acceptance cannot be evaluated")
     if gscores:
         fpr = float(np.mean([s.raw_alarm for s in gscores]))
         floor = float(min(s.health_index for s in gscores))
@@ -131,8 +160,9 @@ def acceptance_report(
     recall_ok = spc_blind = None
     if drift is not None:
         D = np.asarray(drift, dtype=float)
-        dsrc = _frame_source(D, cols)
-        dscores, _ = poll_once(bundle, dsrc, RunnerState(), window=w, persistence_k=persistence_k, compute_fwer=compute_fwer)
+        dscores = score_runs(D, drift_indices)
+        if any(s.status == "unavailable" for s in dscores):
+            raise ValueError("drift contains unavailable windows")
         if dscores:
             recall = float(np.mean([s.raw_alarm for s in dscores]))
             recall_ok = recall > 0.5
@@ -150,8 +180,12 @@ def acceptance_report(
         yH = np.asarray(y_holdout, dtype=float)
         if len(yH) == len(G):
             flags = []
-            for i in range(0, len(G) - w + 1, w):
+            starts = [i for s, e in _runs(golden_indices, len(G)) for i in range(s, e - w + 1, w)]
+            for i in starts:
                 yw = yH[i : i + w]
+                if y_available_rows is not None:
+                    cutoff = golden_indices[i + w - 1] if golden_indices is not None else i + w - 1
+                    yw = np.where(np.asarray(y_available_rows)[i:i + w] <= cutoff, yw, np.nan)
                 if int(np.isfinite(yw).sum()) >= bundle.config.y_map_min_obs:
                     flags.append(bool(yh.y_flagged(G[i : i + w], yw)))
             if flags:
@@ -193,12 +227,15 @@ def acceptance_from_dataset(
     compute_fwer: bool = True,
     features: list[str] | None = None,
     golden=None,
+    return_bundle: bool = False,
+    product: str | None = None,
     **build_kwargs,
-) -> AcceptanceReport:
+) -> AcceptanceReport | tuple[AcceptanceReport, ModelBundle]:
     """便利：用公開資料集做**時間連續 hold-out 驗收**——golden 前段 fit、後段驗 FPR；drift_mask 段評 recall。
 
     時間連續 split（非隨機）以保自相關結構（block-aware 的前提，紅隊；亦避免桶5 §3.3 非平穩假象）。
     features：監控特徵子集（None→全用）——與建模子集對齊，使 FAIL gate 驗的是實際上線的子集模型。
+    return_bundle：一併回傳實際通過評估的模型；部署者不得再把 hold-out 加回重訓。
     golden：使用者選的 golden 規格（(s,e)/bool mask/'auto'/比例；None→用資料集真值 golden_mask）。**驗收即驗
         實際要上線的模型**——使用者圈一段更平穩的 golden 時，FPR 在該段上評（解決固定 golden_mask 含非平穩
         尾段→恆 FAIL 的脫鉤；季節性/時序資料如 steel/tep_tp 靠此選平穩段過關）。**A10 誠實標**：傳 golden（使用者
@@ -219,9 +256,7 @@ def acceptance_from_dataset(
     else:
         gm = np.asarray(gt.golden_mask)
     gidx = np.flatnonzero(gm)
-    cut = gidx[0] + int(holdout_frac * len(gidx))
-    fit_idx = gidx[gidx < cut]
-    hold_idx = gidx[gidx >= cut]
+    fit_idx, hold_idx = split_golden_indices(gidx, holdout_frac)
     Xfit = fr.iloc[fit_idx][cols].to_numpy()
     Xhold = fr.iloc[hold_idx][cols].to_numpy()
     Xdrift = fr.loc[np.asarray(gt.drift_mask), cols].to_numpy() if gt.drift_mask is not None else None
@@ -229,8 +264,12 @@ def acceptance_from_dataset(
     from ..interface import Y_VALUE
 
     y_health = y_hold = None
+    y_available_rows = None
     if Y_VALUE in fr.columns:
-        yfit = fr.iloc[fit_idx][Y_VALUE].to_numpy(dtype=float)
+        ysrc = FrameSource(fr, cols, y_value=Y_VALUE, y_timestamp="y_timestamp" if "y_timestamp" in fr else None)
+        yfit = ysrc.y_values_asof(int(fit_idx[-1]) + 1)[fit_idx]
+        if ysrc._available is not None:
+            y_available_rows = ysrc._clock.searchsorted(ysrc._available, side="left")[hold_idx]
         if int(np.isfinite(yfit).sum()) >= max(2, Xfit.shape[1] + 1):  # 同 build_and_save_model 的 n>p 閘
             from ..y_health import YHealthIndex
 
@@ -239,8 +278,14 @@ def acceptance_from_dataset(
                 y_hold = fr.iloc[hold_idx][Y_VALUE].to_numpy(dtype=float)
             except (ValueError, RuntimeError):
                 y_health = y_hold = None
-    bundle = build_bundle(name, HealthIndex().fit(Xfit), cols, golden=Xfit, created_at=created_at, y_health=y_health)
-    return acceptance_report(
+    bundle = build_bundle(product or name, HealthIndex().fit(Xfit), cols, golden=Xfit, created_at=created_at,
+                          y_health=y_health, window=window, compute_fwer=compute_fwer)
+    bundle.training_rows = fit_idx.tolist()
+    report = acceptance_report(
         bundle, Xhold, target_fpr=target_fpr, window=window, drift=Xdrift, compute_fwer=compute_fwer, y_holdout=y_hold,
         golden_selected_by_user=golden is not None,  # A10：使用者圈段→附選擇偏誤揭露
+        golden_indices=hold_idx,
+        y_available_rows=y_available_rows,
+        drift_indices=np.flatnonzero(gt.drift_mask) if gt.drift_mask is not None else None,
     )
+    return (report, bundle) if return_bundle else report

@@ -1,0 +1,14 @@
+# 操作與導讀
+
+[回文件總覽](../README.md) · [全文搜尋與閱讀](../index.html)
+
+先讀操作手順與部署使用指南；全棧手冊是舊入口，演算法導讀只涵蓋 raw-X。
+
+| 文件 | 狀態／適用範圍 |
+|---|---|
+| [ProcessGuard 操作手順｜先看產線，再處理異常](../operator_manual.html) | 操作入口 · 2026-09-23 |
+| [線上模擬部署使用指南（deploy 模組）](deploy_guide.md) | 操作入口 · 2026-09-23 |
+| [演算法白話導讀（給化工工程師）](algorithms_plain_guide.md) | 限定 raw-X 範圍 · 2026-07 範圍註記 |
+| [啟動手冊 — Health_Index 全棧（M10）](startup_manual.md) | 舊入口／待重新實測 · M10 基準 |
+
+> 此目錄由 `tools/build_docs_index.py` 產生；原始文件內容及結論保持獨立。

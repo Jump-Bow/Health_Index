@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProcessGuard 文件中心</title>
+<style>
+:root{color-scheme:light;--ink:#22354b;--muted:#586b80;--line:#d8e1eb;--blue:#26558e}*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:var(--ink);font:16px/1.65 "Segoe UI","Microsoft JhengHei",sans-serif}main{max-width:1180px;margin:auto;padding:40px 28px}a{color:var(--blue);text-underline-offset:3px}h1{font-size:32px;margin:5px 0 12px}h2{font-size:22px;margin:0 0 16px}p{margin:0 0 14px}.eyebrow,small,.muted{color:var(--muted);font-size:13px}.quick{display:flex;flex-wrap:wrap;gap:10px;margin:22px 0 30px}.quick a,button{padding:10px 16px;border:1px solid #b6c5d7;border-radius:5px;background:white;color:var(--blue);font:inherit;cursor:pointer}.quick a{text-decoration:none}button:hover,.quick a:hover{background:#eaf1fa}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #bd8429;outline-offset:3px}.tools{padding:22px;background:white;border:1px solid var(--line);border-radius:6px;display:grid;grid-template-columns:minmax(200px,1fr) 180px 150px;gap:16px}.tools label{display:block;font-size:13px;font-weight:650;margin-bottom:6px}input,select{width:100%;min-height:44px;padding:10px;border:1px solid #aebdcd;border-radius:4px;background:white;color:var(--ink);font:inherit}.check{display:flex;align-items:center;gap:8px;grid-column:1/-1;font-size:14px}.check input{width:18px;min-height:18px}.check label{margin:0;font-weight:400}#count{margin:16px 0;font-size:14px}.doc{padding:21px 24px;background:white;border:1px solid var(--line);border-radius:6px;margin:12px 0}.doc h2{font-size:18px;margin:8px 0}.meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px}.tag{padding:2px 8px;background:#edf2f8;color:#375574;border-radius:3px}.state{background:#fff5e4;color:#775218}.doc p{font-size:14px;margin:8px 0;color:#4e6379}.doc .excerpt{border-left:3px solid #d0ddeb;padding:6px 12px;background:#f7f9fb;white-space:pre-wrap;overflow-wrap:anywhere}.path{font-size:12px;color:#697b8e;overflow-wrap:anywhere}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:18px;margin-top:13px}.actions button{font-size:13px;padding:7px 13px}.actions a{font-size:13px}.empty{padding:35px;border:1px dashed #b5c5d8;background:white}dialog{width:min(1050px,94vw);max-height:90vh;border:1px solid #9eafc2;border-radius:8px;padding:0;color:var(--ink)}dialog::backdrop{background:#142a4599}.reader-head{position:sticky;top:0;padding:18px 22px;background:#eef3f9;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:16px}.reader-head h2{margin:0;font-size:19px}.reader-head a{font-size:13px}#reader-body{font:15px/1.8 "Segoe UI","Microsoft JhengHei",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;padding:25px;margin:0;tab-size:4}footer{margin-top:28px;font-size:13px;color:var(--muted)}.reader-note{padding:16px 24px 0;font-size:13px;color:var(--muted)}
+@media(max-width:700px){main{padding:25px 16px}.tools{grid-template-columns:1fr}.check{grid-column:auto}.doc{padding:18px}h1{font-size:28px}.reader-head{flex-wrap:wrap}.quick a{font-size:14px}#reader-body{padding:18px;font-size:14px}}
+</style>
+</head>
+<body><main>
+<div class="eyebrow">ProcessGuard / 專案文件</div>
+<h1>先找要做的事，再找文件。</h1>
+<p>依用途集中整理，可搜尋標題、檔名與全文，直接閱讀原文。文件所在分類不代表它已反映目前實作。</p>
+<div class="quick"><a href="operator_manual.html">日常操作手順</a><a href="guides/deploy_guide.md">啟動目前介面</a><a href="design/frontend_design_guide.md">新版介面設計</a><a href="literature_crossref.md">文獻主檔</a><a href="README.md">資料夾與閱讀路徑</a></div>
+<section class="tools" aria-label="搜尋文件">
+<div><label for="query">關鍵字（多個字詞以空白分隔）</label><input id="query" type="search" placeholder="例如：第九步、基準、G1、門檻、啟動" autocomplete="off"></div>
+<div><label for="group">文件分類</label><select id="group"><option value="">全部分類</option><option value="guides">操作與導讀</option><option value="design">需求與設計</option><option value="plans">計畫與路線</option><option value="research">方法與文獻</option><option value="audits">審查與驗證</option><option value="devlog">開發日誌</option></select></div>
+<div><label for="scope">搜尋範圍</label><select id="scope"><option value="all">全文</option><option value="title">標題與檔名</option></select></div>
+<div class="check"><input type="checkbox" id="hide-history"><label for="hide-history">先隱藏計畫、審查與開發日誌（只縮小範圍，不代表其餘文件全是現況）</label></div>
+</section>
+<p id="count" role="status" aria-live="polite"></p><section id="results" aria-label="搜尋結果"></section>
+<noscript><p>請使用 <a href="README.md">文字版文件總覽</a>；全文搜尋需要瀏覽器 JavaScript。</p></noscript>
+<footer>本頁離線運作，不上傳文件、不執行驗證程式。新增或修改文件後，執行 tools/build_docs_index.py 更新。<br>目前操作請先讀手順與部署指南；歷史問題及驗證數字僅代表當時。</footer>
+</main>
+<dialog id="reader" aria-labelledby="reader-title"><div class="reader-head"><div><h2 id="reader-title"></h2><div id="reader-meta" class="muted"></div><a id="reader-file">開啟原始檔案</a></div><button id="close-reader" type="button">關閉原文</button></div><p class="reader-note" id="reader-note"></p><pre id="reader-body" tabindex="0"></pre></dialog>
+<script id="catalog" type="application/json">@@RECORDS@@</script>
+<script>
+(()=>{'use strict';
+const rows=JSON.parse(document.getElementById('catalog').textContent);
+const names={guides:'操作與導讀',design:'需求與設計',plans:'計畫與路線',research:'方法與文獻',audits:'審查與驗證',devlog:'開發日誌'};
+const el=id=>document.getElementById(id), make=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
+const prepared=rows.map(r=>({...r,titleSearch:(r.title+' '+r.path).toLocaleLowerCase(),fullSearch:(r.title+' '+r.path+' '+r.note+' '+r.body).toLocaleLowerCase()}));
+function show(row){el('reader-title').textContent=row.title;el('reader-meta').textContent=names[row.group]+' · '+row.status+' · '+row.scope;el('reader-file').href=row.path;el('reader-note').textContent=row.format==='html'?'以下為 HTML 的可讀文字摘取；完整互動畫面請開啟原始檔案。':'以下保留原始文字與 Markdown／程式記號；本頁不執行程式或重新判定文件結論。';el('reader-body').textContent=row.body;el('reader').showModal();}
+for(const link of document.querySelectorAll('.quick a')){const row=prepared.find(r=>r.path===link.getAttribute('href'));if(row&&row.format!=='html')link.addEventListener('click',event=>{event.preventDefault();show(row);});}
+function render(){const terms=el('query').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean),group=el('group').value,short=el('scope').value==='title',hide=el('hide-history').checked;
+const found=prepared.filter(r=>(!group||r.group===group)&&(!hide||!['plans','audits','devlog'].includes(r.group))&&terms.every(t=>(short?r.titleSearch:r.fullSearch).includes(t)));
+el('count').textContent='找到 '+found.length+' / '+rows.length+' 份文件'+(hide?'（已隱藏計畫、審查與日誌）':'')+'；可按「閱讀原文」直接查看。';el('results').replaceChildren();
+if(!found.length){el('results').append(make('p','empty','沒有符合的文件。試著縮短關鍵字、切回全文，或取消分類與歷史篩選。'));return;}
+for(const row of found){const card=make('article','doc'),meta=make('div','meta');meta.append(make('span','tag',names[row.group]),make('span','tag state',row.status),make('span','muted',row.scope));card.append(meta,make('h2','',row.title),make('div','path',row.path),make('p','',row.note));
+if(terms.length&&!short){const body=row.body.toLocaleLowerCase(),positions=terms.map(t=>body.indexOf(t)).filter(x=>x>=0);if(positions.length){const at=Math.min(...positions),start=Math.max(0,at-65);card.append(make('p','excerpt',(start?'…':'')+row.body.slice(start,start+260)+(start+260<row.body.length?'…':'')));}}
+const actions=make('div','actions'),read=make('button','',row.format==='py'?'查看程式原文':'閱讀原文');read.type='button';read.addEventListener('click',()=>show(row));const link=make('a','',row.format==='html'?'開啟完整 HTML':'開啟檔案');link.href=row.path;actions.append(read,link);
+if(row.followup){const next=make('a','','對照後續／適用文件');next.href=row.followup;const target=prepared.find(r=>r.path===row.followup);if(target)next.addEventListener('click',event=>{event.preventDefault();show(target);});actions.append(next);}card.append(actions);el('results').append(card);}}
+for(const id of ['query','group','scope','hide-history'])el(id).addEventListener(id==='query'?'input':'change',render);
+el('close-reader').addEventListener('click',()=>el('reader').close());render();
+})();
+</script></body></html>

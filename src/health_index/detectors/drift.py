@@ -1,6 +1,6 @@
 """L4 campaign 級分佈漂移：KS first-pass → MMD；解析 1D-Wasserstein 量級；PSI 供溝通。
 
-依 ``docs/redteam_reconciliation.md`` §4：
+依 ``docs/audits/redteam_reconciliation.md`` §4：
 - **空間**：PCA 分數空間（decorrelate → 捕捉關係型隱性漂移；per-component 1D 檢定更有意義）。
 - **KS-on-score 廉價 1D first-pass**（解析 p-value、零 permutation/調參）→ 觸發或需多維時升 MMD。
 - **MMD**：多維 kernel two-sample（RBF, median heuristic bandwidth），**block-permutation** p-value（紅隊 N4）。

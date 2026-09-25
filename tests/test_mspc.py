@@ -90,3 +90,13 @@ def test_deterministic_fit():
     m1, m2 = MSPCModel().fit(Xg), MSPCModel().fit(Xg)
     assert m1.spe_lim_ == m2.spe_lim_ and m1.t2_lim_ == m2.t2_lim_
     assert m1.k_ == m2.k_
+
+
+def test_single_feature_retains_t2_detection_without_inventing_residual_space():
+    # WHY: small-batch projection can legitimately leave one dimension.
+    model = MSPCModel().fit(np.array([[-1.], [0.], [1.]]))
+    assert model.P_.shape == (1, 1)
+    assert model.t2(np.array([[10.]]))[0] > model.t2_lim_
+    assert model.is_anomaly(np.array([[10.]])).tolist() == [True]
+    assert model.spe(np.array([[10.]])).tolist() == [0.]
+    assert model.spe_lim_ == 0.

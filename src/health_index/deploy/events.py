@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
+
+from .runner import atomic_json_write
 
 OPEN, ACK, CLOSED = "open", "ack", "closed"
 _ACTIVE = (OPEN, ACK)
@@ -40,6 +42,9 @@ class Incident:
     close_reason: str | None = None  # real（真實處置）/ false_alarm（誤報）/ ignore（已知狀況忽略）
     mttr_sec: float | None = None  # 關閉時 = closed_at − opened_at（真實處置歷時，秒）
     n_layers_consistent: int = 0  # 紅隊 A19：L1/L2/L4 同時異常層數（多層一致＝可信告警，納 severity 與事件卡顯示）
+    model_version: str | None = None
+    evidence_id: str | None = None
+    evidence_ids: list[str] = field(default_factory=list)
 
 
 def severity_of(health: float, confidence: float, n_layers_consistent: int = 0) -> str:
@@ -85,22 +90,40 @@ class IncidentStore:
         try:
             with open(self.path, encoding="utf-8") as f:
                 return json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except FileNotFoundError:
             return []
 
     def _save(self, items: list[dict]) -> None:
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
+        atomic_json_write(items, self.path)
 
     def _next_id(self, items: list[dict]) -> str:
         nums = [int(it["id"].split("-")[-1]) for it in items if str(it.get("id", "")).startswith("INC-")]
         return f"INC-{(max(nums) + 1) if nums else 1:04d}"
 
+    def unseen_windows(self, product: str, windows: list[dict], *, kind: str = "process") -> list[dict]:
+        seen = set()
+        for item in self.list(product=product):
+            if item.get("kind", "process") == kind:
+                seen.update(item.get("evidence_ids", []))
+                if item.get("evidence_id"):
+                    seen.add(item["evidence_id"])
+        key = "quality_evidence_id" if kind == "quality" else "evidence_id"
+        return [window for window in windows if window.get(key, window.get("evidence_id")) not in seen]
+
+    def record_evidence(self, incident_id: str, evidence_ids: list[str]) -> None:
+        items = self._load()
+        for item in items:
+            if item["id"] == incident_id:
+                item["evidence_ids"] = sorted(set(item.get("evidence_ids", [])) | set(evidence_ids))
+                self._save(items)
+                return
+        raise KeyError(incident_id)
+
     def open_incident(
         self, *, product: str, window, health: float, confidence: float, top_cause: str,
         detected_at: str | None = None, opened_at: str | None = None, severity: str | None = None,
         kind: str = "process", n_layers_consistent: int = 0,
+        model_version: str | None = None, evidence_id: str | None = None,
     ) -> Incident:
         """開案；同 (product, kind) 已有 active(open/ack) 事件則回該事件（防重複，不開新案）。
 
@@ -109,8 +132,16 @@ class IncidentStore:
         可同時有一個製程事件與一個品質事件。
         """
         items = self._load()
+        if evidence_id is not None:
+            for it in items:
+                if (it["product"] == product and it.get("kind", "process") == kind
+                        and (it.get("evidence_id") == evidence_id or evidence_id in it.get("evidence_ids", []))):
+                    return Incident(**it)
         for it in items:
             if it["product"] == product and it.get("kind", "process") == kind and it["status"] in _ACTIVE:
+                if evidence_id is not None:
+                    it.setdefault("evidence_ids", []).append(evidence_id)
+                    self._save(items)
                 return Incident(**{**{"kind": "process"}, **it})  # 既有未結 episode，沿用（舊檔無 kind→process）
         inc = Incident(
             id=self._next_id(items), product=str(product), detected_at=_iso(detected_at),
@@ -118,6 +149,8 @@ class IncidentStore:
             confidence=round(float(confidence), 4), top_cause=str(top_cause),
             severity=severity or severity_of(health, confidence, n_layers_consistent), kind=str(kind),
             opened_at=_iso(opened_at), n_layers_consistent=int(n_layers_consistent),
+            model_version=model_version, evidence_id=evidence_id,
+            evidence_ids=[evidence_id] if evidence_id else [],
         )
         items.append(asdict(inc))
         self._save(items)

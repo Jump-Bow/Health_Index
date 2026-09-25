@@ -1,0 +1,296 @@
+"""Frozen offline evidence and transactional display bindings; never plant deployment.
+
+The legacy registry remains untouched. A head selects immutable evidence for one
+registry namespace and process incarnation. Reading evidence never fits or scores.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from uuid import uuid4
+import warnings
+from contextlib import contextmanager
+
+import numpy as np
+
+from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration
+from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
+
+
+class ReplayWorkspace(CandidateWorkspace):
+    def __init__(self, root):
+        super().__init__(root)
+        with self._connect() as con:
+            con.execute('CREATE TABLE IF NOT EXISTS replay_heads '
+                        '(namespace TEXT NOT NULL, process_id TEXT NOT NULL, revision INTEGER NOT NULL, '
+                        'binding_id TEXT NOT NULL, PRIMARY KEY(namespace,process_id))')
+
+    @staticmethod
+    def _namespace(registry):
+        return str(Path(registry).resolve()).casefold()
+
+    def _process(self, registry, pid):
+        try:
+            data = json.loads(Path(registry).read_text(encoding='utf-8'))
+            matches = [p for p in data['processes'] if p['id'] == pid]
+            if len(matches) != 1 or matches[0].get('deleted'):
+                raise ValueError('製程不存在、重複或已移除')
+            p = matches[0]
+            if not p.get('created_at'): raise ValueError('缺少建立時間，無法核對製程身分')
+            return dict(namespace=self._namespace(registry), id=pid, created_at=p['created_at']), p
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f'製程登錄無法核對：{exc}') from exc
+
+    def head(self, registry, pid):
+        with self._connect() as con:
+            row = con.execute('SELECT * FROM replay_heads WHERE namespace=? AND process_id=?',
+                              (self._namespace(registry), pid)).fetchone()
+        return dict(row) if row else None
+
+    def validations(self):
+        return self._records('validation')
+
+    @contextmanager
+    def legacy_write_guard(self, registry, pid):
+        """Serialize legacy event writes with binding commits, after expensive scoring."""
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT 1 FROM replay_heads WHERE namespace=? AND process_id=?',
+                              (self._namespace(registry), pid)).fetchone()
+            yield row is None
+
+    def validation(self, identity):
+        return self._record('validation', identity)
+
+    def source(self, source):
+        kind, identity = str(source or '').partition(':')[::2]
+        if kind == 'candidate':
+            candidate = self.candidate(identity); plan = candidate['plan']
+            return dict(reference=plan['reference'], candidate=candidate['artifact']), plan['declaration'], candidate
+        if kind == 'report':
+            report = self.report(identity)
+            return dict(reference=report['model']), report['declaration'], None
+        raise ValueError('請先選原模型檢查報告或候選模型。')
+
+    def validate(self, inputs, *, registry_path, models_dir, request_id=None):
+        if inputs.get('confirmed') is not True or not str(inputs.get('actor') or '').strip() or not str(inputs.get('note') or '').strip():
+            raise ValueError('請核對對應、填寫核對人與依據後確認。')
+        request_id = request_id or uuid4().hex
+        prior = self._begin(dict(operation='replay_validation', inputs=inputs, namespace=self._namespace(registry_path)), request_id, 'validation')
+        if prior: return prior
+        try:
+            artifacts, old_declaration, candidate = self.source(inputs.get('source'))
+            reference_artifact = artifacts['reference']
+            identity, _ = self._process(registry_path, reference_artifact['process_id'])
+            origin = reference_artifact.get('process_identity')
+            if origin and origin.get('created_at') and origin != identity:
+                raise ValueError('來源模型的製程身分與目前登錄不同，請重新檢查原模型。')
+            entry = next((m for m in read_model_catalog(registry_path, models_dir)
+                          if m['id'] == reference_artifact['id'] and m['process_id'] == identity['id']), None)
+            if entry is None or _digest(Path(entry['artifact_path']).read_bytes()) != reference_artifact['sha256']:
+                raise ValueError('來源模型不屬於目前登錄版本或檔案已改變，請重新檢查原模型。')
+            rec, frame = self.read_snapshot(inputs.get('snapshot_id'))
+            d = {**old_declaration, 'feature_map': inputs.get('feature_map'), 'actor': inputs['actor'], 'note': inputs['note']}
+            selected = frame[frame.machine_id == d['machine']]
+            block = _range(selected, inputs.get('start'), inputs.get('end'))
+            results, calibration = {}, {}
+            for role, artifact in artifacts.items():
+                model = self._model(artifact)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('always')
+                    results[role] = score_snapshot(model, block, rec['mapping'], d)
+                calibration[role] = _calibration(model, [str(m.message) for m in caught])
+                if role == 'candidate':
+                    calibration[role]['warnings'] = list(dict.fromkeys(
+                        calibration[role]['warnings'] + candidate['calibration']['warnings']))
+            reference = results['reference']
+            summary = _summary(reference, results.get('candidate', reference))
+            if len({_json({k: v for k, v in r['settings'].items() if k != 'window_source'}) for r in results.values()}) != 1:
+                raise ValueError('模型的視窗與告警設定不同，不能使用同一比較口徑。')
+            independence = dict(status='unconfirmed', time_overlap_rows=0, identical_training_rows=0,
+                                reference_training='unknown')
+            if candidate:
+                plan = candidate['plan']; _, training_frame = self.read_snapshot(plan['snapshot_id'])
+                train = _range(training_frame[training_frame.machine_id == plan['declaration']['machine']],
+                               plan['training']['start'], plan['training']['end'])
+                columns = list(artifacts['reference']['x_columns'])
+                def hashes(data, declaration):
+                    values = data[[declaration['feature_map'][c] for c in columns]].to_numpy(dtype='<f8')
+                    values[values == 0] = 0  # canonicalize signed zero
+                    return [_digest(row.tobytes()) for row in values]
+                train_hashes = set(hashes(train, plan['declaration']))
+                independence['time_overlap_rows'] = int(block.timestamp.between(train.timestamp.iloc[0], train.timestamp.iloc[-1]).sum())
+                independence['identical_training_rows'] = sum(h in train_hashes for h in hashes(block, d))
+                if independence['time_overlap_rows'] or independence['identical_training_rows']:
+                    independence['status'] = 'training_overlap'
+            ready = (summary['common_valid_windows'] > 0 and summary['unmatched_windows'] == 0
+                     and summary['unavailable_or_degraded_windows'] == 0
+                     and all(r['unavailable_windows'] == 0 for r in results.values()))
+            report = dict(id=uuid4().hex, schema_version=1, title=rec['title'] + ' · 工程驗證', created_at=_now(),
+                snapshot_id=rec['id'], snapshot=rec, source=inputs['source'], candidate_id=candidate['id'] if candidate else None,
+                process_id=artifacts['reference']['process_id'], process_identity=identity,
+                artifacts=artifacts, declaration=d, range=_descriptor(block),
+                results=results, calibration=calibration, summary=summary, technical_ready=ready, independence=independence,
+                performance=dict(status='unknown', fpr=None, recall=None, early_warning=None, reentry=None),
+                scope='offline_replay', limitations=[
+                    '工程可讀取與可運算，不代表製程效能驗收。僅支援工作區連續 X 離線回播。',
+                    '無 ground truth：誤報率、召回率、早於 SPC 及正常／異常回歸辨識尚待真實資料驗證。',
+                    '訓練重疊只作回歸檢查；未發現重疊也不保證獨立。舊模型訓練來源未知。',
+                    'Y 品質、即時接流、SMTP 與現場控制不在本次啟用範圍；不新增正式告警。'])
+            return self._publish('validation', report, request_id)
+        except Exception as exc:
+            self._failed(request_id, exc); raise
+
+    def _evidence(self, evidence):
+        report = self._record(evidence['kind'], evidence['id'])
+        role = evidence['role']
+        if role not in report['artifacts']: raise ValueError('報告不含所選模型。')
+        self._bytes(report['artifacts'][role])
+        if report.get('snapshot_id'):
+            rec, _ = self.read_snapshot(report['snapshot_id'])
+            if rec != report['snapshot']: raise ValueError('資料版本與報告證據不一致。')
+        return report, report['results'][role]
+
+    def _capture_legacy(self, registry, models_dir, pid):
+        """Only preparation scores once. Activation and rollback read sealed evidence."""
+        from . import demo
+        _, p = self._process(registry, pid)
+        models = read_model_catalog(registry, models_dir)
+        model = next((m for m in models if m['id'] == p.get('current_model_id') and m['process_id'] == pid), None)
+        if model is None: raise ValueError('原版本模型不可用，無法建立回退快照；請先修復原版本。')
+        content = Path(model['artifact_path']).read_bytes()
+        path, digest = self._seal(content, '.joblib')
+        bundle = self._model(dict(path=path, sha256=digest))
+        tl = demo.score_timeline(str(self.root / path), p['dataset'])
+        points = []
+        for i, point in enumerate(tl.get('all_points', tl.get('points', []))):
+            points.append({**point, 'segment': 0, 'timestamp': point.get('ts'),
+                'end_timestamp': point.get('evaluated_at'), 'source_rows': list(range(point['start'], point['end'])),
+                'region': 'unknown'})
+        if not points: raise ValueError('原版本沒有可封存的評分結果，無法建立回退快照。')
+        artifact = {k: v for k, v in model.items() if k != 'artifact_path'}
+        artifact.update(path=path, sha256=digest, x_columns=list(bundle.x_columns))
+        record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=p['dataset'] + ' · 首次切換前快照',
+            snapshot_id='', source_dataset=p['dataset'], process_id=pid, artifacts=dict(reference=artifact),
+            results=dict(reference=dict(points=points, settings=dict(window=tl['window']),
+                persisted_alarm_windows=sum(bool(s['persisted_alarm']) for s in points))),
+            scope='offline_replay', performance=dict(status='unknown'),
+            limitations=['封存首次切換前的模型與完整評分結果；原資料為內建 adapter，未保存原始 X 曲線。',
+                         '回退顯示此快照，不重新讀取資料源，不繼承舊版 ground-truth 判定。'])
+        self._publish('baseline', record)
+        return dict(kind='baseline', id=record['id'], role='reference')
+
+    def binding(self, identity):
+        return self._record('binding', identity)
+
+    def history(self, registry, pid):
+        namespace = self._namespace(registry)
+        records = [self.binding(r['id']) for r in self._records('binding')
+                   if r.get('namespace', namespace) == namespace and r.get('process_id', pid) == pid]
+        return sorted([r for r in records if r['process']['namespace'] == namespace and r['process']['id'] == pid],
+                      key=lambda r: r['revision'], reverse=True)
+
+    def current(self, registry, pid):
+        head = self.head(registry, pid)
+        if not head: return None
+        identity, _ = self._process(registry, pid)
+        b = self.binding(head['binding_id'])
+        if identity != b['process']: raise ValueError('製程身分已變更或重建；不得沿用舊綁定。')
+        if b['revision'] != head['revision']: raise ValueError('使用版本索引與封存紀錄不一致。')
+        report, result = self._evidence(b['evidence'])
+        return dict(binding=b, report=report, result=result)
+
+    def prepare_change(self, registry, models_dir, *, validation_id=None, role='reference', rollback_id=None):
+        if bool(validation_id) == bool(rollback_id): raise ValueError('請選一份驗證報告，或一個歷史回退版本。')
+        initial = None
+        if rollback_id:
+            target = self.binding(rollback_id); pid = target['process']['id']; evidence = target['evidence']
+            action = 'rollback'
+        else:
+            report = self.validation(validation_id)
+            if not report['technical_ready']: raise ValueError('工程檢查尚有無法判讀或不可比較的視窗，不能啟用。')
+            pid = report['process_id']; evidence = dict(kind='validation', id=validation_id, role=role)
+            action = 'activate'
+        identity, p = self._process(registry, pid)
+        report, _ = self._evidence(evidence)
+        if not rollback_id and report.get('process_identity') != identity:
+            raise ValueError('驗證報告的製程身分不同或已重建，請重新驗證。')
+        head = self.head(registry, pid)
+        if head:
+            current = self.binding(head['binding_id'])
+            if identity != current['process']: raise ValueError('製程身分已變更，請先處理重建的製程登錄。')
+        else:
+            initial = self._capture_legacy(registry, models_dir, pid)
+        if rollback_id and (not head or target['process'] != identity): raise ValueError('回退版本不屬於此製程身分。')
+        legacy_state = dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset'))
+        plan = dict(id=uuid4().hex, schema_version=1, title=p['display_name'] + ' · 版本切換預覽',
+            created_at=_now(), snapshot_id=report.get('snapshot_id', ''), process=identity, display_name=p['display_name'],
+            evidence=evidence, action=action, rollback_id=rollback_id, initial=initial, legacy_state=legacy_state,
+            expected_revision=head['revision'] if head else -1, previous_id=head['binding_id'] if head else None,
+            target_title=report['title'], scope='offline_replay')
+        return self._publish('change_plan', plan)
+
+    def commit_change(self, plan_id, registry, models_dir, approval, *, request_id=None):
+        if approval.get('confirmed') is not True or not str(approval.get('actor') or '').strip() or not str(approval.get('note') or '').strip():
+            raise ValueError('請確認僅離線回播，填寫執行人與更換／回退理由。')
+        request_id = request_id or uuid4().hex
+        prior = self._begin(dict(operation='binding_change', plan_id=plan_id, approval=approval), request_id, 'binding')
+        if prior: return prior
+        try:
+            plan = self._record('change_plan', plan_id)
+            identity, p = self._process(registry, plan['process']['id'])
+            if identity != plan['process']: raise ValueError('製程身分已變更，請重新預覽。')
+            if plan['legacy_state'] != dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset')):
+                raise ValueError('原登錄版本已變更，請重新預覽。')
+            self._evidence(plan['evidence'])
+            if plan['initial']: self._evidence(plan['initial'])
+            initial_id = uuid4().hex if plan['initial'] else None
+            binding = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=plan['target_title'],
+                snapshot_id=plan['snapshot_id'], process=identity, revision=max(1, plan['expected_revision'] + 1),
+                previous_id=plan['previous_id'] or initial_id, action=plan['action'], evidence=plan['evidence'],
+                rollback_id=plan['rollback_id'], approval=approval, scope='offline_replay')
+            records = [binding]
+            if initial_id:
+                records.insert(0, {**binding, 'id': initial_id, 'title': '首次切換前快照', 'snapshot_id': '',
+                    'revision': 0, 'previous_id': None, 'action': 'initial', 'evidence': plan['initial'], 'rollback_id': None})
+            indexes = []
+            for r in records:
+                path, digest = self._seal(_json(r).encode(), '.json')
+                indexes.append(dict(id=r['id'], title=r['title'], created_at=r['created_at'],
+                                    snapshot_id=r['snapshot_id'], path=path, sha256=digest,
+                                    namespace=identity['namespace'], process_id=identity['id']))
+            with self._connect() as con:
+                con.execute('BEGIN IMMEDIATE')
+                row = con.execute('SELECT * FROM replay_heads WHERE namespace=? AND process_id=?',
+                                  (identity['namespace'], identity['id'])).fetchone()
+                actual = row['revision'] if row else -1
+                if actual != plan['expected_revision'] or (row and row['binding_id'] != plan['previous_id']):
+                    raise ValueError('使用版本已變更，請重新預覽；本次未切換。')
+                for index in indexes:
+                    con.execute('INSERT INTO candidate_records VALUES (?,?,?)', ('binding', index['id'], _json(index)))
+                con.execute('INSERT OR REPLACE INTO replay_heads VALUES (?,?,?,?)',
+                            (identity['namespace'], identity['id'], binding['revision'], binding['id']))
+                con.execute('UPDATE jobs SET status=?,updated_at=?,result_id=? WHERE id=?',
+                            ('complete', _now(), binding['id'], request_id))
+            return binding
+        except Exception as exc:
+            self._failed(request_id, exc); raise
+
+    def asset(self, registry, pid):
+        """None means legacy; broken committed evidence is explicitly unavailable."""
+        head = self.head(registry, pid)
+        if not head: return None
+        base = dict(version=None, current_model_id=head['binding_id'], bundle_path=None, health=None,
+                    alarm=None, status='data_unavailable', workspace_revision=head['revision'],
+                    version_label=f"工作區 r{head['revision']} · 離線回播", dataset='工作區資料（無法讀取）')
+        try:
+            view = self.current(registry, pid); report = view['report']; result = view['result']
+            base.update(dataset=report['title'], workspace_report_id=report['id'])
+            last = result['points'][-1] if result['points'] else None
+            if last and last['health_index'] is not None and last['raw_alarm'] is not None and 'fwer_unavailable' not in last['reasons']:
+                base.update(health=last['health_index'], alarm=last['persisted_alarm'],
+                            status='alarm' if last['persisted_alarm'] else 'healthy')
+            base['evidence_time'] = last.get('end_timestamp') if last else None
+        except (ValueError, OSError, KeyError) as exc:
+            base['workspace_error'] = str(exc)
+        return base

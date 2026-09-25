@@ -1,0 +1,259 @@
+"""WHY: a new file is new evidence, never an implicit new baseline or live incident."""
+import io
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from hashlib import sha256
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from health_index.deploy.data_workspace import DataWorkspace, normalize_frame, score_snapshot, read_model_catalog
+from health_index.deploy.bundle import build_bundle, save
+from health_index.deploy.runner import RunnerState, poll_once
+from health_index.deploy.sources import FrameSource
+from health_index.health import HealthIndex
+
+
+def frame(n=12):
+    return pd.DataFrame({'time': pd.date_range('2026-01-01', periods=n, freq='min').astype(str),
+                         'pressure': np.arange(n, dtype=float), 'temp': np.arange(n, dtype=float) / 3,
+                         'product': ['A'] * n, 'machine': ['M1'] * n})
+
+
+def mapping(**changes):
+    return dict(timestamp='time', features=['pressure', 'temp'], timezone='Asia/Taipei',
+                machine_column='machine', product_column='product', machine='M1', product='A',
+                mode_column=None, campaign_column=None, mode='steady', y_column=None,
+                units={'pressure': 'bar', 'temp': 'C'}, sample_seconds=60, **changes)
+
+
+def snapshot(store, f=None, spec=None):
+    u = store.upload('data.csv', (frame() if f is None else f).to_csv(index=False).encode())
+    return store.create_snapshot(u['id'], spec or mapping(), title='January')
+
+
+def test_reimport_identity_is_content_and_interpretation_not_filename(tmp_path):
+    w = DataWorkspace(tmp_path)
+    first = snapshot(w)
+    raw = frame().to_csv(index=False).encode()
+    renamed = w.upload('different.csv', raw)
+    same = w.create_snapshot(renamed['id'], mapping(), title='renamed')
+    assert same['id'] == first['id']
+    changed = frame(); changed.loc[11, 'pressure'] = 99
+    assert snapshot(w, changed)['id'] != first['id']
+    spec = mapping(); spec['units']['pressure'] = 'kPa'
+    assert snapshot(w, spec=spec)['id'] != first['id']
+    reopened = DataWorkspace(tmp_path)
+    meta, data = reopened.read_snapshot(first['id'])
+    assert data['pressure'].tolist() == list(range(12))
+    assert meta['mapping']['units']['pressure'] == 'bar'
+
+
+def test_concurrent_import_has_one_visible_snapshot(tmp_path):
+    w = DataWorkspace(tmp_path)
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(lambda _: snapshot(w)['id'], range(2)))
+    assert ids[0] == ids[1]
+    assert len(w.snapshots()) == 1
+
+
+def test_snapshot_preserves_small_signals_and_full_float_precision(tmp_path):
+    # A tiny valid sensor signal must not become zero before the frozen detector sees it.
+    f = frame(4)
+    f['pressure'] = [1.234567890123456, 2.3e-12, -1.234567890123456e-19, 4.12e11]
+    w = DataWorkspace(tmp_path); rec = snapshot(w, f)
+    _, restored = w.read_snapshot(rec['id'])
+    np.testing.assert_array_equal(restored.pressure.to_numpy(), f.pressure.to_numpy())
+
+
+@pytest.mark.parametrize('suffix', ['csv', 'xlsx'])
+def test_identity_codes_preserve_leading_zero_and_literal_na(tmp_path, suffix):
+    f = frame(4); f['machine'] = ['001', '001', '1', '1']; f['product'] = ['NA'] * 4
+    if suffix == 'csv':
+        raw = f.to_csv(index=False).encode()
+    else:
+        buf = io.BytesIO(); f.to_excel(buf, index=False, sheet_name='Data', engine='openpyxl'); raw = buf.getvalue()
+    w = DataWorkspace(tmp_path); upload = w.upload('data.' + suffix, raw)
+    rec = w.create_snapshot(upload['id'], mapping(), sheet='Data' if suffix == 'xlsx' else None)
+    _, restored = w.read_snapshot(rec['id'])
+    assert restored.machine_id.tolist() == ['001', '001', '1', '1']
+    assert restored.grade_label.tolist() == ['NA'] * 4
+
+
+@pytest.mark.parametrize('times', [['00:00', '00:01'], ['01/02/2026 00:00', '01/02/2026 00:01']])
+def test_missing_date_or_ambiguous_date_is_not_invented(times):
+    f = frame(2); f['time'] = times
+    with pytest.raises(ValueError, match='時間|日期'):
+        normalize_frame(f, mapping())
+
+
+def test_blank_csv_record_is_not_silently_removed_or_renumbered(tmp_path):
+    f = frame(2).to_csv(index=False).splitlines()
+    raw = '\n'.join([f[0], f[1], '', f[2]]).encode()
+    w = DataWorkspace(tmp_path); uploaded = w.upload('data.csv', raw)
+    with pytest.raises(ValueError, match='時間|空白'):
+        w.create_snapshot(uploaded['id'], mapping())
+
+
+@pytest.mark.parametrize('kind', ['missing', 'duplicate', 'reverse', 'mixed_clock'])
+def test_time_is_real_unique_ordered_within_machine(kind):
+    f = frame()
+    if kind == 'missing': f.loc[2, 'time'] = None
+    if kind == 'duplicate': f.loc[2, 'time'] = f.loc[1, 'time']
+    if kind == 'reverse': f = f.iloc[::-1]
+    if kind == 'mixed_clock': f.loc[0, 'time'] += '+08:00'
+    with pytest.raises(ValueError, match='時間|time|timestamp'):
+        normalize_frame(f, mapping())
+
+
+def test_two_machines_can_share_timestamps_without_mixing():
+    a, b = frame(4), frame(4)
+    b['machine'] = 'M2'
+    normalized, summary = normalize_frame(pd.concat([a, b], ignore_index=True), mapping())
+    assert summary['machines'] == ['M1', 'M2']
+    assert normalized['source_row'].tolist() == list(range(2, 10))
+
+
+def test_roles_and_unknown_units_cannot_become_x():
+    f = frame()
+    spec = mapping(); spec['features'] = ['pressure', 'product']
+    with pytest.raises(ValueError, match='角色|欄'):
+        normalize_frame(f, spec)
+    spec = mapping(); spec['units']['pressure'] = ''
+    with pytest.raises(ValueError, match='單位'):
+        normalize_frame(f, spec)
+
+
+@pytest.mark.parametrize('column', ['run_id', 'is_golden_a', 'y_delay'])
+def test_interface_identity_and_baseline_fields_never_become_sensor_x(column):
+    f = frame(); f[column] = 1
+    spec = mapping(); spec['features'].append(column); spec['units'][column] = 'unitless'
+    with pytest.raises(ValueError, match='保留角色'):
+        normalize_frame(f, spec)
+
+
+def fake_bundle():
+    from types import SimpleNamespace
+    def score(x, **kw):
+        return dict(alarm=True, health_index=.2, subscores={}, hard_gates={}, pvalues=None)
+    return SimpleNamespace(config=SimpleNamespace(drift_window=4, drift_persistence_k=2), window=4,
+                           compute_fwer=False, x_columns=('p', 't'), product='A', created_at='v1',
+                           health=SimpleNamespace(score=score))
+
+
+def declaration():
+    return dict(machine='M1', product='A', feature_map={'p': 'pressure', 't': 'temp'},
+                model_units={'p': 'bar', 't': 'C'},
+                sample_seconds=60, anchor='2026-01-01T00:00:00+08:00',
+                confirmed=True, actor='engineer', note='Checked tag definitions, units and sampling against training.')
+
+
+def test_product_switch_cannot_be_filtered_out_to_make_a_window():
+    f = frame(7); f['product'] = ['A'] * 3 + ['B'] + ['A'] * 3
+    normalized, _ = normalize_frame(f, mapping())
+    result = score_snapshot(fake_bundle(), normalized, mapping(), declaration())
+    assert result['points'] == []
+    assert result['status'] == 'unavailable'
+    assert result['excluded_rows'] == 7
+
+
+@pytest.mark.parametrize('boundary', ['product', 'gap', 'campaign', 'mode'])
+def test_persistence_never_bridges_a_production_boundary(boundary):
+    f = frame(12); spec = mapping()
+    if boundary == 'product': f.loc[4:7, 'product'] = 'B'
+    if boundary == 'gap': f.loc[4:, 'time'] = pd.date_range('2026-01-01 01:00', periods=8, freq='min').astype(str)
+    if boundary == 'campaign':
+        f['campaign'] = ['one'] * 4 + ['two'] * 8; spec['campaign_column'] = 'campaign'
+    if boundary == 'mode':
+        f['state'] = ['steady'] * 4 + ['maintenance'] * 4 + ['steady'] * 4; spec['mode_column'] = 'state'
+    normalized, _ = normalize_frame(f, spec)
+    result = score_snapshot(fake_bundle(), normalized, spec, declaration())
+    assert result['points'][1]['consecutive'] == 1
+    assert not result['points'][1]['persisted_alarm']
+
+
+def test_missing_values_are_unknown_and_do_not_refit_or_fill():
+    f = frame(); f.loc[4, 'pressure'] = np.nan
+    data, summary = normalize_frame(f, mapping())
+    assert summary['invalid_x']['pressure'] == 1
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    assert result['points'][1]['raw_alarm'] is None
+    assert result['points'][2]['consecutive'] == 1
+    assert result['capabilities']['quality_y'] == 'not_evaluated'
+    assert 'recall' not in result and 'fpr' not in result
+
+
+def test_fixed_anchor_makes_partial_file_report_partial_windows():
+    f = frame(9).iloc[1:].reset_index(drop=True)
+    data, _ = normalize_frame(f, mapping())
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    assert len(result['points']) == 1
+    assert result['points'][0]['timestamp'] == '2025-12-31T16:04:00+00:00'
+    assert result['excluded_rows'] == 4
+
+
+def test_operator_contract_confirmation_is_required_for_legacy_model():
+    data, _ = normalize_frame(frame(), mapping())
+    review = declaration(); review['confirmed'] = False
+    with pytest.raises(ValueError, match='核對'):
+        score_snapshot(fake_bundle(), data, mapping(), review)
+    review = declaration(); review['sample_seconds'] = 300
+    with pytest.raises(ValueError, match='取樣'):
+        score_snapshot(fake_bundle(), data, mapping(), review)
+    review = declaration(); review['model_units']['p'] = 'kPa'
+    with pytest.raises(ValueError, match='單位'):
+        score_snapshot(fake_bundle(), data, mapping(), review)
+
+
+def test_corruption_does_not_become_an_empty_catalog_or_valid_snapshot(tmp_path):
+    registry = tmp_path / 'registry.json'; registry.write_text('{bad', encoding='utf-8')
+    with pytest.raises(ValueError, match='名冊|registry'):
+        read_model_catalog(registry, tmp_path)
+    w = DataWorkspace(tmp_path / 'workspace'); rec = snapshot(w)
+    (w.root / rec['data_path']).write_text('{}', encoding='utf-8')
+    with pytest.raises(ValueError, match='摘要|完整性'):
+        w.read_snapshot(rec['id'])
+
+
+def test_xlsx_sheet_is_explicit_and_uncached_formula_is_not_zero(tmp_path):
+    pytest.importorskip('openpyxl')
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = 'Process'
+    ws.append(['time', 'pressure']); ws.append(['2026-01-01', '=1+2'])
+    stream = io.BytesIO(); wb.save(stream)
+    w = DataWorkspace(tmp_path); rec = w.upload('data.xlsx', stream.getvalue())
+    with pytest.raises(ValueError, match='工作表'):
+        w.read_upload(rec['id'])
+    with pytest.raises(ValueError, match='公式'):
+        w.read_upload(rec['id'], sheet='Process')
+
+
+def test_real_model_evaluates_new_data_without_mutating_any_live_artifact(tmp_path, monkeypatch):
+    rng = np.random.default_rng(31)
+    x = rng.normal(size=(150, 3)); x[:, 2] = x[:, 0] + rng.normal(0, .08, 150)
+    hi = HealthIndex().fit(x)
+    bundle = build_bundle('A', hi, ['p', 't', 'r'], golden=x, created_at='v1', window=20, compute_fwer=False)
+    save(bundle, str(tmp_path / 'model.joblib'))
+    registry = tmp_path / 'registry.json'
+    registry.write_text(json.dumps(dict(processes=[dict(id='P', display_name='P', deleted=False)],
+        models=[dict(id='v1', process_id='P', version=1, path='model.joblib', deleted=False)])), encoding='utf-8')
+    incidents = tmp_path / 'incidents.json'; incidents.write_text('[]', encoding='utf-8')
+    before = {p: sha256(p.read_bytes()).hexdigest() for p in (registry, incidents, tmp_path / 'model.joblib')}
+    f = frame(80); values = x[:80].copy(); values[40:, 2] = -values[40:, 0]
+    f['pressure'], f['temp'], f['third'] = values.T
+    spec = mapping(); spec['features'].append('third'); spec['units']['third'] = 'unitless'
+    w = DataWorkspace(tmp_path / 'workspace'); rec = snapshot(w, f, spec)
+    review = declaration(); review['feature_map']['r'] = 'third'; review['model_units']['r'] = 'unitless'
+    monkeypatch.setattr(HealthIndex, 'fit', lambda *a, **k: (_ for _ in ()).throw(AssertionError('unexpected fit')))
+    report = w.evaluate(rec['id'], registry, tmp_path, 'v1', review, request_id='request-1')
+    direct, _ = poll_once(bundle, FrameSource(pd.DataFrame(values, columns=bundle.x_columns), bundle.x_columns), RunnerState())
+    assert [p['health_index'] for p in report['result']['points']] == pytest.approx([p.health_index for p in direct])
+    assert np.mean([p['health_index'] for p in report['result']['points'][:2]]) > np.mean([p['health_index'] for p in report['result']['points'][2:]])
+    assert before == {p: sha256(p.read_bytes()).hexdigest() for p in before}
+    assert w.evaluate(rec['id'], registry, tmp_path, 'v1', review, request_id='request-1')['id'] == report['id']
+    assert DataWorkspace(w.root).report(report['id']) == report
+    assert len(w.reports()) == 1
+    assert w.jobs()[0]['status'] == 'complete'
+    assert report['model']['sha256'] == before[tmp_path / 'model.joblib']

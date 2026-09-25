@@ -1,6 +1,6 @@
 """增量7 模型 registry：製程(monitored asset) / 模型(fitted bundle 版本) / 資料集(replay 來源)解耦。
 
-設計與不變式見 ``docs/model_registry_design.md``（已經 3 個獨立子代理紅隊複審）。核心：
+設計與不變式見 ``docs/design/model_registry_design.md``（已經 3 個獨立子代理紅隊複審）。核心：
 - 製程可累積多模型版本（重建基準），其一為現役（``current_model_id``）。
 - **模型「現役」為衍生**：model 現役 iff ``id == 其 process.current_model_id``；不存 active/superseded 欄位。
 - version 用單調計數器 ``next_version``（永不回收）→ 刪最高版再建不碰撞。

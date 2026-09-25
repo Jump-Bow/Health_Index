@@ -1,6 +1,6 @@
 """門檻可移植性哨兵 WHY 測試（桶5 調查產出，Rule 9）。
 
-WHY：桶5 調查（docs/decision_threshold_calibration.md，≥2 紅隊複審）結論「per-dataset 門檻自動校準
+WHY：桶5 調查（docs/design/decision_threshold_calibration.md，≥2 紅隊複審）結論「per-dataset 門檻自動校準
 not warranted」，但 dead-zone 是資料相依的。哨兵的存在理由＝**只用 golden** 在固定門檻可能不可移植時
 fail-loud（Rule 12）。當哨兵在 floor 真的逼近門檻時**不警示**，它就失去意義 → 測試必須失敗。
 """

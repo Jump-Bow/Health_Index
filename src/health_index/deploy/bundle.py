@@ -1,6 +1,6 @@
 """G1 模型打包：fitted HealthIndex(+YHealthIndex) 的 save/load + 指紋重放驗證。
 
-D1 決策（docs/deployment_plan.md §4）：**joblib + 指紋重放**。load 時重放黃金指紋樣本、比對存檔時的
+D1 決策（docs/plans/deployment_plan.md §4）：**joblib + 指紋重放**。load 時重放黃金指紋樣本、比對存檔時的
 輸出，行為不符即 fail-loud——涵蓋 GPR/PLS/MinCovDet 等難手寫序列化的 sklearn 物件，且比「格式層相容」
 更根本：不管是 numpy/sklearn 升版漂移還是檔案損毀，**只要凍結模型對同一輸入給出不同答案就拒載**（Rule 12）。
 
@@ -10,6 +10,9 @@ D1 決策（docs/deployment_plan.md §4）：**joblib + 指紋重放**。load �
 from __future__ import annotations
 
 import platform
+import hashlib
+import json
+import uuid
 from dataclasses import dataclass, field
 
 import joblib
@@ -61,6 +64,12 @@ class ModelBundle:
     fingerprint_sub: dict[str, float]
     versions: dict[str, str] = field(default_factory=_versions)
     y_health: object | None = None
+    compute_fwer: bool = True
+    y_reference: tuple[float, float] | None = None
+    fingerprint_y: np.ndarray | None = None
+    reference_digest: str | None = None
+    training_rows: list[int] | None = None
+    model_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     window: int | None = None  # 紅隊 A20：模型部署評分窗長（單一真相）——下鑽/匯出/總覽燈一律讀此、不各自帶；
                                # None＝舊 bundle（getattr fallback 到呼叫端預設）。不入指紋（窗長與 fit 時凍結的控制限解耦）。
 
@@ -72,6 +81,14 @@ class ModelBundle:
                 f"指紋重放不符：health_index 重算={hi:.8g} vs 存檔={self.fingerprint_hi:.8g}"
                 f"（版本漂移或檔案損毀；建模環境 {self.versions}）"
             )
+        if getattr(self, "fingerprint_y", None) is not None:
+            if self.y_health is None or not np.allclose(self.y_health.ss_.predict(self.fingerprint_x), self.fingerprint_y,
+                                                        rtol=rtol, atol=atol):
+                raise BundleIntegrityError("Y prediction fingerprint mismatch")
+        if getattr(self, "reference_digest", None) is not None:
+            digest = hashlib.sha256(json.dumps(self.y_reference).encode()).hexdigest()
+            if digest != self.reference_digest:
+                raise BundleIntegrityError("Y training reference integrity mismatch")
         sub = self.health.subscores(self.fingerprint_x)
         for k, v in self.fingerprint_sub.items():
             if not np.isclose(float(sub[k]), v, rtol=rtol, atol=atol):
@@ -89,6 +106,7 @@ def build_bundle(
     created_at: str,
     y_health: object | None = None,
     window: int | None = None,
+    compute_fwer: bool = True,
     n_fingerprint: int = 20,
 ) -> ModelBundle:
     """從已 fit 的 HealthIndex + 黃金資料建 bundle，並擷取重放指紋。
@@ -113,6 +131,8 @@ def build_bundle(
         raise ValueError(f"golden 須為非空 (n,p) 陣列，得 shape={g.shape}")
     k = max(1, min(int(n_fingerprint), len(g)))
     fx = g[:k].copy()
+    predicted = y_health.ss_.predict(g) if y_health is not None else None
+    reference = (float(np.mean(predicted)), float(np.std(predicted))) if predicted is not None else None
     return ModelBundle(
         product=str(product),
         health=health,
@@ -123,6 +143,10 @@ def build_bundle(
         fingerprint_hi=float(health.health_index(fx)),
         fingerprint_sub={k_: float(v) for k_, v in health.subscores(fx).items()},
         y_health=y_health,
+        compute_fwer=compute_fwer,
+        y_reference=reference,
+        fingerprint_y=y_health.ss_.predict(fx) if y_health is not None else None,
+        reference_digest=hashlib.sha256(json.dumps(reference).encode()).hexdigest(),
         window=None if window is None else int(window),
     )
 

@@ -69,7 +69,8 @@ def test_e2e_wizard_chain_scores_test_interval():
             break
         time.sleep(0.05)
     golden = list(range(len(c["spans"])))
-    mtok = bw.fit_from_job(job, tok, golden)
+    mtok = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden,
+                           review_note="Synthetic fixture, not verified plant quality")
     stok = bw.score_test_interval("tep_fleet", "A", "2026-03-01 08:00", "2026-03-01 12:00", 10,
                                   mtok, params, ["mean", "std"], 5.0)
     res = bw._SCORES[stok]
@@ -83,7 +84,7 @@ def test_e2e_wizard_chain_scores_test_interval():
 def test_score_wires_attribution_and_y_channel_monitoring():
     # WHY（backlog #2）：第 9 關必須接上新 G2/G3 歸因（取代舊 X-vs-X rbc_top）與 Y 側監控
     # （殘差 G2 + 純 Y G1）；結構正確即可，correctness 由 test_attribution/residual/y_history 覆蓋。
-    tok = bw.do_cut("tep_fleet", "A", None, None, 10)
+    tok = bw.do_cut("tep_fleet", "A", None, "2026-03-01 08:00", 10)
     c = bw._CUT[tok]
     params = list(c["x_columns"])
     job = bw.start_convert_job(tok, params, ["mean", "std"], 5.0)
@@ -91,10 +92,12 @@ def test_score_wires_attribution_and_y_channel_monitoring():
         if bw._JOBS[job]["done"]:
             break
         time.sleep(0.05)
-    mtok = bw.fit_from_job(job, tok, list(range(len(c["spans"]))))
+    golden = list(range(len(c["spans"])))
+    mtok = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden,
+                           review_note="Synthetic fixture, not verified plant quality")
     # _MODELS 現存 4-tuple（含 golden X*, y 供殘差/G1）
     assert len(bw._MODELS[mtok]) == 4
-    stok = bw.score_test_interval("tep_fleet", "A", None, "2026-03-01 12:00", 10,
+    stok = bw.score_test_interval("tep_fleet", "A", "2026-03-01 08:00", "2026-03-01 12:00", 10,
                                   mtok, params, ["mean", "std"], 5.0)
     res = bw._SCORES[stok]
     # Y 側監控接上（誠實：資料不足時標 unavailable，非假裝正常）
@@ -119,7 +122,9 @@ def test_score_fails_loud_on_stat_mismatch():
         if bw._JOBS[job]["done"]:
             break
         time.sleep(0.05)
-    mtok = bw.fit_from_job(job, tok, list(range(len(c["spans"]))))
+    golden = list(range(len(c["spans"])))
+    mtok = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden,
+                           review_note="Synthetic fixture, not verified plant quality")
     with pytest.raises(ValueError, match="不一致"):
         bw.score_test_interval("tep_fleet", "A", None, None, 10, mtok, params, ["mean", "median"], 5.0)
 

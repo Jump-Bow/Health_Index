@@ -1,0 +1,294 @@
+"""Offline continuous-X candidates: fixed training evidence, frozen descriptive comparison.
+
+No connection to AssetStore or live incidents. An additive catalog table holds
+sealed plan/candidate/comparison records; publication and job completion are atomic.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+import io
+import json
+from uuid import uuid4
+import warnings
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from ..health import HealthIndex
+from .bundle import build_bundle, load
+from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot
+
+
+def _time(value):
+    if not ISO_CLOCK.fullmatch(str(value or '')):
+        raise ValueError('區段時間須有完整日期、時間與時區。')
+    t = pd.Timestamp(value)
+    if pd.isna(t) or t.tzinfo is None:
+        raise ValueError('區段時間須含時區，例如 +08:00 或 +00:00。')
+    return t.tz_convert('UTC')
+
+
+def _range(frame, start, end):
+    left, right = _time(start), _time(end)
+    if right < left:
+        raise ValueError('區段結束不可早於開始。')
+    block = frame[frame.timestamp.between(left, right)]
+    if block.empty or block.timestamp.iloc[0] != left or block.timestamp.iloc[-1] != right:
+        raise ValueError('區段起訖須對應此機台的實際資料時間，請查看曲線後調整。')
+    return block
+
+
+def _descriptor(frame):
+    return dict(start=frame.timestamp.iloc[0].isoformat(), end=frame.timestamp.iloc[-1].isoformat(),
+                rows=len(frame), source_rows=frame.source_row.astype(int).tolist())
+
+
+def _calibration(model, messages=()):
+    enabled = bool(getattr(model, 'compute_fwer', True))
+    return dict(enabled=enabled, split=getattr(model.health, '_fwer_split_', None) if enabled else None,
+                block=getattr(model.health, '_fwer_l2_block_', None) if enabled else None,
+                warnings=list(dict.fromkeys(messages)))
+
+
+def _summary(old, new):
+    def keyed(result):
+        return {(p['timestamp'], p['end_timestamp'], tuple(p['source_rows'])): p for p in result['points']}
+    a, b = keyed(old), keyed(new)
+    matched = a.keys() & b.keys()
+    # A known base alarm with failed FWER is still an alarm, but it is not a
+    # fully comparable observation of the configured decision chain.
+    valid = sorted(k for k in matched if all(d[k]['raw_alarm'] is not None and
+                   'fwer_unavailable' not in d[k]['reasons'] for d in (a, b)))
+    stats = {}
+    for name, points in [('reference', a), ('candidate', b)]:
+        raw = sum(bool(points[k]['raw_alarm']) for k in valid)
+        stats[name] = dict(raw_alarm_windows=raw, raw_alarm_rate=raw / len(valid) if valid else None,
+                          persisted_alarm_windows=sum(bool(points[k]['persisted_alarm']) for k in valid))
+    return dict(common_valid_windows=len(valid), matched_windows=len(matched),
+                unmatched_windows=len(a.keys() ^ b.keys()), unavailable_or_degraded_windows=len(matched) - len(valid),
+                different_decisions=sum(a[k]['raw_alarm'] != b[k]['raw_alarm'] for k in valid), **stats)
+
+
+class CandidateWorkspace(DataWorkspace):
+    def __init__(self, root):
+        super().__init__(root)
+        with self._connect() as con:
+            con.execute('CREATE TABLE IF NOT EXISTS candidate_records '
+                        '(kind TEXT NOT NULL, id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+
+    def _records(self, kind):
+        with self._connect() as con:
+            return [json.loads(r['body']) for r in con.execute(
+                'SELECT body FROM candidate_records WHERE kind=? ORDER BY rowid DESC', (kind,))]
+
+    def _record(self, kind, identity):
+        with self._connect() as con:
+            row = con.execute('SELECT body FROM candidate_records WHERE kind=? AND id=?', (kind, identity)).fetchone()
+        if not row:
+            raise ValueError('找不到已保存的候選紀錄，請重新選擇。')
+        record = json.loads(self._bytes(json.loads(row['body'])))
+        if record.get('schema_version') != 1:
+            raise ValueError('候選紀錄格式不支援。')
+        return record
+
+    def _publish(self, kind, record, request_id=None):
+        path, digest = self._seal(_json(record).encode(), '.json')
+        index = dict(id=record['id'], title=record['title'], created_at=record['created_at'],
+                     snapshot_id=record['snapshot_id'], path=path, sha256=digest)
+        with self._connect() as con:
+            con.execute('INSERT INTO candidate_records VALUES (?,?,?)', (kind, record['id'], _json(index)))
+            if request_id:
+                con.execute('UPDATE jobs SET status=?,updated_at=?,result_id=? WHERE id=?',
+                            ('complete', _now(), record['id'], request_id))
+        return record
+
+    def _begin(self, inputs, request_id, kind):
+        digest = _digest(_json(inputs).encode())
+        with self._connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM jobs WHERE id=?', (request_id,)).fetchone()
+            if row:
+                if row['input_digest'] != digest:
+                    raise ValueError('同一請求的內容已變更，請使用新請求。')
+                if row['status'] == 'complete':
+                    return self._record(kind, row['result_id'])
+                raise ValueError('此請求未完成或已失敗；請查看執行紀錄，重試須建立新請求。')
+            con.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?)',
+                        (request_id, digest, 'running', _now(), _now(), None, None, _json(inputs)))
+        return None
+
+    def _failed(self, request_id, exc):
+        with self._connect() as con:
+            con.execute('UPDATE jobs SET status=?,updated_at=?,error=? WHERE id=?', ('failed', _now(), str(exc), request_id))
+
+    def candidates(self):
+        return self._records('candidate')
+
+    def candidate(self, identity):
+        return self._record('candidate', identity)
+
+    def comparisons(self):
+        return self._records('comparison')
+
+    def comparison(self, identity):
+        return self._record('comparison', identity)
+
+    def plan(self, identity):
+        return self._record('plan', identity)
+
+    def _model(self, artifact):
+        self._bytes(artifact)
+        return load(str(self.root / artifact['path']))
+
+    def context(self, report_id, snapshot_id):
+        report = self.report(report_id)
+        if report['snapshot']['id'] != snapshot_id:
+            raise ValueError('必須使用同一資料版本的原模型檢查報告，請重新選擇。')
+        rec, frame = self.read_snapshot(snapshot_id)
+        if rec != report['snapshot']:
+            raise ValueError('資料版本與已保存報告不一致。')
+        model = self._model(report['model'])
+        # Contract is already checked by M1; repeat structural checks without fitting.
+        d = report['declaration']
+        if set(d['feature_map']) != set(model.x_columns) or rec['mapping']['sample_seconds'] != d['sample_seconds']:
+            raise ValueError('資料與模型的參數／取樣契約不一致。')
+        columns = [d['feature_map'][c] for c in model.x_columns]
+        if len(set(columns)) != len(columns) or any(c not in rec['mapping']['features'] for c in columns):
+            raise ValueError('模型參數映射不完整。')
+        if any(d['model_units'][c] != rec['mapping']['units'][d['feature_map'][c]] for c in model.x_columns):
+            raise ValueError('資料與模型單位不一致。')
+        return report, rec, frame[frame.machine_id == d['machine']].copy(), model
+
+    def suggest(self, report_id, snapshot_id):
+        """A time split suggestion, never an automatic stable/qualified decision."""
+        report, _, frame, model = self.context(report_id, snapshot_id)
+        d = report['declaration']; cadence = d['sample_seconds']
+        w = getattr(model, 'window', None) or model.config.drift_window
+        breaks = frame[['grade_label', 'mode', 'campaign_id']].ne(frame[['grade_label', 'mode', 'campaign_id']].shift()).any(axis=1)
+        breaks |= (frame.timestamp.diff().dt.total_seconds() - cadence).abs().gt(1e-6)
+        minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
+        for _, group in frame.groupby(breaks.cumsum(), sort=False):
+            if group.grade_label.iloc[0] != d['product'] or group['mode'].iloc[0] != 'steady':
+                continue
+            n = max(minimum, int(len(group) * .6))
+            if len(group) >= n + 2 * w:
+                return dict(report_id=report_id, snapshot_id=snapshot_id, train_start=group.timestamp.iloc[0].isoformat(),
+                            train_end=group.timestamp.iloc[n - 1].isoformat(), compare_start=group.timestamp.iloc[n + w].isoformat(),
+                            compare_end=group.timestamp.iloc[-1].isoformat())
+        raise ValueError(f'沒有足夠長的連續穩態段可提供建議。訓練至少 {minimum} 列，另留 {w} 列間隔與比較資料；可手動指定起訖。')
+
+    def prepare(self, inputs):
+        report, rec, frame, model = self.context(inputs.get('report_id'), inputs.get('snapshot_id'))
+        d = report['declaration']; cadence = d['sample_seconds']
+        w = getattr(model, 'window', None) or model.config.drift_window
+        training = _range(frame, inputs.get('train_start'), inputs.get('train_end'))
+        comparison = _range(frame, inputs.get('compare_start'), inputs.get('compare_end'))
+        if (comparison.timestamp.iloc[0] - training.timestamp.iloc[-1]).total_seconds() < (w + 1) * cadence - 1e-6:
+            raise ValueError(f'比較資料須較晚，且與訓練段之間至少留 {w} 個採樣間隔的空白資料。此間隔不保證統計獨立。')
+        minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
+        if len(training) < minimum:
+            raise ValueError(f'訓練資料不足：至少 {minimum} 列，目前 {len(training)} 列。這是可運算起點，非上線驗收標準。')
+        if not training.grade_label.eq(d['product']).all() or not training['mode'].eq('steady').all():
+            raise ValueError('訓練範圍含其他產品或非穩態資料；不可刪除中間列後拼接訓練。')
+        if training.campaign_id.nunique() != 1 or not np.allclose(training.timestamp.diff().dt.total_seconds().iloc[1:], cadence, rtol=0, atol=1e-6):
+            raise ValueError('訓練須為同一生產段、固定取樣間隔的連續資料；不可跨缺口或 campaign。')
+        columns = [d['feature_map'][c] for c in model.x_columns]
+        x = training[columns].to_numpy(dtype=float)
+        if not np.isfinite(x).all():
+            raise ValueError('訓練資料有缺值或非有限值；請修正來源資料，系統不會插補或刪列。')
+        if np.any(np.ptp(x, axis=0) == 0):
+            raise ValueError('訓練參數沒有變異，請確認感測器或改選資料範圍。')
+        # M1 used the identical frozen contract and anchor. Reuse only coverage,
+        # never its outcomes to choose training rows or certify them as golden.
+        coverage = [p for p in report['result']['points'] if _time(p['timestamp']) >= comparison.timestamp.iloc[0]
+                    and _time(p['end_timestamp']) <= comparison.timestamp.iloc[-1]]
+        if not coverage:
+            raise ValueError('比較區段不足一個完整、同產品穩態視窗；請延長或調整起訖。')
+        plan = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=rec['title'], snapshot_id=rec['id'],
+            inputs=inputs, input_digest=_digest(_json(inputs).encode()), snapshot=rec, reference=report['model'],
+            reference_report_id=report['id'], declaration=d, config=asdict(model.config),
+            settings=report['result']['settings'], training=_descriptor(training), comparison=_descriptor(comparison),
+            comparison_complete_windows=len(coverage), gap_seconds=(comparison.timestamp.iloc[0] - training.timestamp.iloc[-1]).total_seconds(),
+            limitations='人工確認穩態與合格依據；時間間隔不保證獨立。舊模型訓練來源未知，結果僅供描述比較。')
+        return self._publish('plan', plan)
+
+    def build_candidate(self, plan_id, current_inputs, approval, *, title='', request_id=None):
+        plan = self.plan(plan_id)
+        if plan['input_digest'] != _digest(_json(current_inputs).encode()):
+            raise ValueError('資料或範圍已改變，請重新預覽後確認。')
+        if approval.get('stable') is not True or approval.get('qualified') is not True or not str(approval.get('actor') or '').strip() or not str(approval.get('note') or '').strip():
+            raise ValueError('請分別確認穩態及產品合格，填寫核對人與實際依據。')
+        title = str(title or plan['title'] + ' 候選').strip()[:100]
+        request_id = request_id or uuid4().hex
+        prior = self._begin(dict(operation='candidate_fit', plan_id=plan_id, input_digest=plan['input_digest'],
+                                 approval=approval, title=title), request_id, 'candidate')
+        if prior: return prior
+        try:
+            rec, frame = self.read_snapshot(plan['snapshot_id'])
+            if rec != plan['snapshot']: raise ValueError('資料版本已改變。')
+            reference = self._model(plan['reference'])
+            d = plan['declaration']; selected = frame[frame.machine_id == d['machine']]
+            training = _range(selected, plan['training']['start'], plan['training']['end'])
+            if _descriptor(training) != plan['training']: raise ValueError('訓練列與預覽不符。')
+            x = training[[d['feature_map'][c] for c in reference.x_columns]].to_numpy(dtype=float)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                health = HealthIndex(reference.config).fit(x)
+                w = plan['settings']['window']; fw = plan['settings']['compute_fwer']
+                probe = health.score(x[:w], compute_fwer=fw)
+                if fw and (probe['pvalues'] is None or not all(np.isfinite(v) for v in probe['pvalues'].values())):
+                    raise ValueError('候選 FWER 校準無法完成，未發布候選；請檢查訓練資料與樣本數。')
+                if not np.isfinite(probe['health_index']) or not all(np.isfinite(v) for v in probe['subscores'].values()):
+                    raise ValueError('候選模型無法產生有限分數，未發布候選。')
+                bundle = build_bundle(d['product'], health, reference.x_columns, golden=x, created_at=_now(), window=w, compute_fwer=fw)
+                bundle.training_rows = plan['training']['source_rows']
+                content = io.BytesIO(); joblib.dump(bundle, content)
+            path, digest = self._seal(content.getvalue(), '.joblib')
+            artifact = dict(path=path, sha256=digest, bundle_id=bundle.model_id, versions=bundle.versions, x_columns=list(bundle.x_columns))
+            self._model(artifact)  # No selectable candidate before checksum + fingerprint replay succeeds.
+            calibration = _calibration(bundle, [str(w.message) for w in caught])
+            record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=title, snapshot_id=plan['snapshot_id'],
+                request_id=request_id, status='candidate', plan=plan, approval=approval, artifact=artifact, calibration=calibration,
+                limitations='連續 X 候選；僅完成建模與數值重放。未通過上線驗收，未啟用；Y、Ŷ、G1/G2/G3 未評。')
+            return self._publish('candidate', record, request_id)
+        except Exception as exc:
+            self._failed(request_id, exc)
+            raise
+
+    def compare(self, candidate_id, *, request_id=None):
+        candidate = self.candidate(candidate_id); plan = candidate['plan']
+        request_id = request_id or uuid4().hex
+        prior = self._begin(dict(operation='candidate_compare', candidate_id=candidate_id,
+                                 candidate_sha256=candidate['artifact']['sha256'], reference_sha256=plan['reference']['sha256']),
+                            request_id, 'comparison')
+        if prior: return prior
+        try:
+            rec, frame = self.read_snapshot(plan['snapshot_id'])
+            if rec != plan['snapshot']: raise ValueError('比較資料版本不符。')
+            d = plan['declaration']; frame = frame[frame.machine_id == d['machine']]
+            block = _range(frame, plan['comparison']['start'], plan['comparison']['end'])
+            if _descriptor(block) != plan['comparison']: raise ValueError('比較列與預覽不符。')
+            reference = self._model(plan['reference']); model = self._model(candidate['artifact'])
+            results, calibration = {}, {}
+            for name, bundle in [('reference', reference), ('candidate', model)]:
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('always')
+                    results[name] = score_snapshot(bundle, block, rec['mapping'], d)
+                messages = [str(w.message) for w in caught]
+                if name == 'candidate': messages += candidate['calibration']['warnings']
+                calibration[name] = _calibration(bundle, messages)
+            old, new = results['reference'], results['candidate']
+            # window_source differs for legacy bundles with no explicit window;
+            # numerical settings must be identical.
+            if {k: v for k, v in old['settings'].items() if k != 'window_source'} != {k: v for k, v in new['settings'].items() if k != 'window_source'}:
+                raise ValueError('新舊模型比較設定不同，拒絕合併結果。')
+            report = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=candidate['title'],
+                snapshot_id=plan['snapshot_id'], request_id=request_id, candidate=candidate,
+                reference_result=old, candidate_result=new, calibration=calibration, summary=_summary(old, new), ground_truth='unknown',
+                independence='unconfirmed_legacy_training_unknown',
+                limitations='描述比較，非上線驗收。觸發少不代表較好；舊模型訓練來源未知，不能證明比較資料獨立。Y 品質與 Ŷ 未評。')
+            return self._publish('comparison', report, request_id)
+        except Exception as exc:
+            self._failed(request_id, exc)
+            raise

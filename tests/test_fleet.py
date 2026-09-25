@@ -106,7 +106,9 @@ def test_mounted_in_demo_app():
     # WHY：掛進 demo_app 後整個 app layout 可組建且有 scr-fleet 屏與 nav-fleet 入口。
     from frontend import demo_app
     ids = _collect_ids(demo_app.app.layout)
-    assert "scr-fleet" in ids and "nav-fleet" in ids
+    assert "scr-fleet" in ids and "nav-home" in ids
+    assert any(c.get("callback") and c["callback"].__name__ == "_open_line"
+               for c in demo_app.app.callback_map.values())
 
 
 def _collect_ids(component) -> set:

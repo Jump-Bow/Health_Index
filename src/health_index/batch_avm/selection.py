@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ..interface import MACHINE_ID, TIMESTAMP, Y_VALUE
+from ..interface import GRADE_LABEL, MACHINE_ID, TIMESTAMP, Y_VALUE
 
 
 def _machine_series(frame: pd.DataFrame) -> pd.Series:
@@ -111,7 +111,12 @@ def cut_batches(
     t0 = ts.iloc[0]
     bucket = ((ts - t0).dt.total_seconds() // (batch_minutes * 60)).astype(int).to_numpy()
     # 連續同 bucket → span（bucket 隨時間非遞減）
-    cut_pts = np.flatnonzero(np.diff(bucket) != 0) + 1
+    boundary = np.diff(bucket) != 0
+    for context in (GRADE_LABEL, "mode", "campaign_id"):
+        if context in frame:
+            labels = frame[context].iloc[pos].astype(str).to_numpy()
+            boundary |= labels[1:] != labels[:-1]
+    cut_pts = np.flatnonzero(boundary) + 1
     edges = np.concatenate(([0], cut_pts, [len(bucket)]))
     spans_all = [(int(edges[i]), int(edges[i + 1])) for i in range(len(edges) - 1)]
     sizes = np.array([e - s for s, e in spans_all], dtype=float)
@@ -122,15 +127,24 @@ def cut_batches(
     X = frame[list(x_columns)].to_numpy(dtype=float)[pos]
     y_rows = frame[Y_VALUE].to_numpy(dtype=float)[pos]
     y_batch = []
+    y_available = []
+    arrival_col = next((c for c in ("y_available_at", "y_timestamp", TIMESTAMP) if c in frame), TIMESTAMP)
+    arrival_rows = pd.to_datetime(frame[arrival_col]).iloc[pos]
     for s, e in keep:
         vals = y_rows[s:e]
         vals = vals[np.isfinite(vals)]
         y_batch.append(float(vals.mean()) if vals.size else float("nan"))  # 多筆實驗室量測取平均
+        observed = np.isfinite(y_rows[s:e])
+        arrivals = arrival_rows.iloc[s:e][observed]
+        if observed.any() and arrivals.isna().any():
+            raise ValueError("observed batch Y requires availability/sample time")
+        y_available.append(arrivals.max().isoformat() if observed.any() else None)
     return {
         "machine": str(machine),
         "X": X,
         "spans": keep,
         "y": np.asarray(y_batch, dtype=float),
+        "y_available_at": y_available,
         "batch_start_times": [ts.iloc[s].isoformat() for s, _ in keep],
         "frame_positions": pos,
         "n_dropped_partial": int(n_dropped),

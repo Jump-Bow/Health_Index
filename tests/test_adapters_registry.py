@@ -185,7 +185,8 @@ def test_dataframe_nan_x_fails_loud_by_default():
 def test_dataframe_impute_fills_and_chain_runs(method):
     # WHY：opt-in impute 填補後契約無 NaN 且全鏈跑通；填補須發扭曲警告（Rule 1 不靜默）
     with pytest.warns(RuntimeWarning, match="填補"):
-        ds, gt = dataframe.from_frame(_nan_df(), x_columns=list("abcde"), golden=0.5, impute=method)
+        ds, gt = dataframe.from_frame(_nan_df(), x_columns=list("abcde"), golden=0.5, impute=method,
+                                      impute_reference=_nan_df().iloc[:150])
     assert ds.frame[list("abcde")].isna().to_numpy().sum() == 0
     Xg = ds.frame.loc[gt.golden_mask, list(gt.x_columns)].to_numpy()
     assert HealthIndex().fit(Xg).health_index(Xg) > 0.8   # 填補後判斷鏈可運作

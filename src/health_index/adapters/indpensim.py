@@ -1,7 +1,7 @@
 """批次製程 adapter：IndPenSim — Industrial-scale Penicillin Fermentation（B4 / L5）。
 
 資料來源：Goldrick et al.（Mendeley npt257bjxn）。100 批 fed-batch 發酵；每批為**長度不一**的製程
-時序軌跡（835–1450 取樣點，Time 0→~230h）。已知結構（見 ``continuous_datasets_survey.md``）：
+時序軌跡（835–1450 取樣點，Time 0→~230h）。已知結構（見 ``docs/research/continuous_datasets_survey.md``）：
 batch 1–30 recipe 驅動、31–60 操作員、61–90 APC+Raman、**91–100 含 fault**。
 
 可轉移性假設（Rule 1，明列）：
