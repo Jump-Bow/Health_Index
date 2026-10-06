@@ -238,8 +238,197 @@ def policy_panel(state, *, error=None):
         html.Li(f"{a['at']} · {a['by']} · {policy.SETTINGS[a['key']].label if a['key'] in policy.SETTINGS else a['key']}："
                 f"{a['old']} → {a['new']} · 理由：{a['reason']}") for a in reversed(audit[-20:])])],
         className="pg-optional-tools") if audit else html.Small("尚無修改紀錄。")
-    return html.Div(head + rows + [history, html.Small(f"設定檔：{state['path']}", className="pg-help")],
+    scope_note = html.P("加強檢查的兩項設定只影響之後建立的模型；已建立的模型保留建立當時的值，畫面會標示。"
+                        "驗收最少時段數與誤報計法在每次「啟用」與資料管理驗證時，都用目前的值判斷。"
+                        "停機門檻立即影響線上，但不會重算已建模型的驗收數字。已保存的報告不會改變。", className="pg-help")
+    return html.Div(head + rows + [scope_note, history, html.Small(f"設定檔：{state['path']}", className="pg-help")],
                     className="pg-policy")
+
+
+# ---------------- 2026-10 第三步 3a：驗收卡（新口徑）與驗收快照摘要 ----------------
+
+def _pct(x):
+    return "—" if x is None else f"{x:.0%}"
+
+
+def _row_runs_text(runs):
+    if not runs:
+        return ""
+    return "第 " + "、".join(f"{a}–{b}" for a, b in runs) + " 列"
+
+
+def acceptance_criteria_text(criteria):
+    """「依目前設定（最少 0 段、持續告警）」的共用措辭。"""
+    from health_index.deploy.activation import basis_label
+    return f"最少 {criteria.get('min_windows', 0)} 段、{basis_label(criteria.get('alarm_count', 2))}"
+
+
+def _acceptance_basis_note(acc, alarm_count):
+    w, k = acc.get("window"), acc.get("persistence_k") or 2
+    gap = ((acc.get("policy") or {}).get("values") or {}).get("stop_gap_minutes")
+    stop = f"停機 {gap:g} 分鐘以上" if gap else "停機（達停機門檻）"
+    if int(alarm_count) == 1:
+        return (f"依目前設定，計法＝單次超標：任何一段（每段 {w} 筆）超標就算一次（較嚴）；"
+                f"換產品或{stop}的時段不評分。")
+    return (f"依目前設定，計法＝持續告警：同一產品連續 {k} 段（每段 {w} 筆）都超標才算，會變成待辦；"
+            f"換產品或{stop}就重新計數。")
+
+
+def acceptance_card(acc, criteria):
+    """第④關驗收卡（設計 §8.3）：段外／段內誤報、可判定時段數、誤報事件、醒目的 95% 上限、偵測力、啟用條件。
+
+    criteria＝啟用當下的判斷規則（最少時段數、計法）；判斷一律即時呼叫 activation，不讀紀錄裡的 fpr_ok。
+    """
+    from health_index.deploy import activation as act
+    alarm_count = int(criteria.get("alarm_count", 2))
+    groups = acc.get("groups") or {}
+    outside, inside = groups.get("outside") or {}, groups.get("inside") or {}
+    blockers = act.activation_blockers(acc, criteria)
+    codes = {b["code"] for b in blockers}
+    persistent = alarm_count != 1
+    small_font = {"fontSize": "12px", "color": GRAY}
+    title = [html.Strong("誤報：正常時會不會亂報")]
+    if "fpr_unverified" in codes:
+        title.append(html.Span("誤報未驗證", className="pg-status alarm", style={"marginLeft": "8px"}))
+    parts = [html.Div(title), html.Div(_acceptance_basis_note(acc, alarm_count), style=small_font)]
+
+    def cells(name, group):
+        view = act.fpr_view(group, alarm_count)
+        if not view["available"]:
+            return [html.Td("—"), html.Td("—"), html.Td("—"), html.Td("—"), html.Td("無資料", style={"color": GRAY})]
+        denom, up = view["denom"], view["upper95"]
+        if not denom:
+            result = html.Span("未量測", style={"color": GRAY})
+        elif act.fpr_exceeds(view):
+            result = html.Span("✗ 超標", style={"color": RED, "fontWeight": 600})
+        elif view["small"]:
+            result = html.Span("✓ 樣本少", style={"color": GRAY})
+        else:
+            result = html.Span("✓", style={"color": GREEN})
+        alarms = "—" if not denom else (f"{view['alarms']} 段（{_pct(view['rate'])}）" if view["alarms"]
+                                        else "0 段")
+        upper = html.Span(_pct(up), style={"fontSize": "20px", "fontWeight": 700,
+                                           "color": AMBER if (up is not None and up > 0.2) else "inherit"})
+        return [html.Td(f"{group.get('windows', 0)}（{denom}）"), html.Td(alarms),
+                html.Td(f"{group.get('events', 0)} 次" if persistent and denom else "—"), html.Td(upper),
+                html.Td(result)]
+
+    out_label = [html.Div("基準段外的已確認正常資料")]
+    if outside.get("source") == "unavailable":
+        out_label.append(html.Small("這份資料沒有真值，段外不可得", style=small_font))
+    else:
+        where = _row_runs_text(outside.get("row_runs"))
+        if outside.get("includes_clean_reentry"):
+            where += "，含換線後乾淨回來的段"
+        out_label += [html.Small(where, style=small_font),
+                      html.Small("段外資料隨所選基準段不同而不同，不同選段的數字不能直接比較", style=small_font)]
+    in_label = [html.Div("基準段後半"),
+                html.Small("只用同一段正常資料的後半檢查，可能偏樂觀"
+                           + ("；" + _row_runs_text(inside.get("row_runs")) if inside.get("row_runs") else ""),
+                           style=small_font)]
+    head = ["驗收資料", "時段數（可判定的）", f"誤報（{act.basis_label(alarm_count)}）", "誤報事件",
+            html.Span(["95% 上限", html.Br(), html.Small("真實誤報率很可能不超過這個數字（95% 信心）",
+                                                         style={"fontWeight": 400})]), "結果"]
+    table = html.Table([html.Thead(html.Tr([html.Th(h) for h in head])), html.Tbody([
+        html.Tr([html.Td(out_label)] + cells("outside", outside)),
+        html.Tr([html.Td(in_label)] + cells("inside", inside))])],
+        className="pg-asset-table", style={"marginTop": "6px"})
+    parts.append(html.Div(table, className="pg-table-wrap"))
+    other = [(n, g) for n, g in (("段外", outside), ("段內", inside)) if g.get("scored") is not None]
+    if persistent and other:
+        parts.append(html.Div("單次超標（供參考）：" + "、".join(f"{n} {g.get('single')} 段" for n, g in other),
+                              style=small_font))
+    elif other:
+        parts.append(html.Div("持續告警（供參考）：" + "、".join(f"{n} {g.get('persistent')} 段" for n, g in other),
+                              style=small_font))
+    in_view = act.fpr_view(inside, alarm_count)
+    if not in_view["denom"] and acc.get("primary_group") == "outside":
+        parts.append(html.Div(f"基準段後半未量測：只有 {inside.get('rows', 0)} 筆、可判定的時段 0 段，"
+                              "只用段外資料判斷。", style=small_font))
+    for note in acc.get("warnings") or []:
+        parts.append(html.Div(note, style=small_font))
+    contamination = acc.get("selection_contamination") or {}
+    if contamination.get("drift_rows"):
+        parts.append(html.Div(f"所選基準段含已知偏移 {contamination['drift_rows']} 列（已從驗收排除，"
+                              "但訓練用到的前半仍包含它們）。", style={"fontSize": "12px", "color": AMBER}))
+    if outside.get("source") == "unavailable":
+        parts.append(notice("這份資料沒有已確認正常的對照資料。",
+                            "誤報率只能用基準段後半檢查（同一段正常資料，可能偏樂觀）；上線後請用確認正常的時段再驗證。",
+                            "warning"))
+    primary = groups.get(acc.get("primary_group") or "inside") or {}
+    pview = act.fpr_view(primary, alarm_count)
+    if pview["denom"] and pview["small"] and not act.fpr_exceeds(pview):  # 通過但樣本少：提醒上限，別只看 ✓
+        label = act.GROUP_LABEL.get(acc.get("primary_group") or "inside", "")
+        parts.append(notice("樣本有限：", (
+            f"{label}只測了 {pview['denom']} 段可判定的時段。{pview['alarms']} 段誤報只表示真實誤報率"
+            f"「很可能不超過 {_pct(pview['upper95'])}」；要證明不超過 5%，需要 59 段都不誤報。"
+            "這個上限假設每段互相獨立；連續製程前後相依時，實際不確定性更大。"), "warning"))
+    unverified = next((b for b in blockers if b["code"] == "fpr_unverified"), None)
+    if unverified:
+        parts.append(html.Div(unverified["reason"] + "依規定不能啟用為現役。", style={"color": RED, "fontSize": "13px"}))
+    if not persistent:
+        parts.append(html.Div("目前驗收計法是「單次超標」（較嚴）。首頁燈號仍用持續告警。", style=small_font))
+
+    parts.append(html.Div([html.Strong("偵測力：抓不抓得到已知偏移"), html.Small("（以單次超標計）", style=small_font)],
+                          style={"marginTop": "10px"}))
+    drift = acc.get("drift") or {}
+    if acc.get("drift_recall") is None:
+        parts.append(notice("偵測力未驗證", "這份資料沒有已知偏移的時段。", "warning"))
+    else:
+        scored, single = drift.get("scored"), drift.get("single")
+        if acc.get("recall_ok") is False:
+            parts.append(html.Div(f"✗ 已知偏移 {scored} 段只有 {single} 段超標——這個模型可能抓不到真正的偏移",
+                                  style={"color": RED, "fontSize": "13px"}))
+        else:
+            first = drift.get("first_persistent_window")
+            extra = (f"；持續告警 {drift.get('persistent')} 段，第 {first} 段起持續告警" if first else "；沒有持續告警")
+            parts.append(html.Div(f"✓ 已知偏移 {scored} 段中有 {single} 段超標（{_pct(acc.get('drift_recall'))}）{extra}",
+                                  style={"color": GREEN, "fontSize": "13px"}))
+
+    verdict_head = (f"依新驗收規則（建模當下的設定：{acceptance_criteria_text(criteria)}；之後改了設定，"
+                    "請到版本紀錄或產線明細看最新判定）："
+                    + ("符合啟用條件" if not blockers else "不符合啟用條件"))
+    reasons = [html.Li([b["reason"], html.Span(" → " + b["remedy"], style={"color": GRAY})]) for b in blockers]
+    parts.append(html.Div([html.Span(verdict_head, className="pg-status " + ("healthy" if not blockers else "alarm")),
+                           html.Ul(reasons, style={"fontSize": "13px"}) if reasons else html.Span()],
+                          style={"marginTop": "10px"}))
+    pol = acc.get("policy") or {}
+    parts.append(html.Details([
+        html.Summary("技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
+        html.Div(f"{acc.get('verdict', '')}｜判斷規則 v{pol.get('version', '?')}（建模時讀取：{pol.get('taken_at', '')}）",
+                 style={"fontSize": "12px", "color": "#888"})]))
+    return html.Div(parts, className="pg-acceptance")
+
+
+def acceptance_brief(acc, criteria=None):
+    """驗收快照一行摘要（版本紀錄、產線明細）：新舊格式都能顯示，舊紀錄不因缺新欄位而整頁失效（設計 §8.7）。"""
+    if not acc:
+        return "（無驗收快照）"
+    if acc.get("schema") != 2:
+        fpr, recall = acc.get("holdout_golden_fpr"), acc.get("drift_recall")
+        rtxt = _pct(recall) if isinstance(recall, (int, float)) else "未驗證"
+        return (f"舊版驗收（只看基準段後半，單次超標）：誤報 {fpr}、抓到已知偏移 {rtxt}。"
+                "此版本建立時沒有量基準段外的正常資料，也沒有統計上限。")
+    from health_index.deploy import activation as act
+    if criteria is None:
+        criteria = act.criteria_from_values((acc.get("policy") or {}).get("values") or {})
+    alarm_count = int(criteria.get("alarm_count", 2))
+    groups = acc.get("groups") or {}
+    bits = []
+    for name, label in (("outside", "段外"), ("inside", "段內")):
+        view = act.fpr_view(groups.get(name), alarm_count)
+        if not view["available"]:
+            bits.append(f"{label}不可得")
+        elif not view["denom"]:
+            bits.append(f"{label}未量測")
+        else:
+            bits.append(f"{label} {view['alarms']}/{view['denom']} 段（95% 上限 {_pct(view['upper95'])}）")
+    drift = acc.get("drift") or {}
+    dtxt = (f"已知偏移 {drift.get('single')}/{drift.get('scored')} 段超標" if acc.get("drift_recall") is not None
+            else "偵測力未驗證")
+    ok = not act.activation_blockers(acc, criteria)
+    return (f"驗收（{act.basis_label(alarm_count)}）：" + "；".join(bits) + f"；{dtxt}"
+            + f"（依 {acceptance_criteria_text(criteria)}：{'符合' if ok else '不符合'}啟用條件）")
 
 
 def save_policy(data_dir, key, value, actor, reason, version):

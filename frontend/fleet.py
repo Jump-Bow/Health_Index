@@ -48,6 +48,12 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         return dict(workspace_error=asset["workspace_error"], process_id=process_id,  # 不退回舊模型評分（P0-3）
                     policy_error=bool(asset.get("policy_error")))
     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
+    if workspace_dir is not None:  # 驗收快照摘要依目前判斷規則（最少時段數、計法）顯示；讀不到就用建模當時的
+        from health_index.deploy import activation, policy
+        try:
+            history["criteria"] = activation.criteria_from_values(policy.read(workspace_dir)["values"])
+        except policy.PolicyUnreadable:
+            pass
     alarms = history["incidents"]
     if asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
         # 2026-10 P0-9：用模型自己的窗長（window=None→bundle.window），與首頁、異常證據同一套定義；
@@ -193,9 +199,8 @@ def _model_info_view(history: dict) -> html.Div:
     lines = [html.Div(f"資料源 {p['dataset']}　·　現役 {cur or '（無，待建模）'}　·　共 {len(models)} 個版本",
                       style={"fontSize": "13px", "color": "#51607a"})]
     if cm is not None:
-        acc = cm.get("acceptance") or {}
-        accs = (f"驗收 {'PASS' if acc.get('passed') else 'FAIL'}（FPR {acc.get('holdout_golden_fpr')}"
-                f"，recall {acc.get('drift_recall')}）") if acc else "（無驗收快照）"
+        from frontend import workbench as wb
+        accs = wb.acceptance_brief(cm.get("acceptance"), history.get("criteria"))  # 新舊格式都能顯示
         lines.append(html.Div(f"現役 v{cm['version']}｜golden {cm.get('golden_range')}｜{accs}｜"
                               f"建於 {cm['created_at'][:19]}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))

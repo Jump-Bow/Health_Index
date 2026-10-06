@@ -7,18 +7,30 @@
 誠實邊界（紅隊 P1 揭露）：hold-out 必須是**時間連續**的代表性 golden 段（非平穩段切分會製造假 FPR，桶5 §3.3）；
 自相關資料的窗級變異使 per-sample 標準化偏樂觀（health._severity_health docstring）→ 本報告用**實際窗級
 告警率**量測（不靠 per-sample 假設），故能誠實反映 P1 融合在自相關下的真實 golden FPR 與 recall。
+
+2026-10 第三步（P0-5，設計 step3 §3）新路徑（傳 ``policy`` 才走）：驗收改在「基準段外的已確認正常資料」上量誤報，
+並列基準段內（後半）、段外、已知偏移三組；分段直接用時間線與首頁同一個 helper（``demo._timeline_scope``：換產品、
+停機歸零，其他產品不評分），計數與線上 ``poll_once`` 預設相同（讀 bundle 的加強檢查與持續 k，不寫死 False／k=1）。
+兩種計法（單次／持續）的計數都存下，誤報判準與啟用關卡只在 ``activation.py``（唯一真相）。不傳 ``policy`` 時
+完全走舊路徑（舊口徑：單次、只看基準段後半），舊行為與既有測試不變。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import warnings
 
 import numpy as np
 
 from ..health import HealthIndex
+from . import activation
+from .activation import fpr_lower95, fpr_upper95  # noqa: F401  （對外沿用 acceptance.fpr_upper95 的名稱）
 from .bundle import ModelBundle
-from .runner import RunnerState, poll_once
+from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k
 from .sources import FrameSource
+
+TARGET_FPR = activation.TARGET_FPR
+OUTSIDE_MAX_WINDOWS = 100  # 段外評分上界（Rule 6）：取完整連續區段到這個段數為止
 
 
 def split_golden_indices(indices, fit_fraction: float):
@@ -37,6 +49,49 @@ def _runs(indices, length):
         return [(0, length)]
     edges = np.r_[0, np.flatnonzero(np.diff(indices) != 1) + 1, length]
     return [(int(s), int(e)) for s, e in zip(edges[:-1], edges[1:]) if e > s]
+
+
+def _row_runs(rows) -> list[tuple[int, int]]:
+    """遞增列號 → 連續區段 [(起, 迄)]（迄不含）。"""
+    rows = np.asarray(rows, dtype=int)
+    return [(int(rows[s]), int(rows[e - 1]) + 1) for s, e in _runs(rows, len(rows))] if len(rows) else []
+
+
+def _group_stats(runs, k: int) -> dict:
+    """一個驗收群組的計數（設計 §3.2）。
+
+    Args:
+        runs: [(該連續區段的 poll_once 輸出, 該區段每列的段號或 None)]，各區段依時間順序。
+        k: 持續告警需連續幾段（模型自己的 persistence_k）。
+
+    Returns:
+        windows（全部時段）、not_applicable（跨換線／停機或其他產品，不進任何分母）、unavailable、scored（單次口徑
+        分母）、single、eligible（可判定持續告警的時段：同一連續區段、同一段號內前面已有 k−1 個有分數的時段；
+        k=1 時等於 scored）、persistent、events（持續告警連成的段落數＝會變成幾筆待辦）。
+    """
+    st = dict(windows=0, not_applicable=0, unavailable=0, scored=0, eligible=0, single=0, persistent=0, events=0)
+    for scores, segs in runs:
+        streak, prev_seg, prev_persist = 0, None, False
+        for s in scores:
+            st["windows"] += 1
+            if s.status in ("not_applicable", "unavailable"):
+                st[s.status] += 1
+                streak, prev_seg, prev_persist = 0, None, False
+                continue
+            seg = None if segs is None else int(segs[s.start])
+            if prev_seg is not None and seg != prev_seg:
+                streak, prev_persist = 0, False  # 段號改變（格線剛好落在段界）＝新段，重新累計
+            prev_seg = seg
+            st["scored"] += 1
+            if streak >= k - 1:
+                st["eligible"] += 1
+            streak += 1
+            st["single"] += int(bool(s.raw_alarm))
+            if s.persisted_alarm:
+                st["persistent"] += 1
+                st["events"] += int(not prev_persist)
+            prev_persist = bool(s.persisted_alarm)
+    return st
 
 
 @dataclass
@@ -61,10 +116,38 @@ class AcceptanceReport:
     # gate＝跨次選擇偏誤（p-hacking）→ 須誠實揭露此 FPR 為「選最佳」估計、非獨立 out-of-sample 保證（Option-A）。
     golden_selected_by_user: bool = False
     selection_disclosure: str | None = None
+    # 2026-10 第三步（schema 2，新路徑）：全部有預設值，舊建構方式相容；schema 1＝完全走舊路徑。
+    schema: int = 1
+    groups: dict | None = None  # {"inside": {...}, "outside": {...}}（§3.5）
+    primary_group: str | None = None  # 段外可得＝outside，否則 inside
+    drift_stats: dict | None = None
+    selection_contamination: dict | None = None
+    fwer_rule: dict | None = None  # 3b 起由 D1 規則填入
+    policy: dict | None = None  # 建模當下的判斷規則快照
+    warnings: tuple = ()
+    persistence_k: int | None = None
+    target_fpr: float = TARGET_FPR
+    blockers: tuple = ()  # 建模當下設定下的 activation_blockers（fpr_ok／passed／verdict 由它衍生）
+
+    def schema2_fields(self) -> dict:
+        """schema 2 的驗收紀錄欄位（``activation_blockers`` 與 registry 快照共用同一份）。"""
+        return {
+            "schema": 2, "target_fpr": self.target_fpr, "window": self.window, "persistence_k": self.persistence_k,
+            "groups": self.groups, "primary_group": self.primary_group,
+            "selection_contamination": self.selection_contamination, "drift": self.drift_stats,
+            "drift_recall": self.drift_recall, "recall_ok": self.recall_ok,
+            "y_holdout_fpr": self.y_holdout_fpr, "y_fpr_ok": self.y_fpr_ok,
+            "fwer_rule": self.fwer_rule, "policy": self.policy, "warnings": list(self.warnings),
+        }
 
     @property
     def passed(self) -> bool:
-        """所有**適用**判準皆通過（selection_disclosure 只誠實標、不當 gate——A10 採揭露非硬擋）。"""
+        """所有**適用**判準皆通過（selection_disclosure 只誠實標、不當 gate——A10 採揭露非硬擋）。
+
+        schema 2：沒有任何啟用關卡原因（``activation_blockers``）且 SPC 盲不是 False。
+        """
+        if self.schema == 2:
+            return not self.blockers and self.spc_blind is not False
         checks = [self.fpr_ok]
         for c in (self.recall_ok, self.spc_blind, self.y_fpr_ok):
             if c is not None:
@@ -79,6 +162,11 @@ class AcceptanceReport:
         """
         if self.passed:
             base = "PASS：可部署"
+        elif self.schema == 2:  # 逐條列啟用關卡原因（與畫面、關卡同一個來源）
+            fails = [b["reason"] for b in self.blockers]
+            if self.spc_blind is False:
+                fails.append("事故其實單變數 SPC 抓得到（非隱性飄移情境）")
+            base = "FAIL：" + "；".join(fails)
         else:
             fails = []
             if not self.fpr_ok:
@@ -99,6 +187,34 @@ def _frame_source(X: np.ndarray, x_columns) -> FrameSource:
     return FrameSource(pd.DataFrame(np.asarray(X, dtype=float), columns=list(x_columns)), x_columns)
 
 
+def _y_holdout_fpr(bundle, G, y_holdout, golden_indices, y_available_rows, w, target_fpr):
+    """增量9 #3：Y 側在基準段後半的誤報率（新舊路徑共用同一段程式；內容與原本相同）。回 (y_fpr, y_fpr_ok)。"""
+    y_fpr = y_fpr_ok = None
+    yh = bundle.y_health
+    if yh is not None and y_holdout is not None:
+        yH = np.asarray(y_holdout, dtype=float)
+        if len(yH) == len(G):
+            flags = []
+            starts = [i for s, e in _runs(golden_indices, len(G)) for i in range(s, e - w + 1, w)]
+            for i in starts:
+                yw = yH[i : i + w]
+                if y_available_rows is not None:
+                    cutoff = golden_indices[i + w - 1] if golden_indices is not None else i + w - 1
+                    yw = np.where(np.asarray(y_available_rows)[i:i + w] <= cutoff, yw, np.nan)
+                if int(np.isfinite(yw).sum()) >= bundle.config.y_map_min_obs:
+                    flags.append(bool(yh.y_flagged(G[i : i + w], yw)))
+            if flags:
+                y_fpr = float(np.mean(flags))
+                y_fpr_ok = bool(y_fpr <= target_fpr)
+    return y_fpr, y_fpr_ok
+
+
+_DISCLOSURE = (
+    "FPR 在使用者圈選的 golden 段上量測；若反覆改選 golden 段直到通過＝跨次選擇偏誤(p-hacking)，"
+    "此值為『選最佳』估計、非獨立 out-of-sample 保證——保證範圍僅限此段，上線實際 FPR 可能更高"
+)
+
+
 def acceptance_report(
     bundle: ModelBundle,
     golden_holdout: np.ndarray,
@@ -114,8 +230,22 @@ def acceptance_report(
     golden_indices=None,
     drift_indices=None,
     y_available_rows=None,
+    groups: dict | None = None,
+    segments: np.ndarray | None = None,
+    policy: dict | None = None,
+    x_all: np.ndarray | None = None,
+    timestamps=None,
+    selection_contamination: dict | None = None,
 ) -> AcceptanceReport:
     """對已建模型在 hold-out golden（+選配事故段）評估部署 gate。
+
+    ``policy`` 為 None＝舊路徑（本 docstring 以下各參數的原意）。**舊口徑（單次、只看基準段後半）待清理**：
+    它與使用者裁決的持續口徑相互矛盾（Rule 7），UI 不再使用，已登記 backlog 移除；下方 A11「驗收刻意用 k=1、
+    線上 FPR ≤ 驗收」的說法只對舊路徑成立。
+
+    新路徑（2026-10 第三步，傳 ``policy``）：``groups={"inside": 列號, "outside": 列號或 None, "drift": 列號或 None}``
+    是 ``x_all``（整份資料的 X）的列號；``segments`` 是時間線同一個 helper 的段號（-1＝不適用）；``policy`` 是建模
+    當下的判斷規則快照。評分一律讀 bundle 的加強檢查與持續 k（與線上 ``poll_once`` 預設相同）。
 
     Args:
         bundle: 已建並驗證的模型 bundle。
@@ -135,6 +265,12 @@ def acceptance_report(
     Returns:
         AcceptanceReport。
     """
+    if policy is not None:
+        return _acceptance_report_v2(
+            bundle, x_all=x_all, groups=groups or {}, segments=segments, policy=policy, target_fpr=target_fpr,
+            window=window, spc_blind_max=spc_blind_max, y_holdout=y_holdout, y_available_rows=y_available_rows,
+            golden_selected_by_user=golden_selected_by_user, timestamps=timestamps,
+            selection_contamination=selection_contamination)
     hi = bundle.health
     w = int(window or bundle.window or bundle.config.drift_window)
     cols = bundle.x_columns
@@ -174,30 +310,10 @@ def acceptance_report(
 
     # 增量9 #3：Y 側品質維度在 hold-out golden 的誤報率（軟測量在正常段也報品質飄移＝X→Y 校準不足）。
     # 只在有 y_health 且窗內 Y 觀測足夠時可評；稀疏 Y/無 Y → None（不適用，誠實標，比照 recall）。
-    y_fpr = y_fpr_ok = None
-    yh = bundle.y_health
-    if yh is not None and y_holdout is not None:
-        yH = np.asarray(y_holdout, dtype=float)
-        if len(yH) == len(G):
-            flags = []
-            starts = [i for s, e in _runs(golden_indices, len(G)) for i in range(s, e - w + 1, w)]
-            for i in starts:
-                yw = yH[i : i + w]
-                if y_available_rows is not None:
-                    cutoff = golden_indices[i + w - 1] if golden_indices is not None else i + w - 1
-                    yw = np.where(np.asarray(y_available_rows)[i:i + w] <= cutoff, yw, np.nan)
-                if int(np.isfinite(yw).sum()) >= bundle.config.y_map_min_obs:
-                    flags.append(bool(yh.y_flagged(G[i : i + w], yw)))
-            if flags:
-                y_fpr = float(np.mean(flags))
-                y_fpr_ok = bool(y_fpr <= target_fpr)
+    y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, G, y_holdout, golden_indices, y_available_rows, w, target_fpr)
 
     # A10：使用者選段時附選擇偏誤揭露（Option-A 誠實標，不影響 passed）。
-    disclosure = (
-        "FPR 在使用者圈選的 golden 段上量測；若反覆改選 golden 段直到通過＝跨次選擇偏誤(p-hacking)，"
-        "此值為『選最佳』估計、非獨立 out-of-sample 保證——保證範圍僅限此段，上線實際 FPR 可能更高"
-        if golden_selected_by_user else None
-    )
+    disclosure = _DISCLOSURE if golden_selected_by_user else None
 
     return AcceptanceReport(
         product=bundle.product,
@@ -217,6 +333,145 @@ def acceptance_report(
     )
 
 
+def _score_group(bundle, x_all, rows, w, segments, *, cap=None):
+    """依連續區段逐段 poll_once（每段從自己的第一列起算格線，與資料管理 score_runs 相同）。
+
+    cap：最多評幾段；超過時依時間順序取**完整**的連續區段（不拆區段，持續計數才不被切斷）；第一個區段本身就
+    超過時只取它的前段（前段的計數不受截斷影響），否則會一段都評不到。
+    回傳 (runs=[(scores, 段號)], 實際評分的列區段, 全部段數, 是否截斷, 收到的警告)。
+    """
+    cols = bundle.x_columns
+    spans = _row_runs(rows)
+    total = sum((b - a) // w for a, b in spans)
+    capped = False
+    if cap is not None and total > cap:
+        kept = []
+        n = 0
+        for a, b in spans:
+            m = (b - a) // w
+            if n + m > cap:
+                if not kept:
+                    kept.append((a, a + cap * w))
+                break
+            kept.append((a, b))
+            n += m
+        spans, capped = kept, True
+    runs, caught = [], []
+    for a, b in spans:
+        seg = None if segments is None else np.asarray(segments)[a:b]
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            part, _ = poll_once(bundle, _frame_source(x_all[a:b], cols), RunnerState(), window=w, segments=seg)
+        caught += [str(r.message) for r in rec if issubclass(r.category, RuntimeWarning)]
+        runs.append((part, seg))
+    return runs, spans, total, capped, caught
+
+
+def _group_dict(source, rows, spans, stats, timestamps):
+    rows = np.asarray(rows, dtype=int)
+    span = None
+    if timestamps is not None and len(rows):
+        span = [str(timestamps.iloc[int(rows[0])]), str(timestamps.iloc[int(rows[-1])])]
+    return {"source": source, "rows": int(len(rows)), "row_runs": [[a, b] for a, b in _row_runs(rows)],
+            "evaluated_runs": [[a, b] for a, b in spans], "time_span": span, **stats}
+
+
+def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr, window, spc_blind_max,
+                          y_holdout, y_available_rows, golden_selected_by_user, timestamps,
+                          selection_contamination) -> AcceptanceReport:
+    """新路徑（設計 §3.1–§3.6）：段內（基準段後半）、段外（已確認正常、扣掉整段選段）、已知偏移三組。
+
+    段內與偏移群組出現無法評分的時段＝使用者選的資料有問題，沿用舊行為拋錯；段外常是整段歷史，無法評分的
+    時段排除、計數並揭露，不讓整個驗收失敗。誤報判準只在 activation.activation_blockers。
+    """
+    if x_all is None:
+        raise ValueError("新口徑驗收需要整份資料的 X（x_all）")
+    w = int(window or bundle.window or bundle.config.drift_window)
+    k = resolve_persistence_k(bundle)
+    notes: list[str] = []
+    inside_rows = np.asarray(groups.get("inside", []), dtype=int)
+    in_runs, in_spans, _, _, caught = _score_group(bundle, x_all, inside_rows, w, segments)
+    notes += caught
+    in_scores: list[WindowScore] = [s for part, _ in in_runs for s in part]
+    if any(s.status == "unavailable" for s in in_scores):
+        raise ValueError("holdout contains unavailable windows; acceptance cannot be evaluated")
+    inside = _group_dict("holdout_in_selection", inside_rows, in_spans, _group_stats(in_runs, k), timestamps)
+    scored_in = [s for s in in_scores if s.status not in ("not_applicable", "unavailable")]
+    fpr = float(np.mean([bool(s.raw_alarm) for s in scored_in])) if scored_in else float("nan")
+    his = [float(s.health_index) for s in scored_in if s.health_index is not None]
+    floor = float(min(his)) if his else float("nan")
+
+    out_rows = groups.get("outside")
+    if out_rows is None:
+        outside: dict = {"source": "unavailable", "rows": None, "row_runs": None, "time_span": None,
+                         "windows": None, "not_applicable": None, "unavailable": None, "scored": None,
+                         "eligible": None, "single": None, "persistent": None, "events": None, "capped": False,
+                         "includes_clean_reentry": None}
+    else:
+        out_rows = np.asarray(out_rows, dtype=int)
+        o_runs, o_spans, total, capped, caught = _score_group(bundle, x_all, out_rows, w, segments,
+                                                              cap=OUTSIDE_MAX_WINDOWS)
+        notes += caught
+        outside = _group_dict("truth_normal", out_rows, o_spans, _group_stats(o_runs, k), timestamps)
+        neg = np.flatnonzero(np.asarray(segments) < 0) if segments is not None else np.array([], dtype=int)
+        outside["includes_clean_reentry"] = bool(len(neg) and len(out_rows) and out_rows.max() > neg.min())
+        outside["capped"] = bool(capped)
+        if capped:
+            outside["windows_total"] = int(total)
+            notes.append(f"段外共 {total} 段，只評了前 {outside['windows']} 段（避免建模等太久）。")
+        if outside["unavailable"]:
+            notes.append(f"段外有 {outside['unavailable']} 段無法評分（資料缺值或算不出分數），已排除，不算進誤報分母。")
+    primary = "outside" if outside["source"] != "unavailable" and outside["windows"] else "inside"
+
+    drift_rows = groups.get("drift")
+    recall = spc_excess = None
+    recall_ok = spc_blind = None
+    drift_stats = None
+    G = x_all[inside_rows] if len(inside_rows) else np.empty((0, x_all.shape[1]))
+    if drift_rows is not None:
+        drift_rows = np.asarray(drift_rows, dtype=int)
+        d_runs, _, _, _, caught = _score_group(bundle, x_all, drift_rows, w, segments)
+        notes += caught
+        d_scores = [s for part, _ in d_runs for s in part]
+        if any(s.status == "unavailable" for s in d_scores):
+            raise ValueError("drift contains unavailable windows")
+        st = _group_stats(d_runs, k)
+        evaluated = [s for s in d_scores if s.status != "not_applicable"]
+        first = next((i + 1 for i, s in enumerate(evaluated) if s.persisted_alarm), None)
+        drift_stats = {"rows": int(len(drift_rows)), "row_runs": [[a, b] for a, b in _row_runs(drift_rows)],
+                       "windows": st["windows"], "scored": st["scored"], "single": st["single"],
+                       "eligible": st["eligible"], "persistent": st["persistent"], "first_persistent_window": first}
+        if st["scored"]:
+            recall = st["single"] / st["scored"]  # 偵測力沿用單次窗告警率 > 0.5 的定義（Rule 3）
+            recall_ok = recall > 0.5
+            if len(G):
+                D = x_all[drift_rows]
+                gmean, gstd = G.mean(axis=0), G.std(axis=0) + 1e-9
+                exc = lambda A: float((np.abs(A - gmean) > 3 * gstd).any(axis=1).mean())  # noqa: E731
+                spc_excess = exc(D) - exc(G)
+                spc_blind = bool(spc_excess < spc_blind_max)
+
+    y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, G, y_holdout, inside_rows, y_available_rows, w, target_fpr)
+    report = AcceptanceReport(
+        product=bundle.product, window=w, n_golden_holdout=int(len(inside_rows)),
+        holdout_golden_fpr=round(fpr, 4) if np.isfinite(fpr) else fpr,
+        golden_floor=round(floor, 4) if np.isfinite(floor) else floor,
+        drift_recall=None if recall is None else round(recall, 4),
+        spc_exceedance_excess=None if spc_excess is None else round(spc_excess, 4),
+        fpr_ok=False, recall_ok=recall_ok, spc_blind=spc_blind,
+        y_holdout_fpr=None if y_fpr is None else round(y_fpr, 4), y_fpr_ok=y_fpr_ok,
+        golden_selected_by_user=bool(golden_selected_by_user),
+        selection_disclosure=_DISCLOSURE if golden_selected_by_user else None,
+        schema=2, groups={"inside": inside, "outside": outside}, primary_group=primary, drift_stats=drift_stats,
+        selection_contamination=selection_contamination, fwer_rule=None, policy=policy,
+        warnings=tuple(dict.fromkeys(notes)), persistence_k=int(k), target_fpr=float(target_fpr),
+    )
+    criteria = activation.criteria_from_values((policy or {}).get("values") or {})
+    report.blockers = tuple(activation.activation_blockers(report.schema2_fields(), criteria))
+    report.fpr_ok = activation.fpr_ok(list(report.blockers))  # 建模當下設定下的紀錄；畫面與關卡即時重算
+    return report
+
+
 def acceptance_from_dataset(
     name: str,
     *,
@@ -224,11 +479,12 @@ def acceptance_from_dataset(
     target_fpr: float = 0.05,
     window: int | None = None,
     created_at: str = "acceptance",
-    compute_fwer: bool = True,
+    compute_fwer: bool | None = None,
     features: list[str] | None = None,
     golden=None,
     return_bundle: bool = False,
     product: str | None = None,
+    policy: dict | None = None,
     **build_kwargs,
 ) -> AcceptanceReport | tuple[AcceptanceReport, ModelBundle]:
     """便利：用公開資料集做**時間連續 hold-out 驗收**——golden 前段 fit、後段驗 FPR；drift_mask 段評 recall。
@@ -240,7 +496,18 @@ def acceptance_from_dataset(
         實際要上線的模型**——使用者圈一段更平穩的 golden 時，FPR 在該段上評（解決固定 golden_mask 含非平穩
         尾段→恆 FAIL 的脫鉤；季節性/時序資料如 steel/tep_tp 靠此選平穩段過關）。**A10 誠實標**：傳 golden（使用者
         選段）→ 報告附 selection_disclosure，揭露此 FPR 為使用者選段上的估計、反覆改段過 gate＝p-hacking 偏誤。
+    compute_fwer：只用於舊路徑（None→True，與改前相同）。
+    policy：建模當下的判斷規則快照（``policy.snapshot``）。給了就走新口徑（2026-10 第三步；見模組說明）：段內＝
+        基準段後半中真值正常且模型適用的列；段外＝真值正常、模型適用、不在整段選段內的列；偏移＝真值偏移且不在
+        選段內的列。沒有真值（``drift_mask is None``）時段外不可得、主要群組退回段內並在報告標明。加強檢查由 D1 規則
+        決定（3b 接上），因此新路徑不接受 compute_fwer；3a 期間固定不開，與目前精靈的行為相同。
     """
+    if policy is not None and compute_fwer is not None:
+        raise ValueError("加強檢查由 D1 規則決定，不接受 compute_fwer")
+    if policy is None:
+        compute_fwer = True if compute_fwer is None else compute_fwer
+    else:
+        compute_fwer = False  # 3a：D1 規則（3b）接上前固定不開；驗收與存檔的模型同一個值
     from ..adapters import registry
     from .bundle import build_bundle
 
@@ -264,12 +531,13 @@ def acceptance_from_dataset(
     from ..interface import Y_VALUE
 
     y_health = y_hold = None
-    y_available_rows = None
+    y_available_rows = avail_all = None
     if Y_VALUE in fr.columns:
         ysrc = FrameSource(fr, cols, y_value=Y_VALUE, y_timestamp="y_timestamp" if "y_timestamp" in fr else None)
         yfit = ysrc.y_values_asof(int(fit_idx[-1]) + 1)[fit_idx]
         if ysrc._available is not None:
-            y_available_rows = ysrc._clock.searchsorted(ysrc._available, side="left")[hold_idx]
+            avail_all = ysrc._clock.searchsorted(ysrc._available, side="left")
+            y_available_rows = avail_all[hold_idx]
         if int(np.isfinite(yfit).sum()) >= max(2, Xfit.shape[1] + 1):  # 同 build_and_save_model 的 n>p 閘
             from ..y_health import YHealthIndex
 
@@ -281,6 +549,11 @@ def acceptance_from_dataset(
     bundle = build_bundle(product or name, HealthIndex().fit(Xfit), cols, golden=Xfit, created_at=created_at,
                           y_health=y_health, window=window, compute_fwer=compute_fwer)
     bundle.training_rows = fit_idx.tolist()
+    if policy is not None:
+        report = _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, window=window,
+                                           target_fpr=target_fpr, y_health=y_health, avail_all=avail_all,
+                                           golden_selected_by_user=golden is not None)
+        return (report, bundle) if return_bundle else report
     report = acceptance_report(
         bundle, Xhold, target_fpr=target_fpr, window=window, drift=Xdrift, compute_fwer=compute_fwer, y_holdout=y_hold,
         golden_selected_by_user=golden is not None,  # A10：使用者圈段→附選擇偏誤揭露
@@ -289,3 +562,49 @@ def acceptance_from_dataset(
         drift_indices=np.flatnonzero(gt.drift_mask) if gt.drift_mask is not None else None,
     )
     return (report, bundle) if return_bundle else report
+
+
+def _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, *, window, target_fpr, y_health, avail_all,
+                              golden_selected_by_user) -> AcceptanceReport:
+    """新口徑的群組切分（設計 §3.1）。分段直接用時間線與首頁同一個 helper（lazy import 避免 demo↔acceptance 循環）。
+    真值只用來評估，不參與建模或選段。"""
+    from ..interface import TIMESTAMP, Y_VALUE
+    from .demo import _timeline_scope
+    from .policy import SETTINGS
+
+    w = int(window or bundle.window or bundle.config.drift_window)
+    values = (policy or {}).get("values") or {}
+    stop_gap = float(values.get("stop_gap_minutes", SETTINGS["stop_gap_minutes"].default))
+    seg_all = np.asarray(_timeline_scope(bundle, fr, w, stop_gap)["segments"])
+    applicable = seg_all >= 0
+    gm = np.asarray(gm, dtype=bool)
+    x_all = fr[cols].to_numpy(dtype=float)
+    outside_idx: np.ndarray | None
+    drift_idx: np.ndarray | None
+    contamination: dict[str, int | None]
+    excl: dict[str, int | None]
+    if gt.drift_mask is not None:
+        dm = np.asarray(gt.drift_mask, dtype=bool)
+        normal = applicable & ~dm
+        inside_idx = hold_idx[normal[hold_idx]]
+        outside_idx = np.flatnonzero(normal & ~gm)
+        drift_idx = np.flatnonzero(dm & ~gm)
+        contamination = {"drift_rows": int((dm & gm).sum()), "other_product_rows": int((gm & ~applicable).sum())}
+        # 基準段後半被排除的列（已知偏移／其他產品），擋下訊息據此寫真正原因，而不是「段太短」
+        excl = {"holdout_drift_excluded": int(dm[hold_idx].sum()),
+                "holdout_other_excluded": int((~applicable[hold_idx] & ~dm[hold_idx]).sum())}
+    else:
+        inside_idx, outside_idx, drift_idx = hold_idx, None, None
+        contamination = {"drift_rows": None, "other_product_rows": int((gm & ~applicable).sum())}
+        excl = {"holdout_drift_excluded": None, "holdout_other_excluded": 0}  # 沒有真值：段內不排除任何列
+    contamination.update(holdout_rows=int(len(hold_idx)), **excl)
+    y_in = avail_in = None
+    if y_health is not None:
+        y_in = fr.iloc[inside_idx][Y_VALUE].to_numpy(dtype=float)
+        avail_in = None if avail_all is None else avail_all[inside_idx]
+    return acceptance_report(
+        bundle, x_all[inside_idx], target_fpr=target_fpr, window=window, y_holdout=y_in,
+        golden_selected_by_user=golden_selected_by_user, golden_indices=inside_idx, y_available_rows=avail_in,
+        groups={"inside": inside_idx, "outside": outside_idx, "drift": drift_idx}, segments=seg_all, policy=policy,
+        x_all=x_all, timestamps=fr[TIMESTAMP] if TIMESTAMP in fr.columns else None,
+        selection_contamination=contamination)

@@ -150,3 +150,61 @@ def test_selection_disclosure_default_off_for_direct_report():
     )
     assert r.golden_selected_by_user is False and r.selection_disclosure is None
     assert r.passed is True  # 揭露不影響 passed（只是誠實標，非 gate）
+
+
+# ---------------- 2026-10 第三步 3a：驗收口徑（新路徑的統計零件）----------------
+
+def test_upper_lower95_match_closed_form_and_clopper_pearson():
+    """T5-1 WHY：小樣本時唯一誠實的說法是「誤報率很可能不超過多少」。上限公式錯了，畫面會醒目地給出過度安心的
+    數字（例如 0/6 段就當作「≤ 5%」）；下限錯了，(c) 關卡（只有 95% 下限 > 5% 才算有證據超標）會擋錯或放錯。"""
+    from health_index.deploy.acceptance import fpr_lower95, fpr_upper95
+    assert fpr_upper95(0, 1) == pytest.approx(0.95)
+    assert fpr_upper95(0, 6) == pytest.approx(1 - 0.05 ** (1 / 6))  # k=0 閉式
+    assert fpr_upper95(0, 59) < 0.05 < fpr_upper95(0, 58)  # 0 次誤報要證明 ≤ 5%，至少要 59 段
+    assert fpr_upper95(24, 42) == pytest.approx(0.7017, abs=5e-4)
+    assert fpr_lower95(1, 4) == pytest.approx(0.0127, abs=5e-4)
+    assert fpr_lower95(24, 42) == pytest.approx(0.4333, abs=5e-4)
+    assert fpr_upper95(0, 0) is None and fpr_lower95(0, 0) is None  # 0 段＝無法估計，不是 0%
+    assert fpr_upper95(3, 3) == 1.0 and fpr_lower95(0, 5) == 0.0
+
+
+def _ws(start, raw, cons, k=2, status=None):
+    """手造一段 poll_once 的輸出（raw=None＝無法評分；status 可指定 not_applicable）。"""
+    from health_index.deploy.runner import WindowScore
+    if status == "not_applicable" or raw is None:
+        return WindowScore(start, start + 1, None, {}, {}, None, False, 0,
+                           status=status or "unavailable")
+    return WindowScore(start, start + 1, 0.5, {}, {}, bool(raw), cons >= k, cons,
+                       status="alarm" if cons >= k else ("pending" if raw else "healthy"))
+
+
+def test_persistent_denominator_excludes_structurally_impossible_windows():
+    """T5-11 WHY（統計紅隊 M2）：持續口徑下，區段的第一段結構上不可能是持續告警（前面沒有可連續的時段）。
+    若仍算進分母，2 段 0 次會被說成「上限 77.6%」，實際只量到 1 段可判定的時段（上限 95%）：醒目的上限算錯，
+    就是醒目地低估風險。換產品／停機隔開（not_applicable）或段號改變後要重新累計。"""
+    from health_index.deploy.acceptance import _group_stats, fpr_upper95
+    one = _group_stats([([_ws(0, 0, 0), _ws(1, 0, 0)], None)], 2)
+    assert (one["scored"], one["eligible"], one["persistent"]) == (2, 1, 0)
+    assert fpr_upper95(one["persistent"], one["eligible"]) == pytest.approx(0.95)
+    split = _group_stats([([_ws(0, 0, 0), _ws(1, 0, 0), _ws(2, None, 0, status="not_applicable"),
+                            _ws(3, 0, 0), _ws(4, 0, 0)], None)], 2)
+    assert (split["windows"], split["not_applicable"], split["scored"], split["eligible"]) == (5, 1, 4, 2)
+    segs = np.array([0, 0, 1, 1])  # 格線剛好落在段界上：沒有 not_applicable，但新段第一段仍不可判定
+    by_seg = _group_stats([([_ws(0, 0, 0), _ws(1, 0, 0), _ws(2, 0, 0), _ws(3, 0, 0)], segs)], 2)
+    assert by_seg["eligible"] == 2
+    two_runs = _group_stats([([_ws(0, 0, 0), _ws(1, 0, 0)], None), ([_ws(0, 0, 0)], None)], 2)
+    assert two_runs["eligible"] == 1  # 每個連續區段各自從頭累計
+    single = _group_stats([([_ws(0, 0, 0), _ws(1, 0, 0), _ws(2, None, 0)], None)], 1)
+    assert single["eligible"] == single["scored"] == 2 and single["unavailable"] == 1
+
+
+def test_false_alarm_events_count_persistent_runs():
+    """T5-12 WHY：主管關心的是「會變成幾筆待辦」，不是有幾個時段在告警；持續告警連成一段只算一次誤報事件。"""
+    from health_index.deploy.acceptance import _group_stats
+    raw = [1, 1, 1, 0, 1, 1, 0]
+    cons, scores = 0, []
+    for i, r in enumerate(raw):  # 與 poll_once 相同的計數規則
+        cons = cons + 1 if r else 0
+        scores.append(_ws(i, r, cons))
+    st = _group_stats([(scores, None)], 2)
+    assert (st["single"], st["persistent"], st["events"]) == (5, 3, 2)

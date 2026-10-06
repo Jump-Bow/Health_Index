@@ -131,3 +131,148 @@ def test_model_history_merges_versions_acceptance_incidents(tmp_path):
     h = demo.model_history(reg, p["id"], incidents_path=inc)
     assert len(h["models"]) == 1 and h["models"][0].get("acceptance") is not None
     assert any(a["action"] == "build_model" for a in h["audit"]) and len(h["incidents"]) == 1
+
+
+# ---------------- 2026-10 第三步 3a：驗收口徑與擋下原因 ----------------
+
+def _ui(monkeypatch, tmp_path):
+    from frontend import demo_app as ui
+    models, data = tmp_path / "models", tmp_path / "workspace"
+    models.mkdir(); data.mkdir()
+    monkeypatch.setattr(ui, "_MODELS_DIR", str(models))
+    monkeypatch.setattr(ui, "_REGISTRY", str(models / "registry.json"))
+    monkeypatch.setattr(ui, "_INCIDENTS", str(models / "incidents.json"))
+    monkeypatch.setattr(ui, "_DATA_DIR", str(data))
+    return ui
+
+
+def test_no_measurable_window_names_the_real_reason(tmp_path, monkeypatch):
+    """T5-7a WHY（報告 t8）：基準段後半不足一段、又沒有段外對照資料時，舊畫面說「這段基準資料波動太大」，
+    還引導改走自動選段——兩者都不是真正原因。擋下時要說「不足一段」與做得到的補救（選更長的段），
+    不能再出現「波動太大」與「自動建議平穩候選段」。"""
+    import numpy as np
+    import pandas as pd
+    from health_index.adapters.dataframe import from_frame
+    from health_index.deploy import activation
+    rng = np.random.default_rng(3)
+    f = pd.DataFrame(rng.normal(size=(400, 4)), columns=["p1", "p2", "p3", "p4"])
+    f["timestamp"] = pd.date_range("2026-01-01", periods=400, freq="min"); f["grade_label"] = "A"
+    monkeypatch.setattr(demo.registry, "build", lambda name, **kw: from_frame(
+        f, x_columns=["p1", "p2", "p3", "p4"], timestamp="timestamp", grade="grade_label", golden=(0, 110)))
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="短基準線", dataset="synthetic", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 110), window=60, at=_AT)
+    acc = r["acceptance"]
+    assert r["saved"] is False and r["block_reason"] == "fpr_unmeasured"
+    blockers = activation.activation_blockers(acc, {"min_windows": 0, "alarm_count": 2})
+    first = next(b for b in blockers if b["code"] == "fpr_unmeasured")
+    assert "不足一段" in first["reason"] and "120" in first["remedy"]
+    ui = _ui(monkeypatch, tmp_path)
+    out = ui._build(1, {"mode": "new"}, "短基準線2", "synthetic", {"range": [0, 110]}, [0, 110], 60, [], [])
+    text = str(out[1])
+    assert out[0] is None and "不足一段" in text
+    assert "波動太大" not in text and "自動建議平穩候選段" not in text
+
+
+def test_inside_unmeasured_but_outside_measured_is_one_truth(tmp_path):
+    """T5-7b WHY（統計紅隊 M1）：段內 0 時段、段外量得到而且 0 次誤報時，關卡（blockers）與驗收紀錄（fpr_ok）
+    若各算各的，就會一個說可以、一個說不行。只能有一個真相：fpr_ok 由 activation_blockers 推導；
+    畫面寫明段內「未量測」、只用段外判斷。"""
+    from frontend import workbench as wb
+    from health_index.deploy import activation
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
+    acc = demo.build_model_for_process(reg, md, p["id"], golden=(0, 110), window=60, at=_AT)["acceptance"]
+    assert acc["groups"]["inside"]["windows"] == 0 and acc["groups"]["outside"]["windows"] == 8
+    criteria = {"min_windows": 0, "alarm_count": 2}
+    fpr_codes = [b["code"] for b in activation.activation_blockers(acc, criteria) if b["code"].startswith("fpr_")]
+    assert fpr_codes == [] and acc["fpr_ok"] is True
+    assert "基準段後半未量測" in str(wb.acceptance_card(acc, criteria))
+
+
+def test_save_gate_unchanged_until_3c(tmp_path):
+    """T5-17 WHY：3a 只換驗收口徑，存檔關卡仍用舊鍵（段內單次誤報 ≤ 5%）；每批綠燈 commit 都不能讓示範流程倒退
+    （tep_tp 自動選段仍能建出現役模型）。但驗收紀錄已經是新口徑：段外持續告警的擋下原因要在裡面，
+    建模當下的判斷規則快照也要隨紀錄保存（事後可追溯）。3c 起改成存成待啟用版本，屆時改這條的期望。"""
+    from health_index.deploy import activation, policy
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="保時序", dataset="tep_tp", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden="auto", window=60, at=_AT)
+    assert r["saved"] is True
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] == r["model"]["id"]
+    acc = r["model"]["acceptance"]
+    assert acc["schema"] == 2 and "fpr_high_outside" in [
+        b["code"] for b in activation.activation_blockers(acc, {"min_windows": 0, "alarm_count": 2})]
+    assert set(acc["policy"]["values"]) == set(policy.SETTINGS)
+
+
+def test_corrupt_policy_blocks_building_instead_of_defaulting(tmp_path, monkeypatch):
+    """WHY（設計 §2.4）：建模時要把判斷規則快照存進驗收紀錄；設定檔損壞時若改用預設值硬建，等於無聲改了規則。"""
+    from health_index.deploy import policy
+    ui = _ui(monkeypatch, tmp_path)
+    (tmp_path / "workspace" / policy.POLICY_FILE).write_text("{bad", encoding="utf-8")
+    out = ui._build(1, {"mode": "new"}, "壞設定線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])
+    assert out[0] is None and "判斷規則設定檔無法讀取" in str(out[1])
+    assert not list((tmp_path / "models").glob("*.joblib"))
+
+
+def test_save_gate_blocks_on_inside_single_rate_with_real_reason(tmp_path):
+    """T5-16／T5-17 姊妹 WHY：3a 的存檔關卡靠舊鍵 holdout_golden_fpr（段內單次超標率）決定擋不擋。
+    tep 預設段段內 0 次誤報，「0 == 0」測不出這個鍵是否仍是段內單次率、也走不到 block_reason "fpr"。
+    tep_tp 選 [0,3000) 時段內後半 25 段有 3 段單次超標（12%）：舊鍵必須等於 single/scored、存檔被擋、
+    不成為現役，而且訊息寫真正原因（段內超標幾段、超過 5%），不是「波動太大」，也不引導改走自動選段。
+    若舊鍵被改成段外／持續口徑，或新路徑把段內誤報算成 0（永遠不擋），這條必須失敗（Rule 9）。"""
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="段內誤報線", dataset="tep_tp", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 3000), window=60, at=_AT)
+    acc = r["acceptance"]
+    inside = acc["groups"]["inside"]
+    assert (inside["single"], inside["scored"]) == (3, 25)
+    assert acc["holdout_golden_fpr"] == round(inside["single"] / inside["scored"], 4) == 0.12
+    assert r["saved"] is False and r["block_reason"] == "fpr"
+    text = r["block_message"]["reason"] + r["block_message"]["remedy"]
+    assert "25 段中有 3 段超標" in text and "12%" in text and "超過 5%" in text
+    assert "波動太大" not in text and "自動建議" not in text
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
+    assert not list(tmp_path.glob("*.joblib"))
+
+
+def test_holdout_inside_known_drift_names_contamination_not_length(tmp_path):
+    """驗證者回報 WHY：所選基準段的後半整段落在已知偏移裡時（tep 選 [1400,1700)，偏移從 1500 起），後半 150 筆
+    全部被排除出驗收，段內 0 筆。舊訊息說「後半只有 0 筆、請選更長的段」——原因錯（不是太短），補救也錯
+    （選更長只會混進更多偏移）。真正原因是「所選基準段混到已知偏移」，補救是改選不含已知偏移、同一產品的正常期間。
+    啟用關卡（主要群組是段內時）的文字也要同一個說法。"""
+    import copy
+
+    from health_index.deploy import activation
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="混到偏移線", dataset="tep", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(1400, 1700), window=60, at=_AT)
+    acc = r["acceptance"]
+    assert r["saved"] is False and r["block_reason"] == "fpr_unmeasured"
+    assert acc["groups"]["inside"]["rows"] == 0 and acc["selection_contamination"]["drift_rows"] == 200
+    msg = r["block_message"]
+    assert "已知偏移" in msg["reason"] and "150 筆中有 150 筆" in msg["reason"]
+    assert "不含已知偏移" in msg["remedy"] and "請選更長" not in msg["remedy"]
+
+    acc2 = copy.deepcopy(acc)  # 段外沒有可判定時段 → 主要群組退回段內，啟用關卡也要說同一個真正原因
+    acc2["primary_group"] = "inside"
+    acc2["groups"]["outside"].update(windows=0, scored=0, eligible=0, single=0, persistent=0, events=0)
+    first = next(b for b in activation.activation_blockers(acc2, {"min_windows": 0, "alarm_count": 2})
+                 if b["code"] == "fpr_unmeasured")
+    assert "已知偏移" in first["reason"] and "不含已知偏移" in first["remedy"] and "請選更長" not in first["remedy"]
+    assert not list(tmp_path.glob("*.joblib"))
+
+
+def test_holdout_inside_other_product_names_contamination_not_length(tmp_path):
+    """驗證者回報 WHY：所選基準段的後半落在其他產品（tep_tp 選 [2700,3300)，產品 B 從 3000 起）時，後半 300 筆
+    全部被排除出驗收。若訊息只說「後半不足、請選更長」，工程師會越選越長、混進更多 B；真正原因是混到其他產品，
+    補救是改選同一產品的正常期間。這條鎖住「其他產品」那一半的排除說明（已知偏移那一半由上一條鎖住）。"""
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="混到其他產品線", dataset="tep_tp", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(2700, 3300), window=60, at=_AT)
+    msg = r["block_message"]
+    assert r["saved"] is False
+    assert "其他產品" in msg["reason"] and "300 筆中有 300 筆" in msg["reason"]
+    assert "同一產品" in msg["remedy"] and "請選更長" not in msg["remedy"]
+    assert not list(tmp_path.glob("*.joblib"))

@@ -1,8 +1,12 @@
 """判斷規則設定（2026-10 P0-8 起）：人員可修改的判斷規則數值集中放在 ``DATA_DIR/policy.json``。
 
 使用者裁決（2026-10-06）：所有「人員可修改」的判斷規則數值放在同一個設定檔，含版本、修改人、修改時間、修改理由的
-稽核紀錄，並在「監控設定」頁的「判斷規則設定」區塊修改。本步驟只登記「停機門檻（分鐘）」；第三步依同一結構加入
-加強檢查門檻 m、加強檢查每段計算時間上限、驗收最少時段數、驗收誤報口徑（在 ``SETTINGS`` 登記一筆即可）。
+稽核紀錄，並在「監控設定」頁的「判斷規則設定」區塊修改。第二步登記「停機門檻（分鐘）」；第三步（3a）依同一結構加入
+加強檢查門檻 m、加強檢查每段計算時間上限、驗收最少時段數、驗收誤報計法。
+
+作用範圍（``Setting.scope``，第三步設計 §2.3）：``live``＝即時生效（停機門檻）；``model``＝建模當下讀一次、隨模型凍結
+（加強檢查兩項；3a 只登記與保存，3b 才用）；``decision``＝每次啟用、顯示驗收卡、資料管理驗證時用目前的值判斷
+（驗收最少時段數、誤報計法）。建模時用 ``snapshot`` 存下全部的值，隨驗收紀錄保存（事後可追溯）。
 
 存放規則（比照第一步 storage 對損壞檔的處理）：
 - 檔案不存在＝第一次使用，全部用預設值；讀取不建檔。
@@ -41,6 +45,7 @@ class Setting:
     minimum: float
     maximum: float
     integer: bool = False
+    scope: str = 'live'  # live＝即時生效｜model＝隨模型凍結｜decision＝啟用當下判斷（見模組說明）
 
 
 SETTINGS: dict[str, Setting] = {
@@ -51,6 +56,32 @@ SETTINGS: dict[str, Setting] = {
              '時間線、首頁燈號、產線明細、異常證據與資料管理都用這個值。'
              '門檻必須大於資料的取樣間隔：例如每小時一筆的資料，門檻 30 分鐘會讓每一筆都被當成停機、無法評分'
              '（畫面會明講）。這是全系統同一個值，不同取樣間隔的產線無法各自設定。'),
+    'fwer_min_cal_windows': Setting(
+        key='fwer_min_cal_windows', label='加強檢查門檻（比較樣本段數）', unit='段', default=8, minimum=1,
+        maximum=100, integer=True, scope='model',
+        help='資料前後相依時，訓練資料最後三分之一至少要切得出幾段完整時段當比較樣本，才開加強檢查。'
+             '調低會讓較短的基準段也開，但正常時段誤報可能增加：在模擬資料上，7 段約多 4 個百分點，6 段約多 8 個百分點。'
+             '8 是用模擬資料（TEP 保時序、每段 60 筆、持續告警口徑）定的暫定值。'
+             '只影響之後建立的模型；已建立的模型保留建立當時的值。'),
+    'fwer_max_seconds_per_window': Setting(
+        key='fwer_max_seconds_per_window', label='加強檢查每段計算上限', unit='秒', default=2.0, minimum=0.1,
+        maximum=60, scope='model',
+        help='資料前後不相依時，建模當下會先用正常時段試算每段加強檢查要幾秒，超過上限就不開。'
+             '上限依正常時段估計；出現告警的時段因為其他檢查也會變慢，總時間約為 2 倍。'
+             '調高會讓建模、回播、首頁刷新與排程都變慢。秒數會因電腦與當下負載不同而不同。'
+             '只影響之後建立的模型；已建立的模型保留建立當時的值。'),
+    'acceptance_min_windows': Setting(
+        key='acceptance_min_windows', label='驗收最少時段數', unit='段', default=0, minimum=0, maximum=1000,
+        integer=True, scope='decision',
+        help='誤報率至少要量幾段可判定的正常時段才算數。0＝不設下限，但一律顯示統計上限。'
+             '設了以後，不足的版本標「誤報未驗證」，不能啟用為現役；資料管理的工程驗證也要求至少這麼多段。'
+             '參考：0 次誤報要證明 ≤ 5%，需要 59 段。'),
+    'acceptance_alarm_count': Setting(
+        key='acceptance_alarm_count', label='驗收誤報計法', unit='段', default=2, minimum=1, maximum=2,
+        integer=True, scope='decision',
+        help='幾段連續超標才算一次誤報。2＝持續告警（連續 2 段超標，會變成待辦，與首頁燈號相同）；'
+             '1＝單次超標（任何一段超標就算，較嚴）。只影響驗收報告與啟用關卡；首頁燈號一律用持續告警。'
+             '加強檢查門檻是用持續告警標定的；改成 1 時，誤報會比標定時高（模擬資料上約多 6 個百分點）。'),
 }
 
 
@@ -146,6 +177,21 @@ def value(data_dir: Any, key: str) -> Any:
     return read(data_dir)['values'][key]['value']
 
 
+def snapshot(data_dir: Any, *, at: str | None = None) -> dict:
+    """建模當下的判斷規則快照（隨驗收紀錄保存）：``{version, taken_at, values: {鍵: 值}}``。
+
+    data_dir 為 None（沒有工作區）→ 全部預設值、version 0。損壞拋 ``PolicyUnreadable``——不用預設值硬建（第三步 §2.4）。
+    """
+    if data_dir is None:
+        values = {key: spec.default for key, spec in SETTINGS.items()}
+        version = 0
+    else:
+        state = read(data_dir)
+        values = {key: item['value'] for key, item in state['values'].items()}
+        version = state['version']
+    return dict(version=int(version), taken_at=at or _now(), values=values)
+
+
 def update(data_dir: Any, key: str, new_value: Any, *, by: str, reason: str, at: str | None = None,
            expected_version: int | None = None) -> dict:
     """修改一條規則（稽核、原子寫入）。損壞的設定檔不覆寫；有人先改過（版本不同）就拒絕。回傳修改後的 ``read``。"""
@@ -156,7 +202,7 @@ def update(data_dir: Any, key: str, new_value: Any, *, by: str, reason: str, at:
     if not by:
         raise ValueError('請填寫修改人姓名／工號。')
     if not reason:
-        raise ValueError('請填寫修改理由（例如現場確認的停機或清洗時間）。')
+        raise ValueError('請填寫修改理由（說明為什麼要改這條規則，例如依哪份現場紀錄或討論結論）。')
     doc, path = _load(data_dir)  # 損壞在這裡就拋出，不會寫入
     current = int((doc or {}).get('version', 0))
     if expected_version is not None and int(expected_version) != current:

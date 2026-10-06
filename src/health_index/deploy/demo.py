@@ -21,11 +21,12 @@ from ..config import DEFAULT
 from ..health import HealthIndex
 from ..interface import GRADE_LABEL, TIMESTAMP, Y_VALUE
 from ..y_health import YHealthIndex
-from .acceptance import acceptance_from_dataset
+from .acceptance import TARGET_FPR as _TARGET_FPR, acceptance_from_dataset
 from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
 from .events import IncidentStore
+from . import activation
 from . import policy as _policy
 from .roi import estimate_roi
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k, run_replay
@@ -771,6 +772,8 @@ def acceptance_summary(name: str, *, holdout_frac: float = 0.5, window: int = 60
                        features: list[str] | None = None, golden=None, **build_kwargs) -> dict:
     """建模後驗收摘要（製程工程師簽核依據）：時間連續 hold-out 的 golden FPR / drift recall / SPC-blind / 裁決。
 
+    **舊口徑（單次、只看基準段後半）、待清理、UI 不使用**（2026-10 第三步）：它與使用者裁決的持續口徑相互矛盾
+    （Rule 7），已登記 backlog 移除；精靈建模改走 ``build_model_for_process(policy=…)`` 的新口徑。
     接 ``acceptance.acceptance_from_dataset``（取代前端寫死的「可上線」文案）；資料/驗收失敗回 available=False。
     compute_fwer=False 以維建模流程互動速度（Rule 6）。features：與建模對齊的監控特徵子集（None→全用）。
     golden：與建模對齊的 golden 規格（None→資料集真值段）——驗收即驗實際上線的模型（季節性資料選平穩段過關）。
@@ -784,9 +787,13 @@ def acceptance_summary(name: str, *, holdout_frac: float = 0.5, window: int = 60
 
 
 def _acceptance_dict(r) -> dict:
-    return {
+    """驗收報告 → registry 快照 dict。schema 2（2026-10 第三步）另附段內／段外／偏移群組、計數與判斷規則快照
+    （比率與上下限不存，由畫面與關卡依當下計法即時算）。``holdout_golden_fpr`` 原意不變（段內單次超標率），
+    0 時段時寫 null（不寫 NaN：JSON 存檔不接受，讀取端也可能把它當 0）。"""
+    fpr = float(r.holdout_golden_fpr) if r.holdout_golden_fpr is not None else float("nan")
+    out = {
         "available": True,
-        "holdout_golden_fpr": round(float(r.holdout_golden_fpr), 4),
+        "holdout_golden_fpr": round(fpr, 4) if np.isfinite(fpr) else None,
         "fpr_ok": bool(r.fpr_ok),
         "drift_recall": None if r.drift_recall is None else round(float(r.drift_recall), 4),
         "recall_ok": r.recall_ok,
@@ -798,6 +805,11 @@ def _acceptance_dict(r) -> dict:
         # #2（Option A）：誠實標 FPR 為保守 out-of-sample 估計，非部署模型實測值
         "estimate_note": "FPR 為前段 golden 模型在後段未參與訓練資料的估計；不保證真實產線效果。",
     }
+    if getattr(r, "schema", 1) == 2:
+        out.update(r.schema2_fields())
+        out["estimate_note"] = ("誤報率在基準段外的已確認正常資料（以及基準段後半）上量測，依時間線同一套分段與計數規則；"
+                                "上限假設各時段獨立，連續製程前後相依時實際不確定性更大；不保證真實產線效果。")
+    return out
 
 
 def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list[dict]:
@@ -1019,15 +1031,46 @@ def _artifact_exists(process_id: str, stem: str) -> dict:
                        "請工程師執行 verify 查看，把該檔移到別處（不要刪除）後重試。"}
 
 
+def _save_block_message(acc: dict, reason: str) -> dict:
+    """存檔關卡擋下時的真正原因與做得到的補救（不再一律說「波動太大」，也不引導改走自動選段）。"""
+    w = int(acc.get("window") or 0)
+    inside = (acc.get("groups") or {}).get("inside") or {}
+    rule = "目前的存檔規則只看基準段後半（同一段正常資料的後半、單次超標）"
+    if reason == "fpr_unmeasured":
+        excluded = activation.holdout_exclusion(acc)  # 後半被已知偏移／其他產品排除：真正原因是混到，不是太短
+        if excluded:
+            return {"reason": f"{excluded['head']}；{rule}，量不到任何一段，所以這次沒有存檔。",
+                    "remedy": excluded["remedy"]}
+        rows, windows = int(inside.get("rows") or 0), int(inside.get("windows") or 0)
+        head = (f"基準段後半只有 {rows} 筆，不足一段（每段 {w} 筆）" if windows == 0 and rows < w
+                else f"基準段後半切出的 {windows} 段都無法評分（跨換線、停機或其他產品）")
+        return {"reason": f"{head}；{rule}，量不到任何一段，所以這次沒有存檔。",
+                "remedy": f"請選更長的正常基準段：至少 {2 * w} 筆（每段 {w} 筆），後半才切得出 1 段；"
+                          f"要量得出持續告警，至少 {4 * w} 筆。"}
+    if reason == "fpr":
+        return {"reason": f"基準段後半 {inside.get('scored')} 段中有 {inside.get('single')} 段超標"
+                          f"（{acc.get('holdout_golden_fpr'):.0%}），超過 5%；{rule}，所以這次沒有存檔。",
+                "remedy": "基準段前後半不一致：請改選前後狀態一致的正常期間（對照操作紀錄）。"}
+    return {"reason": f"品質（Y）側在基準段後半誤報 {acc.get('y_holdout_fpr'):.0%}，超過 5%，所以這次沒有存檔。",
+            "remedy": "品質預測在正常段也報異常，請確認基準段的品質量測正常。"}
+
+
 def build_model_for_process(registry_path: str, models_dir: str, process_id: str, *, golden, window: int,
                             by: str = "未具名", at: str, holdout_frac: float = 0.5,
-                            features: list[str] | None = None) -> dict:
+                            features: list[str] | None = None, policy: dict | None = None) -> dict:
     """為製程建立/更換模型（重建基準）：先驗收 gate（FAIL 不存檔不登錄）→ 存版本化 bundle → 登錄 registry。
 
     更換模型＝同製程再呼一次（version 單調+1、舊版自動成歷史、current 指新版）。acceptance 快照存入 model record
     供歷史頁判 rollback（紅隊 RT-3）。golden 可為 (s,e) / "auto" / {"segments":[...]}（接出 mask/auto 選法）。
     features：監控特徵子集（None→全用）；驗收與建模同步用此子集。回傳 {saved, acceptance, model?, build?}。
+    policy：建模當下的判斷規則快照（``policy.snapshot``；None→預設值）。2026-10 第三步 3a：驗收改新口徑
+    （段外、持續、上下限，schema 2），但**存檔關卡仍用舊鍵**：段內單次誤報率 ``holdout_golden_fpr`` 為 null 或
+    > 5%、或 Y 側誤報過高 → 不存檔（與改前相同），只是擋下訊息改寫成真正原因（``block_message``）。新口徑的
+    啟用關卡（``activation.activation_blockers``）在 3c 才接成「存成待啟用、通過才能啟用」；這段期間可能出現
+    「驗收卡寫不符合啟用條件、但模型已是現役」的落差，畫面明講。
     """
+    if policy is None:
+        policy = _policy.snapshot(None, at=at)
     store = AssetStore(registry_path)
     p = store.get_process(process_id)
     dataset = p["dataset"]
@@ -1040,7 +1083,7 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
         return _artifact_exists(process_id, stem)
     try:
         report, bundle = acceptance_from_dataset(dataset, holdout_frac=holdout_frac, window=int(window),
-                                                 features=features, golden=garg, compute_fwer=False,
+                                                 features=features, golden=garg, policy=policy,
                                                  created_at=at, product=stem, return_bundle=True)
         acc = _acceptance_dict(report)
     except (ValueError, RuntimeError) as exc:
@@ -1051,9 +1094,12 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     #   recall 偏低＝漏抓部分 drift，多半是「監控子集」時丟掉帶訊號的參數——是使用者**知情的靈敏度取捨**，
     #   **警告不擋**（fpr 合格仍允許上線，前端顯著標示偵測力下降）。
     # FPR 硬擋擴及 Y 側（#3）：X 側或 Y 側誤報率過高皆阻擋（誤報治理）；recall 仍只警告不擋。
-    if acc.get("available") and (not acc.get("fpr_ok", True) or acc.get("y_fpr_ok") is False):
-        reason = "fpr" if not acc.get("fpr_ok", True) else "y_fpr"
-        return {"saved": False, "acceptance": acc, "process_id": process_id, "block_reason": reason}
+    # 2026-10 第三步 3a：這道存檔關卡維持舊鍵（段內單次誤報率），不改成新口徑的 fpr_ok（3c 才改）。
+    legacy_fpr = acc.get("holdout_golden_fpr")
+    if legacy_fpr is None or legacy_fpr > _TARGET_FPR or acc.get("y_fpr_ok") is False:
+        reason = "fpr_unmeasured" if legacy_fpr is None else ("fpr" if legacy_fpr > _TARGET_FPR else "y_fpr")
+        return {"saved": False, "acceptance": acc, "process_id": process_id, "block_reason": reason,
+                "block_message": _save_block_message(acc, reason)}
     os.makedirs(models_dir, exist_ok=True)
     if os.path.exists(path):  # 驗收期間才出現的同名檔：同樣不覆寫
         return _artifact_exists(process_id, stem)

@@ -874,10 +874,29 @@ def _auto_golden(_n, name):
 
 
 # ---------- 建模 ----------
+def _current_criteria(acc=None):
+    """啟用當下的判斷規則（最少時段數、誤報計法）；設定檔讀不到時退回建模當時的快照並標明。"""
+    from health_index.deploy import activation
+    try:
+        return activation.criteria_from_values(policy.read(_DATA_DIR)["values"]), None
+    except policy.PolicyUnreadable as exc:
+        snap = ((acc or {}).get("policy") or {}).get("values") or {}
+        return activation.criteria_from_values(snap), str(exc)
+
+
 def _build_scorecard(acc):
-    """白話成效卡：回答「這個模型好不好」（稽核指出缺的『有效』定義）。回 list[html]。"""
+    """白話成效卡：回答「這個模型好不好」（稽核指出缺的『有效』定義）。回 list[html]。
+
+    2026-10 第三步 3a：新口徑（schema 2）用 ``wb.acceptance_card``（段外／段內、可判定時段、上限、依目前設定）；
+    舊紀錄維持原本兩行。"""
     if not acc.get("available"):
         return [html.Div(f"（驗收未跑：{acc.get('error', '資料不足')}）", style={"fontSize": "13px", "color": "#888"})]
+    if acc.get("schema") == 2:
+        criteria, err = _current_criteria(acc)
+        card = [wb.acceptance_card(acc, criteria)]
+        if err:
+            card.insert(0, wb.notice("判斷規則設定檔無法讀取，以下依建模當時的設定顯示", err, "warning"))
+        return card
     fpr, recall = acc.get("holdout_golden_fpr"), acc.get("drift_recall")
 
     def _row(ok, good, bad):
@@ -912,6 +931,8 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
     features = None if (not feats or set(feats) == set(all_feats)) else feats  # 全選→None（全用）；子集→傳清單
     try:
         storage.require_writable(_storage_ctx(), 'registry_write')  # P0-3：資料不見或損壞時不建製程、不建模
+        # 2026-10 第三步：建模當下的判斷規則快照隨驗收紀錄保存；設定檔損壞時擋下（不用預設值硬建、不建製程）
+        snap = policy.snapshot(_DATA_DIR, at=at)
         if wp.get("mode") == "build" and wp.get("process_id"):
             pid, dataset = wp["process_id"], wp["dataset"]
             if _workspace_head(wp):
@@ -923,27 +944,21 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
                                       reserved=storage.reserved_ids(_storage_ctx()))["id"]
             _remember()
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
-                                         window=int(window or 60), at=at, features=features)
+                                         window=int(window or 60), at=at, features=features, policy=snap)
     except Exception as e:
         return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update
     if r.get("saved"):
         _remember()
-    acc = r.get("acceptance", {})
-    recall_txt = (f"、事故 recall {acc['drift_recall']}" if acc.get("drift_recall") is not None else "")
-    y_txt = (f"、Y 側品質誤報率 {acc['y_holdout_fpr']}" if acc.get("y_holdout_fpr") is not None else "")
+    acc = r.get("acceptance") or {}
     if r.get("block_reason") == "artifact_exists":  # P0-4：不覆寫既有模型檔，說明真正原因（不是波動太大）
         return None, html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), no_update
-    if not r["saved"]:  # X 或 Y 側誤報率過高 → 物理擋存檔（誤報治理；recall 低改走警告不擋）
+    if not r.get("saved"):
+        # 2026-10 第三步 3a：寫出真正原因與做得到的補救（不再一律說「波動太大」，也不引導改走自動選段）
+        why = r.get("block_message") or {"reason": acc.get("error") or "驗收無法完成。", "remedy": ""}
         return None, html.Div([
-            html.Div("⛔ 這段基準資料波動太大，模型連「正常」也會誤判成異常，無法上線。",
-                     style={"color": _BAD, "fontWeight": 500}),
-            html.Div("最快解法：回上一關②把訓練段改回「✓ 自動建議平穩候選段」再按建立——系統會自動選出平穩的一段。",
-                     style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
-            html.Details([
-                html.Summary("技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
-                html.Div(f"{acc.get('verdict', '')}（hold-out golden 誤報率 {acc.get('holdout_golden_fpr')}"
-                         f"{y_txt}{recall_txt}，須 ≤ 5% 才能上線）",
-                         style={"fontSize": "12px", "color": "#888", "marginTop": "4px"})]),
+            html.Div("⛔ 這次沒有存檔：" + why["reason"], style={"color": _BAD, "fontWeight": 500}),
+            html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
+            *(_build_scorecard(acc) if acc.get("available") else []),
         ]), no_update
     m, mod = r["build"], r["model"]
     disp_name = AssetStore(_REGISTRY).get_process(pid)["display_name"]
@@ -961,6 +976,15 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         head = html.Div(f"✅ 模型建立完成，可以用：{disp_name}（v{mod['version']}）",
                         style={"color": _OK, "fontWeight": 500})
         advice = html.Span()
+    if acc.get("schema") == 2:
+        from health_index.deploy import activation
+        if activation.activation_blockers(acc, _current_criteria(acc)[0]):
+            # 3a 過渡期（3c 才把啟用分開）：照實寫「已設為現役，但不符合新驗收規則」，不顯綠假成功（Rule 12）
+            head = html.Div(f"⚠ 模型已建立並設為現役：{disp_name}（v{mod['version']}），但不符合新驗收規則的啟用條件",
+                            style={"color": "#b26a00", "fontWeight": 500})
+            advice = wb.notice("過渡期說明", "這個版本依舊的存檔規則（只看基準段後半、單次超標）已設為現役；"
+                               "上方新驗收規則的結果目前只供參考。之後的版本會改成：建模先存成待啟用版本，"
+                               "符合啟用條件才能設為現役。", "warning")
     tech = html.Details([
         html.Summary("建模摘要 / 技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
         html.Div(f"golden {m['golden_range']}，{m['n_golden']} 樣本，監控 {len(m.get('x_columns', []))} 參數"
@@ -1429,8 +1453,7 @@ def _history_body(pid, _r):
     vrows = []
     for m in h["models"]:
         acc = m.get("acceptance") or {}
-        accs = (f"驗收 {'PASS' if acc.get('passed') else 'FAIL'}（FPR {acc.get('holdout_golden_fpr')}"
-                f"，recall {acc.get('drift_recall')}）") if acc else "（無驗收快照）"
+        accs = wb.acceptance_brief(acc, _current_criteria(acc)[0])  # 新舊格式都能顯示（舊紀錄標「舊版驗收」）
         tag = ("　← 原登錄版本" if bound else "　← 現役") if m["id"] == cur else ("　（已刪）" if m["deleted"] else "")
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(str(m.get("golden_range"))),
                               html.Td(accs), html.Td(m["created_at"][:19]), html.Td(m.get("created_by", ""))]))

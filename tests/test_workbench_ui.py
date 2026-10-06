@@ -222,3 +222,56 @@ def test_home_and_line_detail_name_stop_gap_conflict_instead_of_unknown_source(m
     monkeypatch.setattr(fleet.demo, "model_history", lambda *a, **k: {"incidents": []})
     detail = fleet.line_detail_data("unused", "unused", "unused", "P", overview=_overview(a))
     assert detail["realtime"]["unavailable"] == why
+
+
+# ---------------- 2026-10 第三步 3a：驗收卡新口徑、舊紀錄照常顯示 ----------------
+
+_LEGACY_ACC = {"available": True, "holdout_golden_fpr": 0.0, "fpr_ok": True, "drift_recall": 1.0, "recall_ok": True,
+               "spc_blind": True, "y_holdout_fpr": None, "y_fpr_ok": None, "passed": True, "verdict": "PASS：可部署"}
+
+
+@pytest.fixture(scope="module")
+def syn_acc():
+    from health_index.deploy import demo, policy
+    from health_index.deploy.acceptance import acceptance_from_dataset
+    return demo._acceptance_dict(acceptance_from_dataset("synthetic", golden=(0, 300), window=60,
+                                                         policy=policy.snapshot(None)))
+
+
+def test_legacy_records_render_everywhere(tmp_path, monkeypatch):
+    """T5-8 WHY：舊模型的驗收快照沒有 schema、段外群組與上限；版本紀錄頁與產線明細若直接讀新欄位，整頁會因
+    KeyError 失效（舊資料仍在用）。舊快照要照常顯示，並明講「舊版驗收（只看基準段後半，單次超標）」。"""
+    from frontend import demo_app as ui, workbench as wb
+    from health_index.deploy import demo
+    from health_index.deploy.assets import AssetStore
+    assert "舊版驗收" in str(wb.acceptance_brief(_LEGACY_ACC)) and "沒有統計上限" in str(wb.acceptance_brief(_LEGACY_ACC))
+    assert "無驗收快照" in str(wb.acceptance_brief(None))
+    models = tmp_path / "models"; models.mkdir()
+    monkeypatch.setattr(ui, "_MODELS_DIR", str(models))
+    monkeypatch.setattr(ui, "_REGISTRY", str(models / "registry.json"))
+    monkeypatch.setattr(ui, "_INCIDENTS", str(models / "incidents.json"))
+    monkeypatch.setattr(ui, "_DATA_DIR", str(tmp_path / "workspace"))
+    store = AssetStore(str(models / "registry.json"))
+    p = store.create_process(display_name="舊線", dataset="synthetic")
+    store.record_build(p["id"], path="old.joblib", dataset="synthetic", golden_range=[0, 300], fingerprint_hi=0.9,
+                       acceptance=_LEGACY_ACC)
+    assert "舊版驗收" in str(ui._history_body(p["id"], 0))
+    assert "舊版驗收" in str(fleet._model_info_view(demo.model_history(str(models / "registry.json"), p["id"])))
+
+
+def test_scorecard_shows_bounds_basis_and_small_sample(syn_acc):
+    """T5-10 WHY（使用者裁決）：95% 上限一律醒目顯示（大字＋固定小字「很可能不超過」），誤報口徑要寫在畫面上；
+    樣本少時通過不能只打一個 ✓（會讓人略過上限）；偵測力要寫明以單次超標計；設了最少時段而不足要標「誤報未驗證」；
+    計法改成單次時要說首頁仍用持續告警。"""
+    from frontend import workbench as wb
+    text = str(wb.acceptance_card(syn_acc, {"min_windows": 0, "alarm_count": 2}))
+    for token in ("95% 上限", "很可能不超過", "✓ 樣本少", "持續告警", "59 段", "以單次超標計", "20px",
+                  "基準段外的已確認正常資料", "基準段後半", "段外資料隨所選基準段不同而不同"):
+        assert token in text, token
+    assert "誤報未驗證" not in text
+    t30 = str(wb.acceptance_card(syn_acc, {"min_windows": 30, "alarm_count": 2}))
+    assert "誤報未驗證" in t30 and "依目前設定" in t30
+    t1 = str(wb.acceptance_card(syn_acc, {"min_windows": 0, "alarm_count": 1}))
+    assert "單次超標" in t1 and "首頁燈號仍用持續告警" in t1
+    brief = str(wb.acceptance_brief(syn_acc))
+    assert "段外" in brief and "上限" in brief and "舊版驗收" not in brief

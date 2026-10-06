@@ -85,7 +85,10 @@ def test_registry_is_extensible_for_step3_settings():
     spec = policy.SETTINGS["stop_gap_minutes"]
     assert spec.unit == "分鐘" and spec.default == 30 and "停機" in spec.label
     assert "連續" in spec.help and "掉筆" in spec.help
-    assert set(policy.SETTINGS) == {"stop_gap_minutes"}  # 本步驟只放這一項（使用者裁決）
+    # 期望值改變（第三步 3a）：原斷言「只有停機門檻」是第二步當時的範圍；使用者裁決第三步加入四項，
+    # 仍要求「只有這五項」，多出未經裁決的規則或漏掉任何一項都應該紅。
+    assert set(policy.SETTINGS) == {"stop_gap_minutes", "fwer_min_cal_windows", "fwer_max_seconds_per_window",
+                                    "acceptance_min_windows", "acceptance_alarm_count"}
 
 
 def test_settings_page_panel_explains_each_rule_and_requires_name_and_reason(tmp_path):
@@ -149,3 +152,35 @@ def test_corrupt_policy_stops_scoring_on_home_and_results_instead_of_defaulting(
     status = demo_app._run("results", {"bundle_path": "unused"}, "A", 4)[0]
     assert "判斷規則設定檔無法讀取" in str(status)
     assert (ws / policy.POLICY_FILE).read_text(encoding="utf-8") == "{bad"
+
+
+def test_step3_settings_defaults_ranges_scope(tmp_path):
+    """T5-9 WHY：這四個值直接改變判定（加強檢查開不開、誤報怎麼算、樣本夠不夠）。存成無意義的值會無聲改規則：
+    計法只能是 1（單次）或 2（持續），不能是 3 或 1.5；每項要標明作用範圍（隨模型凍結／啟用當下判斷／即時），
+    畫面才寫得出「建立時的值」或「依目前設定」。修改照樣要有稽核。"""
+    from frontend import workbench as wb
+    s = policy.SETTINGS
+    assert (s["fwer_min_cal_windows"].default, s["fwer_max_seconds_per_window"].default,
+            s["acceptance_min_windows"].default, s["acceptance_alarm_count"].default) == (8, 2.0, 0, 2)
+    assert {k: v.scope for k, v in s.items()} == {
+        "stop_gap_minutes": "live", "fwer_min_cal_windows": "model", "fwer_max_seconds_per_window": "model",
+        "acceptance_min_windows": "decision", "acceptance_alarm_count": "decision"}
+    for bad, match in (("3", "介於"), ("1.5", "整數")):
+        with pytest.raises(ValueError, match=match):
+            policy.update(tmp_path, "acceptance_alarm_count", bad, by="a", reason="r")
+        assert not (tmp_path / policy.POLICY_FILE).exists()
+    with pytest.raises(ValueError, match="整數"):
+        policy.update(tmp_path, "fwer_min_cal_windows", "7.5", by="a", reason="r")
+    state = policy.update(tmp_path, "acceptance_alarm_count", "1", by="王工程師", reason="改用單次口徑",
+                          at="2026-10-06T10:00:00+08:00")
+    assert state["values"]["acceptance_alarm_count"]["value"] == 1
+    assert state["audit"][-1]["key"] == "acceptance_alarm_count" and state["audit"][-1]["by"] == "王工程師"
+    assert policy.update(tmp_path, "fwer_max_seconds_per_window", "0.5", by="a", reason="r")[
+        "values"]["fwer_max_seconds_per_window"]["value"] == 0.5
+    snap = policy.snapshot(tmp_path, at="2026-10-06T11:00:00+08:00")
+    assert snap["version"] == 2 and snap["taken_at"] == "2026-10-06T11:00:00+08:00"
+    assert snap["values"]["acceptance_alarm_count"] == 1 and set(snap["values"]) == set(s)
+    text = str(wb.policy_panel(policy.read(tmp_path)))
+    for token in ("加強檢查門檻", "驗收最少時段數", "驗收誤報計法", "持續告警", "單次超標",
+                  "加強檢查的兩項設定只影響之後建立的模型", "不會重算已建模型的驗收數字"):
+        assert token in text, token
