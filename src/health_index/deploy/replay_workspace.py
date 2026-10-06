@@ -189,11 +189,12 @@ class ReplayWorkspace(CandidateWorkspace):
             selected = frame[frame.machine_id == d['machine']]
             block = _range(selected, inputs.get('start'), inputs.get('end'))
             results, calibration = {}, {}
+            stop_gap = self.stop_gap_minutes()  # 判斷規則設定的停機門檻；兩個模型同一個值
             for role, artifact in artifacts.items():
                 model = self._model(artifact)
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
-                    results[role] = score_snapshot(model, block, rec['mapping'], d)
+                    results[role] = score_snapshot(model, block, rec['mapping'], d, stop_gap_minutes=stop_gap)
                 calibration[role] = _calibration(model, [str(m.message) for m in caught])
                 if role == 'candidate':
                     calibration[role]['warnings'] = list(dict.fromkeys(
@@ -256,18 +257,21 @@ class ReplayWorkspace(CandidateWorkspace):
         content = Path(model['artifact_path']).read_bytes()
         path, digest = self._seal(content, '.joblib')
         bundle = self._model(dict(path=path, sha256=digest))
-        tl = demo.score_timeline(str(self.root / path), p['dataset'])
+        tl = demo.score_timeline(str(self.root / path), p['dataset'], stop_gap_minutes=self.stop_gap_minutes())
         points = []
         for i, point in enumerate(tl.get('all_points', tl.get('points', []))):
-            points.append({**point, 'segment': 0, 'timestamp': point.get('ts'),
+            # 2026-10 P0-8：保留時間線的段號（換產品／停機處斷開）；舊時間線沒有段號時才用 0
+            points.append({**point, 'segment': point.get('segment', 0), 'timestamp': point.get('ts'),
                 'end_timestamp': point.get('evaluated_at'), 'source_rows': list(range(point['start'], point['end'])),
                 'region': 'unknown'})
+        if not points and tl.get('stop_gap_conflict'):  # 門檻不大於取樣間隔：講明真正原因（不是停機、不是資料壞）
+            raise ValueError(tl['stop_gap_conflict']['message'])
         if not points: raise ValueError('原版本沒有可封存的評分結果，無法建立回退快照。')
         artifact = {k: v for k, v in model.items() if k != 'artifact_path'}
         artifact.update(path=path, sha256=digest, x_columns=list(bundle.x_columns))
         record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=p['dataset'] + ' · 首次切換前快照',
             snapshot_id='', source_dataset=p['dataset'], process_id=pid, artifacts=dict(reference=artifact),
-            results=dict(reference=dict(points=points, settings=dict(window=tl['window']),
+            results=dict(reference=dict(points=points, settings=dict(window=tl['window'], stop_gap_minutes=tl.get('stop_gap_minutes')),
                 persisted_alarm_windows=sum(bool(s['persisted_alarm']) for s in points))),
             scope='offline_replay', performance=dict(status='unknown'),
             limitations=['封存首次切換前的模型與完整評分結果；原資料為內建 adapter，未保存原始 X 曲線。',
@@ -401,7 +405,8 @@ class ReplayWorkspace(CandidateWorkspace):
             last = result['points'][-1] if result['points'] else None
             if last and last['health_index'] is not None and last['raw_alarm'] is not None and 'fwer_unavailable' not in last['reasons']:
                 base.update(health=last['health_index'], alarm=last['persisted_alarm'],
-                            status='alarm' if last['persisted_alarm'] else 'healthy')
+                            status='alarm' if last['persisted_alarm'] else 'healthy',
+                            pending=bool(last['raw_alarm']) and not last['persisted_alarm'])  # 最後一段單次超標：待確認
             base['evidence_time'] = last.get('end_timestamp') if last else None
         except (ValueError, OSError, KeyError) as exc:
             base['workspace_error'] = str(exc)

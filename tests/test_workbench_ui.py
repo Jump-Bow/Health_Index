@@ -140,3 +140,85 @@ def test_initial_layout_has_the_machine_selector_required_by_callbacks():
     missing = {i["id"] for c in app._callback_list for i in c["inputs"] + c["state"]
                if not i["id"].startswith("{") and i["id"] not in ids}
     assert not missing
+
+
+# ---------- 2026-10 P0-8／P0-9：三處畫面同一套告警定義，首頁待確認 ----------
+
+def _asset(**kw):
+    a = dict(process_id="P", display_name="一號線", dataset="synthetic", area=None, current_model_id="m", version=1,
+             health=.81, alarm=False, status="healthy", bundle_path="x", active_incidents=0)
+    a.update(kw)
+    return a
+
+
+def _overview(*assets):
+    assets = list(assets)
+    return dict(plant_status="healthy", n_assets=len(assets), n_monitored=len(assets),
+                n_alarm=sum(a["status"] == "alarm" for a in assets), n_placeholder=0, configured=False,
+                areas=[dict(area="未分區", assets=assets, n_alarm=0)], assets=assets)
+
+
+def test_alarm_rule_note_on_three_pages(tmp_path, monkeypatch):
+    """WHY：使用者裁決的告警口徑（連續 2 段、換產品或停機重新計算）必須寫在畫面上；
+    首頁、產線明細、異常證據三處文字不同步，就是新的兩套說法。"""
+    from frontend import workbench as wb, demo_app
+    home = str(wb.overview(_overview(_asset())))
+    for token in ("連續", "換產品", "停機", "同一套規則", "待確認"):
+        assert token in home, token
+    rt = dict(points=[], n_alarms=0, window=20, has_y_mapping=False, current_health=.8, current_status="healthy",
+              n_excluded_by_reason={"different_product": 3}, unconfirmed_segments=[{"closed": True}],
+              model_grades=["A"], stop_gap_minutes=30)
+    detail = str(fleet._realtime_view(rt))
+    for token in ("連續", "換產品", "同一套規則", "每段 20 筆", "其他產品 3 段", "未能確認", "此模型適用產品：A", "30 分鐘"):
+        assert token in detail, token
+    p = dict(start=0, end=4, health_index=.9, confidence=.8, persisted_alarm=False, raw_alarm=False,
+             status="healthy", evidence_id="a", spe_mean=1., gsi_mean=.5, region="golden")
+    tl = dict(points=[p], all_points=[p], n_alarms=0, model_version="v1", window=4, stop_gap_minutes=30)
+    monkeypatch.setattr(demo_app.demo, "score_timeline", lambda *a, **k: tl)
+    monkeypatch.setattr(demo_app, "_INCIDENTS", str(tmp_path / "events.json"))
+    status = str(demo_app._run("results", {"bundle_path": "unused"}, "A", 4)[0])
+    for token in ("連續", "換產品", "同一套規則", "每段 4 筆"):
+        assert token in status, token
+
+
+def test_home_shows_pending_when_last_window_single_exceedance(tmp_path, monkeypatch):
+    """WHY（使用者裁決 2）：首頁改成持續口徑後，最後一段只超標一次的線不能只顯示綠色「未觸發告警」；
+    要標「待確認：最後一段單次超標」並附資料時間；狀態、排序、告警計數不變（pending 是旗標不是狀態）。"""
+    import numpy as np
+    import pandas as pd
+    from health_index.adapters.dataframe import from_frame
+    from health_index.deploy import demo
+    from health_index.deploy.assets import AssetStore
+    from frontend import workbench as wb
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(300, 4)); x[280:] += 6.0  # 只有最後一窗（20 筆）偏移
+    f = pd.DataFrame(x, columns=["p1", "p2", "p3", "p4"])
+    f["timestamp"] = pd.date_range("2026-01-01", periods=300, freq="min"); f["grade_label"] = "A"
+    monkeypatch.setattr(demo.registry, "build", lambda name, **kw: from_frame(
+        f, x_columns=["p1", "p2", "p3", "p4"], timestamp="timestamp", grade="grade_label", golden=(0, 200)))
+    reg, md = str(tmp_path / "registry.json"), str(tmp_path)
+    p = demo.create_process(reg, display_name="一號線", dataset="synthetic", at="2026-10-06T00:00:00+08:00")
+    m = demo.build_and_save_model("synthetic", models_dir=md, created_at="t", window=20, product="line1")
+    AssetStore(reg).record_build(p["id"], path="line1.joblib", dataset="synthetic", golden_range=[0, 200],
+                                 fingerprint_hi=m["fingerprint_hi"], has_y_health=False, acceptance=None,
+                                 by="t", at="2026-10-06T00:00:00+08:00")
+    ov = demo.assets_overview(reg, md)
+    a = ov["assets"][0]
+    assert a["status"] == "healthy" and a["pending"] is True and ov["n_alarm"] == 0
+    assert a["evidence_time"] == str(f["timestamp"].iloc[-1])
+    text = str(wb.overview(ov))
+    assert "待確認：最後一段單次超標" in text and a["evidence_time"] in text
+    assert "待確認：最後一段單次超標" in str(fleet._line_card(a, False))
+
+
+def test_home_and_line_detail_name_stop_gap_conflict_instead_of_unknown_source(monkeypatch):
+    """WHY（驗證者 8142 回報）：停機門檻不大於資料取樣間隔時，首頁只寫「無法判斷」、產線明細只寫「資料源不可得」，
+    人員會去查資料來源，而真正要改的是判斷規則設定的停機門檻。原因必須寫在首頁與產線明細上。"""
+    from frontend import workbench as wb
+    why = "停機門檻（30 分鐘）不大於這份資料的取樣間隔（60 分鐘），每一筆都會被當成停機、無法評分"
+    a = _asset(status="data_unavailable", health=None, alarm=None, unavailable_reason=why)
+    assert why in str(wb.overview(_overview(a)))
+    assert why in str(fleet._line_card(a, False))
+    monkeypatch.setattr(fleet.demo, "model_history", lambda *a, **k: {"incidents": []})
+    detail = fleet.line_detail_data("unused", "unused", "unused", "P", overview=_overview(a))
+    assert detail["realtime"]["unavailable"] == why

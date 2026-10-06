@@ -1,5 +1,6 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 from dash import dcc, html, Output
+from health_index.deploy import policy
 from health_index.deploy.events import IncidentStore
 
 BLUE = "#2457a7"
@@ -169,9 +170,90 @@ def status_summary(data):
                     for label, n, tone in counts], className="pg-metrics")
 
 
+def alarm_rule_note(window=None, k=2, *, home=False, stop_gap_minutes=None):
+    """告警口徑的白話說明（2026-10 P0-9）：首頁、產線明細、異常證據三處共用同一段文字，不各寫一套。"""
+    per = f"每段 {window} 筆，依模型設定" if window else "每段筆數依各模型設定"
+    stop = (f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上）" if stop_gap_minutes
+            else "或停機（資料中斷達停機門檻，見監控設定的判斷規則設定）")
+    text = (f"「需要確認」＝同一產品、連續 {k} 段（{per}）都超出正常範圍，也就是會變成待辦的持續告警；"
+            f"只超標一段標「待確認」，還不算告警。換產品，{stop}就重新計算，不會把前一段的次數帶過來；"
+            "其他產品的時段不評分。首頁、產線明細、異常證據用的是同一套規則。")
+    if home:
+        text += ("首頁只把已確認的持續告警列為「需要確認」；最後一段只超標一次的線，會在狀態旁標「待確認」，"
+                 "細節請到產線明細查看。驗收報告的誤報口徑即使改成「單次」，首頁仍用這個持續口徑。")
+    return html.P(text, className="pg-help")
+
+
+def timeline_notes(tl, *, disclosures=False):
+    """時間線的口徑說明＋模型適用產品（＋未評分、掉筆、短回歸段揭露）。新欄位一律 .get，相容舊結果。"""
+    from health_index.deploy.demo import timeline_disclosures
+    notes = [alarm_rule_note(tl.get("window"), tl.get("persistence_k") or 2, stop_gap_minutes=tl.get("stop_gap_minutes"))]
+    if "model_grades" in tl:
+        grades = tl.get("model_grades")
+        notes.append(html.P("此模型適用產品：" + "、".join(map(str, grades)) if grades else
+                            "此模型未記錄訓練產品，無法排除其他產品的時段。", className="pg-help"))
+    if disclosures:
+        extra = [x for x in timeline_disclosures(tl) if "未記錄訓練產品" not in x]
+        if extra:
+            notes.append(html.P("本次：" + "；".join(extra), className="pg-help"))
+    return notes
+
+
+def segment_rule_note(result):
+    """資料管理報告的分段規則（2026-10 使用者裁決 3）：舊報告封存不變，註明當時規則；新報告寫出停機門檻。"""
+    settings = (result or {}).get("settings") or {}
+    if settings.get("segment_rule") != "stop_gap_v1":
+        return html.P("分段規則：此報告建立於規則調整前（2026-10），當時資料時間只要差一筆就切段。已保存的報告不會改變；"
+                      "重新檢查會改用目前的停機門檻（監控設定 → 判斷規則設定）。", className="pg-help")
+    return html.P(f"分段規則：換產品、模式或生產段，或資料中斷達 {settings['stop_gap_minutes']:g} 分鐘以上（停機）才切段，"
+                  f"連續告警次數重新計算。本次停機 {result.get('stop_gaps', 0)} 處；"
+                  f"短於門檻的掉筆 {result.get('short_gaps', 0)} 處未切段。", className="pg-help")
+
+
+def policy_panel(state, *, error=None):
+    """「判斷規則設定」區塊（監控設定頁）：每條規則的白話說明、預設值、目前值與修改紀錄；修改需填姓名與理由。"""
+    head = [html.H3("判斷規則設定"),
+            html.P("這些數值會直接改變告警判斷。修改後，首頁、產線明細、異常證據與之後的資料管理檢查都會改用新值；"
+                   "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。",
+                   className="pg-help")]
+    if error:
+        return html.Div(head + [notice("判斷規則設定檔無法讀取", error, "warning")], className="pg-policy")
+    rows = []
+    for key, item in state["values"].items():
+        unit = item["unit"]
+        last = (f"上次修改：{item['updated_by']}，{item['updated_at']}，理由：{item['reason']}" if not item["is_default"]
+                else "尚未修改（使用預設值）")
+        rows.append(html.Div([
+            html.Strong(f"{item['label']}（{unit}）"), html.P(item["help"], className="pg-help"),
+            html.Div(f"預設 {item['default']:g} {unit}；目前 {item['value']:g} {unit}"), html.Small(last),
+            html.Div([dcc.Input(id={"type": "policy-value", "key": key}, type="number", value=item["value"],
+                                min=item["minimum"], max=item["maximum"], debounce=True, style={"width": "120px"}),
+                      dcc.Input(id={"type": "policy-actor", "key": key}, type="text", placeholder="修改人姓名／工號"),
+                      dcc.Input(id={"type": "policy-reason", "key": key}, type="text", placeholder="修改理由（必填）",
+                                style={"width": "280px"}),
+                      button("儲存", {"type": "policy-save", "key": key}, primary=True)], className="pg-toolbar"),
+        ], className="pg-policy-item"))
+    audit = state.get("audit") or []
+    history = html.Details([html.Summary(f"修改紀錄（{len(audit)} 筆）"), html.Ul([
+        html.Li(f"{a['at']} · {a['by']} · {policy.SETTINGS[a['key']].label if a['key'] in policy.SETTINGS else a['key']}："
+                f"{a['old']} → {a['new']} · 理由：{a['reason']}") for a in reversed(audit[-20:])])],
+        className="pg-optional-tools") if audit else html.Small("尚無修改紀錄。")
+    return html.Div(head + rows + [history, html.Small(f"設定檔：{state['path']}", className="pg-help")],
+                    className="pg-policy")
+
+
+def save_policy(data_dir, key, value, actor, reason, version):
+    """畫面「儲存」：一律走 policy.update（必填姓名與理由、稽核、原子寫入、擋同時修改）。不合法時拋 ValueError。"""
+    state = policy.update(data_dir, key, value, by=actor, reason=reason, expected_version=version)
+    item = state["values"][key]
+    return f"已儲存：{item['label']}改為 {item['value']:g} {item['unit']}（修改人 {item['updated_by']}）。"
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
+    if data.get("policy_error"):  # 判斷規則設定檔損壞：明講，相關的線不評分（不改用預設值）
+        head.append(notice("判斷規則設定檔無法讀取", data["policy_error"], "warning"))
     if not all_assets and storage_blocked(data):  # 資料不見或損壞：不顯示空狀態與新增引導（P0-3）
         return html.Div(head)
     if not all_assets:
@@ -198,18 +280,24 @@ def overview(data, search="", status="all", *, summary=True):
         actions = [primary]
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
+        status_cell = html.Span(labels.get(state, "未知"), className=f"pg-status {state}")
+        if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
+            status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
         cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
-                 html.Span(labels.get(state, "未知"), className=f"pg-status {state}"),
+                 status_cell,
                  f"{a['health']:.3f}" if a.get("health") is not None else "尚無有效分數",
                  html.Div([next_steps.get(state, "確認資料"), html.Small(a.get('version_label') or (f"模型 v{a['version']}" if a.get("version") else "無現役模型")),
-                           html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}") if a.get('workspace_revision') is not None else None,
-                           html.Small(a['workspace_error']) if a.get('workspace_error') else None]),
+                           html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}")
+                           if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
+                           html.Small(a['workspace_error']) if a.get('workspace_error') else None,
+                           html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None]),
                  html.Div(actions, className="pg-actions")]
         rows.append(html.Tr([html.Td(c, **{"data-label": label}) for c, label in zip(cells,
                             ["產線／製程", "狀態", "健康度", "建議下一步", "動作"])]))
     body = html.Table([html.Thead(html.Tr([html.Th(s) for s in ["產線／製程", "狀態", "健康度", "建議下一步", "動作"]])),
                        html.Tbody(rows)], className="pg-asset-table") if rows else notice("沒有符合條件的製程", "清除搜尋或切回「全部製程」。")
     return html.Div(head + [html.Div([html.H3("製程狀態"), html.Small("異常優先顯示 · 健康度越接近 1 越健康")], className="pg-section-head"),
+                     alarm_rule_note(home=True, stop_gap_minutes=data.get("stop_gap_minutes")),
                      html.Div(body, className="pg-table-wrap")])
 
 

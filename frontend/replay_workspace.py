@@ -134,8 +134,9 @@ def report_view(report, role=None):
             wb.notice('製程效能：待資料驗證', '誤報率、漏報／召回、早於 SPC 告警及正常回歸辨識均未知，不能由告警數較少認定較好。', 'unknown'),
             html.P('時間或 X 數值與候選訓練相同：可能重用資料，只可視為回歸檢查；相同數值不一定是同筆觀測。' if report['independence']['status'] == 'training_overlap'
                    else '尚未確認統計獨立性；換檔或時間較晚不等於獨立驗證。', className='pg-help')]
+    rule = [wb.segment_rule_note(next(iter(results.values())))] if report.get('snapshot_id') and results else []
     return html.Div([html.H3(report['title']), html.P(f"報告 {report['id']} · 保存 {report['created_at']} · 固定離線結果", className='pg-help'),
-        *status, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
+        *status, *rule, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
         table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
             alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
               [('model', '模型'), ('windows', '完整評分窗'), ('alarm', '持續告警窗'), ('excluded', '排除列（不足窗／其他產品等）')]),

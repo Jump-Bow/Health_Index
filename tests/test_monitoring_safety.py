@@ -186,3 +186,13 @@ def test_ui_unavailable_has_no_green_quality_or_status(tmp_path, monkeypatch):
     assert "預測品質穩定" not in str(status)
     assert "無法判斷" in str(status)
     assert status.children[1].children[0].style["color"] != demo_app._OK
+
+
+def test_episode_interrupted_by_product_change():
+    """WHY（2026-10 P0-8）：換產品不等於異常已解除；not_applicable 窗要把事件標成中斷，不是 cleared。"""
+    from health_index.deploy.runner import alarm_episodes
+    points = [dict(start=0, end=4, raw_alarm=True, persisted_alarm=False),
+              dict(start=4, end=8, raw_alarm=True, persisted_alarm=True),
+              dict(start=8, end=12, raw_alarm=None, persisted_alarm=False, status="not_applicable")]
+    episode = alarm_episodes(points)[0]
+    assert episode["status"] == "interrupted" and episode["cleared_at"] is None

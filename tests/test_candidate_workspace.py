@@ -200,3 +200,28 @@ def test_publish_transaction_failure_does_not_leave_visible_candidate(case):
         w.build_candidate(plan['id'], inputs, APPROVAL, request_id='commit-fail')
     assert not w.candidates()
     assert next(j for j in w.jobs() if j['id'] == 'commit-fail')['status'] == 'failed'
+
+
+def test_suggestion_survives_short_dropout_and_training_stays_contiguous(case):
+    """WHY（2026-10 規則統一的預期結果）：建議時間改用同一套停機規則，掉一筆不再把整段切掉；
+    但訓練資料本身仍須是固定取樣間隔的連續資料（prepare 照舊把關），所以建議的訓練範圍不得跨過掉筆處。"""
+    w, frame, imported, _ = case
+    f = frame.drop(index=30).reset_index(drop=True)
+    inputs = imported(f)
+    s = w.suggest(inputs['report_id'], inputs['snapshot_id'])
+    train_start = pd.Timestamp(s['train_start'])
+    assert train_start > frame.time.iloc[30]  # 訓練從掉筆之後的連續段開始
+    plan = w.prepare(dict(report_id=s['report_id'], snapshot_id=s['snapshot_id'], train_start=s['train_start'],
+                          train_end=s['train_end'], compare_start=s['compare_start'], compare_end=s['compare_end']))
+    assert plan['training']['rows'] >= 60
+
+
+def test_suggestion_names_stop_gap_conflict_instead_of_no_long_segment(case):
+    """WHY（驗證者 8142 回報）：停機門檻被調到不大於資料取樣間隔時，每一筆都被當成停機、沒有任何段夠長。
+    不能只回「沒有足夠長的連續穩態段」——那會讓人以為是資料問題；要講明是門檻設定與取樣間隔衝突。"""
+    from health_index.deploy import policy
+    w, _, imported, _ = case
+    inputs = imported()
+    policy.update(w.root, 'stop_gap_minutes', 1, by='engineer', reason='測試：門檻調得比取樣間隔還短')
+    with pytest.raises(ValueError, match=r'停機門檻（1 分鐘）不大於這份資料的取樣間隔（1 分鐘）'):
+        w.suggest(inputs['report_id'], inputs['snapshot_id'])

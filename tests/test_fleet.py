@@ -127,3 +127,29 @@ def _collect_ids(component) -> set:
     elif children is not None and hasattr(children, "children"):
         ids |= _collect_ids(children)
     return ids
+
+
+def test_line_detail_uses_model_window_and_matches_home(tmp_path):
+    # WHY（P0-9）：產線明細原本寫死 window=60、忽略模型自己的窗長（實測 13 對 23 個告警窗），
+    # 和首頁、異常證據各說各話。三處要用同一個模型窗長與同一套持續告警定義。
+    reg, md, inc = _reg(tmp_path)
+    p = demo.create_process(reg, display_name="窗30", dataset="synthetic", at=_AT)
+    built = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=30, at=_AT)
+    assert built["saved"], built
+    d = flt.line_detail_data(reg, md, inc, p["id"], window=60)
+    rt = d["realtime"]
+    assert rt["window"] == 30
+    tl = demo.score_timeline(d["asset"]["bundle_path"], "synthetic", window=None)
+    assert rt["n_alarms"] == tl["n_alarms"]
+    assert d["asset"]["alarm"] == tl["all_points"][-1]["persisted_alarm"]
+    assert "同一套規則" in str(flt._realtime_view(rt))
+
+
+def test_realtime_figure_marks_segment_breaks_without_changing_traces():
+    # WHY：拿掉其他產品後，前後的 A 在窗序號圖上會看起來是連續的；換線處要看得出斷開，
+    # 但不能改 trace 陣列（下鑽用的 index 會錯位）。
+    pts = [dict(health_index=.9, persisted_alarm=False, raw_alarm=False, region="golden", segment=s, ts=None)
+           for s in (0, 0, 2, 2)]
+    fig = flt.realtime_figure({"points": pts})
+    assert len(fig.data[0].x) == 4
+    assert [round(s.x0, 1) for s in fig.layout.shapes] == [2.5]

@@ -78,3 +78,22 @@ def test_save_and_evaluate_return_selectable_evidence_in_the_same_response(tmp_p
     assert report_id in [o['value'] for o in completed[3]]
     exported, _ = calls['download'](1, report_id)
     assert json.loads(exported['content']) == workspace.report(report_id)
+
+
+def _report(settings, segments=()):
+    return dict(id='r', created_at='now', title='January', limitations='X only',
+        snapshot=dict(id='s1', summary=dict(start='2026-01-01', end='2026-01-02')),
+        model=dict(id='old-v1', version=1, display_name='Line A', sha256='hash'),
+        declaration=dict(machine='M1', product='A', actor='engineer', note='checked'),
+        result=dict(points=[], segments=list(segments), status='unavailable', valid_windows=0, raw_alarm_windows=0,
+                    persisted_alarm_windows=0, excluded_rows=3, unavailable_windows=0, settings=settings,
+                    short_gaps=2, stop_gaps=1))
+
+
+def test_saved_report_states_which_segment_rule_it_used():
+    """WHY（使用者裁決 3）：已保存的報告封存不可改；舊報告用的是「差一筆就切段」，畫面要註明，
+    並說明重新檢查才會用目前的停機門檻。新報告要寫出當時用的停機門檻與掉筆次數。"""
+    old = str(view.report_view(_report(dict(window=4))))
+    assert '規則調整前' in old and '重新檢查' in old
+    new = str(view.report_view(_report(dict(window=4, stop_gap_minutes=30, segment_rule='stop_gap_v1'))))
+    assert '30 分鐘' in new and '掉筆 2 處' in new and '停機 1 處' in new

@@ -14,6 +14,7 @@ import json
 import hashlib
 import os
 import tempfile
+import warnings
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -68,6 +69,7 @@ def poll_once(
     persistence_k: int | None = None,
     compute_fwer: bool | None = None,
     max_windows_per_poll: int | None = None,
+    segments: np.ndarray | None = None,
 ) -> tuple[list[WindowScore], RunnerState]:
     """處理自 ``state.cursor`` 起所有已到齊的完整窗，回傳 (新窗結果, 新狀態)。
 
@@ -79,6 +81,9 @@ def poll_once(
         persistence_k: 連續幾窗告警才 persisted（None→config.drift_persistence_k）。
         compute_fwer: 是否算 AC-6 FWER（None→模型保存的策略）。
         max_windows_per_poll: 單次最多評分幾窗；未處理窗保留給下次，不跳過。
+        segments: 每列一個段號（``sources.segment_ids``；-1＝不適用此模型，例如其他產品）。2026-10 P0-8：
+            窗跨段或含不適用列 → 不評分、標 ``not_applicable``、連續計數歸零；新段的第一窗計數先歸零
+            （換產品、停機後不繼承前段計數）。None＝不分段（舊行為；identity 與改前相同）。
 
     Returns:
         (該次新增的 WindowScore 串, 更新後 RunnerState)。冪等於游標：重入只處理新窗。
@@ -86,7 +91,7 @@ def poll_once(
     cfg = bundle.config
     w = window if window is not None else (getattr(bundle, "window", None) or cfg.drift_window)
     st = step if step is not None else w
-    pk = persistence_k if persistence_k is not None else cfg.drift_persistence_k
+    pk = resolve_persistence_k(bundle, persistence_k)
     for key, value in (("window", w), ("step", st), ("persistence_k", pk)):
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value <= 0:
             raise ValueError(f"{key} must be a positive integer")
@@ -98,10 +103,17 @@ def poll_once(
     if state.cursor < 0 or state.consecutive_alarm < 0:
         raise ValueError("runner state cursor/consecutive must be nonnegative")
     compute_fwer = getattr(bundle, "compute_fwer", True) if compute_fwer is None else compute_fwer
-    identity = hashlib.sha256(json.dumps([bundle.product, bundle.created_at, bundle.x_columns,
-                                         getattr(bundle, "model_id", None), vars(cfg), getattr(source, "source_id", None),
-                                         getattr(bundle, "fingerprint_hi", None), w, st, pk, compute_fwer],
-                                         default=str).encode()).hexdigest()
+    seg = None
+    if segments is not None:
+        seg = np.asarray(segments)
+        if seg.ndim != 1 or len(seg) < len(source):
+            raise ValueError("segments must label every source row")
+    parts = [bundle.product, bundle.created_at, bundle.x_columns,
+             getattr(bundle, "model_id", None), vars(cfg), getattr(source, "source_id", None),
+             getattr(bundle, "fingerprint_hi", None), w, st, pk, compute_fwer]
+    if seg is not None:
+        parts.append("segments-v1")  # 只在分段時加：不傳 segments 的既有狀態檔 identity 不變
+    identity = hashlib.sha256(json.dumps(parts, default=str).encode()).hexdigest()
     if state.identity is not None and state.identity != identity:
         raise ValueError("runner identity changed: model or scoring settings differ; start a new replay")
     hi = bundle.health
@@ -117,6 +129,17 @@ def poll_once(
             raise ValueError("source returned an incomplete or malformed window")
         if st > w:
             cons = 0  # A sampled gap is not consecutive evidence.
+        if seg is not None:
+            ids = seg[cur:cur + w]
+            if ids.min() < 0 or ids.min() != ids.max():
+                cons = 0  # 跨換線／停機或摻到其他產品：不評分，也不算持續證據
+                why = "different_product" if (ids < 0).any() else "segment_boundary"
+                out.append(WindowScore(cur, cur + w, None, {}, {}, None, False, 0, status="not_applicable",
+                                       reasons=[why], model_version=bundle.created_at))
+                cur += st
+                continue
+            if cur > 0 and seg[cur - 1] != ids[0]:
+                cons = 0  # 新段第一窗：不繼承前段計數
         # 單次掃描評分（hi.score）：一次算齊 subscores/health/hard_gates/alarm(+fwer)，避免逐窗 3–4× 重算
         # 昂貴 L4（高維資料集逐窗評分的主瓶頸；alarm 收口於 hi.score 內，等價 is_alarm ∨ fwer_alarm）。
         reason = None
@@ -158,6 +181,9 @@ def poll_once(
             )
         )
         cur += st
+    if seg is not None and out and all(s.status == "not_applicable" for s in out):
+        warnings.warn(f"本次 {len(out)} 窗全部未評分（其他產品／跨換線／停機）；請確認資料與模型適用的產品。",
+                      RuntimeWarning, stacklevel=2)
     # An empty initial source has no stable origin yet; bind only once evidence is consumed.
     return out, RunnerState(cursor=cur, consecutive_alarm=cons, identity=identity if out else state.identity)
 
@@ -170,13 +196,19 @@ def run_replay(
     step: int | None = None,
     persistence_k: int | None = None,
     compute_fwer: bool | None = None,
+    segments: np.ndarray | None = None,
 ) -> list[WindowScore]:
     """便利：從頭重放整個 source 為一條健康指標時間線（demo「查看健康指標」用）。"""
     scores, _ = poll_once(
         bundle, source, RunnerState(),
-        window=window, step=step, persistence_k=persistence_k, compute_fwer=compute_fwer,
+        window=window, step=step, persistence_k=persistence_k, compute_fwer=compute_fwer, segments=segments,
     )
     return scores
+
+
+def resolve_persistence_k(bundle: ModelBundle, persistence_k: int | None = None) -> int:
+    """連續幾窗超標才算持續告警（poll_once 與首頁燈號共用，不另寫一套）。"""
+    return persistence_k if persistence_k is not None else bundle.config.drift_persistence_k
 
 
 def save_state(state: RunnerState, path: str) -> str:
@@ -265,7 +297,9 @@ def alarm_episodes(scores: list[dict]) -> list[dict]:
         else:
             candidate_start = None
             if current is not None:
-                current["status"] = "interrupted" if score.get("status") == "unavailable" else "cleared"
+                # 資料無效或換產品／停機（not_applicable）都不等於異常已解除
+                current["status"] = ("interrupted" if score.get("status") in ("unavailable", "not_applicable")
+                                     else "cleared")
                 if current["status"] == "cleared":
                     current["cleared_at"] = score["end"]
                 current = None

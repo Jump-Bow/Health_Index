@@ -171,8 +171,8 @@ def test_unavailable_windows_block_use_and_preserve_report(ready, monkeypatch):
     import health_index.deploy.replay_workspace as service
     w, inputs, root, _, _ = ready
     score = service.score_snapshot
-    def unavailable(*args):
-        r = score(*args); r['points'][0]['raw_alarm'] = None; r['unavailable_windows'] += 1
+    def unavailable(*args, **kwargs):  # 2026-10：score_snapshot 多了關鍵字參數 stop_gap_minutes（判斷規則設定），照樣轉交
+        r = score(*args, **kwargs); r['points'][0]['raw_alarm'] = None; r['unavailable_windows'] += 1
         return r
     monkeypatch.setattr(service, 'score_snapshot', unavailable)
     r = w.validate(inputs, registry_path=root / 'registry.json', models_dir=root)
@@ -207,7 +207,7 @@ def test_home_fleet_exports_and_stale_legacy_routes_share_frozen_evidence(ready,
     displayed = ui._run('results', context, 'ignored', 100)
     assert r['id'] in str(displayed[0])
     apply(w, preview(w, r, root, role='reference'), root)
-    assert ui._dl_timeline(1, context, displayed[3])['content'] == csv_report({**r, 'results': dict(candidate=r['results']['candidate'])})
+    assert ui._dl_timeline(1, context, displayed[3])[0]['content'] == csv_report({**r, 'results': dict(candidate=r['results']['candidate'])})
     assert incidents.read_bytes() == before
     assert w.head(root / 'registry.json', 'P')['binding_id'] != b['id']
 
@@ -231,3 +231,36 @@ def test_activation_during_legacy_detail_prevents_late_incident(ready, monkeypat
     result = ui._run('results', dict(process_id='P', dataset='fixture', bundle_path='ignored'), 'ignored', 20)
     assert result[3]['binding_id'] == w.head(root / 'registry.json', 'P')['binding_id']
     assert not (root / 'incidents.json').exists()
+
+
+def test_capture_legacy_keeps_timeline_segments(ready, monkeypatch):
+    """WHY（2026-10 P0-8）：段號被覆寫成 0 時，工作區圖會把被拿掉的產品 B 前後的 A 連成一條線。"""
+    w, _, root, _, _ = ready
+    pts = [dict(health_index=.9, raw_alarm=False, persisted_alarm=False, status='healthy', reasons=[], start=s, end=s + 20,
+                ts=f'2026-08-01T00:{s // 20:02d}:00Z', evaluated_at='2026-08-01T00:19:00Z', segment=seg)
+           for s, seg in ((0, 0), (20, 0), (60, 2))]
+    monkeypatch.setattr('health_index.deploy.demo.score_timeline', lambda *a, **kw: dict(all_points=pts, window=20))
+    ref = w._capture_legacy(root / 'registry.json', root, 'P')
+    sealed = w._record('baseline', ref['id'])['results']['reference']['points']
+    assert [p['segment'] for p in sealed] == [0, 0, 2]
+
+
+def test_bound_line_carries_pending_flag(tmp_path, monkeypatch):
+    """WHY（使用者裁決 2）：工作區綁定線的首頁燈同樣是持續口徑；最後一段單次超標要帶 pending，不能只顯示綠燈。"""
+    w = ReplayWorkspace(tmp_path / 'ws')
+    last = dict(health_index=.4, raw_alarm=True, persisted_alarm=False, reasons=[], end_timestamp='2026-08-01T01:00:00Z')
+    monkeypatch.setattr(w, 'head', lambda registry, pid: dict(binding_id='b', revision=1))
+    monkeypatch.setattr(w, 'current', lambda registry, pid: dict(report=dict(title='t', id='r'), result=dict(points=[last])))
+    a = w.asset('reg', 'P')
+    assert a['status'] == 'healthy' and a['pending'] is True and a['evidence_time'] == '2026-08-01T01:00:00Z'
+
+
+def test_capture_legacy_names_stop_gap_conflict(ready, monkeypatch):
+    """WHY（驗證者 8142 回報）：停機門檻不大於資料取樣間隔時，原版本一窗都評不了；不能只說「沒有可封存的評分結果」，
+    要講明真正原因（門檻設定），人員才知道去判斷規則設定調高門檻。"""
+    w, _, root, _, _ = ready
+    why = '停機門檻（30 分鐘）不大於這份資料的取樣間隔（60 分鐘）'
+    monkeypatch.setattr('health_index.deploy.demo.score_timeline', lambda *a, **kw: dict(
+        all_points=[], window=20, stop_gap_conflict=dict(sample_seconds=3600, message=why)))
+    with pytest.raises(ValueError, match=r'停機門檻（30 分鐘）不大於'):
+        w._capture_legacy(root / 'registry.json', root, 'P')

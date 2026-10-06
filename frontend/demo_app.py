@@ -24,7 +24,7 @@ import plotly.graph_objects as go
 from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from flask import send_file
 
-from health_index.deploy import catalog, demo, storage
+from health_index.deploy import catalog, demo, policy, storage
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.events import IncidentStore
 
@@ -198,6 +198,10 @@ def _settings_view():
         html.Div([dcc.Input(id="settings-search", placeholder="搜尋要設定的製程", debounce=True),
                   wb.button("顯示全部製程", "settings-clear")], className="pg-toolbar"),
         dcc.Loading(html.Div(id="settings-metrics")),
+        # 2026-10：判斷規則設定（停機門檻等人員可修改的數值；存在 DATA_DIR/policy.json，修改留紀錄）
+        dcc.Store(id="policy-version"), dcc.Store(id="policy-refresh", data=0),
+        html.Section([html.Div(id="policy-panel"), html.Div(id="policy-feedback", role="status")],
+                     className="pg-policy-section"),
     ]
 
 
@@ -294,6 +298,37 @@ def _settings_metrics(screen, _refresh, search, selected):
         return html.Div([*notices, wb.settings_list(items, search, selected)]) if notices else wb.settings_list(items, search, selected)
     except Exception as exc:
         return html.Div(notices) if notices else wb.notice("無法載入製程設定", str(exc), "unknown")
+
+
+@app.callback(Output("policy-panel", "children"), Output("policy-version", "data"),
+              Input("screen", "data"), Input("policy-refresh", "data"))
+def _policy_panel(screen, _refresh=0):
+    if screen != "settings":
+        return no_update, no_update
+    try:
+        state = policy.read(_DATA_DIR)
+    except policy.PolicyUnreadable as exc:  # 損壞：明講，不顯示儲存按鈕（不覆寫原檔）
+        return wb.policy_panel(None, error=str(exc)), None
+    return wb.policy_panel(state), state["version"]
+
+
+@app.callback(Output("policy-refresh", "data"), Output("policy-feedback", "children"),
+              Input({"type": "policy-save", "key": ALL}, "n_clicks"),
+              State({"type": "policy-value", "key": ALL}, "value"), State({"type": "policy-actor", "key": ALL}, "value"),
+              State({"type": "policy-reason", "key": ALL}, "value"), State("policy-version", "data"),
+              prevent_initial_call=True)
+def _policy_save(_clicks, values, actors, reasons, version, triggered=None):
+    """儲存一條判斷規則（必填姓名與理由；以畫面載入時的版本擋兩人同時修改）。"""
+    t = triggered or ctx.triggered_id
+    if triggered is None and (not isinstance(t, dict) or not ctx.triggered[0].get("value")):
+        return no_update, no_update  # 重新掛載的按鈕不是新的點擊
+    keys = list(policy.SETTINGS)  # 畫面依 SETTINGS 順序產生，ALL 的順序相同
+    i = keys.index(t["key"])
+    try:
+        msg = wb.save_policy(_DATA_DIR, t["key"], values[i], actors[i], reasons[i], version)
+    except ValueError as exc:
+        return no_update, wb.notice("未儲存", str(exc), "warning")
+    return _dt.datetime.now().timestamp(), wb.notice("已儲存", msg + "已保存的報告不變；重新檢查時才用新值。")
 
 
 def _tile(k, v, small=False):
@@ -413,6 +448,7 @@ def _results_view():
         html.P("點選時間線上的點，查看該時段的偏移參數、預測品質與實際量測。參數排行是查核線索，不能直接當成調整設備的指令。",
                style={"color": "#51607a", "fontSize": "13px"}),
         _btn("匯出時間線 CSV", "btn-export-timeline"),
+        html.Div(id="export-timeline-status", className="pg-help"),
         dcc.Loading(html.Div(id="window-detail")),
     ]
 
@@ -984,8 +1020,13 @@ def _run(screen, bundle, name, window):
         return wb.notice("此製程已移除或無法讀取", "請回監控設定確認製程。這次不會回播或建立告警。", "unknown"), go.Figure(), go.Figure(), []
     name = bundle.get("dataset") or name      # 製程綁定的資料源（解耦後評分用 dataset，非 process_id）
     pid = bundle.get("process_id") or name    # incident 綁 process_id（解孤兒事件對齊）
+    try:  # 2026-10：停機門檻取判斷規則設定；設定檔損壞時明講、不評分（不改用預設值）
+        stop_gap = policy.value(_DATA_DIR, "stop_gap_minutes")
+    except policy.PolicyUnreadable as exc:
+        return wb.notice("判斷規則設定檔無法讀取", str(exc), "warning"), go.Figure(), go.Figure(), []
     try:
-        tl = demo.score_timeline(bundle["bundle_path"], name, window=None)  # A20：用 bundle.window 單一真相（非精靈輸入）
+        tl = demo.score_timeline(bundle["bundle_path"], name, window=None,  # A20：用 bundle.window 單一真相（非精靈輸入）
+                                 stop_gap_minutes=stop_gap)
     except Exception as e:
         return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), []
     pts = tl["points"]
@@ -1115,6 +1156,7 @@ def _run(screen, bundle, name, window):
         html.Div("① 健康指標", style={"color": "#94a3b8", "fontSize": "12px"}),
         html.Span([html.Span(msg, style={"color": status_color}),
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
+        *wb.timeline_notes(tl),  # P0-9：三處共用的告警口徑說明（放在 msg 之後，不改 children[1] 的位置）
         worst_line,
         q_line,
         wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
@@ -1278,24 +1320,32 @@ def _dl_incidents(_n):
     return {"content": demo.incidents_to_csv(incs), "filename": "incidents.csv"}
 
 
-@app.callback(Output("dl-timeline", "data"), Input("btn-export-timeline", "n_clicks"),
+@app.callback(Output("dl-timeline", "data"), Output("export-timeline-status", "children"),
+              Input("btn-export-timeline", "n_clicks"),
               State("bundle-store", "data"), State('tl-store', 'data'), prevent_initial_call=True)
 def _dl_timeline(_n, bundle, displayed=None):
     if not bundle:
-        return no_update
+        return no_update, no_update
     if _workspace_head(bundle):
         from health_index.deploy.replay_workspace import ReplayWorkspace
         from frontend.replay_workspace import csv_report
-        if not isinstance(displayed, dict) or not displayed.get('binding_id'): return no_update
+        if not isinstance(displayed, dict) or not displayed.get('binding_id'): return no_update, no_update
         store = ReplayWorkspace(_DATA_DIR); binding = store.binding(displayed['binding_id'])
-        if binding['process']['id'] != bundle['process_id']: return no_update
+        if binding['process']['id'] != bundle['process_id']: return no_update, no_update
         report, result = store._evidence(binding['evidence'])
         role = binding['evidence']['role']
-        return {'content': csv_report({**report, 'results': {role: result}}), 'filename': f"{binding['id']}_timeline.csv"}
+        return {'content': csv_report({**report, 'results': {role: result}}), 'filename': f"{binding['id']}_timeline.csv"}, ""
     name = bundle.get("dataset")
     fname = bundle.get("process_id") or name
-    tl = demo.score_timeline(bundle["bundle_path"], name)
-    return {"content": demo.timeline_to_csv(tl.get("all_points", tl["points"])), "filename": f"{fname}_timeline.csv"}
+    try:  # 2026-10：與異常證據同一個停機門檻（判斷規則設定）；設定檔損壞時明講、不匯出（不改用預設值）
+        stop_gap = policy.value(_DATA_DIR, "stop_gap_minutes")
+    except policy.PolicyUnreadable as exc:
+        return no_update, wb.notice("判斷規則設定檔無法讀取，未匯出時間線", str(exc), "warning")
+    tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=stop_gap)
+    used = tl.get("stop_gap_minutes", stop_gap)  # 評分當下實際用的門檻，逐列寫進 CSV（可追溯）
+    return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used),
+             "filename": f"{fname}_timeline.csv"},
+            f"已匯出時間線：停機門檻 {used:g} 分鐘（依匯出當下的判斷規則設定重新計算；若畫面開啟後有人改過設定，請重新整理畫面再比對）；CSV 每列的 stop_gap_minutes 欄記錄此值。")
 
 
 # ---------- 新建製程 / 製程刪除 / 歷史頁（增量7）----------

@@ -116,3 +116,112 @@ def test_pisource_is_honest_stub():
     """WHY（Rule 12）：PISource 為 stub，建構即 NotImplementedError 並指向 checklist，不假裝可用。"""
     with pytest.raises(NotImplementedError, match="NOT VERIFIED|stub|現場"):
         PISource()
+
+
+# ---------- 2026-10 P0-8：換產品、停機後連續告警計數歸零（segments）----------
+
+def _always_alarm_bundle(calls=None):
+    """每窗都超標的假模型：只用來鎖住 runner 的計數機制，不涉偵測數學。"""
+    from types import SimpleNamespace
+
+    def score(x, **kw):
+        if calls is not None:
+            calls.append(len(x))
+        return {"alarm": True, "health_index": .2, "subscores": {}, "hard_gates": {}, "pvalues": None}
+    return SimpleNamespace(config=SimpleNamespace(drift_window=4, drift_persistence_k=2), window=4,
+                           compute_fwer=False, x_columns=("a", "b"), product="A", created_at="v1",
+                           health=SimpleNamespace(score=score))
+
+
+def _zeros(n):
+    import pandas as pd
+    return FrameSource(pd.DataFrame(np.zeros((n, 2)), columns=["a", "b"]), ["a", "b"])
+
+
+def test_segments_reset_count_and_skip_cross_segment_windows():
+    """WHY：回到 A 的第一窗 consecutive=6～7 的根因（t9、FX7 v1[E]）——前段 A 與 B 的計數被帶過來。
+    B 的窗不評分（not_applicable、raw_alarm=None、不算持續告警）；回到 A 第一窗 consecutive 必須是 1。"""
+    b = _always_alarm_bundle()
+    seg = np.array([0] * 8 + [-1] * 8 + [0] * 8)
+    scores, _ = poll_once(b, _zeros(24), RunnerState(), segments=seg)
+    assert [s.status for s in scores] == ["pending", "alarm",
+                                          "not_applicable", "not_applicable", "pending", "alarm"]
+    na = scores[2]
+    assert na.raw_alarm is None and na.persisted_alarm is False and na.reasons == ["different_product"]
+    assert scores[4].consecutive == 1 and scores[4].persisted_alarm is False
+    # 窗起點偏 2：摻到 B 的窗，原因是 different_product
+    scores, _ = poll_once(b, _zeros(24), RunnerState(cursor=2), segments=seg)
+    assert scores[1].status == "not_applicable" and scores[1].reasons == ["different_product"]
+    # 兩個都適用的段之間（另一適用產品或停機）跨段的窗：segment_boundary
+    seg2 = np.array([0] * 6 + [1] * 10)
+    scores, _ = poll_once(b, _zeros(16), RunnerState(), segments=seg2)
+    assert scores[1].status == "not_applicable" and scores[1].reasons == ["segment_boundary"]
+    assert scores[2].consecutive == 1
+
+
+def test_segments_count_survives_poll_boundary_and_identity_unchanged_without_segments():
+    """WHY：排程每次都是新呼叫、重啟後也要正確歸零；不傳 segments 時 identity 不變，既有狀態檔不失效。"""
+    b = _always_alarm_bundle()
+    seg = np.array([0] * 8 + [-1] * 8 + [0] * 8)
+    whole, _ = poll_once(b, _zeros(24), RunnerState(), segments=seg)
+    for split in (4, 16):  # 游標停在 A 段中間；或剛好停在 B→A 邊界
+        first, st = poll_once(b, _zeros(split), RunnerState(), segments=seg[:split])
+        rest, _ = poll_once(b, _zeros(24), st, segments=seg)
+        assert [(s.start, s.consecutive, s.status) for s in first + rest] == \
+               [(s.start, s.consecutive, s.status) for s in whole]
+    plain, st_plain = poll_once(b, _zeros(8), RunnerState())
+    _, st_seg = poll_once(b, _zeros(8), RunnerState(), segments=np.zeros(8, int))
+    assert st_plain.identity != st_seg.identity
+    with pytest.raises(ValueError, match="identity"):
+        poll_once(b, _zeros(12), st_plain, segments=np.zeros(12, int))
+    with pytest.raises(ValueError, match="segments"):
+        poll_once(b, _zeros(8), RunnerState(), segments=np.zeros(5, int))
+
+
+def test_poll_warns_when_every_window_not_applicable():
+    """WHY：排程整次 poll 一窗都沒評分卻回 0 告警，就是無聲失效；要發出警告讓 log 看得到。"""
+    import warnings
+    b = _always_alarm_bundle()
+    with pytest.warns(RuntimeWarning, match="全部未評分"):
+        poll_once(b, _zeros(8), RunnerState(), segments=np.full(8, -1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        poll_once(b, _zeros(8), RunnerState())
+
+
+def test_new_segment_first_window_on_grid_does_not_inherit_count():
+    """WHY（P0-8 核心）：停機或換到另一個適用產品，邊界剛好落在窗的格線上時，沒有任何「跨段窗」或「其他產品窗」
+    會順手把計數歸零；只剩「新段第一窗計數先歸零」這條規則。拿掉它，停機前的告警會被帶過停機，
+    回到 A 的第一窗就直接成為持續告警（consecutive=3）——正是本修正要擋的「回歸段第一窗繼承前段計數」。"""
+    b = _always_alarm_bundle()
+    seg = np.array([0] * 8 + [1] * 8)  # 兩段都適用此模型；邊界在第 8 列＝第 2 窗的起點（w=4）
+    scores, _ = poll_once(b, _zeros(16), RunnerState(), segments=seg)
+    assert all(s.status != "not_applicable" for s in scores)  # 邊界對齊格線：沒有跨段窗
+    assert [(s.start, s.consecutive, s.persisted_alarm) for s in scores] == \
+           [(0, 1, False), (4, 2, True), (8, 1, False), (12, 2, True)]
+
+
+def test_new_segment_count_reset_survives_poll_split_at_boundary():
+    """WHY：排程在段尾停下，下一次 poll 從新段開始時，state.consecutive_alarm 由上一次帶進來（=2）。
+    新段第一窗必須從 1 重新算；否則排程（每次都是新呼叫）會把停機前的計數帶過停機。"""
+    b = _always_alarm_bundle()
+    seg = np.array([0] * 8 + [1] * 8)
+    first, st = poll_once(b, _zeros(8), RunnerState(), segments=seg[:8])
+    assert st.consecutive_alarm == 2 and first[-1].persisted_alarm is True
+    rest, _ = poll_once(b, _zeros(16), st, segments=seg)
+    assert (rest[0].start, rest[0].consecutive, rest[0].persisted_alarm) == (8, 1, False)
+
+
+def test_stop_gap_on_grid_with_real_timestamps_resets_count():
+    """WHY：用真實時間戳走完整條路（segment_ids → poll_once）：60 秒一筆、第 8 列前停機 3 小時（≥ 預設 30 分鐘），
+    停機剛好落在 j*w 列。停機後第一窗必須 consecutive=1、不是持續告警；停機前的告警不能跨過停機。"""
+    import pandas as pd
+    from health_index.deploy.sources import SEG_STOP, segment_ids, segment_starts
+    ts = pd.date_range("2026-01-01", periods=16, freq="60s")
+    ts = ts.where(np.arange(16) < 8, ts + pd.Timedelta(hours=3))
+    frame = pd.DataFrame({"timestamp": ts, "grade_label": "A", "a": 0.0, "b": 0.0})
+    assert segment_starts(frame, stop_gap_minutes=30)[8] == SEG_STOP
+    seg = segment_ids(frame, stop_gap_minutes=30)
+    scores, _ = poll_once(_always_alarm_bundle(), FrameSource(frame, ["a", "b"]), RunnerState(), segments=seg)
+    assert [(s.start, s.consecutive, s.persisted_alarm) for s in scores] == \
+           [(0, 1, False), (4, 2, True), (8, 1, False), (12, 2, True)]

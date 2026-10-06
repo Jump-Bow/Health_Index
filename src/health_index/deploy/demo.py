@@ -26,9 +26,11 @@ from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
 from .events import IncidentStore
+from . import policy as _policy
 from .roi import estimate_roi
-from .runner import RunnerState, WindowScore, poll_once, run_replay
-from .sources import FrameSource
+from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k, run_replay
+from .sources import (SEG_SHORT_GAP, SEG_STOP, FrameSource, segment_ids, segment_starts, stop_gap_conflict,
+                      stop_gap_conflict_message)
 
 
 # demo 精靈只呈現 **CSTR 相關**資料集（TEP 含 CSTR 反應器 + 品質 Y），減少非專業使用者的稽核干擾（依使用者指示）。
@@ -387,6 +389,47 @@ def replay_preview(name: str, *, window: int = 60, **build_kwargs) -> dict:
     }
 
 
+GAP_WARN_FRAC = 0.2  # 暫定：因停機不評分的窗超過可評分窗的這個比例就警告（未經現場標定）
+_EXCLUDED_ZH = {"different_product": "其他產品", "product_change": "跨換線", "time_gap": "因資料中斷（停機）",
+                "stop_gap_not_above_sampling": "因停機門檻不大於取樣間隔（不是真的停機）"}
+_EXCLUDED_ORDER = ("different_product", "product_change", "time_gap", "stop_gap_not_above_sampling")
+
+
+def default_stop_gap_minutes() -> float:
+    """停機門檻的預設值（判斷規則設定沒有工作區時用；畫面呼叫端一律傳設定頁存的值）。"""
+    return _policy.SETTINGS["stop_gap_minutes"].default
+
+
+def _timeline_scope(bundle, frame, window: int, stop_gap_minutes: float) -> dict:
+    """舊時間線與首頁燈號的分段（2026-10 P0-8）：換產品／機台、停機（缺口 ≥ 停機門檻）分段；非模型產品的列段號 -1。
+
+    模型適用產品取 bundle 凍結的訓練列（``training_rows``），不用回播時的 ``gt.golden_mask``：換了 ground-truth
+    標籤也不能改變模型的判定。**只適用舊登錄模型**（``training_rows`` 是 ``ds.frame`` 的列號）；工作區候選模型存的是
+    原始檔案列號，語義不同，不得套用（它們不走這條路徑）。未記錄訓練列、沒有產品欄或列號超出範圍 → 不排除任何產品，
+    ``model_grades=None``（畫面揭露），但換產品仍分段、歸零。適用範圍只看產品、不看機台（資料管理則先選定單一機台）。
+    訓練列中不足一窗的產品列入 ``thin``：只警告、不自動排除（自動排除會是一條新的判斷規則）。
+    """
+    grade = frame[GRADE_LABEL] if GRADE_LABEL in frame.columns else None
+    rows = getattr(bundle, "training_rows", None)
+    rows = list(rows) if rows is not None else []
+    if grade is None or not rows or max(rows) >= len(frame) or min(rows) < 0:
+        applicable, model_grades, thin = None, None, []
+    else:
+        counts = grade.iloc[rows].value_counts()
+        model_grades = sorted(counts.index.tolist())
+        thin = sorted(g for g, c in counts.items() if c < window)
+        applicable = grade.isin(counts.index.tolist()).to_numpy()
+    codes = segment_starts(frame, stop_gap_minutes=stop_gap_minutes)
+    segs = segment_ids(frame, stop_gap_minutes=stop_gap_minutes, applicable=applicable, codes=codes)
+    return {"segments": segs, "codes": codes, "model_grades": model_grades, "thin": thin}
+
+
+def _timeline_segments(bundle, frame, window: int, stop_gap_minutes: float):
+    """(段號, 模型適用產品或 None, 訓練列中不足一窗的產品)；規則見 ``_timeline_scope``。"""
+    scope = _timeline_scope(bundle, frame, window, stop_gap_minutes)
+    return scope["segments"], scope["model_grades"], scope["thin"]
+
+
 def score_timeline(
     bundle_path: str,
     name: str,
@@ -395,6 +438,7 @@ def score_timeline(
     compute_fwer: bool | None = None,
     persistence_k: int | None = None,
     max_windows: int | None = None,
+    stop_gap_minutes: float | None = None,
     **build_kwargs,
 ) -> dict:
     """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（含已知 drift 標記供對照）。
@@ -403,25 +447,32 @@ def score_timeline(
     max_windows：圖表最多顯示窗數（None→高維 40、其餘 150）。全部完整窗仍會計算，
     all_points 保留完整結果，points 僅供畫圖；此為離線完整回放，長資料的計算時間隨窗數增加。
     需限制單次工作量時使用 poll_once(max_windows_per_poll=...) 接續，不能跳窗冒充連續監控。
+    stop_gap_minutes：停機門檻（判斷規則設定）；None→預設值。2026-10 P0-8：換產品、停機（缺口 ≥ 門檻）分段，
+    非模型產品與跨段的窗不評分（列在 excluded_windows，依原因計數），回到 A 的第一窗不繼承前段計數。
 
     Returns:
-        {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows}。
+        {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows, excluded_windows,
+        n_excluded_by_reason, n_short_gaps, unconfirmed_segments, model_grades, stop_gap_minutes, warnings, ...}。
     """
     bundle = load(bundle_path)  # verify=True：指紋不符即拒載
     window = window if window is not None else (getattr(bundle, "window", None) or 60)  # A20：單一真相
+    stop_gap = default_stop_gap_minutes() if stop_gap_minutes is None else float(stop_gap_minutes)
     ds, gt = registry.build(name, **build_kwargs)
     src = FrameSource(ds.frame, list(bundle.x_columns), y_value=Y_VALUE if Y_VALUE in ds.frame else None,
                       y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
     n = len(ds.frame)
     if max_windows is None:  # 高維圖表限制顯示點數；仍須評估全部完整窗。
         max_windows = 40 if len(bundle.x_columns) > 64 else 150
-    full_windows = max(1, (n - window) // window + 1)
     step = window
-    subsampled = False
     if max_windows <= 0:
         raise ValueError("max_windows must be positive")
-    subsampled = full_windows > max_windows  # Display only; every window is evaluated.
-    scores = run_replay(bundle, src, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k)
+    scope = _timeline_scope(bundle, ds.frame, window, stop_gap)
+    segs, codes = scope["segments"], scope["codes"]
+    # 門檻不大於取樣間隔：每一筆都會被判成停機（規則不改，使用者裁決 1），但原因要講對，不能說成停機（Rule 12）
+    conflict = stop_gap_conflict(ds.frame, stop_gap_minutes=stop_gap)
+    gap_reason = "stop_gap_not_above_sampling" if conflict is not None else "time_gap"
+    scores = run_replay(bundle, src, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k,
+                        segments=segs)
     gm = np.asarray(gt.golden_mask)
     dm = np.asarray(gt.drift_mask) if gt.drift_mask is not None else np.zeros(len(ds.frame), bool)
     grade = ds.frame[GRADE_LABEL].to_numpy() if GRADE_LABEL in ds.frame.columns else None
@@ -445,7 +496,16 @@ def score_timeline(
     if yh is not None and getattr(bundle, "y_reference", None) is not None:
         gy_mu, gy_sd = bundle.y_reference
     points = []
+    excluded = []
     for s in scores:
+        if s.status == "not_applicable":  # 其他產品／跨換線／停機：不評分、不畫點、不進事件，依原因計數
+            why = s.reasons[0] if s.reasons else "segment_boundary"
+            if why != "different_product":
+                why = gap_reason if (codes[s.start + 1:s.end] == SEG_STOP).any() else "product_change"
+            excluded.append({"start": s.start, "end": s.end, "reason": why,
+                             "ts": str(ts_col.iloc[s.start]) if ts_col is not None else None,
+                             "end_ts": str(ts_col.iloc[s.end - 1]) if ts_col is not None else None})
+            continue
         Xw = src.x_slice(s.start, s.end)
         pt = {
             "start": s.start,
@@ -456,6 +516,7 @@ def score_timeline(
             "persisted_alarm": s.persisted_alarm,
             "consecutive": s.consecutive,
             "region": region(s.start, s.end),
+            "segment": int(segs[s.start]),
             "subscores": {k: round(v, 3) for k, v in s.subscores.items()},
             "status": s.status, "reasons": s.reasons, "model_version": bundle.created_at,
             "evaluated_at": str(ts_col.iloc[s.end - 1]) if ts_col is not None else None,
@@ -507,11 +568,34 @@ def score_timeline(
             pt["y_quality_raw"] = bool(level_drift or yflag)  # 任一品質訊號（Ŷ 漂移 或 殘差超界）
         points.append(pt)
     if yh is not None:  # Y 品質持續告警：連續 k 窗 raw（濾單點，類比 X 側 persistence）
-        k, run = cfg.drift_persistence_k, 0
+        k, run, prev = cfg.drift_persistence_k, 0, None
         for pt in points:
+            if pt["segment"] != prev:
+                run = 0  # 換產品／停機後重新計算，不把拿掉的 B 前後的 A 接起來
+            prev = pt["segment"]
             run = run + 1 if pt.get("y_quality_raw") else 0
             pt["y_quality_persisted"] = bool(run >= k)
     all_points = points
+    by_reason = {k: 0 for k in _EXCLUDED_ORDER}
+    for e in excluded:
+        by_reason[str(e["reason"])] += 1
+    last_row = {}
+    for i, sid in enumerate(segs):
+        last_row[int(sid)] = i
+    seen = {}
+    for pt in all_points:
+        if pt["raw_alarm"] is not None:
+            seen[pt["segment"]] = pt  # 每段最後一個已評分窗
+    unconfirmed = [{"segment": sid, "start": pt["start"], "end": pt["end"], "closed": last_row.get(sid, n - 1) < n - 1}
+                   for sid, pt in seen.items() if pt["raw_alarm"] and not pt["persisted_alarm"]]
+    warns = []
+    conflict_info = None
+    if conflict is not None:
+        conflict_info = {"sample_seconds": conflict, "message": stop_gap_conflict_message(conflict, stop_gap)}
+        warns.append(conflict_info["message"])
+    if by_reason["time_gap"] > GAP_WARN_FRAC * max(1, len(all_points)):
+        warns.append(f"有 {by_reason['time_gap']} 段因資料中斷（停機）未評分，比例偏高，請檢查資料連續性或停機門檻設定")
+    subsampled = len(all_points) > max_windows  # Display only; every window is evaluated.
     if subsampled:
         points = [points[i] for i in np.linspace(0, len(points) - 1, max_windows, dtype=int)]
     return {
@@ -537,6 +621,13 @@ def score_timeline(
         "step": int(step),  # 全部相鄰窗評估；顯示限點不改 persistence。
         "persistence_spans_gaps": False,
         "persistence_note": None,
+        # 2026-10 P0-8：換產品、停機分段（停機門檻＝評分當下的判斷規則設定，記下供追溯）
+        "stop_gap_minutes": stop_gap, "segment_rule": "stop_gap_v1",
+        "persistence_k": resolve_persistence_k(bundle, persistence_k),
+        "excluded_windows": excluded, "n_excluded_windows": len(excluded), "n_excluded_by_reason": by_reason,
+        "n_short_gaps": int((codes == SEG_SHORT_GAP).sum()), "time_gaps_checked": TIMESTAMP in ds.frame.columns,
+        "model_grades": scope["model_grades"], "thin_training_grades": scope["thin"],
+        "unconfirmed_segments": unconfirmed, "warnings": warns, "stop_gap_conflict": conflict_info,
     }
 
 
@@ -713,6 +804,8 @@ def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list
     """監控總覽（作業員/處長第一眼）：列出已建模型的**當前健康紅綠燈**（評最後一窗），非僅檔名。
 
     product==資料源名（demo 慣例）→ 重建資料集評最後一窗 health/alarm。資料源不可得則標 data_unavailable。
+    注意（2026-10 P0-9）：本函式仍是「最後 w 列、單次超標」口徑，只供 plant_overview／plant_hierarchy 使用，
+    不在畫面上，也**不是**首頁燈號的來源（首頁用 assets_overview → _score_current 的持續口徑）。
     """
     out: list[dict] = []
     for p in sorted(glob.glob(os.path.join(models_dir, "*.joblib"))):
@@ -738,12 +831,14 @@ def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list
     return out
 
 
-def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: int = 60, **build_kwargs) -> dict:
+def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: int | None = None,
+                     stop_gap_minutes: float | None = None, **build_kwargs) -> dict:
     """增量5：把評分發現的 persisted-alarm 開成**事件**（同裝置防重複）。回傳 {opened, incident_id}。
 
     取最嚴重（health 最低）的持續告警窗開案；top_cause 取該窗 RBC 首位（一次 window_detail）。供事件閉環。
+    window：None→模型自己的窗長（2026-10 P0-9：不再寫死 60）；時間線已排除其他產品，事件不會錨在產品 B。
     """
-    tl = score_timeline(bundle_path, name, window=window, **build_kwargs)
+    tl = score_timeline(bundle_path, name, window=window, stop_gap_minutes=stop_gap_minutes, **build_kwargs)
     store = IncidentStore(store_path)
     alarmed = store.unseen_windows(tl["product"], [p for p in tl["all_points"] if p["persisted_alarm"]])
     if not alarmed:
@@ -853,30 +948,58 @@ def incidents_to_csv(incidents: list[dict]) -> str:
     return buf.getvalue()
 
 
-def timeline_to_csv(points: list[dict]) -> str:
-    """健康時間線 → CSV 字串（匯出窗級指標，P1）。"""
+def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None) -> str:
+    """健康時間線 → CSV 字串（匯出窗級指標，P1）。
+
+    stop_gap_minutes：評分當下使用的停機門檻（判斷規則設定）；給了就逐列加 stop_gap_minutes 欄，事後可追溯（2026-10）。
+    """
     import csv
     import io
 
     cols = ["ts", "start", "end", "region", "health_index", "confidence", "spe_mean", "t2_mean", "gsi_mean",
             "raw_alarm", "persisted_alarm", "status", "reasons", "model_version", "evaluated_at", "evidence_id"]
+    if stop_gap_minutes is not None:
+        cols.append("stop_gap_minutes")
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     for p in points:
-        w.writerow(p)
+        w.writerow(p if stop_gap_minutes is None else {**p, "stop_gap_minutes": stop_gap_minutes})
     return buf.getvalue()
 
 
 def timeline_status(timeline: dict) -> str:
     points = timeline.get("all_points", timeline.get("points", []))
     if timeline.get("n_alarms", 0):
-        return f"⚠ {timeline['n_alarms']} 個持續告警窗"
-    if not points or any(p.get("status") == "unavailable" for p in points):
-        return "— 部分或全部資料無法判斷，不能確認全程健康"
-    if any(p.get("raw_alarm") for p in points):
-        return "⚠ 偏移訊號待確認，尚未達持續告警條件"
-    return "已評分時段未觸發製程告警"
+        base = f"⚠ {timeline['n_alarms']} 個持續告警窗"
+    elif not points or any(p.get("status") == "unavailable" for p in points):
+        base = "— 部分或全部資料無法判斷，不能確認全程健康"
+    elif any(p.get("raw_alarm") for p in points):
+        base = "⚠ 偏移訊號待確認，尚未達持續告警條件"
+    else:
+        base = "已評分時段未觸發製程告警"
+    extras = timeline_disclosures(timeline)
+    return base + ("。" + "；".join(extras) if extras else "")
+
+
+def timeline_disclosures(timeline: dict) -> list[str]:
+    """2026-10 P0-8：未評分、掉筆、短回歸段、適用產品等揭露（每項為 0 就不列）。舊 dict 沒有這些欄位時回空清單。"""
+    out = []
+    by = timeline.get("n_excluded_by_reason") or {}
+    parts = [f"{_EXCLUDED_ZH[k]} {by[k]} 段" for k in _EXCLUDED_ORDER if by.get(k)]
+    if parts:
+        out.append("另有" + "、".join(parts) + "未評分")
+    if timeline.get("n_short_gaps"):
+        out.append(f"另有 {timeline['n_short_gaps']} 處短暫掉筆（短於停機門檻），未切段")
+    closed = sum(1 for u in timeline.get("unconfirmed_segments") or [] if u.get("closed"))
+    if closed:
+        out.append(f"{closed} 段回到此產品後太短，未能確認是否持續偏移")
+    if "model_grades" in timeline and timeline["model_grades"] is None:
+        out.append("此模型未記錄訓練產品，無法排除其他產品的時段")
+    for g in timeline.get("thin_training_grades") or []:
+        out.append(f"訓練資料含少量產品 {g}（不足一窗），{g} 的時段也會被評分；請確認正常基準段沒有圈到其他產品")
+    out.extend(timeline.get("warnings") or [])
+    return out
 
 
 # ====== 增量7：模型 registry orchestration（製程/模型解耦；UI 殼只呼叫本層）======
@@ -971,21 +1094,64 @@ def model_history(registry_path: str, process_id: str, *, incidents_path: str | 
     return {**h, "incidents": incs}
 
 
-def _score_current(models_dir: str, model_rec: dict, window: int) -> tuple:
-    """評現役模型最後一窗的健康燈。回傳 (health, alarm, status)；資料源/檔不可得→(None,None,'data_unavailable')。"""
+def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
+    """首頁燈（2026-10 P0-9）：與 score_timeline 同格線、同分段、同一個 poll_once 計數的「最後一個可評分窗」。
+
+    持續告警 ⇔ 該窗連續計數 ≥ k ⇔ 最後 k 窗都單次超標、在同一段、中間沒有不可評分的窗；所以從第 last−k+1 窗、
+    計數 0 起跑，結果和從頭回播相同。快速路徑：先只評最後一窗；沒超標就是 0（健康的線只評 1 窗），
+    超標才補評前 k−1 窗（共 1+k 窗）。計數一律由 poll_once 算，不另寫一套。最後不足一窗的列等下次（同線上 runner）。
+    """
+    segs = _timeline_segments(b, frame, w, stop_gap_minutes)[0]
+    complete = len(frame) // w  # 時間線的格線：[j*w, (j+1)*w)
+
+    def ok(j):
+        ids = segs[j * w:(j + 1) * w]
+        return ids.min() >= 0 and ids.min() == ids.max()
+    last = next((j for j in range(complete - 1, -1, -1) if ok(j)), None)
+    if last is None:
+        raise ValueError("no applicable complete window")
+    end = (last + 1) * w
+    src = FrameSource(frame.iloc[:end], b.x_columns)
+
+    def run(first):
+        scores, _ = poll_once(b, src, RunnerState(cursor=first * w), window=w, segments=segs[:end])
+        return scores[-1]
+    s = run(last)
+    k = resolve_persistence_k(b)
+    if s.raw_alarm and k > 1:
+        s = run(max(0, last - k + 1))  # 單窗超標才補評前 k-1 窗（最後一窗重評，共 1+k 窗）
+    return s
+
+
+def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | None = None,
+                   stop_gap_minutes: float | None = None) -> tuple:
+    """評現役模型的首頁燈。回傳 (health, alarm, status)；資料源/檔不可得→(None,None,'data_unavailable')。
+
+    2026-10 P0-9：與時間線、產線明細、異常證據同一套定義——「最後一個可評分窗是否為持續告警」（連續 k 段超標），
+    不再是「最後 w 列單次超標」。有傳 ``extra``（dict）時填入 pending（最後一窗單次超標、尚未持續）、
+    evidence_time（該窗結束的資料時間）、window_start／window_end；停機門檻不大於資料取樣間隔而無法判斷時，
+    填入 unavailable_reason（白話原因，首頁顯示）。
+    """
     try:
         b = load(os.path.join(models_dir, model_rec["path"]))
         w = getattr(b, "window", None) or window  # A20：燈用該模型 bundle.window（單一真相），無則退回傳入
         ds, _gt = registry.build(model_rec["dataset"])
-        X = ds.frame[list(b.x_columns)].to_numpy(dtype=float)
-        if len(X) < w or not np.isfinite(X[-w:]).all():
-            raise ValueError("incomplete or invalid monitoring window")
-        Xw = X[-w:]
-        result, _ = poll_once(b, FrameSource(ds.frame.iloc[-w:], b.x_columns), RunnerState(), window=w)
-        if result[0].status == "unavailable":
+        stop = default_stop_gap_minutes() if stop_gap_minutes is None else stop_gap_minutes
+        conflict = stop_gap_conflict(ds.frame, stop_gap_minutes=stop)
+        if conflict is not None:  # 每一筆都會被判成停機：無法判斷，但原因要講對（不是停機）
+            if extra is not None:
+                extra["unavailable_reason"] = stop_gap_conflict_message(conflict, stop)
+            raise ValueError("stop gap threshold not above sampling interval")
+        s = _current_window(b, ds.frame, w, stop)
+        if s.status == "unavailable" or s.health_index is None:
             raise ValueError("monitoring score unavailable")
-        alarm = result[0].raw_alarm
-        return round(float(b.health.health_index(Xw)), 3), alarm, ("alarm" if alarm else "healthy")
+        if extra is not None:
+            ts = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None
+            extra.update(pending=bool(s.raw_alarm) and not s.persisted_alarm,
+                         evidence_time=str(ts.iloc[s.end - 1]) if ts is not None else None,
+                         window_start=s.start, window_end=s.end)
+        alarm = s.persisted_alarm
+        return round(float(s.health_index), 3), alarm, ("alarm" if alarm else "healthy")
     except Exception:  # 檔損/指紋漂移/資料源不可得 → 誠實標，不杜撰健康度
         return None, None, "data_unavailable"
 
@@ -1005,6 +1171,14 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     assets = []
     st = ctx = None
     incidents_error = None
+    stop_gap: float | None = default_stop_gap_minutes()
+    policy_error = None
+    if workspace_dir is not None:  # 判斷規則設定（停機門檻）；損壞時明講，不改用預設值
+        try:
+            stop_gap = _policy.value(workspace_dir, "stop_gap_minutes")
+        except _policy.PolicyUnreadable as exc:
+            policy_error = str(exc)
+            stop_gap = None  # 讀不到設定時畫面不得顯示預設 30 分鐘（說明改寫成「見判斷規則設定」）
     if workspace_dir is not None:
         from . import storage
         from .assets import RegistryUnreadable
@@ -1049,7 +1223,15 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                 elif cur is not None:
                     a["version"] = cur["version"]
                     a["bundle_path"] = os.path.join(models_dir, cur["path"])
-                    a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window)
+                    if policy_error:
+                        a.update(status="data_unavailable", workspace_error=policy_error, policy_error=policy_error)
+                    else:
+                        extra: dict = {}
+                        a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window, extra=extra,
+                                                                              stop_gap_minutes=stop_gap)
+                        a.update(pending=bool(extra.get("pending", False)), evidence_time=extra.get("evidence_time"))
+                        if extra.get("unavailable_reason"):
+                            a["unavailable_reason"] = extra["unavailable_reason"]
             except (ValueError, OSError, KeyError) as exc:
                 if workspace is None:
                     raise
@@ -1069,7 +1251,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
              for k, v in groups.items()]
     out = {"plant_status": plant_status, "n_assets": len(assets), "n_monitored": n_monitored,
            "n_alarm": n_alarm, "n_placeholder": n_placeholder, "configured": any(a["area"] for a in assets),
-           "areas": areas, "assets": assets}
+           "areas": areas, "assets": assets, "stop_gap_minutes": stop_gap, "policy_error": policy_error}
     if st is not None and ctx is not None:
         from . import storage
         out.update(storage=st, incidents_error=incidents_error)

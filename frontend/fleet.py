@@ -45,17 +45,27 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
     asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
     if asset is not None and asset["status"] == "data_unavailable" and asset.get("workspace_error"):
-        return dict(workspace_error=asset["workspace_error"], process_id=process_id)  # 不退回舊模型評分（P0-3）
+        return dict(workspace_error=asset["workspace_error"], process_id=process_id,  # 不退回舊模型評分（P0-3）
+                    policy_error=bool(asset.get("policy_error")))
     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
     alarms = history["incidents"]
     if asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
-        tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=window, max_windows=max_windows)
+        # 2026-10 P0-9：用模型自己的窗長（window=None→bundle.window），與首頁、異常證據同一套定義；
+        # 傳入的 window 只當沒有 bundle.window 的舊模型退路（交給 fleet_overview）。停機門檻取判斷規則設定。
+        tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=None, max_windows=max_windows,
+                                 stop_gap_minutes=ov.get("stop_gap_minutes"))
         realtime = {"points": tl["points"], "n_alarms": tl["n_alarms"], "window": tl["window"],
                     "has_y_mapping": tl["has_y_mapping"], "product": tl["product"],
                     "n_quality_alarms": tl.get("n_quality_alarms", 0),
-                    "current_health": asset["health"], "current_status": asset["status"]}
+                    "current_health": asset["health"], "current_status": asset["status"],
+                    "pending": asset.get("pending", False), "evidence_time": asset.get("evidence_time")}
+        for key in ("n_excluded_windows", "n_excluded_by_reason", "n_short_gaps", "unconfirmed_segments", "model_grades",
+                    "thin_training_grades", "warnings", "stop_gap_minutes", "persistence_k"):
+            if key in tl:
+                realtime[key] = tl[key]
     else:
-        reason = "（找不到此產線）" if asset is None else _UNAVAIL.get(asset["status"], "（無現役模型）")
+        reason = ("（找不到此產線）" if asset is None else
+                  asset.get("unavailable_reason") or _UNAVAIL.get(asset["status"], "（無現役模型）"))
         realtime = {"unavailable": reason}
     return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history}
 
@@ -74,6 +84,10 @@ def realtime_figure(rt: dict) -> go.Figure:
         line={"color": "#999"}, marker={"color": colors, "size": 8}, customdata=custom,
         hovertemplate="窗 %{x}<br>健康度 %{y:.3f}<br>區段 %{customdata[0]}　SPE %{customdata[1]}"
                       "<br>%{customdata[2]}<extra></extra>"))
+    for i in range(1, len(pts)):  # 2026-10 P0-8：換產品／停機處畫虛線斷開（只加形狀，不動 trace 與下鑽 index）
+        a, b = pts[i - 1].get("segment"), pts[i].get("segment")
+        if a is not None and b is not None and a != b:
+            fig.add_vline(x=i + 0.5, line_dash="dot", line_color="#94a3b8")
     fig.update_layout(margin={"l": 40, "r": 12, "t": 28, "b": 30}, height=240,
                       yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
                       xaxis={"title": "時間窗（近＝右）"}, showlegend=False,
@@ -95,6 +109,8 @@ def _line_card(a: dict, selected: bool) -> html.Div:
         html.Div(txt, style={"color": col, "fontSize": "14px", "margin": "4px 0"}),
         html.Div(hp, style={"color": "#51607a", "fontSize": "12px"}),
         html.Div(f"未結事件 {ai}" if ai else "", style={"color": _BAD, "fontSize": "12px"}),
+        html.Div("待確認：最後一段單次超標" if a.get("pending") else "", style={"color": "#946200", "fontSize": "12px"}),
+        html.Div(a.get("unavailable_reason") or "", style={"color": "#946200", "fontSize": "12px"}),
         html.Button("查看此產線 →", id={"type": "fleet-open", "pid": a["process_id"]}, n_clicks=0,
                     style={"marginTop": "6px", "padding": "4px 10px", "fontSize": "12px", "borderRadius": "7px",
                            "border": f"1px solid {_ACCENT}", "cursor": "pointer",
@@ -141,7 +157,10 @@ def _realtime_view(rt: dict) -> html.Div:
     timestamps = [p['ts'] for p in rt['points'] if p.get('ts')]
     period = (f"圖示資料時間：{timestamps[0]} 至 {timestamps[-1]}（各窗起點）" if timestamps else
               "此資料源未提供時間戳，圖表僅顯示時間窗順序。")
-    return html.Div([head, html.Div(period, className="pg-help"),
+    from frontend import workbench as wb
+    pending = ([html.Div(f"待確認：最後一段單次超標（資料時間 {rt.get('evidence_time') or '未提供'}）",
+                         style={"color": "#946200", "fontSize": "13px"})] if rt.get("pending") else [])
+    return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True), html.Div(period, className="pg-help"),
                      dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
 
 
@@ -193,7 +212,8 @@ def detail_panel(detail: dict) -> html.Div:
         return bound_panel(detail['workspace_view'], detail['process_id'])
     if 'workspace_error' in detail:
         from frontend import workbench as wb
-        return html.Div([wb.notice('目前使用版本無法讀取', detail['workspace_error'], 'unknown'),
+        title = '判斷規則設定檔無法讀取' if detail.get('policy_error') else '目前使用版本無法讀取'
+        return html.Div([wb.notice(title, detail['workspace_error'], 'unknown'),
                          wb.button('檢查與回退版本', {'type': 'ui-validation', 'pid': detail['process_id']})])
     name = detail["model_info"]["process"]["display_name"]
     pid = detail["model_info"]["process"]["id"]

@@ -257,3 +257,58 @@ def test_real_model_evaluates_new_data_without_mutating_any_live_artifact(tmp_pa
     assert len(w.reports()) == 1
     assert w.jobs()[0]['status'] == 'complete'
     assert report['model']['sha256'] == before[tmp_path / 'model.joblib']
+
+
+# ---------- 2026-10 P0-8：資料管理改用與時間線／排程相同的停機規則（使用者裁決 3）----------
+
+def test_unified_stop_rule_short_dropout_no_longer_splits():
+    """WHY（規則改變的預期結果，不是回歸）：以前少一筆就切段，切段處不足一窗的資料不評、計數歸零；
+    現場偶爾掉筆就會把偏移切碎而無聲漏報。統一規則後：短於停機門檻（預設 30 分鐘）的掉筆不切段，
+    只計數揭露；評分當下的停機門檻記在 settings 裡（可追溯）。"""
+    f = frame(13).drop(index=5).reset_index(drop=True)  # 00:05 那一筆掉了
+    data, _ = normalize_frame(f, mapping())
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    assert len(result['segments']) == 1 and result['segments'][0]['short_gaps'] == 1
+    assert result['short_gaps'] == 1 and result['stop_gaps'] == 0
+    assert [p['consecutive'] for p in result['points']] == [1, 2, 3]
+    assert result['settings']['stop_gap_minutes'] == 30 and result['settings']['segment_rule'] == 'stop_gap_v1'
+
+
+def test_stop_gap_threshold_comes_from_the_shared_setting():
+    """WHY：同一個 45 分鐘缺口，停機門檻 30 分鐘時要切段歸零，60 分鐘時不切；資料管理與時間線吃同一個設定值。"""
+    f = frame(12)
+    f.loc[4:, 'time'] = pd.date_range('2026-01-01 00:48', periods=8, freq='min').astype(str)  # 00:03 → 00:48
+    data, _ = normalize_frame(f, mapping())
+    split = score_snapshot(fake_bundle(), data, mapping(), declaration(), stop_gap_minutes=30)
+    joined = score_snapshot(fake_bundle(), data, mapping(), declaration(), stop_gap_minutes=60)
+    assert split['stop_gaps'] == 1 and split['points'][1]['consecutive'] == 1
+    assert joined['stop_gaps'] == 0 and joined['short_gaps'] == 1 and joined['points'][1]['consecutive'] == 2
+    assert joined['settings']['stop_gap_minutes'] == 60
+
+
+def test_workspace_evaluation_reads_policy_from_data_dir(tmp_path):
+    """WHY：資料管理的檢查要用「判斷規則設定」頁存的停機門檻（DATA_DIR/policy.json），不是程式內寫死的值。"""
+    from health_index.deploy import policy
+    x = np.random.default_rng(3).normal(size=(60, 2))
+    bundle = build_bundle('A', HealthIndex().fit(x), ['p', 't'], golden=x, created_at='v1', window=4, compute_fwer=False)
+    save(bundle, str(tmp_path / 'model.joblib'))
+    registry = tmp_path / 'registry.json'
+    registry.write_text(json.dumps(dict(processes=[dict(id='P', display_name='P', deleted=False)],
+        models=[dict(id='v1', process_id='P', version=1, path='model.joblib', deleted=False)])), encoding='utf-8')
+    w = DataWorkspace(tmp_path / 'workspace'); rec = snapshot(w)
+    policy.update(w.root, 'stop_gap_minutes', 90, by='engineer', reason='現場清洗 80 分鐘')
+    report = w.evaluate(rec['id'], registry, tmp_path, 'v1', declaration())
+    assert report['result']['settings']['stop_gap_minutes'] == 90
+
+
+def test_hourly_data_with_default_stop_gap_fails_loud_with_the_real_reason():
+    """WHY（驗證者 8142 回報）：每小時一筆、宣告取樣間隔 3600 秒的現場 CSV，在預設 30 分鐘停機門檻下每一筆都會被
+    判成停機（使用者裁決 1 的規則不改），整份資料一窗都評不了。以前會產生一份「停機 23 處、0 個有效視窗」的報告，
+    把原因說成停機；這是錯的原因（Rule 12）。改成直接拒絕並講明「門檻不大於取樣間隔，請調高」；調高後可正常評分。"""
+    f = frame(24); f['time'] = pd.date_range('2026-01-01', periods=24, freq='h').astype(str)
+    spec = {**mapping(), 'sample_seconds': 3600}; d = {**declaration(), 'sample_seconds': 3600}
+    data, _ = normalize_frame(f, spec)
+    with pytest.raises(ValueError, match=r'停機門檻（30 分鐘）不大於這份資料的取樣間隔（60 分鐘）'):
+        score_snapshot(fake_bundle(), data, spec, d)
+    ok = score_snapshot(fake_bundle(), data, spec, d, stop_gap_minutes=90)
+    assert ok['valid_windows'] == 6 and ok['stop_gaps'] == 0

@@ -18,6 +18,7 @@ import pandas as pd
 from ..health import HealthIndex
 from .bundle import build_bundle, load
 from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot
+from .sources import segment_starts, stop_gap_conflict, stop_gap_conflict_message
 
 
 def _time(value):
@@ -161,21 +162,31 @@ class CandidateWorkspace(DataWorkspace):
         return report, rec, frame[frame.machine_id == d['machine']].copy(), model
 
     def suggest(self, report_id, snapshot_id):
-        """A time split suggestion, never an automatic stable/qualified decision."""
+        """A time split suggestion, never an automatic stable/qualified decision.
+
+        2026-10（使用者裁決 3）：分段改用與時間線／資料管理相同的停機規則（缺口 ≥ 停機門檻才分段）。
+        訓練資料仍須固定取樣、不跨任何缺口（prepare 照舊把關），所以訓練起點取段內「沒有掉筆」的連續處。
+        """
         report, _, frame, model = self.context(report_id, snapshot_id)
         d = report['declaration']; cadence = d['sample_seconds']
         w = getattr(model, 'window', None) or model.config.drift_window
-        breaks = frame[['grade_label', 'mode', 'campaign_id']].ne(frame[['grade_label', 'mode', 'campaign_id']].shift()).any(axis=1)
-        breaks |= (frame.timestamp.diff().dt.total_seconds() - cadence).abs().gt(1e-6)
+        stop_gap = self.stop_gap_minutes()
+        if stop_gap_conflict(frame, stop_gap_minutes=stop_gap, sample_seconds=cadence) is not None:
+            raise ValueError(stop_gap_conflict_message(cadence, stop_gap))  # 不是資料太短，是門檻不大於取樣間隔
+        breaks = pd.Series(segment_starts(frame, stop_gap_minutes=stop_gap, sample_seconds=cadence),
+                           index=frame.index).gt(0)
         minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
-        for _, group in frame.groupby(breaks.cumsum(), sort=False):
-            if group.grade_label.iloc[0] != d['product'] or group['mode'].iloc[0] != 'steady':
+        for _, segment in frame.groupby(breaks.cumsum(), sort=False):
+            if segment.grade_label.iloc[0] != d['product'] or segment['mode'].iloc[0] != 'steady':
                 continue
-            n = max(minimum, int(len(group) * .6))
-            if len(group) >= n + 2 * w:
-                return dict(report_id=report_id, snapshot_id=snapshot_id, train_start=group.timestamp.iloc[0].isoformat(),
-                            train_end=group.timestamp.iloc[n - 1].isoformat(), compare_start=group.timestamp.iloc[n + w].isoformat(),
-                            compare_end=group.timestamp.iloc[-1].isoformat())
+            strict = (segment.timestamp.diff().dt.total_seconds() - cadence).abs().gt(1e-6).to_numpy()
+            for first in [0] + [int(i) for i in np.flatnonzero(strict)]:
+                group = segment.iloc[first:]
+                n = max(minimum, int(len(group) * .6))
+                if len(group) >= n + 2 * w and not strict[first + 1:first + n].any():
+                    return dict(report_id=report_id, snapshot_id=snapshot_id, train_start=group.timestamp.iloc[0].isoformat(),
+                                train_end=group.timestamp.iloc[n - 1].isoformat(), compare_start=group.timestamp.iloc[n + w].isoformat(),
+                                compare_end=group.timestamp.iloc[-1].isoformat())
         raise ValueError(f'沒有足夠長的連續穩態段可提供建議。訓練至少 {minimum} 列，另留 {w} 列間隔與比較資料；可手動指定起訖。')
 
     def prepare(self, inputs):
@@ -271,10 +282,11 @@ class CandidateWorkspace(DataWorkspace):
             if _descriptor(block) != plan['comparison']: raise ValueError('比較列與預覽不符。')
             reference = self._model(plan['reference']); model = self._model(candidate['artifact'])
             results, calibration = {}, {}
+            stop_gap = self.stop_gap_minutes()  # 兩個模型用同一個停機門檻（判斷規則設定）
             for name, bundle in [('reference', reference), ('candidate', model)]:
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
-                    results[name] = score_snapshot(bundle, block, rec['mapping'], d)
+                    results[name] = score_snapshot(bundle, block, rec['mapping'], d, stop_gap_minutes=stop_gap)
                 messages = [str(w.message) for w in caught]
                 if name == 'candidate': messages += candidate['calibration']['warnings']
                 calibration[name] = _calibration(bundle, messages)

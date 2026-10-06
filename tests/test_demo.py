@@ -5,6 +5,8 @@ WHY：demo 四步（選資料→建模→確認→看健康指標）的邏輯核
 評分的契約成立（指紋驗證）。當 demo 層接錯（region 標錯、bundle 路徑斷、golden 範圍錯）時失敗。
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -79,9 +81,14 @@ def test_score_timeline_reports_subsample_coverage(tmp_path):
     """第二波（紅隊 A5）：降採樣時誠實回報覆蓋率——窗間空隙未評分（該段飄移可能漏抓），不假裝全程已評。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     sub = demo.score_timeline(m["bundle_path"], "synthetic", window=60, max_windows=5, seed=5, drift_strength=1.2)
-    assert sub["subsampled"] is True and sub["coverage_frac"] >= 0.9  # Only the plot is reduced.
     full = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2)
-    assert full["subsampled"] is False and full["coverage_frac"] >= 0.9  # 全解析→近全覆蓋
+    # 2026-10 P0-8 期望值改變（規則改變的預期結果，不是回歸）：產品 B／C 的時段不再用 A 的模型評分，
+    # synthetic 實際只評到 A 的 60% 列（原本 >= 0.9 是把 B/C 也算成「已評」）。本測試的 WHY 不變：
+    # 圖表少畫點不能讓覆蓋率變低，也不能假裝全程評過——所以改成「降採樣前後相同」且等於實際評分窗數。
+    assert sub["subsampled"] is True and sub["coverage_frac"] == full["coverage_frac"]  # Only the plot is reduced.
+    assert full["subsampled"] is False
+    assert full["coverage_frac"] == round(full["n_evaluated_windows"] * 60 / 1500, 3)
+    assert full["n_evaluated_windows"] + full["n_excluded_windows"] == 25
 
 
 def test_acceptance_reflects_user_golden():
@@ -288,3 +295,327 @@ def test_score_timeline_rejects_corrupt_bundle(tmp_path):
     save(b, m["bundle_path"])
     with pytest.raises(BundleIntegrityError):
         demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5)
+
+
+# ---------- 2026-10 P0-8／P0-9：換產品、停機後歸零；首頁、明細、事件同一套告警定義 ----------
+
+def _synthetic_model(tmp_path, window=60):
+    return demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", window=window,
+                                     seed=5, drift_strength=1.2)
+
+
+def _patch_build(monkeypatch, change=None):
+    """讓 demo 讀到改過的 synthetic（模擬真實資料的掉筆、停機、換產品）；模型已用原資料建好。
+    一律從未被改過的 registry.build 出發（多次呼叫不會疊加前一次的修改）。"""
+    from health_index.adapters import registry
+    original = getattr(registry.build, "_unpatched", registry.build)
+
+    def build(name, **kw):
+        ds, gt = original(name, seed=5, drift_strength=1.2)
+        return change(ds, gt) if change else (ds, gt)
+    build._unpatched = original
+    monkeypatch.setattr(demo.registry, "build", build)
+
+
+def test_timeline_excludes_other_product_and_rebuilds_persistence(tmp_path):
+    """WHY（DoD#3 在使用者可見層）：乾淨換線不能因產品 B/C 開案；回到 A 的第一窗不得繼承前段計數；
+    殘留飄移仍要抓到。"""
+    m = _synthetic_model(tmp_path)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2)
+    assert all(not (300 <= p["start"] < 600 or 900 <= p["start"] < 1200) for p in tl["all_points"])
+    excluded = {(e["start"], e["reason"]) for e in tl["excluded_windows"]}
+    assert excluded == {(s, "different_product") for s in list(range(300, 600, 60)) + list(range(900, 1200, 60))}
+    assert tl["n_excluded_by_reason"] == {"different_product": 10, "product_change": 0, "time_gap": 0,
+                                         "stop_gap_not_above_sampling": 0}
+    first_back = next(p for p in tl["all_points"] if p["start"] == 1200)
+    assert first_back["raw_alarm"] is True and first_back["consecutive"] == 1 and first_back["persisted_alarm"] is False
+    by = {}
+    for p in tl["all_points"]:
+        by.setdefault(p["region"], []).append(p)
+    assert sum(p["persisted_alarm"] for p in by["drift"]) >= 1
+    assert not any(p["persisted_alarm"] for p in by["golden"] + by["clean_reentry"])
+    assert tl["model_grades"] == ["A"] and tl["stop_gap_minutes"] == 30
+    assert len({p["segment"] for p in tl["all_points"]}) == 3
+    assert "其他產品 10 段" in demo.timeline_status(tl)
+
+
+def test_timeline_model_scope_frozen_from_training_rows(tmp_path, monkeypatch):
+    """WHY：適用範圍若跟著回播時的 ground-truth 標籤走，就等於讓標籤改寫模型判定；
+    訓練列圈到少量 B 時，整段 B 會悄悄被評分，必須警告。"""
+    from types import SimpleNamespace
+    from health_index.adapters import registry
+    m = _synthetic_model(tmp_path)
+    base = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2)
+
+    def relabel(ds, gt):
+        mask = np.zeros(len(ds.frame), bool)
+        mask[-300:] = True
+        return ds, dataclasses.replace(gt, golden_mask=mask)
+    _patch_build(monkeypatch, relabel)
+    moved = demo.score_timeline(m["bundle_path"], "synthetic", window=60)
+    assert moved["model_grades"] == base["model_grades"] == ["A"]
+    assert moved["excluded_windows"] == base["excluded_windows"]
+    monkeypatch.undo()
+    ds, _ = registry.build("synthetic", seed=5, drift_strength=1.2)
+    segs, grades, thin = demo._timeline_segments(SimpleNamespace(training_rows=None), ds.frame, 60, 30)
+    assert grades is None and thin == [] and (segs >= 0).all()
+    assert segs[600] != segs[299]  # 未記錄訓練產品：不排除，但換產品仍分段、歸零
+    rows = list(range(0, 300)) + [300, 301, 302, 303, 304]
+    segs, grades, thin = demo._timeline_segments(SimpleNamespace(training_rows=rows), ds.frame, 60, 30)
+    assert grades == ["A", "B"] and thin == ["B"]
+    status = demo.timeline_status({"points": [{"status": "healthy", "raw_alarm": False}], "n_alarms": 0,
+                                   "thin_training_grades": ["B"], "model_grades": ["A", "B"]})
+    assert "B" in status and "不足一窗" in status
+    assert "未記錄訓練產品" in demo.timeline_status({"points": [], "n_alarms": 0, "model_grades": None,
+                                                   "excluded_windows": []})
+
+
+@pytest.mark.parametrize("window", [60, 70])
+def test_home_light_equals_last_timeline_window(tmp_path, monkeypatch, window):
+    """WHY（P0-9）：首頁原本是另一套規則（最後 w 列、單次超標），會和時間線、產線明細互相矛盾。
+    首頁燈必須等於時間線最後一個可評分窗的持續告警；健康度也是同一窗的數值。"""
+    m = _synthetic_model(tmp_path, window)
+    rec = {"path": "synthetic.joblib", "dataset": "synthetic"}
+    _patch_build(monkeypatch)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=None)
+    last = tl["all_points"][-1]
+    extra = {}
+    health, alarm, status = demo._score_current(str(tmp_path), rec, 60, extra=extra)
+    # 時間線點的健康度先四捨五入到 4 位、首頁到 3 位：同一窗的數值，只差顯示位數
+    assert alarm == last["persisted_alarm"] and abs(health - last["health_index"]) <= 6e-4
+    assert status == ("alarm" if last["persisted_alarm"] else "healthy")
+    assert extra["pending"] == bool(last["raw_alarm"] and not last["persisted_alarm"])
+    assert extra["evidence_time"] == last["evaluated_at"] and extra["window_start"] == last["start"]
+
+    def tail_b(ds, gt):
+        f = ds.frame.copy()
+        f.loc[f.index[-100:], "grade_label"] = "B"
+        ds = dataclasses.replace(ds, frame=f)
+        return ds, gt
+    _patch_build(monkeypatch, tail_b)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=None)
+    last = tl["all_points"][-1]
+    assert last["end"] <= 1400
+    extra = {}
+    health, alarm, _ = demo._score_current(str(tmp_path), rec, 60, extra=extra)
+    assert (alarm, extra["evidence_time"]) == (last["persisted_alarm"], last["evaluated_at"])
+    assert abs(health - last["health_index"]) <= 6e-4
+
+    def nan_tail(ds, gt):
+        f = ds.frame.copy()
+        f.loc[f.index[(len(f) // window) * window - 1], m["x_columns"][0]] = np.nan  # 最後一個完整窗的最後一列
+        ds = dataclasses.replace(ds, frame=f)
+        return ds, gt
+    _patch_build(monkeypatch, nan_tail)
+    assert demo._score_current(str(tmp_path), rec, 60) == (None, None, "data_unavailable")
+
+
+@pytest.mark.parametrize("k", [2, 3])
+def test_home_fast_path_matches_full_replay_for_persistence_k(tmp_path, k):
+    """WHY：首頁只評最後 1（或 1+k）窗的快速路徑，必須和整段回播（同一個 poll_once 計數）逐一相同。"""
+    from health_index.adapters import registry
+    from health_index.deploy.bundle import load
+    from health_index.deploy.runner import run_replay
+    from health_index.deploy.sources import FrameSource
+    m = _synthetic_model(tmp_path)
+    b = load(m["bundle_path"])
+    b.config = dataclasses.replace(b.config, drift_persistence_k=k)
+    ds, _ = registry.build("synthetic", seed=5, drift_strength=1.2)
+    for end in (1500, 1290, 1260, 600):
+        frame = ds.frame.iloc[:end].reset_index(drop=True)
+        segs, _, _ = demo._timeline_segments(b, frame, 60, 30)
+        full = [s for s in run_replay(b, FrameSource(frame, b.x_columns), segments=segs)
+                if s.status != "not_applicable"]
+        fast = demo._current_window(b, frame, 60, 30)
+        assert (fast.start, fast.persisted_alarm, fast.raw_alarm, fast.health_index) == \
+               (full[-1].start, full[-1].persisted_alarm, full[-1].raw_alarm, full[-1].health_index)
+
+
+def _fake_line(calls, alarm_from=None):
+    """計數用假模型與 3 窗資料（產品 A、每分鐘一筆）；第一欄 >= alarm_from 的窗一律超標。"""
+    import pandas as pd
+    from types import SimpleNamespace
+
+    def score(x, **kw):
+        calls.append(1)
+        bad = alarm_from is not None and x[0, 0] >= alarm_from
+        return {"alarm": bad, "health_index": .2 if bad else .9, "subscores": {}, "hard_gates": {}, "pvalues": None}
+    b = SimpleNamespace(config=SimpleNamespace(drift_window=4, drift_persistence_k=2), window=4, compute_fwer=False,
+                        x_columns=("a", "b"), product="A", created_at="v1", training_rows=[0, 1, 2, 3],
+                        health=SimpleNamespace(score=score))
+    frame = pd.DataFrame({"timestamp": pd.date_range("2026-01-01", periods=12, freq="min"), "grade_label": ["A"] * 12,
+                          "a": np.arange(12, dtype=float), "b": np.zeros(12)})
+    return b, frame
+
+
+def test_home_light_fast_path_scores_one_window_when_quiet():
+    """WHY（Rule 6）：首頁每 60 秒刷新，不能變成每次重算整段；健康的線只評 1 窗，超標的線評 1+k 窗。"""
+    calls = []
+    b, frame = _fake_line(calls)
+    s = demo._current_window(b, frame, 4, 30)
+    assert len(calls) == 1 and s.raw_alarm is False
+    calls.clear()
+    b, frame = _fake_line(calls, alarm_from=8)
+    s = demo._current_window(b, frame, 4, 30)
+    assert len(calls) == 1 + 2 and s.raw_alarm is True and s.persisted_alarm is False  # 只超標一段：待確認
+
+
+def test_quality_persistence_does_not_bridge_excluded_product(tmp_path, monkeypatch):
+    """WHY：拿掉 B 之後，品質（Y）持續告警最容易把 B 前、B 後的 A 接起來；換產品必須歸零。"""
+    m = _synthetic_model(tmp_path)
+
+    def shift_y(ds, gt):
+        # X 不動、實際 Y 偏 +50（X→Y 關係斷）：B 前最後兩窗與 B 後第一窗每列都有化驗值，殘差必超界
+        f = ds.frame.copy()
+        rows = list(range(180, 300)) + list(range(600, 660))
+        base = f["y_value"].interpolate().bfill()
+        f.loc[rows, "y_value"] = base.loc[rows] + 50.0
+        f.loc[rows, "y_timestamp"] = f.loc[rows, "timestamp"]
+        ds = dataclasses.replace(ds, frame=f)
+        return ds, gt
+    _patch_build(monkeypatch, shift_y)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60)
+    pts = {p["start"]: p for p in tl["all_points"]}
+    assert pts[240]["y_quality_raw"] and pts[600]["y_quality_raw"]
+    assert pts[240]["y_quality_persisted"] is True and pts[600]["y_quality_persisted"] is False
+
+
+def _custom(monkeypatch, frame, x_cols, golden):
+    from health_index.adapters.dataframe import from_frame
+    monkeypatch.setattr(demo.registry, "build", lambda name, **kw: from_frame(
+        frame, x_columns=x_cols, timestamp="timestamp", grade="grade_label", golden=golden, name="custom"))
+
+
+def _layout(parts, seed=0, stamps=None):
+    """parts: [(產品, 列數, 偏移量)]，回傳逐列資料（每分鐘一筆；stamps 可自訂時間）。"""
+    import pandas as pd
+    rng = np.random.default_rng(seed)
+    grades, shifts = [], []
+    for g, n, s in parts:
+        grades += [g] * n
+        shifts += [s] * n
+    n = len(grades)
+    f = pd.DataFrame(rng.normal(size=(n, 4)) + np.asarray(shifts, dtype=float)[:, None],
+                     columns=["p1", "p2", "p3", "p4"])
+    f["timestamp"] = pd.date_range("2026-01-01", periods=n, freq="min") if stamps is None else stamps
+    f["grade_label"] = grades
+    return f
+
+
+def test_short_reentry_segment_is_reported_unconfirmed(tmp_path, monkeypatch):
+    """WHY（DoD#3 在使用者可見層）：回到 A 的段太短（不到 k 個完整窗）時結構上確認不了；
+    只顯示 0 告警等於無聲漏報，必須明講「回到 A 後太短，未能確認」。同一偏移段夠長時要抓到。"""
+    f = _layout([("A", 200, 0), ("B", 60, 0), ("A", 30, 6), ("B", 50, 0), ("A", 60, 6)])
+    _custom(monkeypatch, f, ["p1", "p2", "p3", "p4"], (0, 200))
+    m = demo.build_and_save_model("custom", models_dir=str(tmp_path), created_at="t", window=20)
+    tl = demo.score_timeline(m["bundle_path"], "custom")
+    assert [(u["start"], u["closed"]) for u in tl["unconfirmed_segments"]] == [(260, True)]
+    assert "未能確認" in demo.timeline_status(tl)
+    late = [p for p in tl["all_points"] if p["start"] >= 340]
+    assert late and any(p["persisted_alarm"] for p in late)
+
+
+def test_timeline_warns_when_time_gaps_exclude_many_windows(tmp_path, monkeypatch):
+    """WHY：停機（資料中斷 ≥ 門檻）造成大量窗不評分時，要明講，不能只顯示較少的點；
+    評分當下用的停機門檻要記在結果裡（可追溯），改門檻結果就跟著改。"""
+    import pandas as pd
+    stamps, t = [], pd.Timestamp("2026-01-01")
+    for i in range(400):
+        if i > 200 and i % 30 == 0:
+            t += pd.Timedelta(hours=2)  # 基準段之後每 30 列停機 2 小時
+        stamps.append(t)
+        t += pd.Timedelta(minutes=1)
+    f = _layout([("A", 400, 0)], stamps=pd.DatetimeIndex(stamps))
+    _custom(monkeypatch, f, ["p1", "p2", "p3", "p4"], (0, 200))
+    m = demo.build_and_save_model("custom", models_dir=str(tmp_path), created_at="t", window=20)
+    tl = demo.score_timeline(m["bundle_path"], "custom")
+    assert tl["n_excluded_by_reason"]["time_gap"] > 0.2 * tl["n_evaluated_windows"]
+    assert tl["warnings"] and "資料中斷" in demo.timeline_status(tl)
+    longer = demo.score_timeline(m["bundle_path"], "custom", stop_gap_minutes=180)
+    assert longer["n_excluded_by_reason"]["time_gap"] == 0 and longer["stop_gap_minutes"] == 180
+
+
+def test_random_dropout_does_not_silence_drift(tmp_path, monkeypatch):
+    """WHY：紅隊實測舊門檻（1.5 倍取樣間隔就切段）下，掉筆 3% 時 10/10 漏報。
+    掉筆（短於停機門檻）不能讓偵測無聲失效：偏移仍要抓到，掉筆次數要揭露，不算停機。"""
+    m = _synthetic_model(tmp_path)
+    rng = np.random.default_rng(11)
+
+    def dropout(ds, gt):
+        f = ds.frame
+        drop = rng.choice(np.arange(300, len(f)), size=int(0.03 * len(f)), replace=False)  # 基準段之後整段隨機掉 3%
+        keep = np.setdiff1d(np.arange(len(f)), drop)
+        ds = dataclasses.replace(ds, frame=f.iloc[keep].reset_index(drop=True))
+        segs = [dataclasses.replace(sg, start=int(np.searchsorted(keep, sg.start)), end=int(np.searchsorted(keep, sg.end)))
+                for sg in gt.segments]
+        return ds, dataclasses.replace(gt, golden_mask=np.asarray(gt.golden_mask)[keep],
+                                       drift_mask=np.asarray(gt.drift_mask)[keep], segments=segs)
+    _patch_build(monkeypatch, dropout)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60)
+    assert sum(p["persisted_alarm"] for p in tl["all_points"] if p["region"] == "drift") >= 1
+    assert tl["n_short_gaps"] > 0 and tl["n_excluded_by_reason"]["time_gap"] == 0
+    assert "掉筆" in demo.timeline_status(tl)
+
+
+def test_hourly_data_below_stop_gap_is_not_reported_as_shutdown(tmp_path, monkeypatch):
+    """WHY（驗證者 8142 回報：ccpp 修正前評 398 窗，修正後 0 窗、狀態列寫「因資料中斷（停機） 398 段未評分」）：
+    每小時一筆的資料在預設 30 分鐘門檻下，依使用者裁決 1 的規則全部被當成停機。規則不改，但原因必須講對：
+    時間線、狀態列與首頁都要說「停機門檻不大於這份資料的取樣間隔」，不能說成停機；調高門檻後可以評分。"""
+    import os
+    import pandas as pd
+    f = _layout([("A", 240, 0)], stamps=pd.date_range("2026-01-01", periods=240, freq="h"))
+    _custom(monkeypatch, f, ["p1", "p2", "p3", "p4"], (0, 120))
+    m = demo.build_and_save_model("custom", models_dir=str(tmp_path), created_at="t", window=20)
+    tl = demo.score_timeline(m["bundle_path"], "custom")
+    assert tl["n_evaluated_windows"] == 0  # 規則不變：一窗都評不了
+    assert tl["n_excluded_by_reason"]["time_gap"] == 0
+    assert tl["n_excluded_by_reason"]["stop_gap_not_above_sampling"] == 12
+    status = demo.timeline_status(tl)
+    assert "因資料中斷（停機）" not in status
+    assert "停機門檻（30 分鐘）不大於這份資料的取樣間隔（60 分鐘）" in status
+    assert tl["stop_gap_conflict"]["sample_seconds"] == 3600
+    extra: dict = {}
+    rec = {"path": os.path.basename(m["bundle_path"]), "dataset": "custom"}
+    assert demo._score_current(str(tmp_path), rec, 60, extra=extra)[2] == "data_unavailable"
+    assert "不大於這份資料的取樣間隔" in extra["unavailable_reason"]
+    ok = demo.score_timeline(m["bundle_path"], "custom", stop_gap_minutes=90)
+    assert ok["n_evaluated_windows"] == 12 and ok["stop_gap_conflict"] is None
+    assert "不大於" not in demo.timeline_status(ok)
+
+
+def test_timeline_export_uses_policy_stop_gap_and_records_it(tmp_path, monkeypatch):
+    """WHY（驗證者 8142 第 2 輪回報）：匯出時間線 CSV 原本固定用預設 30 分鐘，人員把停機門檻改成 10 分鐘後，
+    畫面已判為停機、不評分的窗在匯出檔裡卻被評了分，證據與畫面不一致，CSV 也看不出用了哪個門檻。
+    使用者裁決 3／4：全系統同一個設定值，評分當下的門檻要記在結果裡。所以匯出的窗集合必須等於畫面時間線，
+    且每列帶上評分當下的停機門檻；設定檔壞掉時明講、不匯出（不能默默退回預設值）。"""
+    import io
+    import pandas as pd
+    from dash import no_update
+    from frontend import demo_app
+    from health_index.deploy import policy
+    stamps, t = [], pd.Timestamp("2026-01-01")
+    for i in range(400):
+        if i > 200 and i % 30 == 0:
+            t += pd.Timedelta(minutes=20)  # 基準段之後每 30 列中斷 20 分鐘：預設 30 分鐘門檻下只是掉筆，10 分鐘門檻下是停機
+        stamps.append(t)
+        t += pd.Timedelta(minutes=1)
+    f = _layout([("A", 400, 0)], stamps=pd.DatetimeIndex(stamps))
+    _custom(monkeypatch, f, ["p1", "p2", "p3", "p4"], (0, 200))
+    m = demo.build_and_save_model("custom", models_dir=str(tmp_path), created_at="t", window=20)
+    ws = tmp_path / "ws"; ws.mkdir()
+    policy.update(ws, "stop_gap_minutes", 10, by="王工程師", reason="現場停機 15 分鐘就要切段")
+    monkeypatch.setattr(demo_app, "_DATA_DIR", str(ws))
+    shown = demo.score_timeline(m["bundle_path"], "custom", stop_gap_minutes=10)  # 畫面（異常證據）同一路徑的結果
+    default = demo.score_timeline(m["bundle_path"], "custom")
+    assert shown["n_excluded_by_reason"]["time_gap"] > 0 and default["n_excluded_by_reason"]["time_gap"] == 0  # 本資料能分辨兩個門檻
+    bundle = {"bundle_path": m["bundle_path"], "dataset": "custom", "process_id": "P"}
+    dl, note = demo_app._dl_timeline(1, bundle, None)
+    csv = pd.read_csv(io.StringIO(dl["content"]))
+    assert list(csv["start"]) == [p["start"] for p in shown["all_points"]]
+    assert len(csv) < len(default["all_points"])  # 用預設門檻會多評被判為停機的窗
+    assert set(csv["stop_gap_minutes"].astype(float)) == {10.0}
+    assert "10" in str(note)
+    (ws / policy.POLICY_FILE).write_text("{bad", encoding="utf-8")
+    monkeypatch.setattr(demo_app.demo, "score_timeline", lambda *a, **k: pytest.fail("must not score with unreadable policy"))
+    dl, note = demo_app._dl_timeline(1, bundle, None)
+    assert dl is no_update and "判斷規則設定檔無法讀取" in str(note)

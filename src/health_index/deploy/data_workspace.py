@@ -25,9 +25,10 @@ import pandas as pd
 
 from ..preprocess.temporal import time_index
 from ..interface import RESERVED as INTERFACE_RESERVED
+from . import policy as _policy
 from .bundle import load
 from .runner import RunnerState, poll_once
-from .sources import FrameSource
+from .sources import SEG_SHORT_GAP, SEG_STOP, FrameSource, segment_starts, stop_gap_conflict, stop_gap_conflict_message
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 100000
@@ -167,8 +168,15 @@ def read_model_catalog(registry_path, models_dir):
         raise ValueError(f'模型名冊 registry 無法讀取：{exc}；原檔未更動。') from exc
 
 
-def score_snapshot(bundle, frame, mapping, declaration):
-    """Keep production boundaries before selecting a product; no fit and no Y inference."""
+def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes=None):
+    """Keep production boundaries before selecting a product; no fit and no Y inference.
+
+    分段規則（2026-10 使用者裁決 3：與時間線、排程同一套，``sources.segment_starts``）：產品／模式／campaign 改變，
+    或資料時間缺口 ≥ 停機門檻（``stop_gap_minutes``，判斷規則設定；None→預設 30 分鐘）才分段、連續計數歸零；
+    短於門檻的掉筆不切段，只計數（``short_gaps``）。評分當下的門檻記在 ``settings`` 裡供追溯。
+    門檻不大於宣告的取樣間隔時（例如每小時一筆、門檻 30 分鐘），每一筆都會被當成停機：直接拋 ValueError 講明原因。
+    已封存的舊報告不變（當時是「差一筆就切段」），重新檢查才用新規則。
+    """
     if declaration.get('confirmed') is not True or not str(declaration.get('actor') or '').strip() or not str(declaration.get('note') or '').strip():
         raise ValueError('請填姓名與依據，明確核對舊模型的對象、參數、單位及取樣設定。')
     cadence = _positive(declaration.get('sample_seconds'), '模型取樣間隔')
@@ -203,18 +211,24 @@ def score_snapshot(bundle, frame, mapping, declaration):
     selected = frame[frame.machine_id == machine].copy()
     if selected.empty or product not in selected.grade_label.values:
         raise ValueError('資料沒有指定的機台／產品。')
+    stop_gap = _policy.SETTINGS['stop_gap_minutes'].default if stop_gap_minutes is None else stop_gap_minutes
+    if stop_gap_conflict(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence) is not None:
+        # 每一筆都會被判成停機、一窗都評不了；原因是門檻設定，不是停機——直接講明，不產生「停機 N 處」的空報告
+        raise ValueError(stop_gap_conflict_message(cadence, stop_gap))
     settings = dict(window=int(w), step=int(w), persistence_k=int(bundle.config.drift_persistence_k),
                     compute_fwer=bool(getattr(bundle, 'compute_fwer', True)), sample_seconds=cadence,
-                    anchor=anchor.isoformat(), window_source='bundle' if getattr(bundle, 'window', None) else 'legacy_config')
-    breaks = selected[['grade_label', 'mode', 'campaign_id']].ne(selected[['grade_label', 'mode', 'campaign_id']].shift()).any(axis=1)
-    breaks |= (selected.timestamp.diff().dt.total_seconds() - cadence).abs().gt(1e-6)
+                    anchor=anchor.isoformat(), window_source='bundle' if getattr(bundle, 'window', None) else 'legacy_config',
+                    stop_gap_minutes=stop_gap, segment_rule='stop_gap_v1')
+    codes = pd.Series(segment_starts(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence), index=selected.index)
+    breaks = codes.gt(0)
     points, segments = [], []
     excluded = len(frame) - len(selected)
     for segment_id, group in selected.groupby(breaks.cumsum(), sort=False):
         reason = 'different_product' if group.grade_label.iloc[0] != product else 'nonsteady' if group['mode'].iloc[0] != 'steady' else None
         descriptor = dict(start=group.timestamp.iloc[0].isoformat(), end=group.timestamp.iloc[-1].isoformat(),
                           rows=len(group), product=group.grade_label.iloc[0], mode=group['mode'].iloc[0],
-                          campaign=group.campaign_id.iloc[0], source_rows=group.source_row.astype(int).tolist())
+                          campaign=group.campaign_id.iloc[0], source_rows=group.source_row.astype(int).tolist(),
+                          short_gaps=int(codes.loc[group.index].eq(SEG_SHORT_GAP).sum()))
         if reason:
             excluded += len(group)
             segments.append({**descriptor, 'reason': reason, 'evaluated_rows': 0})
@@ -243,6 +257,7 @@ def score_snapshot(bundle, frame, mapping, declaration):
     raw = sum(bool(p['raw_alarm']) for p in valid)
     status = 'unavailable' if not valid else 'attention' if raw else 'partial' if excluded or len(valid) != len(points) else 'not_triggered'
     return dict(points=points, segments=segments, excluded_rows=excluded, unavailable_windows=len(points) - len(valid),
+                short_gaps=int(codes.eq(SEG_SHORT_GAP).sum()), stop_gaps=int(codes.eq(SEG_STOP).sum()),
                 valid_windows=len(valid), raw_alarm_windows=raw, persisted_alarm_windows=sum(p['persisted_alarm'] for p in points),
                 status=status, settings=settings, mode='historical_x_only', ground_truth='unknown',
                 capabilities=dict(process_x='evaluated' if valid else 'unavailable', quality_y='not_evaluated',
@@ -437,6 +452,10 @@ class DataWorkspace:
         rec = self._get('reports', report_id)
         return json.loads(self._bytes(rec))
 
+    def stop_gap_minutes(self):
+        """判斷規則設定的停機門檻（DATA_DIR/policy.json；損壞時拋 PolicyUnreadable，不改用預設值）。"""
+        return _policy.value(self.root, 'stop_gap_minutes')
+
     def jobs(self):
         with self._connect() as con:
             return [dict(r) for r in con.execute('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 30')]
@@ -467,7 +486,7 @@ class DataWorkspace:
                         (request_id, input_digest, 'running', _now(), _now(), None, None, _json(inputs)))
         try:
             bundle = load(str(self.root / path))
-            result = score_snapshot(bundle, frame, rec['mapping'], declaration)
+            result = score_snapshot(bundle, frame, rec['mapping'], declaration, stop_gap_minutes=self.stop_gap_minutes())
             report = dict(id=uuid4().hex, created_at=_now(), schema_version=1, title=rec['title'], request_id=request_id,
                           snapshot=rec, model=dict(id=model_id, bundle_id=getattr(bundle, 'model_id', None),
                               version=entry['version'], process_id=entry['process_id'], display_name=entry['display_name'],

@@ -1,5 +1,6 @@
 """P2 後端 WHY 測試（Rule 9）：全廠視圖 / 匯出 / ROI——處長決策與稽核所需。"""
 
+import pytest
 from health_index.deploy import demo
 from health_index.deploy.events import IncidentStore
 from health_index.deploy.roi import estimate_roi
@@ -70,3 +71,19 @@ def test_estimate_roi_is_assumption_driven():
     assert r["n_critical_events"] == 2
     assert r["assumed_prevented_stops"] == 1.0 and r["est_savings"] == 1_000_000
     assert "assumptions" in r and r["assumptions"]["prevented_fraction"] == 0.5
+
+
+@pytest.mark.parametrize("name, window", [("synthetic", 30), ("tep", 60)])
+def test_ingest_incident_anchor_is_model_product_and_uses_model_window(tmp_path, name, window):
+    """WHY（P0-8／P0-9）：事件若錨在產品 B 的時段，工程師會查錯時段；寫死 window=60 會蓋掉模型自己的窗長。"""
+    kw = dict(seed=5, drift_strength=1.2) if name == "synthetic" else {}
+    m = demo.build_and_save_model(name, models_dir=str(tmp_path), created_at="t", window=window, **kw)
+    store = str(tmp_path / "inc.json")
+    r = demo.ingest_incidents(m["bundle_path"], name, store, **kw)
+    assert r["opened"] is True
+    from health_index.adapters import registry
+    ds, _ = registry.build(name, **kw)
+    inc = demo.event_overview(store)["incidents"][0]
+    s, e = inc["window"]
+    assert e - s == window
+    assert set(ds.frame["grade_label"].iloc[s:e]) == {"A"}

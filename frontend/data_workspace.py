@@ -191,6 +191,7 @@ def report_view(report):
             ('持續觸發窗', result['persisted_alarm_windows']), ('未納入列數', result['excluded_rows']))], className='pg-metrics'),
         wb.notice('品質未判定', '這份報告只檢查 X；Y、Ŷ、G1／G2／G3 尚未評估。零觸發不代表產品合格。', 'unknown'),
         html.P(f"另有 {result['unavailable_windows']} 個完整視窗因資料無效而無法判讀。", className='pg-help'),
+        wb.segment_rule_note(result),
         dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
         html.Details([html.Summary('核對紀錄與分段原因'),
             html.P(f"核對人：{d['actor']}；依據：{d['note']}"),
@@ -318,7 +319,8 @@ def register(app, *, data_dir, registry_path, models_dir):
         try:
             rec, _ = store().read_snapshot(snapshot_id); summary = rec['summary']; features = rec['mapping']['features']
             info = wb.notice(rec['title'], f"{summary['rows']:,} 列 · {summary['start']} ～ {summary['end']} · "
-                f"取樣間隔 {summary['sample_seconds']:g} 秒 · 時間間隔不連續 {summary['cadence_breaks']} 處 · "
+                f"取樣間隔 {summary['sample_seconds']:g} 秒 · 時間間隔不連續 {summary['cadence_breaks']} 處"
+                "（中斷達停機門檻才切段，較短的掉筆不切段） · "
                 f"無效 X 儲存格 {sum(summary['invalid_x'].values())} 個。原始檔保留；尚未判定品質。")
             return info, features, features[0], summary['machines'], summary['machines'][0], summary['products'], summary['products'][0]
         except Exception as exc:
