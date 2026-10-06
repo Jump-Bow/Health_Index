@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from datetime import datetime
 
 from ..adapters import registry as _ds_registry
@@ -35,6 +36,24 @@ def _slug(name: str, fallback: str) -> str:
     return s if len(s) >= 2 else fallback
 
 
+class RegistryUnreadable(ValueError):
+    """registry 檔存在但讀不出來（損壞）。2026-10 P0-3：不再當成空名冊，避免新增時把舊紀錄蓋掉。"""
+
+
+def registry_problem(d) -> str | None:
+    """registry 內容的結構檢查；回傳問題描述，None＝可用。缺少的 list 欄位視為空（與 setdefault 一致）。"""
+    if not isinstance(d, dict):
+        return "內容不是物件"
+    for k in ("processes", "models", "audit"):
+        if k in d and not isinstance(d[k], list):
+            return f"{k} 不是清單"
+    if any(not isinstance(p, dict) or not isinstance(p.get("id"), str) for p in d.get("processes", [])):
+        return "製程紀錄缺少代號"
+    if any(not isinstance(m, dict) or not isinstance(m.get("id"), str) for m in d.get("models", [])):
+        return "模型紀錄缺少代號"
+    return None
+
+
 class AssetStore:
     """JSON 檔製程/模型/稽核 registry；原子寫入、可重啟、可稽核（log存取）。"""
 
@@ -43,11 +62,17 @@ class AssetStore:
 
     # ---------- 持久化（原子）----------
     def _load(self) -> dict:
+        """找不到檔＝第一次啟動（空名冊）；檔案存在但損壞 → 拋 RegistryUnreadable，所有寫入都先 _load，故不會覆寫。"""
         try:
             with open(self.path, encoding="utf-8") as f:
                 d = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except FileNotFoundError:
             return {"schema_version": _SCHEMA_VERSION, "processes": [], "models": [], "audit": []}
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise RegistryUnreadable(f"製程登錄檔無法讀取（可能損壞），未做任何更動：{self.path}（{exc}）") from exc
+        problem = registry_problem(d)
+        if problem:
+            raise RegistryUnreadable(f"製程登錄檔無法讀取（可能損壞），未做任何更動：{self.path}（{problem}）")
         d.setdefault("schema_version", _SCHEMA_VERSION)
         for k in ("processes", "models", "audit"):
             d.setdefault(k, [])
@@ -81,12 +106,15 @@ class AssetStore:
 
     # ---------- 製程 ----------
     def create_process(self, *, display_name: str, dataset: str, by: str = _ANON,
-                       at: str | None = None, area: str | None = None) -> dict:
-        """建立製程 placeholder（無現役模型）。dataset 必須已註冊（否則總覽會默默全紅；紅隊 RT-1#4）。"""
+                       at: str | None = None, area: str | None = None, reserved: Iterable[str] = ()) -> dict:
+        """建立製程 placeholder（無現役模型）。dataset 必須已註冊（否則總覽會默默全紅；紅隊 RT-1#4）。
+
+        reserved：登錄外仍被使用的代號（事件、工作區使用版本、資料夾內模型檔；2026-10 P0-4），去重時一併避開。
+        """
         if dataset not in _ds_registry.available():
             raise ValueError(f"未知資料集 '{dataset}'；可用: {_ds_registry.available()}")
         d = self._load()
-        existing = {p["id"] for p in d["processes"]}
+        existing = {p["id"] for p in d["processes"]} | set(reserved)
         base = _slug(display_name, dataset)
         pid, i = base, 2
         while pid in existing:  # 同名去重（紅隊 RT-1#9）

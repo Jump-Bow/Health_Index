@@ -178,7 +178,7 @@
     <details><summary>按關案後，製程監控為什麼仍是紅色？</summary><p>關案是「案件已處理」；製程監控顏色是「資料的模型判斷」。它不會因你關案而把歷史異常改成正常。相同已處理證據不應被重複開案，但新的證據仍可產生待辦。</p></details>
     <details><summary>圖上沒有實際 Y，或沒有可信帶，代表品質穩定嗎？</summary><p>不代表。可能只是還沒有量測、樣本太少，或模型無法提供可信帶。先補資料；無量測不能用預測自己證明品質合格。</p></details>
     <details><summary>自動選段、建模完成、驗收 PASS，可以當放行依據嗎？</summary><p>不可以直接等同品質放行。自動選段是統計候選、模型完成是程式計算成功、驗收是指定資料與判準的結果。產品品質、現場資料適用性與製程處置仍須由負責人核對。</p></details>
-    <details><summary>重新開啟後，哪些東西還在？</summary><p>已登錄的連續模型、製程名冊、事件，以及已保存的批次分析會寫入檔案；未保存的精靈進度不保證恢復。預設檔案位於系統暫存目錄下 <code>health_index_demo_models</code>，可能被清理；工程師可用 <code>HEALTH_INDEX_MODELS_DIR</code> 指定持久位置。</p><p class="small">本頁是操作文件，沒有保存這些資料的功能。不要把閱讀勾選當成系統處置紀錄。</p></details>
+    <details><summary>重新開啟後，哪些東西還在？</summary><p>已登錄的連續模型、製程名冊、事件，以及已保存的批次分析會寫入檔案；未保存的精靈進度不保證恢復。這些檔案預設存在專案的 <code>data</code> 資料夾（模型在 <code>data/models</code>，上傳資料與報告在 <code>data/workspace</code>），不會被系統自動清除。搬家或換電腦時請整個 <code>data</code> 一起搬，並請工程師先做備份。若首頁出現『找不到原本的模型資料』『事件紀錄檔損壞』這類提示，代表資料不見或損壞，系統已暫停可能覆蓋舊紀錄的動作；請聯絡工程師，不要重新建立產線。</p><p class="small">本頁是操作文件，沒有保存這些資料的功能。不要把閱讀勾選當成系統處置紀錄。</p></details>
   </section>
 
   <section class="section" id="direction">

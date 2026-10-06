@@ -883,9 +883,17 @@ def timeline_status(timeline: dict) -> str:
 # 設計與不變式見 docs/design/model_registry_design.md（已 3 紅隊複審）。assets.AssetStore 管狀態，本層接資料集評分。
 
 def create_process(registry_path: str, *, display_name: str, dataset: str, by: str = "未具名",
-                   at: str, area: str | None = None) -> dict:
-    """建立製程（placeholder，先無模型）。dataset 必須已註冊。回傳 process record。"""
-    return AssetStore(registry_path).create_process(display_name=display_name, dataset=dataset, by=by, at=at, area=area)
+                   at: str, area: str | None = None, reserved=()) -> dict:
+    """建立製程（placeholder，先無模型）。dataset 必須已註冊。reserved＝登錄外仍被使用的代號（P0-4）。回傳 process record。"""
+    return AssetStore(registry_path).create_process(display_name=display_name, dataset=dataset, by=by, at=at, area=area,
+                                                    reserved=reserved)
+
+
+def _artifact_exists(process_id: str, stem: str) -> dict:
+    return {"saved": False, "acceptance": {"available": False}, "process_id": process_id,
+            "block_reason": "artifact_exists",
+            "message": f"模型檔 {stem}.joblib 已存在（不屬於目前登錄），為避免覆蓋舊模型，本次未建立。"
+                       "請工程師執行 verify 查看，把該檔移到別處（不要刪除）後重試。"}
 
 
 def build_model_for_process(registry_path: str, models_dir: str, process_id: str, *, golden, window: int,
@@ -904,6 +912,9 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     version = int(p["next_version"])  # peek：build_and_save_model 不動 registry，record_build 會給同號（下方 assert）
     # 驗收對齊使用者選的 golden + 子集（非固定真值段）→ 季節性/時序資料圈平穩段即可過 FPR gate
     stem = f"{process_id}__v{version}"
+    path = os.path.join(models_dir, f"{stem}.joblib")
+    if os.path.exists(path):  # P0-4：絕不覆寫已存在的模型檔（可能是舊登錄或備份還原要用的那一份）
+        return _artifact_exists(process_id, stem)
     try:
         report, bundle = acceptance_from_dataset(dataset, holdout_frac=holdout_frac, window=int(window),
                                                  features=features, golden=garg, compute_fwer=False,
@@ -921,7 +932,8 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
         reason = "fpr" if not acc.get("fpr_ok", True) else "y_fpr"
         return {"saved": False, "acceptance": acc, "process_id": process_id, "block_reason": reason}
     os.makedirs(models_dir, exist_ok=True)
-    path = os.path.join(models_dir, f"{stem}.joblib")
+    if os.path.exists(path):  # 驗收期間才出現的同名檔：同樣不覆寫
+        return _artifact_exists(process_id, stem)
     save(bundle, path)  # Save the exact accepted artifact; never refit on holdout.
     rows = bundle.training_rows
     m = {"bundle_path": path, "product": stem, "golden_range": [rows[0], rows[-1] + 1],
@@ -978,47 +990,72 @@ def _score_current(models_dir: str, model_rec: dict, window: int) -> tuple:
         return None, None, "data_unavailable"
 
 
-def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60, workspace_dir=None) -> dict:
+def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60,
+                    workspace_dir=None, storage_ctx=None) -> dict:
     """總覽資料源（取代 plant_hierarchy 接 registry）：列非刪製程（含 placeholder「待建模」），健康燈**三態**
     （綠健康/紅告警/灰待建模或不可得），依 area 分組。placeholder 不進綠紅分母（紅隊：避免污染全廠健康語意）。
 
     回傳 {plant_status, n_assets, n_monitored, n_alarm, n_placeholder, configured, areas, assets}。
     無 registry 檔 → 空 registry（n_assets=0），前端顯「尚無製程」。
+    有給 workspace_dir（2026-10 P0-3）：另回 storage（資料不見／損壞的判定）與 incidents_error；
+    registry 或事件檔讀不到不拋錯，一條線出錯只影響那條線；最後把這次看到的身分集合記下來。
     """
     store = AssetStore(registry_path)
     inc_store = IncidentStore(incidents_path) if incidents_path else None
     assets = []
+    st = ctx = None
+    incidents_error = None
     if workspace_dir is not None:
+        from . import storage
+        from .assets import RegistryUnreadable
         from .replay_workspace import ReplayWorkspace
+        ctx = storage_ctx or storage.StorageContext(
+            models_dir=str(models_dir), data_dir=str(workspace_dir), registry_path=str(registry_path),
+            incidents_path=str(incidents_path or os.path.join(models_dir, "incidents.json")))
+        st = storage.inspect(ctx)
         workspace = ReplayWorkspace(workspace_dir)
-        with workspace._connect() as con:
-            bound_rows = con.execute('SELECT process_id FROM replay_heads WHERE namespace=?',
-                                     (workspace._namespace(registry_path),)).fetchall()
-        if bound_rows:
-            try:
-                with open(registry_path, encoding='utf-8') as f:
-                    registered_ids = {p['id'] for p in json.load(f)['processes']}
-                if any(row['process_id'] not in registered_ids for row in bound_rows):
-                    raise ValueError('有工作區使用版本的製程已從登錄消失')
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise ValueError(f'工作區綁定尚在，但製程登錄無法核對：{exc}') from exc
+        try:
+            processes = store.list_processes()
+        except RegistryUnreadable:
+            processes = []  # 損壞：由 storage 明講，不整頁錯誤，也不假裝是空系統
     else:
         workspace = None
-    for p in store.list_processes():  # 預設不含已軟刪除（完全隱藏）
-        cur = store.current_model(p["id"])
+        processes = store.list_processes()  # 預設不含已軟刪除（完全隱藏）
+    active: dict | None = None
+    if inc_store is not None:
+        try:
+            active = {}
+            for i in inc_store.list():
+                if i["status"] in ("open", "ack"):
+                    active[i["product"]] = active.get(i["product"], 0) + 1
+        except ValueError as exc:
+            if workspace is None:
+                raise
+            active, incidents_error = None, str(exc)
+    for p in processes:
         a = {"process_id": p["id"], "display_name": p["display_name"], "dataset": p["dataset"],
              "area": p["area"], "current_model_id": p["current_model_id"], "version": None,
              "health": None, "alarm": None, "status": "placeholder", "bundle_path": None,
              "active_incidents": 0}
-        binding = workspace.asset(registry_path, p['id']) if workspace else None
-        if binding is not None:
-            a.update(binding)
-        elif cur is not None:
-            a["version"] = cur["version"]
-            a["bundle_path"] = os.path.join(models_dir, cur["path"])
-            a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window)
+        if st is not None and p["id"] in st.lines:  # 上次的使用版本找不到：不退回舊模型評分
+            a.update(status="data_unavailable", workspace_error=st.lines[p["id"]],
+                     version_label="工作區（找不到上次的版本）· 離線回播")
+        else:
+            try:
+                cur = store.current_model(p["id"])
+                binding = workspace.asset(registry_path, p['id']) if workspace else None
+                if binding is not None:
+                    a.update(binding)
+                elif cur is not None:
+                    a["version"] = cur["version"]
+                    a["bundle_path"] = os.path.join(models_dir, cur["path"])
+                    a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window)
+            except (ValueError, OSError, KeyError) as exc:
+                if workspace is None:
+                    raise
+                a.update(status="data_unavailable", workspace_error=str(exc))
         if inc_store is not None:
-            a["active_incidents"] = sum(1 for i in inc_store.list(product=p["id"]) if i["status"] in ("open", "ack"))
+            a["active_incidents"] = None if active is None else active.get(p["id"], 0)
         assets.append(a)
     n_alarm = sum(1 for a in assets if a["status"] == "alarm")
     n_monitored = sum(1 for a in assets if a["status"] in ("healthy", "alarm"))
@@ -1030,6 +1067,14 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
         groups.setdefault(a["area"] or "未分區", []).append(a)
     areas = [{"area": k, "assets": v, "n_alarm": sum(1 for x in v if x["status"] == "alarm")}
              for k, v in groups.items()]
-    return {"plant_status": plant_status, "n_assets": len(assets), "n_monitored": n_monitored,
-            "n_alarm": n_alarm, "n_placeholder": n_placeholder, "configured": any(a["area"] for a in assets),
-            "areas": areas, "assets": assets}
+    out = {"plant_status": plant_status, "n_assets": len(assets), "n_monitored": n_monitored,
+           "n_alarm": n_alarm, "n_placeholder": n_placeholder, "configured": any(a["area"] for a in assets),
+           "areas": areas, "assets": assets}
+    if st is not None and ctx is not None:
+        from . import storage
+        out.update(storage=st, incidents_error=incidents_error)
+        try:
+            storage.remember(ctx, st)
+        except OSError:
+            pass  # 記錄失敗不影響畫面；下一次刷新會再試（manifest 只增不減）
+    return out

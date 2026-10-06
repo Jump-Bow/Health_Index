@@ -142,11 +142,27 @@ def shell(old_layout):
     ], id="pg-controls", className="pg-controls")], className="pg-app")
 
 
+def storage_notices(state):
+    """資料不見／損壞的頁首說明（P0-3）：第一層給主管看，第二層「工程師處理方式」寫路徑與可直接貼上的指令。"""
+    if state is None:
+        return []
+    issues = getattr(state, "issues", state)  # 判定結果，或其中幾則 Issue
+    return [html.Div([html.Strong(i.title),
+                      html.Details([html.Summary("工程師處理方式"), html.Div(i.detail, style={"whiteSpace": "pre-wrap"})])],
+                     className=f"pg-notice {'warning' if i.level == 'block' else 'unknown'}", role="status")
+            for i in issues]
+
+
+def storage_blocked(data):
+    state = (data or {}).get("storage")
+    return bool(state is not None and state.blocking)
+
+
 def status_summary(data):
     all_assets = data["assets"]
     unknown = sum(a["status"] == "data_unavailable" for a in all_assets)
     unbuilt = sum(a["status"] == "placeholder" for a in all_assets)
-    pending = sum(a.get("active_incidents", 0) for a in all_assets)
+    pending = "無法確認" if data.get("incidents_error") else sum(a.get("active_incidents") or 0 for a in all_assets)
     counts = [("製程告警", data["n_alarm"], "alarm"), ("未結事件", pending, "warning"),
               ("資料待確認", unknown, "unknown"), ("待建立模型", unbuilt, "neutral")]
     return html.Div([html.Div([html.Small(label), html.Strong(str(n))], className=f"pg-metric {tone}")
@@ -155,7 +171,9 @@ def status_summary(data):
 
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
-    head = [status_summary(data)] if summary else []
+    head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
+    if not all_assets and storage_blocked(data):  # 資料不見或損壞：不顯示空狀態與新增引導（P0-3）
+        return html.Div(head)
     if not all_assets:
         return html.Div(head + [html.Div([html.H3("還沒有可監看的製程"),
             html.P("先到監控設定新增一條製程，建立正常基準。完成後，這裡會顯示該製程的狀態與待辦。"),
@@ -184,7 +202,8 @@ def overview(data, search="", status="all", *, summary=True):
                  html.Span(labels.get(state, "未知"), className=f"pg-status {state}"),
                  f"{a['health']:.3f}" if a.get("health") is not None else "尚無有效分數",
                  html.Div([next_steps.get(state, "確認資料"), html.Small(a.get('version_label') or (f"模型 v{a['version']}" if a.get("version") else "無現役模型")),
-                           html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}") if a.get('workspace_revision') is not None else None]),
+                           html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}") if a.get('workspace_revision') is not None else None,
+                           html.Small(a['workspace_error']) if a.get('workspace_error') else None]),
                  html.Div(actions, className="pg-actions")]
         rows.append(html.Tr([html.Td(c, **{"data-label": label}) for c, label in zip(cells,
                             ["產線／製程", "狀態", "健康度", "建議下一步", "動作"])]))

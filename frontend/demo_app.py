@@ -14,7 +14,6 @@ import datetime as _dt
 import glob
 import os
 import sys
-import tempfile
 
 # Direct script execution puts frontend/, not the project root, on sys.path.
 # Keep package imports (including callbacks loaded later) available for this entry point.
@@ -25,7 +24,7 @@ import plotly.graph_objects as go
 from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from flask import send_file
 
-from health_index.deploy import catalog, demo
+from health_index.deploy import catalog, demo, storage
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.events import IncidentStore
 
@@ -43,10 +42,25 @@ except ImportError:
     import batch_analysis as _ba
     import data_workspace as _dw
 
-_MODELS_DIR = os.environ.get("HEALTH_INDEX_MODELS_DIR") or os.path.join(tempfile.gettempdir(), "health_index_demo_models")
+# 2026-10 P0-1：模型預設改存專案 data/models（不再放系統暫存，避免被清理）；環境變數覆寫不變。
+_MODELS_DIR, _DATA_DIR, _MODELS_IS_DEFAULT = storage.resolve_dirs(
+    os.environ, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 _INCIDENTS = os.path.join(_MODELS_DIR, "incidents.json")  # 事件閉環持久化
 _REGISTRY = os.path.join(_MODELS_DIR, "registry.json")  # 增量7 製程/模型 registry
-_DATA_DIR = os.environ.get('HEALTH_INDEX_DATA_DIR') or os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'data', 'workspace'))
+_LEGACY_DIRS = tuple(storage.default_legacy_dirs()) if _MODELS_IS_DEFAULT else ()
+
+
+def _storage_ctx():
+    """每次呼叫時才組（測試可 monkeypatch 路徑）；舊位置檢查只在使用預設模型資料夾時開啟。"""
+    return storage.StorageContext(_MODELS_DIR, _DATA_DIR, _REGISTRY, _INCIDENTS, _MODELS_IS_DEFAULT, _LEGACY_DIRS)
+
+
+def _remember():
+    try:
+        ctx = _storage_ctx()
+        storage.remember(ctx, storage.inspect(ctx))
+    except OSError:
+        pass  # 記錄失敗不影響操作；下一次刷新首頁會再記
 _ACCENT = "#2457a7"
 _OK, _BAD, _CONF = "#16a34a", "#dc2626", "#1565c0"  # 語義狀態色：綠健康/紅告警/藍可信度
 _REGION_COLOR = {"golden": _OK, "clean_reentry": "#66bb6a", "drift": _BAD, "other": "#ef6c00"}
@@ -254,7 +268,8 @@ def _home_metrics(screen, _r, _rr, _t, search=None, status="all"):
     if screen != "home":
         return no_update, no_update
     try:
-        overview = demo.assets_overview(_REGISTRY, _MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)
+        overview = demo.assets_overview(_REGISTRY, _MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR,
+                                        storage_ctx=_storage_ctx())
         return wb.status_summary(overview), wb.overview(overview, search, status, summary=False)
     except Exception as exc:
         return "", wb.notice("目前無法載入監控資料", f"請檢查資料與模型路徑後重試。{exc}", "unknown")
@@ -265,16 +280,20 @@ def _home_metrics(screen, _r, _rr, _t, search=None, status="all"):
 def _settings_metrics(screen, _refresh, search, selected):
     if screen != "settings":
         return no_update
+    st = storage.inspect(_storage_ctx())
+    notices = wb.storage_notices(st)
     try:
         store = AssetStore(_REGISTRY)
         items = [(p, store.current_model(p["id"])) for p in store.list_processes(include_deleted=True)]
+        if not items and st.blocking:  # 資料不見：不顯示「可按新增」的空狀態引導
+            return html.Div(notices)
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(_DATA_DIR)
         for p, _model in items:
             p['workspace_binding'] = workspace.asset(_REGISTRY, p['id'])
-        return wb.settings_list(items, search, selected)
+        return html.Div([*notices, wb.settings_list(items, search, selected)]) if notices else wb.settings_list(items, search, selected)
     except Exception as exc:
-        return wb.notice("無法載入製程設定", str(exc), "unknown")
+        return html.Div(notices) if notices else wb.notice("無法載入製程設定", str(exc), "unknown")
 
 
 def _tile(k, v, small=False):
@@ -562,7 +581,10 @@ def _registered_process_active(context):
 def _workspace_head(context):
     from health_index.deploy.replay_workspace import ReplayWorkspace
     pid = (context or {}).get('process_id')
-    return ReplayWorkspace(_DATA_DIR).head(_REGISTRY, pid) if pid else None
+    try:
+        return ReplayWorkspace(_DATA_DIR).head(_REGISTRY, pid) if pid else None
+    except ValueError as exc:  # 使用版本無法判斷：一律走「已綁定」路徑明講，不退回舊模型、不開事件
+        return {'unresolved': str(exc)}
 
 
 def _workspace_result(context):
@@ -573,7 +595,7 @@ def _workspace_result(context):
         view = ReplayWorkspace(_DATA_DIR).current(_REGISTRY, pid)
         return bound_panel(view, pid), go.Figure(), go.Figure(), {'binding_id': view['binding']['id']}
     except Exception as exc:
-        return wb.notice('使用版本無法讀取', f'{exc}。請到資料管理的「驗證與使用版本」檢查或回退。', 'unknown'), go.Figure(), go.Figure(), []
+        return wb.notice('使用版本無法讀取', f'{str(exc).rstrip("。")}。請到資料管理的「驗證與使用版本」檢查或回退。', 'unknown'), go.Figure(), go.Figure(), []
 
 
 @app.callback(Output("settings-resume", "disabled"), Input("wiz-proc", "data"),
@@ -600,10 +622,13 @@ def _open_model(clicks):
     if _workspace_head({'process_id': t['pid']}):
         return {'process_id': t['pid'], 'offline_binding': True}, 'results'
     store = AssetStore(_REGISTRY)
-    cur = store.current_model(t["pid"])
-    if cur is None:
+    try:
+        cur = store.current_model(t["pid"])
+        if cur is None:
+            return no_update, no_update
+        p = store.get_process(t["pid"])
+    except ValueError:  # 登錄讀不到：總覽本來就沒有產線可點，這只是競態下的保底
         return no_update, no_update
-    p = store.get_process(t["pid"])
     return ({"bundle_path": os.path.join(_MODELS_DIR, cur["path"]), "dataset": cur["dataset"],
              "process_id": t["pid"], "display_name": p["display_name"]}, "results")
 
@@ -621,7 +646,10 @@ def _enter_wizard(_new, _cta):
         return {"mode": "new"}, "wizard", 1
     if not isinstance(t, dict) or not any(c for c in (_cta or []) if c):
         return no_update, no_update, no_update
-    p = AssetStore(_REGISTRY).get_process(t["pid"])
+    try:
+        p = AssetStore(_REGISTRY).get_process(t["pid"])
+    except ValueError:  # 登錄讀不到：競態下的保底
+        return no_update, no_update, no_update
     if _workspace_head({'process_id': t['pid']}):
         return no_update, 'data', no_update
     return ({"mode": "build", "process_id": t["pid"], "dataset": p["dataset"], "display_name": p["display_name"]},
@@ -653,11 +681,15 @@ def _wstep(_nx, _bk, cur, bundle=None, features=None):
 def _wiz_bind(wp):
     """精靈綁定：全新製程→可命名/自選源；為既有製程建模/更換→資料源鎖定、隱藏命名（重建基準語意）。"""
     name_show = {"width": "320px", "marginBottom": "8px", "display": "block"}
+    hits = storage.inspect(_storage_ctx()).blocks("registry_write")  # P0-3：第 1 關就說，不要走到第 4 關才失敗
+    paused = html.Div("⛔ 系統已暫停新增與建模：" + "；".join(dict.fromkeys(i.title.rstrip("。") for i in hits)) + "。",
+                      style={"color": _BAD, "fontWeight": 500, "marginBottom": "4px"}) if hits else None
     if not wp or wp.get("mode") == "new":
-        return no_update, False, name_show, "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
-    return (wp["dataset"], True, {"display": "none"},
-            f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wp['dataset']}（鎖定）。"
+        info = "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
+        return no_update, False, name_show, [paused, info] if paused else info
+    info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wp['dataset']}（鎖定）。"
             "更換＝以新黃金段重建基準，舊版自動轉為歷史版本。")
+    return wp["dataset"], True, {"display": "none"}, [paused, info] if paused else info
 
 
 @app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"), Output("scr-results", "style"),
@@ -843,6 +875,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats  # 全選→None（全用）；子集→傳清單
     try:
+        storage.require_writable(_storage_ctx(), 'registry_write')  # P0-3：資料不見或損壞時不建製程、不建模
         if wp.get("mode") == "build" and wp.get("process_id"):
             pid, dataset = wp["process_id"], wp["dataset"]
             if _workspace_head(wp):
@@ -850,14 +883,20 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         else:  # 全新製程：選資料源即隱式建製程（item3 快路，不強制先建 placeholder）
             dataset = name
             disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
-            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at)["id"]
+            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at,
+                                      reserved=storage.reserved_ids(_storage_ctx()))["id"]
+            _remember()
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
                                          window=int(window or 60), at=at, features=features)
     except Exception as e:
         return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update
+    if r.get("saved"):
+        _remember()
     acc = r.get("acceptance", {})
     recall_txt = (f"、事故 recall {acc['drift_recall']}" if acc.get("drift_recall") is not None else "")
     y_txt = (f"、Y 側品質誤報率 {acc['y_holdout_fpr']}" if acc.get("y_holdout_fpr") is not None else "")
+    if r.get("block_reason") == "artifact_exists":  # P0-4：不覆寫既有模型檔，說明真正原因（不是波動太大）
+        return None, html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), no_update
     if not r["saved"]:  # X 或 Y 側誤報率過高 → 物理擋存檔（誤報治理；recall 低改走警告不擋）
         return None, html.Div([
             html.Div("⛔ 這段基準資料波動太大，模型連「正常」也會誤判成異常，無法上線。",
@@ -953,11 +992,16 @@ def _run(screen, bundle, name, window):
     evidence = tl.get("all_points", pts)
     if _workspace_head(bundle):
         return _workspace_result(bundle)
+    # P0-3：上次的使用版本在目前工作區找不到 → 不顯示舊模型 v1 的結果；事件資料不見或損壞 → 照常評分但不開事件。
+    st = storage.inspect(_storage_ctx())
+    if pid in st.lines:
+        return wb.notice("這條線的使用版本找不到", st.lines[pid], "unknown"), go.Figure(), go.Figure(), []
+    events_blocked = st.blocks("open_incident", pid)
     # 增量5：持續告警 → 開事件（同裝置防重複；reuse 已算 pts，不重複評分）。最嚴重窗取 RBC 首位當肇因。
     worst_top = None
-    inc_store = IncidentStore(_INCIDENTS)
+    inc_store = None if events_blocked else IncidentStore(_INCIDENTS)
     all_alarmed = [p for p in evidence if p["persisted_alarm"]]
-    alarmed = inc_store.unseen_windows(pid, all_alarmed)
+    alarmed = inc_store.unseen_windows(pid, all_alarmed) if inc_store is not None else []
     if alarmed:
         worst = min(alarmed, key=lambda p: p["health_index"])
         n_bad = 0
@@ -970,7 +1014,7 @@ def _run(screen, bundle, name, window):
             worst_top = "(見窗下鑽)"
     from health_index.deploy.replay_workspace import ReplayWorkspace
     with ReplayWorkspace(_DATA_DIR).legacy_write_guard(_REGISTRY, pid) as may_write:
-        if may_write:
+        if may_write and inc_store is not None:
             # Recheck deduplication inside the same lock that excludes activation.
             alarmed = inc_store.unseen_windows(pid, all_alarmed)
             if alarmed:
@@ -1067,6 +1111,7 @@ def _run(screen, bundle, name, window):
     uncertain = not evidence or any(p.get("status") in ("unavailable", "pending") for p in evidence)
     status_color = _BAD if n_alarm else ("#b26a00" if uncertain else _OK)
     status = html.Div([
+        *wb.storage_notices(events_blocked),
         html.Div("① 健康指標", style={"color": "#94a3b8", "fontSize": "12px"}),
         html.Span([html.Span(msg, style={"color": status_color}),
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
@@ -1179,10 +1224,19 @@ _SEV_COL = {"critical": _BAD, "warning": "#b26a00", "info": "#51607a"}
 def _events_body(screen, refresh, roi_loss, status, product=None, query=None):
     if screen != "events":
         return no_update
+    st = storage.inspect(_storage_ctx())
+    notices = wb.storage_notices(st)
+    if {"incidents_corrupt", "incidents_missing"} & set(st.codes):  # 不得顯示「目前沒有符合條件的事件」
+        return html.Div(notices)
     try:
         ov = demo.event_overview(_INCIDENTS, avg_loss_per_unplanned_stop=float(roi_loss or 1_000_000))
-        names = {p["id"]: p["display_name"] for p in AssetStore(_REGISTRY).list_processes(include_deleted=True)}
-        return wb.event_list(ov, names, status or "active", product, query)
+        try:
+            names = {p["id"]: p["display_name"] for p in AssetStore(_REGISTRY).list_processes(include_deleted=True)}
+        except ValueError:
+            names = {}
+            notices.append(html.P("模型資料目前無法讀取，產線名稱以代號顯示。", className="pg-help"))
+        return html.Div([*notices, wb.event_list(ov, names, status or "active", product, query)]) if notices \
+            else wb.event_list(ov, names, status or "active", product, query)
     except Exception as exc:
         return wb.notice("事件紀錄無法載入", f"請檢查事件檔案後重試。{exc}", "unknown")
 
@@ -1217,7 +1271,10 @@ def _event_action(_a, _c, _notes, _reasons, actor, refresh):
 
 @app.callback(Output("dl-incidents", "data"), Input("btn-export-incidents", "n_clicks"), prevent_initial_call=True)
 def _dl_incidents(_n):
-    incs = demo.event_overview(_INCIDENTS)["incidents"]
+    try:
+        incs = demo.event_overview(_INCIDENTS)["incidents"]
+    except ValueError:  # 事件檔損壞：不下載半套資料（頁首已說明）
+        return no_update
     return {"content": demo.incidents_to_csv(incs), "filename": "incidents.csv"}
 
 
@@ -1242,12 +1299,16 @@ def _dl_timeline(_n, bundle, displayed=None):
 
 
 # ---------- 新建製程 / 製程刪除 / 歷史頁（增量7）----------
-@app.callback(Output("newproc-form", "style"), Input("btn-newproc", "n_clicks"),
-              State("newproc-form", "style"), prevent_initial_call=True)
+@app.callback(Output("newproc-form", "style"), Output("np-status", "children", allow_duplicate=True),
+              Input("btn-newproc", "n_clicks"), State("newproc-form", "style"), prevent_initial_call=True)
 def _toggle_newproc(_n, st):
-    """切換新建製程表單顯隱。"""
+    """切換新建製程表單顯隱。資料不見或損壞時不打開，並在按鈕下方說明原因（P0-3；不能按了沒反應）。"""
     shown = (st or {}).get("display") != "none"
-    return {"display": "none" if shown else "block", "margin": "12px 0"}
+    hits = storage.inspect(_storage_ctx()).blocks("registry_write") if not shown else []
+    if hits:
+        reason = "；".join(dict.fromkeys(i.title.rstrip("。") for i in hits))
+        return {"display": "none", "margin": "12px 0"}, html.Span(f"⛔ 目前無法登記新製程：{reason}。", style={"color": _BAD})
+    return {"display": "none" if shown else "block", "margin": "12px 0"}, (no_update if shown else "")  # 打開時清掉上次的擋下原因
 
 
 @app.callback(Output("np-status", "children"), Output("registry-refresh", "data", allow_duplicate=True),
@@ -1262,9 +1323,13 @@ def _np_create(_n, name, dataset, area):
         return html.Span("請填製程名稱", style={"color": _BAD}), no_update, no_update, no_update, no_update
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     try:
-        p = demo.create_process(_REGISTRY, display_name=nm, dataset=dataset, at=at, area=(area or "").strip() or None)
+        ctx = _storage_ctx()
+        storage.require_writable(ctx, 'registry_write')  # P0-3：資料不見或損壞時不新增（避免蓋掉舊紀錄）
+        p = demo.create_process(_REGISTRY, display_name=nm, dataset=dataset, at=at, area=(area or "").strip() or None,
+                                reserved=storage.reserved_ids(ctx))  # P0-4：避開事件、使用版本、模型檔用過的代號
     except Exception as e:
         return html.Span(f"建立失敗：{e}", style={"color": _BAD}), no_update, no_update, no_update, no_update
+    _remember()
     return (html.Span(f"✅ 已建立製程「{p['display_name']}」（待建模）", style={"color": _OK}),
             _dt.datetime.now().timestamp(), {"display": "none", "margin": "12px 0"}, p["id"], "")
 
@@ -1300,7 +1365,10 @@ def _history_body(pid, _r):
             html.Div(f"資料源 {p['dataset']}　·　狀態 {'已刪除' if p['deleted'] else '使用中'}"
                      f"　·　原登錄 {cur or '（無，待建模）'}", style={"color": "#51607a", "fontSize": "13px"})]
     if bound:
-        head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '以下是原登錄版本歷史；工作區的使用版本與回退紀錄請從資料管理查看。'))
+        if 'unresolved' in bound:  # P0-3：使用版本無法判斷時明講，不整頁錯誤、不假裝知道是哪一版
+            head.insert(0, wb.notice('使用版本無法判斷', f"{bound['unresolved'].rstrip('。')}。以下是原登錄版本歷史，不代表目前使用版本。", 'unknown'))
+        else:
+            head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '以下是原登錄版本歷史；工作區的使用版本與回退紀錄請從資料管理查看。'))
         head.insert(1, wb.button('查看工作區使用版本', {'type': 'ui-validation', 'pid': pid}))
     if p["deleted"]:
         head.append(_btn("還原此製程", {"type": "restore-proc", "pid": pid}, primary=True, style={"marginTop": "8px"}))
@@ -1437,7 +1505,7 @@ def _events_for_line(clicks, clear, _nav=0):
         return (no_update,) * 5
     try:
         name = AssetStore(_REGISTRY).get_process(t["pid"])["display_name"]
-    except KeyError:
+    except (KeyError, ValueError):
         name = t["pid"]
     return "events", t["pid"], f"目前篩選：{name}", "active", ""
 

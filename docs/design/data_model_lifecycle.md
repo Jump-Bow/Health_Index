@@ -87,7 +87,7 @@ X 超出模型適用域時仍要呈現域外風險及相關參數；Ŷ 標示不
 | 批次前處理全等比對含 dataset 名；保存為歷史分析報告 | 要拆開資料版本與轉換契約，提供已存批次模型選取；不能當連續模型發布 | [batch_wizard.py](../../frontend/batch_wizard.py) 290–314 行；[batch_analysis.py](../../frontend/batch_analysis.py) 58–107 行 |
 | 固定分鐘切批以選取起點為 anchor；完整度按本次批數量中位數估；Y 取均值 | 換檔可能改特徵定義；不保證絕對完整度，也不普遍代表工廠放行量測 | [selection.py](../../src/health_index/batch_avm/selection.py) 111–141 行 |
 | Source 預設摘要只含首列；回播存檔另核完整已消費前綴 | 不能把預設 source_id 當完整資料版本摘要 | [sources.py](../../src/health_index/deploy/sources.py) 60–61 行；[runner.py](../../src/health_index/deploy/runner.py) `replay_to_file` |
-| Registry JSON 固定暫存檔，無交易鎖；JSON 損毀視為空；建模先 peek 版本再存檔 | 原子更名不等於併發／跨檔一致性，不能把損毀當首次啟動 | [assets.py](../../src/health_index/deploy/assets.py) 45–62 行；[demo.py](../../src/health_index/deploy/demo.py) 904–934 行 |
+| Registry JSON 固定暫存檔，無交易鎖；JSON 損毀視為空（2026-10 P0-3 已改：損毀時拋錯並擋寫入）；建模先 peek 版本再存檔 | 原子更名不等於併發／跨檔一致性，不能把損毀當首次啟動 | [assets.py](../../src/health_index/deploy/assets.py) 45–62 行；[demo.py](../../src/health_index/deploy/demo.py) 904–934 行 |
 | 刪模型／還原製程會重選最高未刪模型；還原單一模型不切版；PI 為 stub | 不能用刪模型代表指定回退，也不能把工作區啟用稱作現場上線 | [assets.py](../../src/health_index/deploy/assets.py) 76–80、130–181 行；[sources.py](../../src/health_index/deploy/sources.py) `PISource` |
 
 ## 5. 使用者看得到的操作方式
@@ -308,9 +308,9 @@ M1–M3 是完整單機生命週期，不能只做 M1 的上傳外觀便宣布�
 - **工程閘：** 至少一共同完整可判讀窗，無未配對／無法判讀／FWER 缺失窗；排除其他產品、非穩態與不足整窗的列另列原因。兩模型計算設定相同，`window_source` 只屬來源說明，不作數值差異。兩側校準狀態及候選 fit 警告保留。
 - **效能未知：** FPR、recall、早於 SPC、正常與異常回歸辨識一律 unknown／null。比對訓練時間重疊與 X 數值 hash；相同數值僅提示可能重用，不證明同一觀測，未重疊也不證明獨立。可使用於離線觀察，不給正式驗收 PASS。舊 Golden／事故案例的真值驗收未代做。
 - **明確套用：** 預覽固定產線身分、原／新版本、資料、模型角色、預期 revision；人員、理由及離線用途確認後才提交。首次預覽將原登錄模型及完整舊資料源評分封存為回退 r0（沒有原始 X 快照，明示不可還原原曲線）。套用時原子新增 binding、head、job 完成紀錄；同預期版本只能一個成功。原 registry/current_model_id/dataset 不雙寫。
-- **回退：** 選指定歷史 binding，重新核對證據完整性與製程身分，新增一個 revision 指向原封存結果。沒有重新 fit、重讀舊 adapter 或改寫舊報告。證據損壞顯示無法判斷，不暗退原登錄模型。登錄遺失、同 ID 重建及跨 registry 拒用。
+- **回退：** 選指定歷史 binding，重新核對證據完整性與製程身分，新增一個 revision 指向原封存結果。沒有重新 fit、重讀舊 adapter 或改寫舊報告。證據損壞顯示無法判斷，不暗退原登錄模型。登錄遺失（找不到該製程）與同代號重建（建立時間不同）拒用；同一份登錄的複本（代號與建立時間相同）視為同一登錄、沿用使用版本，另一份登錄中代號或建立時間不同者仍拒用（2026-10 P0-2；本版沒有 registry_id，兩份獨立登錄恰好代號與建立時間都相同時無法區分）。
 - **首頁與舊入口：** 使用 binding 封存報告的末窗、模型、資料版本與資料時間；產線頁、圖、逐窗判定、JSON／CSV 同份證據。舊 results CSV 固定畫面 binding ID，多分頁切版不改下載內容。舊回播的事件寫入與 binding 提交共用 SQLite 寫鎖，昂貴計算在鎖外，確認無 head 才寫事件，釋鎖後才呈現工作區；新流程不新增正式事件。
-- **保存與重啟：** 原 catalog 追加 `replay_heads(namespace,process_id,revision,binding_id)`；不可變 validation/change_plan/binding/baseline 存在 `candidate_records` 與 SHA256 artifacts。中斷任務不自動續跑，失敗不半切換；重啟沿用已提交 head。既有 registry 的絕對路徑是命名空間，搬移目錄不是自動遷移，須保留／規劃對應。
+- **保存與重啟：** 原 catalog 追加 `replay_heads(namespace,process_id,revision,binding_id)`；不可變 validation/change_plan/binding/baseline 存在 `candidate_records` 與 SHA256 artifacts。中斷任務不自動續跑，失敗不半切換；重啟沿用已提交 head。製程身分＝製程代號＋建立時間；登錄路徑只作紀錄，搬移目錄不退版。同一份登錄的複本視為同一份。（2026-10 P0-2，取代『絕對路徑即命名空間』）
 
 測試及獨立對帳記於 [本日日誌](../devlog/2026-09-23.md)。不宣稱完整跨領域 M1–M4、真實製程效果或即時節拍已驗收。
 

@@ -17,6 +17,81 @@ from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summa
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
 
 
+class HeadForked(ValueError):
+    """同一條線有多份互不相連的使用版本紀錄（只會出現在舊版程式搬家後重新啟用留下的資料）。"""
+
+
+def _same(a, b):
+    """產線身分＝製程代號＋建立時間（2026-10 P0-2）；namespace（登錄路徑）只作紀錄，不參與比對。"""
+    return (isinstance(a, dict) and isinstance(b, dict) and a.get('id') == b.get('id')
+            and a.get('created_at') == b.get('created_at'))
+
+
+_ABSENT = object()
+
+
+def _created_at(registry, pid):
+    """登錄中 pid 的建立時間（含已軟刪）；pid 不在登錄回 _ABSENT；讀不到拋 ValueError（訊息含「登錄」）。"""
+    try:
+        data = json.loads(Path(registry).read_text(encoding='utf-8'))
+        matches = [p for p in data['processes'] if p['id'] == pid]
+        if not matches:
+            return _ABSENT
+        if len(matches) != 1: raise ValueError('製程重複')
+        if not matches[0].get('created_at'): raise ValueError('缺少建立時間，無法核對製程身分')
+        return matches[0]['created_at']
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f'製程登錄無法核對：{exc}') from exc
+
+
+def released_heads(con):
+    """已由 acknowledge 釋放的使用版本列；表只由工具建立，不存在就視為沒有。"""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replay_head_released'").fetchone():
+        return set()
+    return {tuple(r) for r in con.execute('SELECT namespace, process_id, binding_id FROM replay_head_released')}
+
+
+def resolve_head(rows, binding, pid, created_at, released=()):
+    """決定一條線目前的使用版本（純函數；ReplayWorkspace 與 storage 共用）。
+
+    rows：replay_heads 中 process_id=pid 的列（不分 namespace）；binding(id)→封存紀錄（讀不到拋錯）；
+    created_at()→登錄中的建立時間（只在有列時才呼叫）；released：已釋放的 (namespace, pid, binding_id)。
+    回傳該列 dict 或 None；身分不明、登錄讀不到、分岔一律拋 ValueError（不猜、不退回原登錄版本）。
+    """
+    rows = [dict(r) for r in rows if (r['namespace'], r['process_id'], r['binding_id']) not in set(released)]
+    if not rows:
+        return None
+    ca = created_at()
+    if ca is _ABSENT:
+        raise ValueError(f"製程登錄裡找不到這條線（{pid}）；工作區記有它的使用版本 r{max(r['revision'] for r in rows)}。")
+    candidates = []
+    for row in rows:
+        try:
+            rec = binding(row['binding_id'])
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"使用版本紀錄無法讀取（{row['namespace']}）：{exc}") from exc
+        if _same(rec.get('process'), dict(id=pid, created_at=ca)):
+            candidates.append((row, rec))
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0][0]
+    for row, rec in candidates:
+        reached, seen, cur = set(), set(), rec
+        while cur.get('previous_id') and cur['previous_id'] not in seen:
+            seen.add(cur['previous_id']); reached.add(cur['previous_id'])
+            try:
+                cur = binding(cur['previous_id'])
+            except (OSError, KeyError, TypeError, ValueError):
+                break
+        if all(other['binding_id'] in reached for other, _ in candidates if other is not row):
+            return row
+    listed = '；'.join(f"{row['namespace']} r{row['revision']}，{rec.get('created_at', '時間未知')}" for row, rec in candidates)
+    raise HeadForked(f'這條線在 {len(candidates)} 個位置各有一份使用版本紀錄（{listed}），無法判斷哪一份是目前版本，'
+                     f'所以暫不顯示分數。請工程師處理：先執行 verify 查看，再用 acknowledge --release-head '
+                     f'"<namespace>|{pid}" --yes 指定不再使用的那一筆。')
+
+
 class ReplayWorkspace(CandidateWorkspace):
     def __init__(self, root):
         super().__init__(root)
@@ -41,23 +116,43 @@ class ReplayWorkspace(CandidateWorkspace):
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise ValueError(f'製程登錄無法核對：{exc}') from exc
 
+    def _rows(self, con, pid):
+        return [dict(r) for r in con.execute('SELECT * FROM replay_heads WHERE process_id=?', (pid,))]
+
     def head(self, registry, pid):
+        """使用版本以「製程代號＋建立時間」辨識，不看登錄路徑（2026-10 P0-2）；搬資料夾不退版。"""
         with self._connect() as con:
-            row = con.execute('SELECT * FROM replay_heads WHERE namespace=? AND process_id=?',
-                              (self._namespace(registry), pid)).fetchone()
-        return dict(row) if row else None
+            rows, released = self._rows(con, pid), released_heads(con)
+        return resolve_head(rows, self.binding, pid, lambda: _created_at(registry, pid), released)
+
+    def all_head_process_ids(self):
+        """所有出現過使用版本的製程代號（不分 namespace，含已釋放）；新增產線時保留不用。"""
+        with self._connect() as con:
+            return {r['process_id'] for r in con.execute('SELECT DISTINCT process_id FROM replay_heads')}
 
     def validations(self):
         return self._records('validation')
 
     @contextmanager
     def legacy_write_guard(self, registry, pid):
-        """Serialize legacy event writes with binding commits, after expensive scoring."""
+        """Serialize legacy event writes with binding commits, after expensive scoring.
+
+        使用版本無法判斷（分岔、登錄讀不到、紀錄讀不到）時給 False：不寫舊版事件。
+        """
+        try:
+            known = _created_at(registry, pid)
+        except ValueError as exc:
+            known = exc
+        def created_at():
+            if isinstance(known, ValueError): raise known
+            return known
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
-            row = con.execute('SELECT 1 FROM replay_heads WHERE namespace=? AND process_id=?',
-                              (self._namespace(registry), pid)).fetchone()
-            yield row is None
+            try:
+                head = resolve_head(self._rows(con, pid), self.binding, pid, created_at, released_heads(con))
+            except ValueError:
+                head = False
+            yield head is None
 
     def validation(self, identity):
         return self._record('validation', identity)
@@ -83,7 +178,7 @@ class ReplayWorkspace(CandidateWorkspace):
             reference_artifact = artifacts['reference']
             identity, _ = self._process(registry_path, reference_artifact['process_id'])
             origin = reference_artifact.get('process_identity')
-            if origin and origin.get('created_at') and origin != identity:
+            if origin and origin.get('created_at') and not _same(origin, identity):
                 raise ValueError('來源模型的製程身分與目前登錄不同，請重新檢查原模型。')
             entry = next((m for m in read_model_catalog(registry_path, models_dir)
                           if m['id'] == reference_artifact['id'] and m['process_id'] == identity['id']), None)
@@ -184,18 +279,24 @@ class ReplayWorkspace(CandidateWorkspace):
         return self._record('binding', identity)
 
     def history(self, registry, pid):
-        namespace = self._namespace(registry)
-        records = [self.binding(r['id']) for r in self._records('binding')
-                   if r.get('namespace', namespace) == namespace and r.get('process_id', pid) == pid]
-        return sorted([r for r in records if r['process']['namespace'] == namespace and r['process']['id'] == pid],
+        created_at = _created_at(registry, pid)
+        if created_at is _ABSENT:
+            return []
+        records = [self.binding(r['id']) for r in self._records('binding') if r.get('process_id', pid) == pid]
+        return sorted([r for r in records if _same(r['process'], dict(id=pid, created_at=created_at))],
                       key=lambda r: r['revision'], reverse=True)
 
     def current(self, registry, pid):
         head = self.head(registry, pid)
-        if not head: return None
+        if not head:
+            with self._connect() as con:
+                stale = [r for r in self._rows(con, pid)
+                         if (r['namespace'], r['process_id'], r['binding_id']) not in released_heads(con)]
+            if stale: raise ValueError('製程身分已變更或重建；不得沿用舊綁定。')
+            return None
         identity, _ = self._process(registry, pid)
         b = self.binding(head['binding_id'])
-        if identity != b['process']: raise ValueError('製程身分已變更或重建；不得沿用舊綁定。')
+        if not _same(identity, b['process']): raise ValueError('製程身分已變更或重建；不得沿用舊綁定。')
         if b['revision'] != head['revision']: raise ValueError('使用版本索引與封存紀錄不一致。')
         report, result = self._evidence(b['evidence'])
         return dict(binding=b, report=report, result=result)
@@ -213,15 +314,15 @@ class ReplayWorkspace(CandidateWorkspace):
             action = 'activate'
         identity, p = self._process(registry, pid)
         report, _ = self._evidence(evidence)
-        if not rollback_id and report.get('process_identity') != identity:
+        if not rollback_id and not _same(report.get('process_identity'), identity):
             raise ValueError('驗證報告的製程身分不同或已重建，請重新驗證。')
         head = self.head(registry, pid)
         if head:
             current = self.binding(head['binding_id'])
-            if identity != current['process']: raise ValueError('製程身分已變更，請先處理重建的製程登錄。')
+            if not _same(identity, current['process']): raise ValueError('製程身分已變更，請先處理重建的製程登錄。')
         else:
             initial = self._capture_legacy(registry, models_dir, pid)
-        if rollback_id and (not head or target['process'] != identity): raise ValueError('回退版本不屬於此製程身分。')
+        if rollback_id and (not head or not _same(target['process'], identity)): raise ValueError('回退版本不屬於此製程身分。')
         legacy_state = dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset'))
         plan = dict(id=uuid4().hex, schema_version=1, title=p['display_name'] + ' · 版本切換預覽',
             created_at=_now(), snapshot_id=report.get('snapshot_id', ''), process=identity, display_name=p['display_name'],
@@ -239,7 +340,7 @@ class ReplayWorkspace(CandidateWorkspace):
         try:
             plan = self._record('change_plan', plan_id)
             identity, p = self._process(registry, plan['process']['id'])
-            if identity != plan['process']: raise ValueError('製程身分已變更，請重新預覽。')
+            if not _same(identity, plan['process']): raise ValueError('製程身分已變更，請重新預覽。')
             if plan['legacy_state'] != dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset')):
                 raise ValueError('原登錄版本已變更，請重新預覽。')
             self._evidence(plan['evidence'])
@@ -261,15 +362,21 @@ class ReplayWorkspace(CandidateWorkspace):
                                     namespace=identity['namespace'], process_id=identity['id']))
             with self._connect() as con:
                 con.execute('BEGIN IMMEDIATE')
-                row = con.execute('SELECT * FROM replay_heads WHERE namespace=? AND process_id=?',
-                                  (identity['namespace'], identity['id'])).fetchone()
+                rows = self._rows(con, identity['id'])
+                # 交易內以同一套身分規則重查；已有使用版本就寫回那一列（搬家後不另開一列、不分岔）。
+                row = resolve_head(rows, self.binding, identity['id'], lambda: identity['created_at'], released_heads(con))
                 actual = row['revision'] if row else -1
                 if actual != plan['expected_revision'] or (row and row['binding_id'] != plan['previous_id']):
                     raise ValueError('使用版本已變更，請重新預覽；本次未切換。')
+                namespace = row['namespace'] if row else identity['namespace']
+                if not row and any(r['namespace'] == namespace for r in rows):
+                    namespace = f"{namespace}#{identity['created_at']}"  # 主鍵被另一次建立佔用：不覆寫舊列
+                    if any(r['namespace'] == namespace for r in rows):
+                        raise ValueError('使用版本紀錄位置已被佔用，請工程師執行 verify 查看；本次未切換。')
                 for index in indexes:
                     con.execute('INSERT INTO candidate_records VALUES (?,?,?)', ('binding', index['id'], _json(index)))
                 con.execute('INSERT OR REPLACE INTO replay_heads VALUES (?,?,?,?)',
-                            (identity['namespace'], identity['id'], binding['revision'], binding['id']))
+                            (namespace, identity['id'], binding['revision'], binding['id']))
                 con.execute('UPDATE jobs SET status=?,updated_at=?,result_id=? WHERE id=?',
                             ('complete', _now(), binding['id'], request_id))
             return binding
@@ -278,7 +385,12 @@ class ReplayWorkspace(CandidateWorkspace):
 
     def asset(self, registry, pid):
         """None means legacy; broken committed evidence is explicitly unavailable."""
-        head = self.head(registry, pid)
+        try:
+            head = self.head(registry, pid)
+        except ValueError as exc:  # 分岔、登錄或紀錄讀不到：明講，不退回原登錄版本
+            return dict(version=None, current_model_id=None, bundle_path=None, health=None, alarm=None,
+                        status='data_unavailable', workspace_revision=None, workspace_error=str(exc),
+                        version_label='工作區（無法判斷）· 離線回播', dataset='工作區資料（無法讀取）')
         if not head: return None
         base = dict(version=None, current_model_id=head['binding_id'], bundle_path=None, health=None,
                     alarm=None, status='data_unavailable', workspace_revision=head['revision'],

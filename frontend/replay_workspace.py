@@ -4,11 +4,13 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 from uuid import uuid4
 
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 import plotly.graph_objects as go
 
+from health_index.deploy import storage
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.replay_workspace import ReplayWorkspace
 from frontend import workbench as wb
@@ -178,7 +180,10 @@ def register(app, *, data_dir, registry_path, models_dir):
         if screen != 'data': return (no_update,) * 4
         sources = [dict(label='候選｜' + r['title'] + ' · ' + r['id'][:8], value='candidate:' + r['id']) for r in store.candidates()]
         sources += [dict(label='保留原模型｜' + r['title'] + ' · ' + r['id'][:8], value='report:' + r['id']) for r in store.reports()]
-        processes = [dict(label=p['display_name'], value=p['id']) for p in AssetStore(registry_path).list_processes()]
+        try:
+            processes = [dict(label=p['display_name'], value=p['id']) for p in AssetStore(registry_path).list_processes()]
+        except ValueError:  # 登錄損壞：不整頁錯誤，選項明講（P0-3）
+            processes = [dict(label='模型資料無法讀取', value='', disabled=True)]
         return sources, choices(store.snapshots()), choices(store.validations()), processes
 
     @app.callback(Output('rv-contract', 'children'), Output('rv-map', 'data'), Output('rv-map', 'dropdown'),
@@ -258,7 +263,7 @@ def register(app, *, data_dir, registry_path, models_dir):
                 view = store.current(registry_path, pid); b = view['binding']
                 role_label = '候選模型' if b['evidence']['role'] == 'candidate' else '原模型'
                 message = wb.notice(f"目前使用工作區 r{b['revision']}", f"{view['report']['title']} · {role_label} · 真實效能待驗證")
-            except Exception as exc: message = wb.notice('目前版本無法讀取', f'{exc}。可選可用的歷史版本預覽回退。', 'unknown')
+            except Exception as exc: message = wb.notice('目前版本無法讀取', f'{str(exc).rstrip("。")}。可選可用的歷史版本預覽回退。', 'unknown')
             return message, options
         except Exception as exc: return wb.notice('無法讀取版本', str(exc), 'unknown'), []
 
@@ -300,6 +305,8 @@ def register(app, *, data_dir, registry_path, models_dir):
     def commit(_n, token, report, role, pid, history, confirmed, actor, note):
         try:
             if not token or token['selection'] != selection(report, role, pid, history): raise ValueError('選項已改變，請重新預覽。')
+            storage.require_writable(storage.StorageContext(models_dir, data_dir, registry_path,
+                os.path.join(models_dir, 'incidents.json')), 'commit_binding', process_id=pid)  # P0-3 擋板
             b = store.commit_change(token['id'], registry_path, models_dir, dict(actor=actor, note=note, confirmed='yes' in (confirmed or [])))
             return wb.notice(f"已套用工作區 r{b['revision']}", '可回首頁查看；產線趨勢、版本資訊及下載已使用同一份固定結果。'), uuid4().hex, uuid4().hex
         except Exception as exc: return wb.notice('未切換版本', str(exc), 'unknown'), no_update, uuid4().hex

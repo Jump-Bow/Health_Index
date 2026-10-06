@@ -80,6 +80,10 @@ def _parse_aware(s: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
+class IncidentsUnreadable(ValueError):
+    """事件檔存在但讀不出來（損壞）。2026-10 P0-3：明講並拒絕寫入，不覆寫舊紀錄。"""
+
+
 class IncidentStore:
     """JSON 檔事件庫（append/更新）；重啟安全、可稽核。"""
 
@@ -89,9 +93,14 @@ class IncidentStore:
     def _load(self) -> list[dict]:
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                items = json.load(f)
         except FileNotFoundError:
             return []
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（{exc}）") from exc
+        if not isinstance(items, list):
+            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（內容不是清單）")
+        return items
 
     def _save(self, items: list[dict]) -> None:
         atomic_json_write(items, self.path)

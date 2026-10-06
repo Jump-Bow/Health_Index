@@ -149,3 +149,26 @@ def test_acceptance_snapshot_in_history(tmp_path):
                    fingerprint_hi=0.9, acceptance=acc)
     m = s.history(p["id"])["models"][0]
     assert m["acceptance"]["passed"] is True and m["acceptance"]["holdout_golden_fpr"] == 0.02
+
+
+def test_truncated_registry_or_events_fail_loud_and_keep_bytes(tmp_path):
+    """T30 WHY（P0-3 底線）：原本 registry 損壞＝空名冊，新增一條線就把所有產線紀錄蓋掉；
+    事件檔損壞同理。損壞時必須拋錯、未做任何更動，整個 P0-3 設計以此為前提。"""
+    from health_index.deploy.assets import RegistryUnreadable
+    from health_index.deploy.events import IncidentsUnreadable
+    s = _store(tmp_path)
+    s.create_process(display_name="Line A", dataset="synthetic")
+    reg = tmp_path / "registry.json"
+    reg.write_bytes(reg.read_bytes()[:30])
+    raw = reg.read_bytes()
+    with pytest.raises(RegistryUnreadable, match="未做任何更動"):
+        s.create_process(display_name="Line B", dataset="synthetic")
+    assert reg.read_bytes() == raw
+    inc = IncidentStore(str(tmp_path / "incidents.json"))
+    inc.open_incident(product="a", window=[0, 1], health=0.2, confidence=0.9, top_cause="x")
+    path = tmp_path / "incidents.json"
+    path.write_bytes(path.read_bytes()[:20])
+    raw = path.read_bytes()
+    with pytest.raises(IncidentsUnreadable, match="未做任何更動"):
+        inc.open_incident(product="b", window=[0, 1], health=0.2, confidence=0.9, top_cause="x")
+    assert path.read_bytes() == raw

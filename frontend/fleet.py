@@ -37,13 +37,15 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     if workspace_dir is not None:
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(workspace_dir)
-        if workspace.head(registry_path, process_id):
-            try:
+        try:
+            if workspace.head(registry_path, process_id):
                 return dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id)
-            except (OSError, ValueError, KeyError) as exc:
-                return dict(workspace_error=str(exc), process_id=process_id)
+        except (OSError, ValueError, KeyError) as exc:
+            return dict(workspace_error=str(exc), process_id=process_id)
     ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
     asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
+    if asset is not None and asset["status"] == "data_unavailable" and asset.get("workspace_error"):
+        return dict(workspace_error=asset["workspace_error"], process_id=process_id)  # 不退回舊模型評分（P0-3）
     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
     alarms = history["incidents"]
     if asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
@@ -114,6 +116,9 @@ def line_cards(overview: dict, selected_pid: str | None = None) -> list:
                       style={"borderLeft": f"4px solid {pcol}", "background": "#f6f7f9", "padding": "10px 14px",
                              "color": pcol, "fontWeight": 500, "marginBottom": "12px"})
     if not assets:
+        from frontend import workbench as wb
+        if wb.storage_blocked(overview):  # 資料不見或損壞：不顯示新增引導（P0-3），頁首說明原因
+            return [banner]
         return [banner, html.Div("尚無產線。到「總覽」新建製程/監控模型後即出現在此。",
                                  style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px",
                                         "borderRadius": "10px"})]
@@ -240,7 +245,8 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
         if screen != "fleet":  # 僅在本屏計算，避免每 tick 重評全廠
             return no_update
         ov = fleet_overview(registry_path, models_dir, incidents_path, workspace_dir=workspace_dir)
-        return line_cards(ov, selected)
+        from frontend import workbench as wb
+        return [*wb.storage_notices(ov.get("storage")), *line_cards(ov, selected)]
 
     @app.callback(Output("fleet-line", "data"),
                   Input({"type": "fleet-open", "pid": ALL}, "n_clicks"), prevent_initial_call=True)

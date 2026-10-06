@@ -348,8 +348,9 @@ def test_quiesced_full_backup_restores_every_evidence_kind_at_original_namespace
     for name in ['registry.json', 'old.joblib', 'incidents.json']:
         shutil.copy2(root / name, backup / name)
     artifacts = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (w.root / 'artifacts').iterdir()}
-    # Move only files created by this pytest fixture; restoration keeps the exact
-    # registry path because that absolute path is part of process identity.
+    # Move only files created by this pytest fixture; restoration happens to keep the
+    # original registry path. Since 2026-10 P0-2 the path is only recorded: process
+    # identity is process id + created_at, so a restore elsewhere also keeps the head.
     w.root.rename(root / 'displaced_workspace')
     for name in ['registry.json', 'old.joblib', 'incidents.json']:
         (root / name).rename(root / ('displaced_' + name))

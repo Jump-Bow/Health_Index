@@ -127,8 +127,9 @@ def test_first_activation_rejects_recreated_process_or_another_registry(ready):
     w, inputs, root, _, _ = ready
     r = w.validate(inputs, registry_path=root / 'registry.json', models_dir=root)
     other = root / 'other.json'; other.write_bytes((root / 'registry.json').read_bytes())
-    with pytest.raises(ValueError, match='身分'):
-        w.prepare_change(other, root, validation_id=r['id'])
+    # 2026-10 P0-2（待使用者裁決 Q3）：身分＝製程代號＋建立時間，不看路徑；系統無法區分「搬家」與「複製」，
+    # 所以同一份登錄的位元組複本可沿用同一份驗證報告（原斷言為「另一路徑的複本被拒」）。
+    w.prepare_change(other, root, validation_id=r['id'])
     content = json.loads((root / 'registry.json').read_text())
     content['processes'][0]['created_at'] = 'new-incarnation'
     (root / 'registry.json').write_text(json.dumps(content))
