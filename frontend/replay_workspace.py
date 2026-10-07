@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 
 from health_index.deploy import storage
 from health_index.deploy.assets import AssetStore
-from health_index.deploy.replay_workspace import OFFLINE_UNVERIFIED, ReplayWorkspace, first_after_training, local_time
+from health_index.deploy.replay_workspace import OFFLINE_UNVERIFIED, ReplayWorkspace, first_after_training, local_time, reason_text
 from frontend import workbench as wb
 from frontend.candidate_workspace import field, choices
 
@@ -192,7 +192,7 @@ def window_rows(report):
         for i, p in enumerate(result['points']):
             rows.append(dict(role=role, window=i + 1, start=p.get('timestamp'), end=p.get('end_timestamp'),
                 health=p['health_index'], raw_alarm=p['raw_alarm'], persisted_alarm=p['persisted_alarm'],
-                status=p.get('status'), reasons='; '.join(p['reasons']), source_rows=json.dumps(p['source_rows'])))
+                status=p.get('status'), reasons=reason_text(p), source_rows=json.dumps(p['source_rows'])))  # P0-11：白話、指名儀表
     return rows
 
 

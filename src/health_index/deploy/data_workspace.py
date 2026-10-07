@@ -22,6 +22,7 @@ from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
+import pytz
 
 from ..preprocess.temporal import time_index
 from ..interface import RESERVED as INTERFACE_RESERVED
@@ -59,25 +60,403 @@ def _positive(value, label):
     return number
 
 
-def _clock(values, zone):
+# ---------- 2026-10 P0-11：時區（使用者裁決 Q6）----------
+# 固定時差選項：顯示與保存都用「UTC+08:00」這種直覺寫法；內部換成 pytz 固定時差，不沿用 Etc/GMT-8（正負號相反）。
+FIXED_ZONE = re.compile(r'^UTC([+-])(\d{2}):(\d{2})$')
+_POSIX_RULES = {'EST5EDT': '美國東部時間', 'CST6CDT': '美國中部時間', 'MST7MDT': '美國山區時間', 'PST8PDT': '美國太平洋時間'}
+_FIXED_ABBR = {'EST': 5, 'MST': 7, 'HST': 10}
+TAIPEI = pytz.timezone('Asia/Taipei')
+
+
+def fixed_zone_text(minutes, *, display=True):
+    """固定時差（分鐘）→「UTC+08:00」；display=True 時負號用 −（U+2212），保存值一律用 ASCII 的 -。"""
+    sign = '+' if minutes >= 0 else ('−' if display else '-')
+    hours, rest = divmod(abs(int(minutes)), 60)
+    return f'UTC{sign}{hours:02d}:{rest:02d}'
+
+
+def zone_display(zone):
+    """畫面上的時區名稱：固定時差寫成「固定 UTC+08:00（不含日光節約）」，其他照原名。"""
+    text = str(zone or '').strip()
+    m = FIXED_ZONE.fullmatch(text)
+    if m:
+        minutes = (int(m.group(2)) * 60 + int(m.group(3))) * (1 if m.group(1) == '+' else -1)
+        return f'固定 {fixed_zone_text(minutes)}（不含日光節約）'
+    return text
+
+
+def zone_trap(zone):
+    """合法、但換算會默默差 1～16 小時的時區名稱 → 白話說明；其他名稱回 None（不分大小寫，純函式）。
+
+    Etc/GMT±N 的正負號和一般寫法相反；EST／MST／HST 是不含日光節約的固定時差；CST6CDT 這類是美國的時區規則
+    （CST 常被誤認成台灣的 CST）；Factory 不是真實時區。舊快照的警告也用這個函式。
+    """
+    text = str(zone or '').strip()
+    m = re.fullmatch(r'(?:etc/)?gmt([+-])(\d{1,2})', text, re.I)
+    if m:
+        n = int(m.group(2))
+        if n == 0:
+            return f'「{text}」是 UTC 的另一種寫法；為避免和 Etc/GMT±N 相反的正負號混淆，請直接選「UTC」。'
+        actual, meant = ('−', '+') if m.group(1) == '+' else ('+', '−')
+        return (f'時區「{text}」的正負號和一般寫法相反，實際代表 UTC{actual}{n}。如果你要的是 UTC{meant}{n}，請改選地區名稱'
+                f'（台灣請選「Asia/Taipei（台灣）」），或清單中的「固定 UTC{meant}{n:02d}:00（不含日光節約）」。')
+    if text.upper() in _FIXED_ABBR:
+        h = _FIXED_ABBR[text.upper()]
+        return (f'「{text}」是固定 UTC−{h} 的縮寫，不含日光節約，常被誤認成當地的一般時間。請改選地區名稱（例如 '
+                f'America/New_York）；若確定 DCS 全年都用 UTC−{h}，請選清單中的「固定 UTC−{h:02d}:00（不含日光節約）」。')
+    if re.fullmatch(r'[A-Z]{3}\d{1,2}[A-Z]{3}', text, re.I):
+        name = _POSIX_RULES.get(text.upper(), '美國的時區規則')
+        return (f'「{text}」是{name}（含美國的日光節約規則），不是台灣的 CST。請改選地區名稱，例如 Asia/Taipei 或 '
+                'America/Chicago。')
+    if text.lower() == 'factory':
+        return f'「{text}」不是真實時區，請從清單選擇地區名稱，例如 Asia/Taipei。'
+    return None
+
+
+def _zone(zone):
+    """時區名稱 → 換算用的 tzinfo（pytz；pandas 2.x 換算本來就用 pytz，所以「驗證通過」等於「換算得了」）。
+
+    pytz 不分大小寫：以前能保存的 asia/taipei、ROC、US/Eastern 照常接受（身分不變，mapping 保存原字串）；只拒收
+    zone_trap 列出的陷阱名稱。錯誤一律白話中文。
+    """
+    text = str(zone or '').strip()
+    if not text:
+        raise ValueError('這份資料的時間沒有寫時差，必須選「原始時間的時區」。')
+    m = FIXED_ZONE.fullmatch(text)
+    if m:
+        hours, minutes = int(m.group(2)), int(m.group(3))
+        if minutes >= 60 or hours * 60 + minutes > 14 * 60:
+            raise ValueError(f'時區「{text}」的時差超出範圍（最多 ±14 小時、分鐘 00–59），請從清單選擇。')
+        return pytz.FixedOffset((hours * 60 + minutes) * (1 if m.group(1) == '+' else -1))
+    trap = zone_trap(text)
+    if trap:
+        raise ValueError(trap)
     try:
-        for value in values:
-            if pd.isna(value) or value == '':
-                raise ValueError('時間不可空白。')
-            if not isinstance(value, (datetime, pd.Timestamp, np.datetime64)) and (
-                not isinstance(value, str) or not ISO_CLOCK.fullmatch(value.strip())
-            ):
-                raise ValueError('時間須有完整、無歧義的日期與時間，例如 2026-01-31 08:30；不接受只有時間或月日不明的格式。')
+        return pytz.timezone(text)
+    except Exception:
+        raise ValueError(f'找不到時區「{text}」。請從清單選擇：台灣請選「Asia/Taipei（台灣）」；DCS 全年用固定時差時，'
+                         '請選「固定 UTC+08:00（不含日光節約）」這類選項；不要手打 UTC+8 或 GMT+8。') from None
+
+
+def _where(rows, i):
+    return f'第 {rows[i]} 列' if rows is not None else f'第 {i + 1} 筆'
+
+
+def _raw_text(value):
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return pd.Timestamp(value).isoformat(sep=' ')
+    return str(value).strip()
+
+
+def _blank(value):
+    if isinstance(value, str):
+        return not value.strip()
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _clock_problem(values, rows):
+    """time_index 失敗時才跑：逐格找出第一個出錯的列，組成白話訊息。"""
+    stamps = []
+    for i, value in enumerate(values):
+        try:
+            stamp = pd.Timestamp(value)
+        except Exception:
+            return f'{_where(rows, i)}的時間「{_raw_text(value)}」不是存在的日期或時刻，請修正原檔。'
+        if pd.isna(stamp):
+            return f'{_where(rows, i)}的時間是空白。系統不會補時間，請在原檔補上後重新匯入。'
+        stamps.append(stamp)
+    aware = [s.tzinfo is not None for s in stamps]
+    j = next((i for i, a in enumerate(aware) if a != aware[0]), None)
+    if j is not None:
+        first, other = ('有', '沒有') if aware[0] else ('沒有', '有')
+        return (f'時間欄混用兩種寫法：{_where(rows, 0)}{first}寫時差（例如 +08:00），{_where(rows, j)}{other}。'
+                '請統一後重新匯入。')
+    return '時間欄無法換算，請確認每一列都是「2026-09-01 09:40」這種「年-月-日 時:分」的寫法。'
+
+
+def _dst_problem(clock, tz, zone, values, rows):
+    for i, stamp in enumerate(clock):
+        try:
+            stamp.tz_localize(tz, ambiguous='raise', nonexistent='raise')
+        except Exception as exc:
+            kind = '不存在' if 'NonExistent' in type(exc).__name__ else '出現兩次'
+            return (f'{_where(rows, i)}的時間「{_raw_text(values[i])}」在 {zone_display(zone)} 剛好遇到日光節約時間切換，'
+                    f'這個時刻{kind}，無法確定是哪一個。請用寫明時差的時間（例如 -05:00）或 UTC 重新匯出。')
+    return f'時間無法依 {zone_display(zone)} 換算，請改用寫明時差的時間或 UTC 重新匯出。'
+
+
+def _clock(values, zone, rows=None):
+    """時間 → UTC。錯誤一律白話中文並指出原檔第幾列（rows＝原檔列號；沒給時寫第幾筆）。
+
+    只有欄位裡真的有沒寫時差的時間才驗證時區（時間已寫時差時，選任何時區的既有行為都不變）。換算結果與改動前逐位元相同。
+    """
+    values = list(values)
+    rows = None if rows is None else [int(r) for r in rows]
+    for i, value in enumerate(values):
+        if _blank(value):
+            raise ValueError(f'{_where(rows, i)}的時間是空白。系統不會補時間，請在原檔補上後重新匯入。')
+        if not isinstance(value, (datetime, pd.Timestamp, np.datetime64)) and (
+            not isinstance(value, str) or not ISO_CLOCK.fullmatch(value.strip())
+        ):
+            raise ValueError(f'{_where(rows, i)}的時間「{_raw_text(value)}」格式無法確認，請改成「2026-09-01 09:40」這種'
+                             '「年-月-日 時:分」的寫法；Excel 的日期儲存格也可以。不接受只有時間或月日不明的格式。')
+    try:
         clock = time_index(values, name='timestamp')
-        if clock.hasnans:
-            raise ValueError('時間不可空白。')
-        if clock.tz is None:
-            if not zone:
-                raise ValueError('未帶時區的時間必須指定時區。')
-            clock = clock.tz_localize(zone, ambiguous='raise', nonexistent='raise')
-        return clock.tz_convert('UTC')
     except Exception as exc:
-        raise ValueError(f'時間解析失敗：{exc}') from exc
+        raise ValueError(_clock_problem(values, rows)) from exc
+    if clock.hasnans:
+        i = int(np.flatnonzero(clock.isna())[0])
+        raise ValueError(f'{_where(rows, i)}的時間是空白。系統不會補時間，請在原檔補上後重新匯入。')
+    if clock.tz is None:
+        tz = _zone(zone)
+        try:
+            clock = clock.tz_localize(tz, ambiguous='raise', nonexistent='raise')
+        except Exception as exc:
+            raise ValueError(_dst_problem(clock, tz, zone, values, rows)) from exc
+    return clock.tz_convert('UTC')
+
+
+def clock_preview(values, rows, zone, n=3):
+    """時間換算核對（純函式，前端核對表用；保存時不呼叫）：用和保存相同的 _clock 換算頭尾各 n 筆。
+
+    回傳 rows=[{row, raw, local, utc, taipei}]、aware、assumption（系統的假設，白話）、dst_changes（第一筆到最後一筆
+    之間所選時區 UTC 時差改變的日期）。錯誤沿用 _clock 的中文 ValueError。
+    """
+    values, rows = list(values), [int(r) for r in rows]
+    keep = sorted(set(range(min(n, len(values)))) | set(range(max(0, len(values) - n), len(values))))
+    sub, sub_rows = [values[i] for i in keep], [rows[i] for i in keep]
+    utc = _clock(sub, zone, sub_rows)
+    aware = pd.Timestamp(sub[0]).tzinfo is not None
+    try:
+        tz = _zone(zone)
+    except ValueError:
+        tz = None  # 只有時間已寫時差時會走到這裡（沒寫時差時 _clock 已經擋下）
+    fmt = '%Y-%m-%d %H:%M:%S'
+    out = [dict(row=r, raw=_raw_text(v), local=t.tz_convert(tz).strftime(fmt) if tz is not None else '',
+                utc=t.isoformat(), taipei=t.tz_convert(TAIPEI).strftime(fmt)) for r, v, t in zip(sub_rows, sub, utc)]
+    first = out[0]
+    if aware:
+        assumption = '這份檔案的時間已經寫明時差（例如 +08:00），系統直接採用，上方的時區選項不影響保存的時間。'
+    else:
+        assumption = (f"系統會把第 {first['row']} 列的「{first['raw']}」當成 {zone_display(zone)} 的 {first['local'][11:16]} 保存，"
+                      f"也就是台灣時間 {first['taipei'][:16]}。")
+        assumption += ('如果這份檔案其實是台灣當地時間，請改選 Asia/Taipei（台灣）。' if tz is pytz.utc else
+                       '如果這份檔案是從 PI 以 UTC 匯出、時間沒寫時差，請改選 UTC。')
+    changes = []
+    if not aware and tz is not None:
+        days = pd.date_range(utc.min().floor('D'), utc.max().floor('D') + pd.Timedelta(days=1), freq='D')
+        offsets = [d.tz_convert(tz).utcoffset() for d in days]
+        changes = [days[i].tz_convert(tz).strftime('%Y-%m-%d') for i in range(1, len(days)) if offsets[i] != offsets[i - 1]]
+    return dict(rows=out, aware=aware, assumption=assumption, dst_changes=changes, zone=zone_display(zone))
+
+
+def local_span(summary, zone):
+    """資料起訖（UTC）→「2026-09-01 08:00 ～ 21:59（Asia/Taipei）＝ UTC 00:00 ～ 13:59」；時區無法辨識時只顯示 UTC。"""
+    try:
+        a, b = pd.Timestamp(summary['start']), pd.Timestamp(summary['end'])
+        if a.tzinfo is None or b.tzinfo is None:
+            raise ValueError('沒有時區')
+    except (KeyError, TypeError, ValueError):
+        return f"{summary.get('start')} ～ {summary.get('end')}"
+    utc_text = f"{a.strftime('%Y-%m-%d %H:%M')} ～ {b.strftime('%Y-%m-%d %H:%M')}"
+    try:
+        tz = _zone(zone)
+    except ValueError:
+        return f'UTC {utc_text}'
+    la, lb = a.tz_convert(tz), b.tz_convert(tz)
+    return f"{la.strftime('%Y-%m-%d %H:%M')} ～ {lb.strftime('%Y-%m-%d %H:%M')}（{zone_display(zone)}）＝ UTC {utc_text}"
+
+
+# ---------- 2026-10 P0-11：儀表無效值宣告（使用者裁決 Q1、Q5）----------
+DEFAULT_INVALID_CODES = (-9999.0, -99999.0, 99999.0)  # 畫面預設帶入（不含 9999）；後端不自動套用，不猜
+EXCURSION_STEPS = 10  # 逐步越界判定的倍數（暫定，NOT VERIFIED on real plant data；只用來提醒）
+_CODE_SPLIT = re.compile(r'[、,，;；\s]+')
+
+
+class RangeConfirmationRequired(ValueError):
+    """量測極限疑似被填成規格界限（數值從範圍內逐步越界）：須勾選確認才能保存（使用者裁決 Q5）。"""
+
+
+def split_codes(text):
+    """「-9999、99999」「−9999，99999」→ ['-9999', '99999']（頓號、半形／全形逗號、分號、空白都可分隔）。"""
+    text = str(text or '').replace('−', '-').replace('－', '-')
+    return [t for t in _CODE_SPLIT.split(text) if t]
+
+
+def number_text(value):
+    """數字的白話寫法：整數不帶 .0（-9999.0 → -9999），其他保留完整精度。"""
+    value = float(value)
+    return str(int(value)) if value.is_integer() and abs(value) < 1e15 else repr(value)
+
+
+def _decl_blank(value):
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _decl_number(value, label, *, kind):
+    if isinstance(value, bool):
+        raise ValueError(f'{label}「{value}」不是數字。')
+    text = value.strip().replace('−', '-').replace('－', '-') if isinstance(value, str) else value
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        hint = '多個代碼請用「、」或逗號分開，例如：-9999、99999。' if kind == 'code' else ''
+        raise ValueError(f'{label}「{value}」不是數字。{hint}') from None
+    if not np.isfinite(number):
+        tail = '' if kind == 'code' else '；不限制請留空'
+        raise ValueError(f'{label}不能是 nan 或無限大（目前填「{value}」）{tail}。')
+    return number + 0.0  # 去掉負零
+
+
+def _invalid_rule(mapping):
+    """解析並驗證宣告 → (codes={欄: 排序去重的 float list}, ranges={欄: [下限|None, 上限|None]})；空宣告回 ({}, {})。
+
+    invalid_codes 每個參數各自一組（使用者裁決 Q1）；valid_ranges 是**儀表量測極限**（物理量程），不是規格界限。
+    '' 與空白字串、None 都等於沒填；nan、無限大、非數字、非已選 X 一律白話中文錯誤並指名欄位與值。
+    """
+    features = set(mapping.get('features') or [])
+    raw_codes, raw_ranges = mapping.get('invalid_codes') or {}, mapping.get('valid_ranges') or {}
+    if not isinstance(raw_codes, dict) or not isinstance(raw_ranges, dict):
+        raise ValueError('無效值代碼與量測極限要逐參數填寫（每個製程參數各自一組）。')
+    codes = {}
+    for col, items in raw_codes.items():
+        items = split_codes(items) if isinstance(items, str) else ([] if items is None else
+                                                                   items if isinstance(items, (list, tuple)) else [items])
+        items = [v for v in items if not _decl_blank(v)]
+        if not items:
+            continue
+        if col not in features:
+            raise ValueError(f'{col} 不是已選的製程參數，不能設定無效值代碼。')
+        codes[col] = sorted({_decl_number(v, f'{col} 的無效值代碼', kind='code') for v in items})
+    ranges = {}
+    for col, pair in raw_ranges.items():
+        if pair is None:
+            continue
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ValueError(f'{col} 的量測極限要填「下限、上限」兩格（不限制請留空）。')
+        low, high = (None if _decl_blank(v) else _decl_number(v, f'{col} 的{name}', kind='range')
+                     for v, name in zip(pair, ('量測下限', '量測上限')))
+        if low is None and high is None:
+            continue
+        if col not in features:
+            raise ValueError(f'{col} 不是已選的製程參數，不能設定量測極限。')
+        if low is not None and high is not None and not low < high:
+            raise ValueError(f'{col} 的量測下限要小於上限（目前是 {number_text(low)} ～ {number_text(high)}）。')
+        ranges[col] = [low, high]
+    return codes, ranges
+
+
+def canonical_mapping(mapping):
+    """宣告正規化後**只有非空時**才放回 mapping（排序去重、去負零）；空宣告等於沒宣告，身分與改動前逐位元相同。"""
+    spec = {k: v for k, v in mapping.items() if k not in ('invalid_codes', 'valid_ranges')}
+    codes, ranges = _invalid_rule(mapping)
+    if codes:
+        spec['invalid_codes'] = {c: codes[c] for c in sorted(codes)}
+    if ranges:
+        spec['valid_ranges'] = {c: ranges[c] for c in sorted(ranges)}
+    return spec
+
+
+def _runs(mask):
+    """一維布林陣列中連續 True 的 (起, 迄) 區間（迄不含）。"""
+    if not mask.any():
+        return []
+    edges = np.diff(np.r_[0, mask.astype(np.int8), 0])
+    return list(zip(np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist()))
+
+
+def _declared_detail(values, code_hit, out_hit, finite, groups, source_rows, counts):
+    """一欄的宣告命中明細（只用有限值，_json(allow_nan=False) 安全）。runs／longest_run 依同機台時間順序計算。
+
+    suspected_real_excursion（暫定規則，只提醒）：同機台每段連續超出量測極限的格子，取段前最後一個有效值與段內第一個
+    被遮蔽的值；兩者差距 ≤ EXCURSION_STEPS × 該欄有效值的典型步距（|diff| 中位數）→ 像「從範圍內逐步越過界線」
+    （真實偏移），計 1 段。斷線代碼的跳動比典型步距大好幾個數量級，不會被計入。
+    """
+    masked = code_hit | out_hit
+    lengths, suspected = [], 0
+    for idx in groups:
+        m, vals = masked[idx], values[idx]
+        valid = finite[idx] & ~m
+        lengths += [e - s for s, e in _runs(m)]
+        good = vals[valid]
+        typical = float(np.median(np.abs(np.diff(good)))) if good.size > 1 else 0.0
+        for s, _ in _runs(out_hit[idx]):
+            before = np.flatnonzero(valid[:s])
+            if typical > 0 and before.size and abs(vals[s] - vals[before[-1]]) <= EXCURSION_STEPS * typical:
+                suspected += 1
+    hits = {}
+    for code in counts['codes']:
+        n = int((code_hit & (values == code)).sum())
+        if n:
+            hits[number_text(code)] = n
+    outside = values[out_hit]
+    return dict(code=int(code_hit.sum()), codes=hits, out_of_range=int(out_hit.sum()), blank=counts['blank'],
+                nonfinite_text=counts['nonfinite_text'], runs=len(lengths), longest_run=max(lengths),
+                first_rows=[int(r) for r in source_rows[masked][:5]],
+                out_of_range_values=[float(outside.min()), float(outside.max())] if outside.size else None,
+                suspected_real_excursion=suspected)
+
+
+def suspected_columns(summary):
+    return [c for c, d in (summary.get('declared_invalid') or {}).items() if d.get('suspected_real_excursion')]
+
+
+def excursion_warning(summary, mapping):
+    """量測極限疑似被填成規格界限時的醒目提醒（白話；保存訊息與擋下保存的訊息共用）。"""
+    texts = []
+    for col in suspected_columns(summary):
+        d = summary['declared_invalid'][col]
+        low, high = (mapping.get('valid_ranges') or {}).get(col, [None, None])
+        lo, hi = d['out_of_range_values'] or [None, None]
+        side, limit = ('上限', high) if high is not None and hi is not None and hi > high else ('下限', low)
+        texts.append(f"注意：{col} 有 {d['suspected_real_excursion']} 段數值是從範圍內逐步越過量測{side} "
+                     f"{number_text(limit)}（被標為無效的值是 {number_text(lo)}～{number_text(hi)}），看起來像真實的製程偏移，"
+                     f"不像儀表故障。量測極限只能填儀表量程或物理極限；如果 {number_text(limit)} 是規格界限或操作範圍，"
+                     '請清空後重新保存，否則這段偏移會被當成「無法判讀」而不會告警。')
+    return ' '.join(texts)
+
+
+def invalid_points(block_x, piece_rows, columns, sources):
+    """一個時段內各模型參數的無效（NaN）筆數 → {參數: {source, rows, source_rows(≤5), last_row}}；沒有就 {}。
+    直接數 NaN（不讀任何旗標）；score_snapshot 與 CandidateWorkspace.prepare 共用，兩邊口徑一致。"""
+    bad = ~np.isfinite(np.asarray(block_x, dtype=float))
+    piece_rows = np.asarray(piece_rows)
+    found = {}
+    for j, (column, source) in enumerate(zip(columns, sources)):
+        rows = piece_rows[bad[:, j]]
+        if rows.size:
+            found[column] = dict(source=source, rows=int(rows.size), source_rows=[int(r) for r in rows[:5]],
+                                 last_row=int(rows[-1]))
+    return found
+
+
+def rows_text(item):
+    """{rows, source_rows, last_row} →「232–236」「30」「10、12」「10–20 之間」（白話的原檔列）。"""
+    first, last, n = item['source_rows'][0], item.get('last_row', item['source_rows'][-1]), item['rows']
+    if n == 1:
+        return str(first)
+    if last - first + 1 == n:
+        return f'{first}–{last}'
+    if n <= len(item['source_rows']):
+        return '、'.join(str(r) for r in item['source_rows'])
+    return f'{first}–{last} 之間'
+
+
+def interrupted_alarms(points):
+    """超標（raw_alarm）而且同一段號內緊鄰的前一個或後一個時段無法判讀的時段數（第四步 Q3）。算的是「時段數」，
+    不是被打斷的次數（已形成持續告警的時段也算）；揭露文字照此寫。無法判讀的時段會把連續計數歸零，這些超標是否其實
+    持續存在，系統無法判斷——只計數揭露，不改計數規則。（2026-10 P0-11 從 replay_workspace 移來，資料檢查報告共用。）"""
+    n = 0
+    for i, p in enumerate(points):
+        if not p.get('raw_alarm'):
+            continue
+        near = [points[j] for j in (i - 1, i + 1) if 0 <= j < len(points)
+                and points[j].get('segment', 0) == p.get('segment', 0)]
+        n += any(q['raw_alarm'] is None for q in near)
+    return n
 
 
 def normalize_frame(frame, mapping):
@@ -96,8 +475,9 @@ def normalize_frame(frame, mapping):
     if any(not str(units.get(c) or '').strip() for c in features):
         raise ValueError('每個製程參數都要註明單位；無因次請填 unitless，不可猜測。')
     cadence = _positive(mapping.get('sample_seconds'), '預期取樣間隔')
-    clock = _clock(frame[mapping['timestamp']], mapping.get('timezone'))
+    codes, ranges = _invalid_rule(mapping)  # 2026-10 P0-11：先驗證宣告（錯誤訊息白話、指名欄位）
     source_rows = frame.attrs.get('source_rows', np.arange(len(frame)) + int(mapping.get('header_row', 1)) + 1)
+    clock = _clock(frame[mapping['timestamp']], mapping.get('timezone'), source_rows)
     out = pd.DataFrame({'timestamp': clock, 'source_row': source_rows})
     for dest, role, fallback in (('machine_id', 'machine_column', 'machine'), ('grade_label', 'product_column', 'product'),
                                   ('mode', 'mode_column', 'mode'), ('campaign_id', 'campaign_column', None)):
@@ -115,22 +495,48 @@ def normalize_frame(frame, mapping):
     if not out['mode'].isin(['steady', 'transition', 'maintenance']).all():
         raise ValueError('模式僅接受 steady、transition、maintenance；請先確認原始狀態定義。')
     gaps = 0
-    for _, group in out.groupby('machine_id', sort=False):
-        times = time_index(group['timestamp'], name='timestamp', ordered=True)
+    raw_times = frame[mapping['timestamp']].reset_index(drop=True)
+    for machine, group in out.groupby('machine_id', sort=False):
+        try:  # 規則仍由 time_index 決定（不另立一套）；失敗時才定位列號、組白話訊息
+            times = time_index(group['timestamp'], name='timestamp', ordered=True)
+        except ValueError as exc:
+            raise ValueError(_order_problem(machine, group, raw_times)) from exc
         gaps += int((np.abs(np.diff(times.asi8) / 1e9 - cadence) > 1e-6).sum())
-    invalid = {}
+    invalid, declared = {}, {}
+    groups = [np.flatnonzero(out['machine_id'].to_numpy() == m) for m in out['machine_id'].unique()]
+    rows_all = out['source_row'].to_numpy()
     for col in features:
         raw = frame[col].reset_index(drop=True)
         values, bad = [], []
+        counts = dict(blank=0, nonfinite_text=0, codes=codes.get(col, []))
         for index, value in enumerate(raw):
             try:
-                values.append(np.nan if pd.isna(value) or str(value).strip() == '' else float(value))
+                if pd.isna(value) or str(value).strip() == '':
+                    counts['blank'] += 1
+                    values.append(np.nan)
+                    continue
+                number = float(value)
+                counts['nonfinite_text'] += not np.isfinite(number)
+                values.append(number)
             except (ValueError, TypeError):
                 values.append(np.nan); bad.append(index)
         if bad:
             rows = out.iloc[bad[:5]]['source_row'].tolist()
             raise ValueError(f'{col} 含非數值，請修正原檔列 {rows}。')
         values = np.asarray(values, dtype=float)
+        if codes or ranges:  # 2026-10 P0-11：依宣告標為無效（NaN；不補值、不刪列）。只套用在 X。
+            finite = np.isfinite(values)
+            code_hit = np.isin(values, codes[col]) if col in codes else np.zeros(len(values), bool)
+            low, high = ranges.get(col, [None, None])
+            outside = np.zeros(len(values), bool)
+            if low is not None:
+                outside |= values < low
+            if high is not None:
+                outside |= values > high  # 等於界線仍有效（與 dqi_x 物理界限同語意）
+            out_hit = finite & ~code_hit & outside
+            if code_hit.any() or out_hit.any():
+                declared[col] = _declared_detail(values, code_hit, out_hit, finite, groups, rows_all, counts)
+            values[code_hit | out_hit] = np.nan
         invalid[col] = int((~np.isfinite(values)).sum())
         values[~np.isfinite(values)] = np.nan
         out[col] = values
@@ -138,7 +544,22 @@ def normalize_frame(frame, mapping):
                    machines=sorted(out.machine_id.unique().tolist()), products=sorted(out.grade_label.unique().tolist()),
                    invalid_x=invalid, cadence_breaks=gaps, sample_seconds=cadence,
                    y_status='not_evaluated', event_context='provided' if mapping.get('campaign_column') else 'campaign_not_provided')
+    if codes or ranges:  # 只有宣告時才加（沒宣告的 summary 與改動前相同）；{} 代表「宣告過、沒找到」
+        summary['declared_invalid'] = declared
     return out, summary
+
+
+def _order_problem(machine, group, raw_times):
+    """同機台時間重複或倒序時，指出第一個違規的兩列（原檔列號與原始文字）。"""
+    stamps = group['timestamp'].astype('int64').to_numpy()
+    bad = np.flatnonzero(np.diff(stamps) <= 0)
+    if not bad.size:
+        return f'機台 {machine} 的時間要由早到晚、不能重複；系統不會自動排序或刪除。'
+    k = int(bad[0]) + 1
+    r1, r2 = int(group['source_row'].iloc[k - 1]), int(group['source_row'].iloc[k])
+    t1, t2 = _raw_text(raw_times.iloc[group.index[k - 1]]), _raw_text(raw_times.iloc[group.index[k]])
+    how = f'和上一筆（第 {r1} 列）重複' if stamps[k] == stamps[k - 1] else f'比上一筆（第 {r1} 列「{t1}」）早'
+    return f'機台 {machine} 第 {r2} 列的時間「{t2}」{how}。同一機台的時間要由早到晚、不能重複；系統不會自動排序或刪除。'
 
 
 def _superseded_by(model, current_version):
@@ -258,22 +679,42 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes=None
         if not count:
             continue
         block = group.iloc[leading:leading + count]
-        x = pd.DataFrame(block[source_cols].to_numpy(dtype=float), columns=bundle.x_columns)
+        xv = block[source_cols].to_numpy(dtype=float)
+        x = pd.DataFrame(xv, columns=bundle.x_columns)
         scores, _ = poll_once(bundle, FrameSource(x, bundle.x_columns), RunnerState(), window=int(w), step=int(w))
         for score in scores:
             piece = block.iloc[score.start:score.end]
-            points.append({**asdict(score), 'segment': int(segment_id), 'timestamp': piece.timestamp.iloc[0].isoformat(),
-                           'end_timestamp': piece.timestamp.iloc[-1].isoformat(),
-                           'source_rows': piece.source_row.astype(int).tolist()})
+            point = {**asdict(score), 'segment': int(segment_id), 'timestamp': piece.timestamp.iloc[0].isoformat(),
+                     'end_timestamp': piece.timestamp.iloc[-1].isoformat(),
+                     'source_rows': piece.source_row.astype(int).tolist()}
+            if score.status == 'unavailable' and 'nonfinite_input' in score.reasons:  # 2026-10 P0-11：指名儀表
+                found = invalid_points(xv[score.start:score.end], point['source_rows'], bundle.x_columns, source_cols)
+                if found:
+                    point['invalid_inputs'] = found
+            points.append(point)
     valid = [p for p in points if p['raw_alarm'] is not None]
     raw = sum(bool(p['raw_alarm']) for p in valid)
     status = 'unavailable' if not valid else 'attention' if raw else 'partial' if excluded or len(valid) != len(points) else 'not_triggered'
-    return dict(points=points, segments=segments, excluded_rows=excluded, unavailable_windows=len(points) - len(valid),
-                short_gaps=int(codes.eq(SEG_SHORT_GAP).sum()), stop_gaps=int(codes.eq(SEG_STOP).sum()),
-                valid_windows=len(valid), raw_alarm_windows=raw, persisted_alarm_windows=sum(p['persisted_alarm'] for p in points),
-                status=status, settings=settings, mode='historical_x_only', ground_truth='unknown',
-                capabilities=dict(process_x='evaluated' if valid else 'unavailable', quality_y='not_evaluated',
-                                  prediction_yhat='not_evaluated', g1='not_evaluated', g2='not_evaluated', g3='not_evaluated'))
+    result = dict(points=points, segments=segments, excluded_rows=excluded, unavailable_windows=len(points) - len(valid),
+                  short_gaps=int(codes.eq(SEG_SHORT_GAP).sum()), stop_gaps=int(codes.eq(SEG_STOP).sum()),
+                  valid_windows=len(valid), raw_alarm_windows=raw, persisted_alarm_windows=sum(p['persisted_alarm'] for p in points),
+                  status=status, settings=settings, mode='historical_x_only', ground_truth='unknown',
+                  capabilities=dict(process_x='evaluated' if valid else 'unavailable', quality_y='not_evaluated',
+                                    prediction_yhat='not_evaluated', g1='not_evaluated', g2='not_evaluated', g3='not_evaluated'))
+    # 2026-10 P0-11：依參數彙總無法判讀的時段；超標被無法判讀時段打斷的時段數（第四步 Q3，只揭露、不改計數）。
+    # 兩個鍵都只在有內容時才加（舊報告、乾淨資料不變）。
+    invalid = {}
+    for p in points:
+        for column, item in (p.get('invalid_inputs') or {}).items():
+            agg = invalid.setdefault(column, dict(source=item['source'], windows=0, rows=0))
+            agg['windows'] += 1
+            agg['rows'] += item['rows']
+    if invalid:
+        result['invalid_inputs'] = invalid
+    interrupted = interrupted_alarms(points)
+    if interrupted:
+        result['interrupted_by_unavailable'] = interrupted
+    return result
 
 
 class DataWorkspace:
@@ -424,11 +865,18 @@ class DataWorkspace:
         frame.columns = names
         return frame
 
-    def create_snapshot(self, upload_id, mapping, *, title='', sheet=None, header_row=1, encoding='utf-8-sig', delimiter=','):
+    def create_snapshot(self, upload_id, mapping, *, title='', sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
+                        range_confirmed=False):
+        """保存資料版本。2026-10 P0-11：宣告正規化（空宣告不寫入，身分與改動前逐位元相同）；量測極限疑似被填成規格界限
+        （數值逐步越界）時，沒有 range_confirmed=True 不保存（RangeConfirmationRequired，使用者裁決 Q5）。"""
         parse = dict(sheet=sheet, header_row=header_row, encoding=encoding, delimiter=delimiter)
         raw = self.read_upload(upload_id, **parse)
-        spec = {**mapping, 'header_row': int(header_row)}
+        spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
         frame, summary = normalize_frame(raw, spec)
+        suspected = suspected_columns(summary)
+        if suspected and range_confirmed is not True:
+            raise RangeConfirmationRequired(excursion_warning(summary, spec) + ' 如果確定填的是儀表量程（不是規格界限），'
+                                            '請勾選「我確認這是儀表量程，不是規格界限」後再保存。本次未保存。')
         # Python's JSON float representation round-trips binary64, including tiny
         # signals. pandas.to_json's decimal precision cap can silently zero them.
         columns = {c: [None if pd.isna(v) else v.isoformat() if isinstance(v, pd.Timestamp)
@@ -437,6 +885,8 @@ class DataWorkspace:
         identity = _digest(_json(dict(upload=upload_id, mapping=spec, parse=parse, data_digest=digest)).encode())
         rec = dict(id=uuid4().hex, identity=identity, created_at=_now(), title=str(title or '匯入資料').strip()[:100],
                    upload_id=upload_id, mapping=spec, parse=parse, summary=summary, data_path=data_path, data_sha256=digest)
+        if suspected:  # 不在身分裡：只記錄保存時有人確認過（可追溯）
+            rec['range_confirmation'] = dict(confirmed=True, columns=suspected)
         with self._connect() as con:
             con.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?,?)', (rec['id'], identity, _json(rec)))
             row = con.execute('SELECT body FROM snapshots WHERE identity=?', (identity,)).fetchone()

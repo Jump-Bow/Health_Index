@@ -19,7 +19,7 @@ from ..health import HealthIndex
 from . import fwer_rule as _fwer_rule
 from . import policy as _policy
 from .bundle import build_bundle, load
-from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot
+from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot, invalid_points, rows_text
 from .sources import segment_starts, stop_gap_conflict, stop_gap_conflict_message
 
 
@@ -45,6 +45,29 @@ def _range(frame, start, end):
 def _descriptor(frame):
     return dict(start=frame.timestamp.iloc[0].isoformat(), end=frame.timestamp.iloc[-1].isoformat(),
                 rows=len(frame), source_rows=frame.source_row.astype(int).tolist())
+
+
+def _invalid_training_message(training, x, columns, summary):
+    """訓練範圍含無效值時的白話訊息（2026-10 P0-11）：指名儀表、筆數、原檔列；有宣告時附上整份資料的分類；
+    建議可以改從哪裡開始（範圍內最後一筆無效值的下一筆）。擋的條件不變。"""
+    found = invalid_points(x, training.source_row.to_numpy(), columns, columns)
+    declared = (summary or {}).get('declared_invalid') or {}
+    parts = []
+    for column, item in found.items():
+        text = f"{column} {item['rows']} 筆（原檔列 {rows_text(item)}"
+        d = declared.get(column)
+        if d:
+            kinds = [f"代碼 {code} {n} 筆" for code, n in d['codes'].items()] + (
+                [f"超出量測極限 {d['out_of_range']} 筆"] if d['out_of_range'] else [])
+            text += f"；此資料版本依宣告標為無效：整份資料{'、'.join(kinds)}"
+        parts.append(text + '）')
+    last = int(np.flatnonzero(~np.isfinite(x).all(axis=1))[-1])
+    advice = '請改選其他範圍。'
+    if last + 1 < len(training):
+        t = training.timestamp.iloc[last + 1]
+        advice = (f"可改從 {t.tz_convert('Asia/Taipei').strftime('%Y-%m-%d %H:%M')}（台灣時間）開始（輸入欄填 {t.isoformat()}）"
+                  '，或改選其他範圍。')
+    return f"訓練範圍內有儀表無效值：{'、'.join(parts)}。系統不補值，也不刪列拼接。{advice}"
 
 
 def _calibration(model, messages=()):
@@ -208,14 +231,18 @@ class CandidateWorkspace(DataWorkspace):
         breaks = pd.Series(segment_starts(frame, stop_gap_minutes=stop_gap, sample_seconds=cadence),
                            index=frame.index).gt(0)
         minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
+        columns = [d['feature_map'][c] for c in model.x_columns]
         for _, segment in frame.groupby(breaks.cumsum(), sort=False):
             if segment.grade_label.iloc[0] != d['product'] or segment['mode'].iloc[0] != 'steady':
                 continue
             strict = (segment.timestamp.diff().dt.total_seconds() - cadence).abs().gt(1e-6).to_numpy()
-            for first in [0] + [int(i) for i in np.flatnonzero(strict)]:
+            # 2026-10 P0-11：含無效值（NaN）的列視為斷點，建議的訓練範圍拿去預覽一定能過
+            invalid = ~np.isfinite(segment[columns].to_numpy(dtype=float)).all(axis=1)
+            starts = sorted({0, *(int(i) for i in np.flatnonzero(strict)), *(int(i) + 1 for i in np.flatnonzero(invalid))})
+            for first in starts:
                 group = segment.iloc[first:]
                 n = max(minimum, int(len(group) * .6))
-                if len(group) >= n + 2 * w and not strict[first + 1:first + n].any():
+                if len(group) >= n + 2 * w and not strict[first + 1:first + n].any() and not invalid[first:first + n].any():
                     return dict(report_id=report_id, snapshot_id=snapshot_id, train_start=group.timestamp.iloc[0].isoformat(),
                                 train_end=group.timestamp.iloc[n - 1].isoformat(), compare_start=group.timestamp.iloc[n + w].isoformat(),
                                 compare_end=group.timestamp.iloc[-1].isoformat())
@@ -238,8 +265,8 @@ class CandidateWorkspace(DataWorkspace):
             raise ValueError('訓練須為同一生產段、固定取樣間隔的連續資料；不可跨缺口或 campaign。')
         columns = [d['feature_map'][c] for c in model.x_columns]
         x = training[columns].to_numpy(dtype=float)
-        if not np.isfinite(x).all():
-            raise ValueError('訓練資料有缺值或非有限值；請修正來源資料，系統不會插補或刪列。')
+        if not np.isfinite(x).all():  # 2026-10 P0-11：條件不變，訊息指名儀表、原檔列與可改用的起點
+            raise ValueError(_invalid_training_message(training, x, columns, rec.get('summary')))
         if np.any(np.ptp(x, axis=0) == 0):
             raise ValueError('訓練參數沒有變異，請確認感測器或改選資料範圍。')
         # M1 used the identical frozen contract and anchor. Reuse only coverage,

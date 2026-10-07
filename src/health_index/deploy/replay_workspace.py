@@ -17,6 +17,7 @@ import pandas as pd
 from . import policy as _policy
 from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
+from .data_workspace import interrupted_alarms, rows_text  # interrupted_alarms：2026-10 P0-11 移到 data_workspace 共用
 
 # 資料管理「套用」不是監控設定裡的現役模型，也沒有通過上線驗收（第三步 Q2 裁決）：首頁與確認框一律這樣標示
 OFFLINE_UNVERIFIED = '離線回播・效能未驗證'
@@ -31,6 +32,46 @@ def _excluded_label(point):
     觸發的硬閘代碼（例如 'spe'），那不是排除原因：只認 REASON_TEXT 的代碼，所以降級時段只算「加強檢查算不出結果」。"""
     codes = {str(reason).split(':', 1)[0] for reason in point['reasons']}
     return [text for code, text in REASON_TEXT.items() if code in codes] or ['無法判讀']
+
+
+def reason_text(point):
+    """一個時段的 reasons → 白話中文（報告、驗證視窗表、候選曲線 hover 共用；2026-10 P0-11）。
+
+    儀表無效值造成的無法判讀（nonfinite_input 且有 invalid_inputs）→「PRES 5 筆無效值（原檔列 232–236）」；舊報告沒有
+    invalid_inputs → 「資料有空白或無效值」；其他代碼照 REASON_TEXT，不認得的照原樣（例如硬閘名稱 spe）。
+    """
+    texts = []
+    for reason in point.get('reasons') or []:
+        code = str(reason).split(':', 1)[0]
+        if code == 'nonfinite_input' and point.get('invalid_inputs'):
+            texts.append('；'.join(f"{item['source']} {item['rows']} 筆無效值（原檔列 {rows_text(item)}）"
+                                  for item in point['invalid_inputs'].values()))
+        else:
+            texts.append(REASON_TEXT.get(code, str(reason)))
+    return '；'.join(texts)
+
+
+def invalid_inputs_check(results):
+    """驗證範圍內因儀表無效值而無法判讀的時段，指名儀表、筆數、台灣時間與原檔列（2026-10 P0-11；第四步 Q2 放寬：
+    另計、不擋，橘色 warn）。沒有就回 None。兩個模型用同一份資料，所以用原模型（沒有就第一個角色）的時段。"""
+    result = results.get('reference') or next(iter(results.values()))
+    per = {}
+    for p in result['points']:
+        for item in (p.get('invalid_inputs') or {}).values():
+            per.setdefault(item['source'], []).append((p, item))
+    if not per:
+        return None
+    parts = []
+    for source, hits in per.items():
+        shown = [f"{local_time(p['timestamp'])[:16]}～{local_time(p['end_timestamp'])[11:16]}（台灣時間），原檔列 {rows_text(item)}"
+                 for p, item in hits[:3]]
+        more = f'…另有 {len(hits) - 3} 段' if len(hits) > 3 else ''
+        parts.append(f"{source} {len(hits)} 段、共 {sum(item['rows'] for _, item in hits)} 筆（{'；'.join(shown)}{more}）")
+    windows = sum(1 for p in result['points'] if p.get('invalid_inputs'))
+    return check('invalid_inputs', True,
+                 f"其中 {windows} 段是儀表無效值造成，不算進比較，也不算健康或告警：{'、'.join(parts)}。"
+                 '如果排除的時段太多，請確認儀表或改選驗證範圍。', warn=True,
+                 instruments={source: len(hits) for source, hits in per.items()})
 
 
 def local_time(value):
@@ -71,20 +112,6 @@ def _unreadable(point):
     return point['raw_alarm'] is None or 'fwer_unavailable' in point['reasons']
 
 
-def interrupted_alarms(points):
-    """超標（raw_alarm）而且同一段號內緊鄰的前一個或後一個時段無法判讀的時段數（第四步 Q3）。算的是「時段數」，
-    不是被打斷的次數（已形成持續告警的時段也算）；揭露文字照此寫。無法判讀的時段會把連續計數歸零，這些超標是否其實
-    持續存在，系統無法判斷——只計數揭露，不改計數規則。"""
-    n = 0
-    for i, p in enumerate(points):
-        if not p.get('raw_alarm'):
-            continue
-        near = [points[j] for j in (i - 1, i + 1) if 0 <= j < len(points)
-                and points[j].get('segment', 0) == p.get('segment', 0)]
-        n += any(q['raw_alarm'] is None for q in near)
-    return n
-
-
 def validation_checks(*, results, summary, independence, window, min_windows):
     """工程驗證的檢查清單（可擴充結構，2026-10 3d）。就緒＝全部 ok；prepare_change 列出所有未通過項目的文字。
 
@@ -114,6 +141,10 @@ def validation_checks(*, results, summary, independence, window, min_windows):
                          f'排除 {excluded} 段無法判讀的時段（不算進比較，也不算健康或告警）：{detail}'
                          '（每段只算一次；同一段有多種原因時合併列出）。'
                          f'其餘 {common} 段可判讀的共同時段照常比較。', warn=True, count=excluded, reasons=counts))
+    if excluded:
+        named = invalid_inputs_check(results)  # 2026-10 P0-11：指名儀表（橘色）
+        if named:
+            out.append(named)
     interrupted = {role: interrupted_alarms(r['points']) for role, r in results.items()}
     if any(interrupted.values()):
         n = max(interrupted.values())

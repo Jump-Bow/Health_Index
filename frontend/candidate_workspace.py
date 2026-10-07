@@ -8,6 +8,7 @@ from dash import Input, Output, State, dcc, html, no_update
 import plotly.graph_objects as go
 
 from health_index.deploy.candidate_workspace import CandidateWorkspace
+from health_index.deploy.replay_workspace import reason_text
 
 try:
     from frontend import workbench as wb
@@ -110,6 +111,21 @@ def _fwer_role_notes(calibration):
     return notes
 
 
+def _invalid_notes(report):
+    """2026-10 P0-11：無法判讀的時段指名儀表（橘色）；超標被無法判讀時段打斷時醒目揭露（第四步 Q3）。舊報告沒有這些鍵 → 不顯示。"""
+    notes = []
+    invalid = report['reference_result'].get('invalid_inputs') or report['candidate_result'].get('invalid_inputs')
+    if invalid:
+        detail = '、'.join(f"{i['source']} {i['windows']} 個時段、共 {i['rows']} 筆" for i in invalid.values())
+        notes.append(html.P(f'無法判讀的時段中，儀表無效值造成的有：{detail}（不算健康也不算告警）。',
+                            style={'color': '#c2410c', 'fontWeight': 600}))  # 與驗證畫面 warn 同一個橘色
+    n = max(report['reference_result'].get('interrupted_by_unavailable', 0), report['candidate_result'].get('interrupted_by_unavailable', 0))
+    if n:
+        notes.append(wb.notice('有超標被無法判讀的時段打斷', f'有 {n} 個超標時段緊鄰「無法判讀」的時段。無法判讀的時段會把連續告警的'
+                               '計數歸零，所以這些超標是否其實持續存在，系統無法判斷；請查看曲線，必要時處理儀表後重新匯入。', 'warning'))
+    return notes
+
+
 def comparison_view(report):
     candidate = report['candidate']; plan = candidate['plan']; summary = report['summary']
     figure = go.Figure()
@@ -119,7 +135,7 @@ def comparison_view(report):
         for i, points in enumerate(groups.values()):
             figure.add_trace(go.Scatter(x=[p['timestamp'] for p in points], y=[p['health_index'] for p in points],
                 mode='lines+markers', name=label, legendgroup=key, showlegend=i == 0, connectgaps=False,
-                line={'color': color}, customdata=[[str(p['raw_alarm']), ', '.join(p['reasons'])] for p in points],
+                line={'color': color}, customdata=[[str(p['raw_alarm']), reason_text(p)] for p in points],  # P0-11：白話
                 hovertemplate='%{x}<br>健康度 %{y:.3f}<br>X 觸發 %{customdata[0]}<br>%{customdata[1]}<extra></extra>'))
     figure.update_layout(template='plotly_white', height=370, margin=dict(l=45, r=20, t=55, b=75),
                          yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]),
@@ -164,6 +180,7 @@ def comparison_view(report):
         html.P('比例只使用兩者共同可判讀的相同視窗。健康度相對各自基準，不能跨模型直接判定品質優劣。觸發少不代表較好。', className='pg-help'),
         html.P(f"原模型／候選未納入列數：{report['reference_result']['excluded_rows']}／{report['candidate_result']['excluded_rows']}；"
                f"無法判讀完整窗：{report['reference_result']['unavailable_windows']}／{report['candidate_result']['unavailable_windows']}。", className='pg-help'),
+        *_invalid_notes(report),
         dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
         wb.notice('下一步：切換「驗證與使用版本」', '可選另一批資料驗證，或保留原模型只換資料。確認後能套用至首頁的離線回播；真實製程仍需獨立資料與已知異常案例驗收。品質 Y、預測 Ŷ 均未判定。', 'unknown'),
         *calibration_notes,
