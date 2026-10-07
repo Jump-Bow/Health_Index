@@ -98,17 +98,23 @@ def _now() -> str:
 
 
 def _number(spec: Setting, raw: Any) -> float | int:
-    """把輸入轉成合法數值；不合法丟 ValueError（訊息給操作人員看）。"""
+    """把輸入轉成合法數值；不合法丟 ValueError（訊息給操作人員看）。
+
+    P0 收尾：畫面的數字輸入框在超出最小／最大值時回傳空值（None），原本訊息寫「必須是數字」，但使用者輸入的 0
+    本身是數字；空值與超出範圍一律寫「需介於 a–b」。"""
+    span = f'{spec.label}需介於 {spec.minimum:g}–{spec.maximum:g} {spec.unit}。'
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise ValueError(span)
     if isinstance(raw, bool):
-        raise ValueError(f'{spec.label}必須是數字。')
+        raise ValueError(f'{spec.label}必須是數字；' + span)
     try:
         value = float(str(raw).strip()) if isinstance(raw, str) else float(raw)
     except (TypeError, ValueError):
-        raise ValueError(f'{spec.label}必須是數字。') from None
+        raise ValueError(f'{spec.label}必須是數字；' + span) from None
     if not math.isfinite(value):
-        raise ValueError(f'{spec.label}必須是數字。')
+        raise ValueError(f'{spec.label}必須是數字；' + span)
     if not spec.minimum <= value <= spec.maximum:
-        raise ValueError(f'{spec.label}必須介於 {spec.minimum:g}～{spec.maximum:g} {spec.unit}。')
+        raise ValueError(span)
     if spec.integer and value != int(value):
         raise ValueError(f'{spec.label}必須是整數。')
     return int(value) if value == int(value) else value

@@ -178,6 +178,42 @@ $env:PYTHONPATH = 'src'
 
 介面預設把模型 `.joblib`、`registry.json`、`incidents.json` 與 `batch_analyses/` 存在專案 `data/models`（與 `data/workspace` 同在 `data/` 底下，不進版控）；可用 `HEALTH_INDEX_MODELS_DIR` 指定。舊版預設的 `%TEMP%\health_index_demo_models` 可能被系統清理；若首頁提示舊位置有資料，請先關閉程式，再執行 `.\.venv\Scripts\python.exe -m health_index.deploy.storage import-legacy` 匯入（不會刪除來源）。
 
+#### 2.5a 第一次用新版開啟、舊位置有資料時（2026-10）
+
+新版不會自動搬移舊資料。第一次開啟時，如果舊的預設位置（`%TEMP%\health_index_demo_models` 或 `C:\Users\<使用者>\.health_index\models`）有模型資料，首頁會寫「在舊的預設位置找到模型資料，系統已暫停新增產線」，這時新增產線或建模都會被擋下。這是保護機制，不是故障。請照下面做：
+
+1. **先不要新增或重建產線。** 展開首頁提示裡的「工程師處理方式」，可以看到舊位置的路徑、有幾條產線紀錄，以及可以直接複製的完整指令。
+2. **關閉程式**：在執行介面的 PowerShell 視窗按 `Ctrl+C`，確認服務已停止。
+3. **在專案資料夾開 PowerShell，先試算（不會更動任何檔案）：**
+
+   ```powershell
+   Set-Location 'D:\奇美\PIMS資料分析'
+   .\.venv\Scripts\python.exe -m health_index.deploy.storage import-legacy --dry-run
+   ```
+
+   畫面會列出「將複製」的檔案。若出現「有 2 個舊位置有資料，請用 --from 指定」，請照首頁提示的路徑加上 `--from`，例如：
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m health_index.deploy.storage import-legacy --from "C:\Users\<使用者>\.health_index\models" --dry-run
+   ```
+
+4. **確認無誤後正式匯入**（同一行去掉 `--dry-run`）：
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m health_index.deploy.storage import-legacy
+   ```
+
+   匯入只複製、不刪除舊位置的任何檔案；目標已有內容不同的同名檔案時會整批不做，並列出衝突的檔名，請工程師比對後再決定。
+5. **重新啟動介面**（指令見上方「2. UI 啟動、頁面入口與操作」），首頁會出現舊的產線。
+6. **注意**：匯入的舊模型是用舊驗收方式建的（只在基準段後半量誤報），會直接當成已啟用的現役版本上首頁，沒有經過 2026-10 新加的啟用關卡。建議到「監控設定 → 版本與驗收紀錄」查看，必要時用新精靈重建並啟用。
+7. **確定不要舊資料時**，改執行下面這行（不刪除任何檔案，只是不再提醒）：
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m health_index.deploy.storage acknowledge --ignore-legacy --yes
+   ```
+
+這個工具的子指令只有 `verify`（檢查）、`backup`（停機備份）、`import-legacy`（匯入舊位置）、`acknowledge`（確認放棄追蹤上次的狀態）四個；沒有 `status`、`rebind`。
+
 按「保存分析並完成」後，批次模型、凍結前處理、基準 X*／Y、確認依據、訓練可用截止時間、測試 X* 及當時評分會保存為 `batch_analyses/<分析編號>.zip`。其中 JSON 報告可由工作台重新查看，不依賴服務記憶體，也不會登錄為現役模型。單份檔案損毀會提示檔名，其他報告仍可使用。
 
 未保存的切批／轉換／建模進度在重啟後失效；瀏覽器重新整理也不恢復精靈進度。已保存報告目前是唯讀回看，沒有一鍵還原到九步重新編輯的功能。保存模型在當前環境已測重算一致；未驗證跨套件／程式升版的相容性，不應匯入不可信模型檔。長期使用請定期關閉程式後執行 `.\.venv\Scripts\python.exe -m health_index.deploy.storage backup`。

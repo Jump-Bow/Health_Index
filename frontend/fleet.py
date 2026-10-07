@@ -109,7 +109,8 @@ def _pending_text(a: dict) -> str | None:
     pv = a.get("pending_version") if a.get("status") == "placeholder" else None
     if not pv:
         return None
-    why = (f"；未通過：{pv['first_reason']}" if pv.get("first_reason") else
+    from frontend import workbench as wb
+    why = ("；" + wb.pending_reason(pv) if pv.get("first_reason") else
            "；符合啟用條件，可到監控設定啟用" if pv.get("allowed") else "")
     return f"尚未啟用現役模型（另有待啟用 v{pv['version']}{why}）"
 
@@ -120,7 +121,7 @@ def _line_card(a: dict, selected: bool) -> html.Div:
     pv = a.get("pending_version") if a["status"] == "placeholder" else None
     if pv:  # 3c：建模被擋後不再顯示「待建模」（使用者會以為建模失敗而一再重建）
         txt = f"○ 待啟用（v{pv['version']}）"
-    hp = (f"健康度 {a['health']}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
+    hp = (f"健康度 {_hi3(a['health'])}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
           else (_pending_text(a) or "尚未建立監控模型") if a["status"] == "placeholder" else "（資料源不可得）")
     ai = a.get("active_incidents", 0)
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
@@ -163,6 +164,12 @@ def line_cards(overview: dict, selected_pid: str | None = None) -> list:
     return [banner, html.Div([_line_card(a, a["process_id"] == selected_pid) for a in assets])]
 
 
+def _hi3(value) -> str:
+    """健康度一律取 3 位小數（P0 收尾）；與 workbench.hi3 同一寫法。"""
+    from frontend import workbench as wb
+    return wb.hi3(value)
+
+
 def _section(title: str, body) -> html.Div:
     return html.Div([html.Div(title, style={"fontWeight": 500, "margin": "12px 0 6px", "fontSize": "15px"}), body],
                     style={"borderTop": "1px solid #eef0f4", "paddingTop": "8px"})
@@ -173,14 +180,14 @@ def _realtime_view(rt: dict) -> html.Div:
         return html.Div(f"（歷史記錄無法判讀：{rt['unavailable']}）",
                         style={"color": "#51607a", "background": "#f6f7f9", "padding": "10px 14px", "borderRadius": "8px"})
     _t, col = _STATUS.get(rt["current_status"], _STATUS["unknown"])
-    head = html.Div(f"資料末窗：{_t}　健康度 {rt['current_health']}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
+    head = html.Div(f"資料末窗：{_t}　健康度 {_hi3(rt['current_health'])}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
                     f"完整回播共 {rt['n_alarms']} 個製程告警窗" + (f"、{rt['n_quality_alarms']} 個品質飄移窗" if rt["has_y_mapping"] else ""),
                     style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
     timestamps = [p['ts'] for p in rt['points'] if p.get('ts')]
-    period = (f"圖示資料時間：{timestamps[0]} 至 {timestamps[-1]}（各窗起點）" if timestamps else
-              "此資料源未提供時間戳，圖表僅顯示時間窗順序。")
     from frontend import workbench as wb
-    pending = ([html.Div(f"待確認：最後一段單次超標（資料時間 {rt.get('evidence_time') or '未提供'}）",
+    period = (f"圖示資料時間：{wb.shown_time(timestamps[0])} 至 {wb.shown_time(timestamps[-1])}（各窗起點）" if timestamps else
+              "此資料源未提供時間戳，圖表僅顯示時間窗順序。")
+    pending = ([html.Div(f"待確認：最後一段單次超標（資料時間 {wb.shown_time(rt.get('evidence_time')) or '未提供'}）",
                          style={"color": "#946200", "fontSize": "13px"})] if rt.get("pending") else [])
     return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True), html.Div(period, className="pg-help"),
                      dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
@@ -201,7 +208,7 @@ def _alarm_history_view(alarms: list) -> html.Div:
             html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
             # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
             html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
-            html.Div(f"健康 {it['health']}｜可信 {it['confidence']}｜{it.get('detected_at', '')[:19]}",
+            html.Div(f"健康 {_hi3(it['health'])}｜可信 {it['confidence']}｜{it.get('detected_at', '')[:19]}",
                      style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"}),
         ], style={"borderBottom": "1px solid #f0f2f6", "padding": "6px 0"}))
     return html.Div(rows)

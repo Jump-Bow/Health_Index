@@ -1251,10 +1251,12 @@ def _pending_version(models: list[dict], criteria: dict | None) -> dict:
     if not pend:
         return {}
     m = max(pend, key=lambda x: x["version"])
-    info: dict = {"version": m["version"], "model_id": m["id"], "allowed": None, "first_reason": None}
+    info: dict = {"version": m["version"], "model_id": m["id"], "allowed": None, "first_reason": None, "more_reasons": 0}
     if criteria is not None:
         blockers = activation.activation_blockers(m.get("acceptance"), criteria)
-        info.update(allowed=not blockers, first_reason=blockers[0]["reason"] if blockers else None)
+        # P0 收尾：其餘原因數也帶上，畫面寫「另有 N 項」，不能只顯示第一個把較嚴重的藏起來
+        info.update(allowed=not blockers, first_reason=blockers[0]["reason"] if blockers else None,
+                    more_reasons=max(0, len(blockers) - 1))
     return {"pending_version": info}
 
 

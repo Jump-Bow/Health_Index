@@ -21,6 +21,8 @@ from .data_workspace import interrupted_alarms, rows_text  # interrupted_alarms�
 
 # 資料管理「套用」不是監控設定裡的現役模型，也沒有通過上線驗收（第三步 Q2 裁決）：首頁與確認框一律這樣標示
 OFFLINE_UNVERIFIED = '離線回播・效能未驗證'
+# P0 收尾：回退到 r0（首次切換前封存的原登錄模型與評分結果）時的標示；它不是一份沒驗證過的新資料
+BASELINE_REPLAY = '原登錄版本快照・離線回播'
 
 # 無法判讀／降級時段的原因代碼 → 中文（2026-10 3d；P0-11 之後會再指名到儀表）
 REASON_TEXT = {'nonfinite_input': '資料有空白或無效值', 'nonfinite_score': '分數算不出有限值',
@@ -101,7 +103,14 @@ def check(code, ok, text, *, warn=False, **detail):
 
 
 def _min_windows_check(common, minimum, *, whose='這次'):
+    """可判讀的共同時段數 ≥ max(1, 目前設定)。P0 收尾：設定為 0（不設下限）時照實寫「不設下限，至少需 1 段可比較」，
+    不寫成「目前設定的最少 1 段」（與設定頁的 0 對不上）。"""
     need = max(1, int(minimum))
+    if int(minimum) <= 0:
+        return check('min_windows', common >= need,
+                     f'可判讀的共同時段 {common} 段（目前設定不設下限，至少需 1 段可比較）。' if common >= need else
+                     f'目前設定不設下限，但至少需 1 段可判讀的共同時段才能比較；{whose}只有 {common} 段。',
+                     need=need, common=common)
     return check('min_windows', common >= need,
                  f'可判讀的共同時段 {common} 段，達到目前設定的最少 {need} 段。' if common >= need else
                  f'依目前設定，至少要 {need} 段可判讀的共同時段；{whose}只有 {common} 段。', need=need, common=common)
@@ -179,7 +188,8 @@ def time_regression(current_end, new_end):
     """套用後首頁資料時間會不會倒退（2026-10 P0-10）。
 
     兩邊都有時區而且新的較早 → ``{comparable: True, current_end, new_end, seconds}``（commit 要明確勾選確認）；
-    其中一邊沒有時間或沒有時區 → ``{comparable: False, ...}``（只提示請人自行核對，不擋）；沒有倒退 → None。
+    其中一邊沒有時間或沒有時區 → ``{comparable: False, ...}``（無法判斷會不會倒退；P0 收尾起同樣要勾選「我已自行
+    核對時間」才能套用——使用者裁決：時間倒退須確認，回退同樣適用）；沒有倒退 → None。
     兩邊都沒有時間（內建資料沒有時間欄）→ None。
     """
     if current_end is None and new_end is None:
@@ -541,6 +551,8 @@ class ReplayWorkspace(CandidateWorkspace):
         else:
             initial = self._capture_legacy(registry, models_dir, pid)
         if rollback_id and (not head or not _same(target['process'], identity)): raise ValueError('回退版本不屬於此製程身分。')
+        if rollback_id and head['binding_id'] == rollback_id:  # P0 收尾：回退到目前版本是沒有變化的「變更」，不允許
+            raise ValueError(f"r{head['revision']} 就是目前正在使用的版本，不需要回退；請選另一個版本。")
         legacy_state = dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset'))
         # 2026-10 P0-10：首頁資料時間不得無聲倒退（回退同樣適用）
         try:  # 目前版本證據讀不到時（例如損壞，正要回退）不能因此擋住預覽：當成無法判斷，只提示
@@ -602,6 +614,10 @@ class ReplayWorkspace(CandidateWorkspace):
                 raise ValueError(f"首頁資料時間會倒退（目前到 {local_time(regression['current_end'])}，"
                                  f"這次只到 {local_time(regression['new_end'])}）；"
                                  '請勾選「我了解首頁資料時間會倒退到較早的時段」後再套用。本次未切換。')
+            if regression and not regression.get('comparable') and approval.get('ack_time_regression') is not True:
+                # P0 收尾（使用者裁決：時間倒退須確認，回退同樣適用）：無法比較時不知道會不會倒退，由人自行核對
+                raise ValueError('無法判斷首頁資料時間會不會倒退（原版本或這次套用的資料時間沒有時區，或讀不到）；'
+                                 '請自行核對兩邊的資料時間，勾選「我已自行核對時間」後再套用。本次未切換。')
             identity, p = self._process(registry, plan['process']['id'])
             if not _same(identity, plan['process']): raise ValueError('製程身分已變更，請重新預覽。')
             if plan['legacy_state'] != dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset')):
@@ -661,6 +677,8 @@ class ReplayWorkspace(CandidateWorkspace):
         try:
             view = self.current(registry, pid); report = view['report']; result = view['result']
             base.update(dataset=report['title'], workspace_report_id=report['id'])
+            if ((view.get('binding') or {}).get('evidence') or {}).get('kind') == 'baseline':  # P0 收尾：回退到原登錄版本快照，不是未驗證的新資料
+                base['version_label'] = f"工作區 r{head['revision']} · {BASELINE_REPLAY}"
             last = result['points'][-1] if result['points'] else None
             if last and last['health_index'] is not None and last['raw_alarm'] is not None and 'fwer_unavailable' not in last['reasons']:
                 base.update(health=last['health_index'], alarm=last['persisted_alarm'],

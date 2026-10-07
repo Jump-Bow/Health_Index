@@ -13,9 +13,10 @@ import plotly.graph_objects as go
 
 from health_index.deploy import storage
 from health_index.deploy.assets import AssetStore
-from health_index.deploy.replay_workspace import OFFLINE_UNVERIFIED, ReplayWorkspace, first_after_training, local_time, reason_text
+from health_index.deploy.replay_workspace import (BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace, first_after_training,
+                                                  local_time, reason_text)
 from frontend import workbench as wb
-from frontend.candidate_workspace import field, choices
+from frontend.candidate_workspace import axis_time_title, field, choices
 
 
 def selection(report, role, process, history):
@@ -74,16 +75,36 @@ def checks_view(report):
 
 
 def plan_token(plan, chosen):
-    """預覽的憑證：首頁資料時間會倒退（可比較）時，套用前必須勾選確認。"""
+    """預覽的憑證：首頁資料時間會倒退，或無法判斷會不會倒退（P0 收尾，使用者裁決）時，套用前必須勾選確認。"""
+    return dict(id=plan['id'], selection=chosen, time_regression=bool(plan.get('time_regression')))
+
+
+def ack_options(plan):
+    """時間確認勾選框的文字：會倒退 →「我了解…倒退」；無法判斷 →「我已自行核對時間」（P0 收尾）。"""
     regression = plan.get('time_regression') or {}
-    return dict(id=plan['id'], selection=chosen, time_regression=bool(regression.get('comparable')))
+    if regression and not regression.get('comparable'):
+        return [dict(label='我已自行核對時間：系統無法比較這次套用會不會讓首頁資料時間倒退，我已核對兩邊的資料時間', value='yes')]
+    return [dict(label='我了解首頁資料時間會倒退到較早的時段', value='yes')]
+
+
+def _is_baseline(evidence):
+    return (evidence or {}).get('kind') == 'baseline'
+
+
+def history_label(record, head_id=None):
+    """回退選單：r0 標「原登錄版本快照」；目前正在使用的版本標明、不能選（P0 收尾）。"""
+    title = '原登錄版本快照（首次切換前封存）' if _is_baseline(record.get('evidence')) else record['title']
+    label = f"r{record['revision']} · {title} · {wb.shown_time(record['created_at'], seconds=True)}"
+    return label + ' · 目前使用中（不能回退到自己）' if record['id'] == head_id else label
 
 
 def preview_view(plan):
     """變更預覽（2026-10 P0-10）：時間倒退紅框＋「離線回播・效能未驗證」藍框。"""
     before = f"r{plan['expected_revision']}" if plan['expected_revision'] >= 0 else '原登錄版本（將封存為 r0）'
     role_label = '候選模型' if plan['evidence']['role'] == 'candidate' else '原模型'
-    parts = [wb.notice('請核對這次變更', f"產線 {plan['display_name']} · {before} → {plan['target_title']} / {role_label}。"
+    baseline = _is_baseline(plan.get('evidence'))
+    target = '原登錄版本快照（首次切換前封存的原模型與評分結果）' if baseline else plan['target_title']
+    parts = [wb.notice('請核對這次變更', f"產線 {plan['display_name']} · {before} → {target} / {role_label}。"
              + ('這是回退。' if plan['action'] == 'rollback' else '這是啟用已保存的離線結果。') + '套用後首頁與產線趨勢同步切換。')]
     regression = plan.get('time_regression')
     if regression and regression.get('comparable'):
@@ -93,9 +114,14 @@ def preview_view(plan):
     elif regression:
         parts.append(wb.notice('無法判斷首頁資料時間會不會倒退',
             '原版本或這次套用的資料時間沒有時區（或沒有時間、原版本證據無法讀取），無法判斷這次套用會不會讓首頁資料時間倒退，'
-            '請自行核對。', 'unknown'))
-    parts.append(wb.notice(f'套用後首頁標示「{OFFLINE_UNVERIFIED}」',
-        f'套用後，首頁會標示「{OFFLINE_UNVERIFIED}」。這不是監控設定裡的「現役模型」，也沒有通過上線驗收（誤報率與偵測力都未知）。'))
+            '請自行核對兩邊的資料時間，並勾選下面的「我已自行核對時間」才能套用。', 'warning'))
+    if baseline:  # P0 收尾：r0 是原登錄模型的封存結果，不是一份沒驗證過的新資料
+        parts.append(wb.notice(f'套用後首頁標示「{BASELINE_REPLAY}」',
+            f'套用後，首頁會標示「{BASELINE_REPLAY}」：顯示首次切換前封存的原登錄模型與它當時的評分結果，不重新讀取資料源、'
+            '不重新評分。它仍是工作區的離線回播，不是監控設定裡的「現役模型」。'))
+    else:
+        parts.append(wb.notice(f'套用後首頁標示「{OFFLINE_UNVERIFIED}」',
+            f'套用後，首頁會標示「{OFFLINE_UNVERIFIED}」。這不是監控設定裡的「現役模型」，也沒有通過上線驗收（誤報率與偵測力都未知）。'))
     return html.Div(parts)
 
 
@@ -122,6 +148,7 @@ def layout():
             html.Div([field('開始時間（含時區）', dcc.Input(id='rv-start')),
                       field('結束時間（含時區）', dcc.Input(id='rv-end'))], className='dm-grid'),
             html.Div(id='rv-range-note'),
+            html.Div(id='rv-time-readout', role='status'),
             html.P('時間包含起訖列，須對應真實採樣時間。沿用原模型的機台、產品、單位、取樣周期及視窗起點。', className='pg-help'),
             dash_table.DataTable(id='rv-map', data=[], columns=[
                 dict(name='模型參數', id='model', editable=False),
@@ -158,7 +185,7 @@ def layout():
             html.Div([field('執行人姓名／工號', dcc.Input(id='rv-actor')),
                       field('本次更換／回退理由', dcc.Input(id='rv-note'))], className='dm-grid'),
             dcc.Checklist(id='rv-ack-regression', options=[dict(label='我了解首頁資料時間會倒退到較早的時段', value='yes')],
-                          value=[], style={'display': 'none'}),
+                          value=[], style={'display': 'none'}),  # 文字依預覽（會倒退／無法判斷）由 prepare 換掉
             dcc.Checklist(id='rv-confirm', options=[dict(label='已核對預覽：這是離線回播，效能未驗證，不是現役模型。', value='yes')], value=[]),
             html.Button('確認套用預覽的變更', id='rv-commit', disabled=True, className='pg-button primary'),
             html.Div(id='rv-commit-message', role='status'),
@@ -182,7 +209,8 @@ def figure(results):
                 hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<extra>%{fullData.name}</extra>'))
     fig.update_layout(height=330, margin=dict(l=40, r=20, t=45, b=65),
         legend=dict(orientation='h', y=1.15), yaxis=dict(title='健康度（1＝健康）', range=[0, 1.05]),
-        xaxis=dict(title='資料時間（缺時間戳時為視窗序號）', nticks=4))
+        xaxis=dict(title=axis_time_title((p.get('timestamp') for r in results.values() for p in r['points']),
+                                         '；缺時間戳時為視窗序號'), nticks=4))
     return fig
 
 
@@ -234,7 +262,7 @@ def report_view(report, role=None):
                       wb.fwer_note(state.get('fwer_rule'), half=False, legacy_enabled=state.get('enabled'),
                                    policy_snapshot=state.get('policy'))])
             for k, state in calibration.items() if state and (role is None or k == role)]
-    return html.Div([html.H3(report['title']), diff, html.P(f"報告 {report['id']} · 保存 {report['created_at']} · 固定離線結果", className='pg-help'),
+    return html.Div([html.H3(report['title']), diff, html.P(f"報告 {report['id']} · 保存 {wb.shown_time(report['created_at'], seconds=True)} · 固定離線結果", className='pg-help'),
         *status, *checks_view(report), *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
         table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
             alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
@@ -256,8 +284,9 @@ def report_view(report, role=None):
 
 def bound_panel(view, pid):
     b = view['binding']; report = view['report']; role = b['evidence']['role']
-    return html.Section([html.H2(f"目前使用：工作區 r{b['revision']} · {OFFLINE_UNVERIFIED}"),
-        html.P(f"套用時間 {b['created_at']} · 執行人 {b['approval']['actor']} · 理由 {b['approval']['note']}"),
+    label = BASELINE_REPLAY if _is_baseline(b.get('evidence')) else OFFLINE_UNVERIFIED
+    return html.Section([html.H2(f"目前使用：工作區 r{b['revision']} · {label}"),
+        html.P(f"套用時間 {wb.shown_time(b['created_at'], seconds=True)} · 執行人 {b['approval']['actor']} · 理由 {b['approval']['note']}"),
         wb.notice('此頁使用固定證據，不是即時現場資料', '查看或下載不重新評分、不建立正式告警。既有正式事件仍可從事件頁查看。'),
         html.Div([wb.button('驗證／更換／回退使用版本', {'type': 'ui-validation', 'pid': pid}),
                   wb.button('下載目前使用的完整證據', {'type': 'rv-bound-export', 'id': b['id']})], className='pg-actions'),
@@ -303,6 +332,15 @@ def register(app, *, data_dir, registry_path, models_dir):
                 {'source': {'options': [dict(label=c, value=c) for c in columns]}}, start, end, html.P(note, className='pg-help')
         except Exception as exc: return wb.notice('請調整資料或模型', str(exc), 'unknown'), [], {}, None, None, ''
 
+    @app.callback(Output('rv-time-readout', 'children'), Input('rv-start', 'value'), Input('rv-end', 'value'))
+    def time_hint(start, end):
+        """驗證範圍輸入框的台灣時間對照（P0 收尾：輸入欄是 UTC，不讓人自己換算 8 小時）。"""
+        if not start and not end:
+            return ''
+        return html.P(f"換算成台灣時間：{wb.shown_time(start) or '（未填）'} ～ {wb.shown_time(end) or '（未填）'}。"
+                      '輸入欄結尾 +00:00 表示 UTC（比台灣時間少 8 小時）；也可以直接輸入台灣時間並寫上 +08:00。',
+                      className='pg-help')
+
     @app.callback(Output('rv-v-confirm', 'value'), Input('rv-source', 'value'), Input('rv-snapshot', 'value'),
                   Input('rv-start', 'value'), Input('rv-end', 'value'), Input('rv-map', 'data'), prevent_initial_call=True)
     def changed_contract(*_): return []
@@ -328,7 +366,8 @@ def register(app, *, data_dir, registry_path, models_dir):
         try:
             r = store.validation(identity)
             roles = [dict(label='保留原模型，使用這份資料' if k == 'reference' else '使用候選模型與這份資料', value=k) for k in r['results']]
-            windows = [dict(label=f"{'原模型' if role == 'reference' else '候選'} · {p['timestamp']}", value=f'{role}:{i}')
+            windows = [dict(label=f"{'原模型' if role == 'reference' else '候選'} · {wb.shown_time(p['timestamp']) or f'第 {i + 1} 窗'}",
+                            value=f'{role}:{i}')
                 for role, result in r['results'].items() for i, p in enumerate(result['points'])]
             role = 'candidate' if 'candidate' in r['results'] else 'reference'  # 預設用剛驗證的候選（P0-10）
             return report_view(r), roles, role, r['process_id'], windows, None
@@ -344,9 +383,11 @@ def register(app, *, data_dir, registry_path, models_dir):
             fig = go.Figure()
             for c, source in r['declaration']['feature_map'].items():
                 fig.add_trace(go.Scatter(x=block.timestamp, y=block[source], name=f"{c} ({r['declaration']['model_units'][c]})"))
-            fig.update_layout(height=300, margin=dict(l=40, r=10, t=35, b=45), xaxis=dict(nticks=4), legend=dict(orientation='h'))
+            fig.update_layout(height=300, margin=dict(l=40, r=10, t=35, b=45), xaxis=dict(nticks=4, title=axis_time_title(block.timestamp)),
+                              legend=dict(orientation='h'))
             verdict = '持續告警，請核對製程' if point['persisted_alarm'] else '原始觸發，尚未達持續告警條件' if point.get('raw_alarm') else '本窗未觸發；產品品質仍未判定' if point.get('raw_alarm') is False else '本窗無法判讀'
-            return html.Div([wb.notice(verdict, f"資料時間 {point['timestamp']} 至 {point['end_timestamp']} · 健康度 {point['health_index']}"),
+            return html.Div([wb.notice(verdict, f"資料時間 {wb.shown_time(point['timestamp'])} 至 {wb.shown_time(point['end_timestamp'])}"
+                                                f" · 健康度 {wb.hi3(point['health_index'])}"),
                 dcc.Graph(figure=fig, responsive=True),
                 html.Details([html.Summary('工程明細：各層分數、原檔列號與旗標'),
                     html.Pre(json.dumps(point, ensure_ascii=False, indent=2), style={'whiteSpace': 'pre-wrap'})])])
@@ -357,8 +398,9 @@ def register(app, *, data_dir, registry_path, models_dir):
         if not pid: return '', []
         try:
             history = store.history(registry_path, pid)
-            options = [dict(label=f"r{r['revision']} · {r['title']} · {r['created_at'][:19]}", value=r['id']) for r in history]
             head = store.head(registry_path, pid)
+            head_id = (head or {}).get('binding_id')
+            options = [dict(label=history_label(r, head_id), value=r['id'], disabled=r['id'] == head_id) for r in history]
             if not head: return wb.notice('目前沿用原登錄版本', '首次套用前，預覽會封存原模型與完整回播結果供回退。'), options
             try:
                 view = store.current(registry_path, pid); b = view['binding']
@@ -369,7 +411,7 @@ def register(app, *, data_dir, registry_path, models_dir):
         except Exception as exc: return wb.notice('無法讀取版本', str(exc), 'unknown'), []
 
     @app.callback(Output('rv-plan', 'data'), Output('rv-preview', 'children'), Output('rv-confirm', 'value'),
-        Output('rv-ack-regression', 'style'), Output('rv-ack-regression', 'value'),
+        Output('rv-ack-regression', 'style'), Output('rv-ack-regression', 'value'), Output('rv-ack-regression', 'options'),
         Input('rv-prepare', 'n_clicks'), Input('rv-rollback', 'n_clicks'), State('rv-report', 'value'), State('rv-role', 'value'),
         State('rv-process', 'value'), State('rv-history', 'value'), prevent_initial_call=True, running=wb.busy_controls('version_preview'))
     def prepare(_use, _back, report, role, pid, history):
@@ -385,8 +427,9 @@ def register(app, *, data_dir, registry_path, models_dir):
                 plan = store.prepare_change(registry_path, models_dir, validation_id=report, role=role)
             token = plan_token(plan, selection(report, role, pid, history))
             ack_style = {} if token['time_regression'] else {'display': 'none'}
-            return token, preview_view(plan), [], ack_style, []
-        except Exception as exc: return None, wb.notice('尚未建立變更預覽', str(exc), 'unknown'), [], {'display': 'none'}, []
+            return token, preview_view(plan), [], ack_style, [], ack_options(plan)
+        except Exception as exc:
+            return None, wb.notice('尚未建立變更預覽', str(exc), 'unknown'), [], {'display': 'none'}, [], no_update
 
     @app.callback(Output('rv-plan', 'data', allow_duplicate=True), Output('rv-preview', 'children', allow_duplicate=True),
                   Output('rv-confirm', 'value', allow_duplicate=True), Output('rv-ack-regression', 'style', allow_duplicate=True),
@@ -397,7 +440,7 @@ def register(app, *, data_dir, registry_path, models_dir):
     @app.callback(Output('rv-commit', 'disabled'), Input('rv-plan', 'data'), Input('rv-confirm', 'value'), Input('rv-actor', 'value'),
                   Input('rv-note', 'value'), Input('rv-ack-regression', 'value'))
     def allow(plan, confirmation, actor, note, ack):
-        acknowledged = not (plan or {}).get('time_regression') or 'yes' in (ack or [])  # 首頁資料時間倒退要勾選確認
+        acknowledged = not (plan or {}).get('time_regression') or 'yes' in (ack or [])  # 會倒退或無法判斷都要勾選確認
         return not (plan and 'yes' in (confirmation or []) and str(actor or '').strip() and str(note or '').strip() and acknowledged)
 
     @app.callback(Output('rv-commit-message', 'children'), Output('registry-refresh', 'data', allow_duplicate=True),

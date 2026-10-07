@@ -207,7 +207,9 @@ def test_home_shows_pending_when_last_window_single_exceedance(tmp_path, monkeyp
     assert a["status"] == "healthy" and a["pending"] is True and ov["n_alarm"] == 0
     assert a["evidence_time"] == str(f["timestamp"].iloc[-1])
     text = str(wb.overview(ov))
-    assert "待確認：最後一段單次超標" in text and a["evidence_time"] in text
+    # 期望值改變（2026-10-07 P0 收尾）：首頁「資料末窗」不再顯示原始字串，一律標明時區（最終驗收：未標時區的時間會被
+    # 看錯 8 小時）；這份資料的時間沒有時區 → 寫「（資料未標時區）」、到分。要守的意思不變：待確認要附資料時間。
+    assert "待確認：最後一段單次超標" in text and "資料末窗 2026-01-01 04:59（資料未標時區）" in text
     assert "待確認：最後一段單次超標" in str(fleet._line_card(a, False))
 
 

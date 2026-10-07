@@ -441,7 +441,11 @@ def test_time_regression_needs_explicit_ack(ready):
 
 
 def test_time_regression_without_timezone_is_only_disclosed(ready, monkeypatch):
-    """WHY：其中一邊的資料時間沒有時區時無法比較；不能硬比（會誤判），也不能擋（沒有證據），只在預覽請人自行核對。"""
+    """WHY：其中一邊的資料時間沒有時區時無法比較；不能硬比（會誤判），只在預覽請人自行核對。
+
+    期望值改變（2026-10-07 P0 收尾，使用者裁決「時間倒退須確認，回退同樣適用」）：原本無法比較時「只提示、不擋」，
+    最終驗收實測從 2 月資料回退到沒有時區的原始快照（1 月）時倒退了一個月卻沒被攔下。無法判斷會不會倒退時，
+    改為必須由人自行核對、明確勾選（approval['ack_time_regression']）才能套用；仍然不硬比、不判定為倒退。"""
     w, inputs, root, _, _ = ready
     monkeypatch.setattr('health_index.deploy.demo.score_timeline', lambda *a, **kw: dict(
         all_points=[dict(health_index=.91, raw_alarm=False, persisted_alarm=False, status='ok', reasons=[], start=0, end=20,
@@ -449,7 +453,12 @@ def test_time_regression_without_timezone_is_only_disclosed(ready, monkeypatch):
     r = w.validate(inputs, registry_path=root / 'registry.json', models_dir=root)
     p = preview(w, r, root)
     assert p['time_regression']['comparable'] is False
-    assert apply(w, p, root)['revision'] == 1  # 不需勾選
+    with pytest.raises(ValueError, match='自行核對'):
+        apply(w, p, root)  # 沒勾「我已自行核對時間」：不切換
+    assert w.head(root / 'registry.json', 'P') is None
+    b = w.commit_change(p['id'], root / 'registry.json', root,
+                        dict(actor='engineer', note='checked both ends', confirmed=True, ack_time_regression=True))
+    assert b['revision'] == 1
 
 
 def test_prepare_change_rechecks_old_reports(ready):

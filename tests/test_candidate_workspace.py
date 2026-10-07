@@ -172,8 +172,12 @@ def test_reference_calibration_fallback_is_saved_not_hidden_by_good_candidate(ca
     assert w.comparison(report['id'])['calibration'] == report['calibration']
     from frontend.candidate_workspace import comparison_view
     rendered = str(comparison_view(report))
-    assert '原模型：FWER 使用訓練內校準' in rendered
-    assert '候選模型：FWER 使用訓練資料內的保留樣本校準' in rendered
+    # 期望值改變（2026-10-07 P0 收尾）：比較報告的校準說明改成白話「加強檢查」，不再出現「沿用設定：未啟用 FWER」等
+    # 舊字（最終驗收：與上方「候選依自己的訓練段長度判斷」矛盾）。後端計算提示（warnings）的原文不在本批範圍，照舊顯示。
+    # 要守的意思不變：原模型的「訓練內校準、非獨立」不能被候選蓋掉。
+    assert '原模型：加強檢查用訓練資料本身校準，不是獨立的比較樣本' in rendered
+    assert '候選模型：加強檢查用訓練資料內保留的比較樣本校準' in rendered
+    assert '沿用設定' not in rendered and 'FWER 使用' not in rendered
 
 
 def test_fwer_calibration_is_independent_of_comparison_values(case):

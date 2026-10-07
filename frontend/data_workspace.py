@@ -413,7 +413,8 @@ def snapshot_choices(records):
 
 
 def report_choices(records):
-    return [dict(label=f"{r['title']} · {r['model_id']} · {r['created_at'][:19]}", value=r['id']) for r in records]
+    return [dict(label=f"{r['title']} · {r['model_id']} · {wb.shown_time(r['created_at'], seconds=True)}", value=r['id'])
+            for r in records]
 
 
 def report_view(report):
@@ -433,7 +434,7 @@ def report_view(report):
                          p['source_rows'][0], p['source_rows'][-1]] for p in points],
             hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<br>原列 %{customdata[1]}–%{customdata[2]}<extra></extra>'))
     figure.update_layout(template='plotly_white', height=330, margin=dict(l=45, r=20, t=20, b=45),
-                         yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]), xaxis_title='資料時間（UTC）')
+                         yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]), xaxis_title=cw.axis_time_title(p['timestamp'] for p in result['points']))
     d = report['declaration']
     zone = (rec.get('mapping') or {}).get('timezone')
     return html.Div([
@@ -594,7 +595,9 @@ def register(app, *, data_dir, registry_path, models_dir):
             except Exception as exc:
                 models, message = [], wb.notice('模型名冊需要確認', str(exc), 'warning')
             labels = {'running': '未完成／執行中', 'failed': '失敗', 'complete': '完成'}
-            jobs = html.Ul([html.Li(f"{j['created_at'][:19]} · {labels[j['status']]} · {j['error'] or j['result_id'] or j['id']}") for j in workspace.jobs()])
+            # P0 收尾：紀錄時間是 UTC，換成台灣時間並標明（原本 [:19] 去掉時區，比台灣時間慢 8 小時又沒標）
+            jobs = html.Ul([html.Li(f"{wb.shown_time(j['created_at'], seconds=True)} · {labels[j['status']]} · "
+                                    f"{j['error'] or j['result_id'] or j['id']}") for j in workspace.jobs()])
             return sources, models, reports, message, jobs, str(Path(data_dir).resolve())
         except Exception as exc:
             return [], [], [], wb.notice('資料工作區無法讀取', str(exc), 'warning'), '', str(data_dir)
@@ -630,10 +633,11 @@ def register(app, *, data_dir, registry_path, models_dir):
 
     @app.callback(Output('dm-curve', 'figure'), Input('dm-snapshot', 'value'), Input('dm-curve-param', 'value'))
     def curve(snapshot_id, param):
-        figure = go.Figure()
+        figure = go.Figure(); axis_title = '資料時間'
         if snapshot_id and param:
             try:
                 rec, frame = store().read_snapshot(snapshot_id)
+                axis_title = cw.axis_time_title(frame.timestamp)  # P0 收尾：沒有時區的資料不宣稱 UTC
                 if param not in rec['mapping']['features']:
                     return figure
                 for machine, group in frame.groupby('machine_id', sort=False):
@@ -645,7 +649,7 @@ def register(app, *, data_dir, registry_path, models_dir):
             except Exception as exc:
                 figure.add_annotation(text=str(exc), showarrow=False)
         figure.update_layout(template='plotly_white', height=300, margin=dict(l=45, r=20, t=45, b=45),
-                             xaxis=dict(title='資料時間（UTC）', rangeslider=dict(visible=True, thickness=.12)))
+                             xaxis=dict(title=axis_title, rangeslider=dict(visible=True, thickness=.12)))
         return figure
 
     @app.callback(Output('dm-model-info', 'data'), Output('dm-model-message', 'children'), Output('dm-feature-map', 'data'),

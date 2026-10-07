@@ -37,6 +37,44 @@ def notice(title, text, tone="info"):
     return html.Div([html.Strong(title), html.Div(text)], className=f"pg-notice {tone}", role="status")
 
 
+def shown_time(value, *, seconds=False):
+    """畫面上的資料／紀錄時間（P0 收尾，最終驗收：多處直接顯示 UTC 或去掉時區的字串，看錯 8 小時）。
+
+    有時區 → 換成台灣時間並標「（台灣時間）」；沒有時區 → 原樣（到分或秒）加「（資料未標時區）」，不猜；
+    None 或空字串 → None；讀不懂 → 原樣字串。"""
+    if value is None or str(value).strip() == "":
+        return None
+    import pandas as pd
+    fmt = "%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M"
+    try:
+        t = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if pd.isna(t):
+        return str(value)
+    if t.tzinfo is None:
+        return t.strftime(fmt) + "（資料未標時區）"
+    return t.tz_convert("Asia/Taipei").strftime(fmt) + "（台灣時間）"
+
+
+def hi3(value):
+    """健康度一律取 3 位小數（P0 收尾：明細頁曾顯示 0.453816016835226）；沒有值回「—」。"""
+    try:
+        return f"{float(value):.3f}" if value is not None else "—"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def pending_reason(pv, *, prefix="未通過："):
+    """待啟用版本未通過的原因（首頁、產線明細、監控設定清單共用）：第一個原因，其餘寫「另有 N 項」，
+    不能只顯示第一個把較嚴重的藏起來（P0 收尾，畫面走查：調高最少時段數後只剩「時段不夠」，「抓不到偏移」被藏起）。"""
+    if not pv.get("first_reason"):
+        return None
+    more = int(pv.get("more_reasons") or 0)
+    tail = f"（另有 {more} 項未通過，請到「版本與驗收紀錄」查看全部原因）" if more else ""
+    return prefix + str(pv["first_reason"]).rstrip("。") + "。" + tail
+
+
 def channel_status(result):
     if not result or "unavailable" in result or result.get("alarm") is None or result.get("n_measured") == 0:
         return "資料不足", "unknown", "補足有效量測後重新判讀"
@@ -210,8 +248,10 @@ def segment_rule_note(result):
                   f"短於門檻的掉筆 {result.get('short_gaps', 0)} 處未切段。", className="pg-help")
 
 
-def policy_panel(state, *, error=None):
-    """「判斷規則設定」區塊（監控設定頁）：每條規則的白話說明、預設值、目前值與修改紀錄；修改需填姓名與理由。"""
+def policy_panel(state, *, error=None, saved=None):
+    """「判斷規則設定」區塊（監控設定頁）：每條規則的白話說明、預設值、目前值與修改紀錄；修改需填姓名與理由。
+
+    saved＝剛儲存成功的 {key, text}：重畫時把「已儲存」放回那一項的按鈕下方（P0 收尾）。"""
     head = [html.H3("判斷規則設定"),
             html.P("這些數值會直接改變告警判斷。修改後，首頁、產線明細、異常證據與之後的資料管理檢查都會改用新值；"
                    "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。",
@@ -223,8 +263,10 @@ def policy_panel(state, *, error=None):
         unit = item["unit"]
         last = (f"上次修改：{item['updated_by']}，{item['updated_at']}，理由：{item['reason']}" if not item["is_default"]
                 else "尚未修改（使用預設值）")
+        label = item["label"]  # 標題已有括號（加強檢查門檻（比較樣本段數））時把單位併進去，不疊兩組括號
+        title = f"{label[:-1]}，單位：{unit}）" if label.endswith("）") else f"{label}（{unit}）"
         rows.append(html.Div([
-            html.Strong(f"{item['label']}（{unit}）"), html.P(item["help"], className="pg-help"),
+            html.Strong(title), html.P(item["help"], className="pg-help"),
             html.Div(f"預設 {item['default']:g} {unit}；目前 {item['value']:g} {unit}"), html.Small(last),
             html.Div([dcc.Input(id={"type": "policy-value", "key": key}, type="number", value=item["value"],
                                 min=item["minimum"], max=item["maximum"], debounce=True, style={"width": "120px"}),
@@ -232,6 +274,9 @@ def policy_panel(state, *, error=None):
                       dcc.Input(id={"type": "policy-reason", "key": key}, type="text", placeholder="修改理由（必填）",
                                 style={"width": "280px"}),
                       button("儲存", {"type": "policy-save", "key": key}, primary=True)], className="pg-toolbar"),
+            # P0 收尾：儲存結果貼在這一項的按鈕下方（原本在整個區塊最後，按了看不到）
+            html.Div(notice("已儲存", saved["text"]) if (saved or {}).get("key") == key else None,
+                     id={"type": "policy-item-feedback", "key": key}, role="status"),
         ], className="pg-policy-item"))
     audit = state.get("audit") or []
     history = html.Details([html.Summary(f"修改紀錄（{len(audit)} 筆）"), html.Ul([
@@ -729,7 +774,7 @@ def save_policy(data_dir, key, value, actor, reason, version):
 def _pending_next_step(pv):
     """首頁「建議下一步」（只有待啟用版本的線）：查看驗收原因，並附第一個原因（設計 §6.3）。"""
     if pv.get("first_reason"):
-        why = "未通過：" + pv["first_reason"]
+        why = pending_reason(pv)
     elif pv.get("allowed"):
         why = "符合啟用條件，請到版本與驗收紀錄啟用"
     else:
@@ -852,9 +897,9 @@ def overview(data, search="", status="all", *, summary=True):
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
         cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
                  status_cell,
-                 f"{a['health']:.3f}" if a.get("health") is not None else "尚無有效分數",
+                 hi3(a["health"]) if a.get("health") is not None else "尚無有效分數",
                  html.Div([_pending_next_step(pv) if pv else next_steps.get(state, "確認資料"), *version_cells(a),
-                           html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}")
+                           html.Small(f"資料末窗 {shown_time(a.get('evidence_time')) or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
                            html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None]),
@@ -888,7 +933,7 @@ def settings_list(items, search="", selected=None):
         pv = p.get("pending_version")  # 2026-10 第三步 3c：另有待啟用版本
         pending_note = None
         if pv:
-            why = (f"未通過：{pv['first_reason']}" if pv.get("first_reason") else
+            why = (pending_reason(pv) if pv.get("first_reason") else
                    "可啟用，請到版本與驗收紀錄啟用" if pv.get("allowed") else "能否啟用：判斷規則設定讀不到")
             if model:
                 pending_note = f"另有待啟用 v{pv['version']}（{why}）"

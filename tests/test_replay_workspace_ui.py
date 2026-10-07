@@ -109,10 +109,14 @@ def test_time_regression_preview_needs_ack_to_enable_commit(ready):
     token = ui.plan_token(plan, ui.selection(short['id'], 'candidate', 'P', None))
     assert allow(token, ['yes'], 'engineer', 'note', []) is True          # 停用
     assert allow(token, ['yes'], 'engineer', 'note', ['yes']) is False    # 勾了才可按
-    # 不可比較（沒有時區）時只提示、不要求勾選
+    # 期望值改變（2026-10-07 P0 收尾，使用者裁決「時間倒退須確認，回退同樣適用」）：不可比較（沒有時區）時，原本只提示、
+    # 不要求勾選；最終驗收實測回退到沒有時區的原始快照倒退了一個月卻沒被攔下。改為要勾「我已自行核對時間」才能按。
     plan2 = {**plan, 'time_regression': dict(comparable=False, current_end='2026-08-01 00:19:00', new_end=None)}
     assert '無法判斷這次套用會不會讓首頁資料時間倒退' in str(ui.preview_view(plan2))
-    assert allow(ui.plan_token(plan2, token['selection']), ['yes'], 'engineer', 'note', []) is False
+    token2 = ui.plan_token(plan2, token['selection'])
+    assert allow(token2, ['yes'], 'engineer', 'note', []) is True          # 停用
+    assert allow(token2, ['yes'], 'engineer', 'note', ['yes']) is False    # 勾了才可按
+    assert '我已自行核對時間' in str(ui.ack_options(plan2)) and '倒退到較早' in str(ui.ack_options(plan))
 
 
 def test_commit_callback_forwards_time_regression_ack(ready):

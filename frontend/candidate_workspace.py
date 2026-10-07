@@ -21,8 +21,48 @@ def field(label, component, hint=None):
                      html.Small(hint, className='pg-help') if hint else None], className='dm-field')
 
 
+AXIS_TIME_TITLE = '資料時間（UTC；台灣時間＝UTC＋8 小時）'  # P0 收尾：圖上的時間是 UTC，明講並附換算，不讓人看錯 8 小時
+AXIS_NAIVE_TIME_TITLE = '資料時間（資料未標時區）'
+
+
+def axis_time_title(values, suffix=''):
+    """圖表橫軸標題依資料本身決定（P0 收尾驗證回報：內建資料的原始快照沒有時區，橫軸卻寫 UTC 叫人加 8 小時）。
+
+    有任一時間帶時區 → 標 UTC 並附換算；全部沒有時區或只有視窗序號 → 標「資料未標時區」，不猜。"""
+    import pandas as pd
+    if isinstance(values, pd.Series) and pd.api.types.is_datetime64_any_dtype(values):
+        aware = values.dt.tz is not None
+    else:
+        aware = False
+        for v in values:
+            if v is None or isinstance(v, (int, float)):
+                continue
+            try:
+                t = pd.Timestamp(v)
+            except (TypeError, ValueError):
+                continue
+            if not pd.isna(t) and t.tzinfo is not None:
+                aware = True
+                break
+    base = AXIS_TIME_TITLE if aware else AXIS_NAIVE_TIME_TITLE
+    return base[:-1] + suffix + '）' if suffix else base
+
+
 def choices(records):
-    return [dict(label=f"{r['title']} · {r['created_at'][:19]} · {r['id'][:8]}", value=r['id']) for r in records]
+    return [dict(label=f"{r['title']} · {wb.shown_time(r['created_at'], seconds=True)} · {r['id'][:8]}", value=r['id'])
+            for r in records]
+
+
+def time_readout(start, end, compare_start, compare_end):
+    """候選時間輸入框的台灣時間對照（P0 收尾，最終驗收：輸入框是 UTC，使用者要自己換算）。空白的欄位不列。"""
+    parts = []
+    for label, a, b in (('訓練', start, end), ('比較', compare_start, compare_end)):
+        if a or b:
+            parts.append(f"{label} {wb.shown_time(a) or '（未填）'} ～ {wb.shown_time(b) or '（未填）'}")
+    if not parts:
+        return ''
+    return html.P('換算成台灣時間：' + '；'.join(parts) + '。輸入欄的時間結尾 +00:00 表示 UTC（比台灣時間少 8 小時）；'
+                  '也可以直接輸入台灣時間並寫上 +08:00。', className='pg-help')
 
 
 def plan_inputs(snapshot, report, start, end, compare_start, compare_end):
@@ -49,6 +89,7 @@ def layout():
                 field('比較開始（含時區）', dcc.Input(id='cw-compare-start', type='text')),
                 field('比較結束（含時區）', dcc.Input(id='cw-compare-end', type='text')),
             ], className='dm-grid'),
+            html.Div(id='cw-time-readout', role='status'),
             html.P('建議時間只按順序分段，不會自動認定合格。訓練必須連續、同產品、同生產段且無缺值；比較段較晚，中間至少隔一個評分窗。', className='pg-help'),
             wb.button('預覽訓練與比較範圍', 'cw-prepare', primary=True),
             html.Div(id='cw-prepare-message', role='status'),
@@ -139,7 +180,8 @@ def comparison_view(report):
                 hovertemplate='%{x}<br>健康度 %{y:.3f}<br>X 觸發 %{customdata[0]}<br>%{customdata[1]}<extra></extra>'))
     figure.update_layout(template='plotly_white', height=370, margin=dict(l=45, r=20, t=55, b=75),
                          yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]),
-                         xaxis=dict(title='資料時間（UTC）', nticks=4, tickangle=0),
+                         xaxis=dict(title=axis_time_title(p['timestamp'] for k in ('reference_result', 'candidate_result')
+                                                          for p in report[k]['points']), nticks=4, tickangle=0),
                          legend=dict(orientation='h', y=1.12, yanchor='bottom', x=0))
     rows = []
     for key, label in [('reference', '原模型'), ('candidate', '候選模型')]:
@@ -151,17 +193,20 @@ def comparison_view(report):
     calibration_notes = []
     for key, label in [('reference', '原模型'), ('candidate', '候選模型')]:
         state = calibration.get(key)
+        # P0 收尾（批判 overclaim）：原本未開時寫「沿用設定：未啟用 FWER。」，與上方「候選依自己的訓練段長度判斷，
+        # 不沿用原模型的設定」直接矛盾；開不開、為什麼由下方 _fwer_role_notes 說明，這裡只補校準方式（白話、不寫英文代碼）。
         if state is None:
             text = '這份舊報告未保存校準資訊；不能確認校準狀態。'
         elif not state['enabled']:
-            text = '沿用設定：未啟用 FWER。'
+            text = None
         elif state['split'] is False:
-            text = 'FWER 使用訓練內校準，非獨立校準；誤報率控制不保證。'
+            text = '加強檢查用訓練資料本身校準，不是獨立的比較樣本；誤報率控制不保證。'
         elif state['split'] is None:
-            text = '尚無可確認的 FWER 校準狀態。'
+            text = '尚無可確認的加強檢查校準狀態。'
         else:
-            text = 'FWER 使用訓練資料內的保留樣本校準；不等同通過上線驗收。'
-        calibration_notes.append(html.P(f'{label}：{text}', className='pg-help'))
+            text = '加強檢查用訓練資料內保留的比較樣本校準；不等同通過上線驗收。'
+        if text:
+            calibration_notes.append(html.P(f'{label}：{text}', className='pg-help'))
         if state and state['warnings']:
             calibration_notes.append(wb.notice(label + ' 的計算提示', '；'.join(state['warnings']), 'warning'))
     return html.Div([
@@ -171,8 +216,9 @@ def comparison_view(report):
                   'info' if summary['common_valid_windows'] else 'warning'),
         html.P(f"資料：{plan['title']} · {plan['snapshot_id']}"),
         html.P(f"原模型：{plan['reference']['id']} · 候選：{candidate['id']}（此為建立時的比較紀錄）", className='pg-help'),
-        html.P(f"訓練 {plan['training']['start']} ～ {plan['training']['end']}（{plan['training']['rows']} 列）；"
-               f"比較 {plan['comparison']['start']} ～ {plan['comparison']['end']}（{plan['comparison']['rows']} 列）", className='pg-help'),
+        html.P(f"訓練 {wb.shown_time(plan['training']['start'])} ～ {wb.shown_time(plan['training']['end'])}（{plan['training']['rows']} 列）；"
+               f"比較 {wb.shown_time(plan['comparison']['start'])} ～ {wb.shown_time(plan['comparison']['end'])}"
+               f"（{plan['comparison']['rows']} 列）", className='pg-help'),
         html.P(f"共同可判讀 {summary['common_valid_windows']} 窗；判斷不同 {summary['different_decisions']} 窗；"
                f"不可判讀或校準不完整 {summary['unavailable_or_degraded_windows']} 窗；未配對 {summary['unmatched_windows']} 窗。"),
         html.Div(html.Table([html.Thead(html.Tr([html.Th(x, scope='col') for x in ['模型', 'X 觸發窗', '觸發比例', '持續觸發窗']])),
@@ -201,7 +247,8 @@ def register(app, *, data_dir):
     def candidate_catalog(snapshot_id, refresh, screen):
         w = store()
         reports = [r for r in w.reports() if r['snapshot_id'] == snapshot_id]
-        refs = [dict(label=f"{r['title']} · 原模型 {r['model_id']} · {r['created_at'][:19]}", value=r['id']) for r in reports]
+        refs = [dict(label=f"{r['title']} · 原模型 {r['model_id']} · {wb.shown_time(r['created_at'], seconds=True)}",
+                     value=r['id']) for r in reports]
         return refs, choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), choices(w.comparisons())
 
     @app.callback(Output('cw-reference-info', 'children'), Output('cw-param', 'options'), Output('cw-param', 'value'),
@@ -223,9 +270,14 @@ def register(app, *, data_dir):
     def suggest_times(n, report_id, snapshot_id):
         try:
             p = store().suggest(report_id, snapshot_id)
-            return *[p[k] for k in ['train_start', 'train_end', 'compare_start', 'compare_end']], wb.notice('已帶入建議，尚未確認合格', '請按預覽，看曲線並核對生產與品檢紀錄。時間皆顯示 UTC。')
+            return *[p[k] for k in ['train_start', 'train_end', 'compare_start', 'compare_end']], wb.notice('已帶入建議，尚未確認合格', '請按預覽，看曲線並核對生產與品檢紀錄。輸入欄的時間是 UTC（結尾 +00:00，'
+                                                                        '比台灣時間少 8 小時），下方有換算成台灣時間的對照。')
         except Exception as exc:
             return '', '', '', '', wb.notice('無法帶入建議', str(exc), 'warning')
+
+    @app.callback(Output('cw-time-readout', 'children'), *[Input(i, 'value') for i in range_ids])
+    def time_hint(start, end, cstart, cend):
+        return time_readout(start, end, cstart, cend)
 
     @app.callback(Output('cw-plan', 'data'), Output('cw-prepare-message', 'children'), Output('cw-confirm', 'value'),
                   Input('cw-prepare', 'n_clicks'), State('dm-snapshot', 'value'), State('cw-reference', 'value'),
@@ -262,7 +314,7 @@ def register(app, *, data_dir):
                 figure.add_vrect(x0=plan[key]['start'], x1=plan[key]['end'], fillcolor=color, opacity=.13, line_width=1,
                                  annotation_text=label, annotation_position='top left')
             figure.update_layout(template='plotly_white', height=300, margin=dict(l=45, r=20, t=30, b=45),
-                xaxis_title='資料時間（UTC）', yaxis_title=f"{param} ({plan['snapshot']['mapping']['units'][param]})")
+                xaxis_title=axis_time_title(frame.timestamp), yaxis_title=f"{param} ({plan['snapshot']['mapping']['units'][param]})")
             return [html.P('藍色：只用於建模。金色：只用於新舊比較。圖形可能降採樣，建模與比較使用完整選取資料。', className='pg-help'),
                     dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False})]
         except Exception as exc: return wb.notice('預覽無法讀取', str(exc), 'warning')
@@ -296,13 +348,14 @@ def register(app, *, data_dir):
             if c['snapshot_id'] != snapshot_id: raise ValueError('候選屬於另一資料版本，請重新選擇。')
             calibration = c['calibration']
             rule = calibration.get('fwer_rule')  # 3b：候選依自己的訓練段長度套 D1；舊候選沒有 → 沿用原模型設定的舊說明
-            warning = list(calibration['warnings']) or ([] if calibration['enabled'] or rule else ['沿用原模型設定：未啟用 FWER。'])
-            if calibration['enabled'] and not calibration['split']: warning.append('FWER 採訓練內校準，並非獨立校準。')
+            warning = list(calibration['warnings'])  # P0 收尾：開不開由下方 fwer_note 說明（舊候選也有），不再寫英文舊字
+            if calibration['enabled'] and not calibration['split']: warning.append('加強檢查用訓練資料本身校準，不是獨立的比較樣本。')
             return [wb.notice(c['title'] + ' · 候選建立紀錄', '建立時不自動啟用。現在是否使用，請到「驗證與使用版本」查看產線版本紀錄。'),
                     wb.fwer_note(rule, half=False, legacy_enabled=calibration['enabled'],
                                  policy_snapshot=calibration.get('policy')),
                     html.P('；'.join(warning), className='pg-help') if warning else None,
-                    html.P(f"固定比較時間：{c['plan']['comparison']['start']} ～ {c['plan']['comparison']['end']}", className='pg-help')], False
+                    html.P(f"固定比較時間：{wb.shown_time(c['plan']['comparison']['start'])} ～ "
+                           f"{wb.shown_time(c['plan']['comparison']['end'])}", className='pg-help')], False
         except Exception as exc: return wb.notice('候選無法使用', str(exc), 'warning'), True
 
     @app.callback(Output('cw-compare-message', 'children'), Output('cw-comparison', 'options', allow_duplicate=True),
