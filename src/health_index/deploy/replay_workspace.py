@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration
+from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
 
 
@@ -201,8 +201,8 @@ class ReplayWorkspace(CandidateWorkspace):
                         calibration[role]['warnings'] + candidate['calibration']['warnings']))
             reference = results['reference']
             summary = _summary(reference, results.get('candidate', reference))
-            if len({_json({k: v for k, v in r['settings'].items() if k != 'window_source'}) for r in results.values()}) != 1:
-                raise ValueError('模型的視窗與告警設定不同，不能使用同一比較口徑。')
+            # 2026-10 3b：只有加強檢查不同時放行並在報告標示（候選依自己的長度套 D1）；窗長等其他設定不同仍拒絕
+            diff = settings_diff(results, message='模型的視窗與告警設定不同，不能使用同一比較口徑')
             independence = dict(status='unconfirmed', time_overlap_rows=0, identical_training_rows=0,
                                 reference_training='unknown')
             if candidate:
@@ -227,6 +227,7 @@ class ReplayWorkspace(CandidateWorkspace):
                 process_id=artifacts['reference']['process_id'], process_identity=identity,
                 artifacts=artifacts, declaration=d, range=_descriptor(block),
                 results=results, calibration=calibration, summary=summary, technical_ready=ready, independence=independence,
+                settings_diff=diff,
                 performance=dict(status='unknown', fpr=None, recall=None, early_warning=None, reentry=None),
                 scope='offline_replay', limitations=[
                     '工程可讀取與可運算，不代表製程效能驗收。僅支援工作區連續 X 離線回播。',

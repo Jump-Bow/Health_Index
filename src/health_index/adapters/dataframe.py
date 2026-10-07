@@ -23,7 +23,8 @@ from .base import GroundTruth, Segment
 
 
 def _auto_select_golden(
-    X: np.ndarray, *, config: Config = DEFAULT, min_frac: float | None = None, stacklevel: int = 2
+    X: np.ndarray, *, config: Config = DEFAULT, min_frac: float | None = None, stacklevel: int = 2,
+    prefer: str = "stable", labels: np.ndarray | None = None,
 ) -> np.ndarray:
     """無 label 通用資料集的 golden 自動挑選（桶4b）：變點切段 → 取**最早的乾淨平穩 regime** 為 golden。
 
@@ -50,10 +51,18 @@ def _auto_select_golden(
         config: 提供 cpd 參數、``golden_auto_min_frac``、``golden_auto_ramp_max``。
         min_frac: golden 段最小長度佔比（None→config.golden_auto_min_frac）。
         stacklevel: 警告 stacklevel（紅隊 B：經 from_frame 公開路徑傳 4，直接呼叫用預設 3）。
+        prefer: ``"stable"``（穩定優先，預設；行為與 2026-10 之前逐位相同）｜``"long"``（長度優先，2026-10 第三步 3b，
+            使用者裁決：兩種自動建議都讓使用者選）。長度優先用**同一組變點與同一套乾淨準則**：從頭找相鄰、同產品、
+            各自都乾淨平穩的區段（不要求每一小段都夠長），接成連續區段；取**最早**一個「合併後長度 ≥ min_len 且合併後
+            漂移也 < 上限」的合併區段整段當基準。保留「最早」（golden-A 語義）：只往後延伸、不跳到較晚的區段。都沒有就
+            退回穩定優先的結果並警告。目的是盡量讓加強檢查達到需要的長度；可能涵蓋多種操作狀態，須對照操作紀錄。
+        labels: 每列的產品（grade）；長度優先不跨產品接段。None＝視為同一產品。
 
     Returns:
         (n,) bool golden mask。
     """
+    if prefer not in ("stable", "long"):
+        raise ValueError(f"未知的自動選段方式 {prefer!r}（stable｜long）")
     X = np.asarray(X, dtype=float)
     n = len(X)
     mf = config.golden_auto_min_frac if min_frac is None else float(min_frac)
@@ -92,6 +101,14 @@ def _auto_select_golden(
             RuntimeWarning,
             stacklevel=stacklevel,
         )
+    if prefer == "long":
+        merged = _longest_clean_run(Xs, bounds, labels, min_len, config)
+        if merged is not None:
+            m = np.zeros(n, dtype=bool)
+            m[merged[0]:merged[1]] = True
+            return m
+        warnings.warn("golden='auto_long'：沒有可延長的平穩段 → 退回穩定優先的結果。", RuntimeWarning,
+                      stacklevel=stacklevel)
     if clean:
         s, e = clean[0]  # **最早**乾淨平穩 regime（golden-A 語義）
     else:  # 無乾淨平穩段 → 取 ramp 最小的非退化段，surface 不可信
@@ -105,6 +122,40 @@ def _auto_select_golden(
     m = np.zeros(n, dtype=bool)
     m[s:e] = True
     return m
+
+
+def _longest_clean_run(Xs: np.ndarray, bounds: list, labels, min_len: int, config: Config):
+    """長度優先（見 ``_auto_select_golden``）：最早一個由相鄰、同產品、各自乾淨平穩的變點區段接成、合併後長度 ≥ min_len
+    且合併後仍平穩的區段 (s, e)；沒有回 None。乾淨準則與穩定優先相同（``seg_ramp``／``seg_std``，同一真相）。"""
+    def clean(s, e):
+        return seg_ramp(Xs, s, e) < config.golden_auto_ramp_max and seg_std(Xs, s, e) > 1e-3
+
+    def product(s, e):
+        if labels is None:
+            return ""
+        values = set(np.asarray(labels)[s:e].tolist())
+        return values.pop() if len(values) == 1 else None  # 區段內混了產品＝不能當同產品的一段
+
+    runs, cur = [], None
+    for s, e in zip(bounds[:-1], bounds[1:]):
+        g = product(s, e) if e > s else None
+        if e > s and g is not None and clean(s, e):
+            if cur is not None and cur[2] == g and cur[1] == s:
+                cur = (cur[0], e, g)
+            else:
+                if cur is not None:
+                    runs.append(cur)
+                cur = (s, e, g)
+        else:
+            if cur is not None:
+                runs.append(cur)
+            cur = None
+    if cur is not None:
+        runs.append(cur)
+    for s, e, _ in runs:
+        if e - s >= min_len and clean(s, e):
+            return int(s), int(e)
+    return None
 
 
 def _resolve_golden(

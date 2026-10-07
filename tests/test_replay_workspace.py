@@ -264,3 +264,42 @@ def test_capture_legacy_names_stop_gap_conflict(ready, monkeypatch):
         all_points=[], window=20, stop_gap_conflict=dict(sample_seconds=3600, message=why)))
     with pytest.raises(ValueError, match=r'停機門檻（30 分鐘）不大於'):
         w._capture_legacy(root / 'registry.json', root, 'P')
+
+
+def test_validate_accepts_different_fwer_and_flags_it(ready, monkeypatch):
+    """T7-7（驗證那一半）WHY：工程驗證同樣不能因兩版加強檢查設定不同就拒絕，但報告要醒目標示；窗長不同仍拒絕。"""
+    import health_index.deploy.replay_workspace as service
+    from frontend.replay_workspace import report_view
+    w, inputs, root, _, c = ready
+    r = w.validate(inputs, registry_path=root / 'registry.json', models_dir=root)
+    assert r['settings_diff'] == {'compute_fwer': {'reference': False, 'candidate': True}}
+    assert '兩版加強檢查設定不同' in str(report_view(r))
+    assert r['calibration']['candidate']['fwer_rule']['enabled'] is True
+    real = service.score_snapshot
+
+    def other_window(bundle, *a, **k):
+        result = real(bundle, *a, **k)
+        if bundle.compute_fwer:
+            result['settings'] = {**result['settings'], 'window': 30}
+        return result
+    monkeypatch.setattr(service, 'score_snapshot', other_window)
+    with pytest.raises(ValueError, match='設定不同.*window'):
+        w.validate(inputs, registry_path=root / 'registry.json', models_dir=root)
+
+
+def test_validation_report_names_who_lowered_fwer_cap(ready, monkeypatch):
+    """Q3（使用者裁決）WHY：工程驗證報告同樣要寫出「因計算上限被調低而關閉」的修改人與時間（取自候選模型保存的
+    設定快照），不能寫成「修改人未記錄」。這條測試在驗證報告沒有傳入設定快照時必須失敗。"""
+    from health_index.deploy import fwer_rule, policy
+    from frontend.replay_workspace import report_view
+    w, v, root, inputs, _ = ready
+    policy.update(w.root, 'fwer_max_seconds_per_window', 0.5, by='李工程師', reason='測試：排程太慢',
+                  at='2026-10-02T09:00:00+00:00')
+    monkeypatch.setattr(fwer_rule, '_time_once', lambda *a, **k: 0.6)
+    c = w.build_candidate(w.prepare(inputs)['id'], inputs, APPROVAL)
+    assert c['calibration']['fwer_rule']['reason_code'] == 'iid_slow'
+    r = w.validate({**v, 'source': 'candidate:' + c['id']}, registry_path=root / 'registry.json', models_dir=root)
+    text = str(report_view(r))
+    assert '計算上限被調低' in text and '李工程師' in text and '2026-10-02T09:00:00+00:00' in text
+    assert '修改人未記錄' not in text
+

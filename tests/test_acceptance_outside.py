@@ -248,3 +248,26 @@ def test_fpr_gate_needs_evidence_of_excess_not_point_estimate(tep_acc):
     assert "fpr_high_outside" not in _codes(acc, {"min_windows": 0, "alarm_count": 1})
     out.update(single=2)  # 單次口徑 2/5：下限約 7.6% > 5%，有證據超標
     assert "fpr_high_outside" in _codes(acc, {"min_windows": 0, "alarm_count": 1})
+
+
+def test_policy_path_rejects_explicit_compute_fwer_and_uses_effective_window(monkeypatch):
+    """T7-14 WHY：新路徑的加強檢查只由 D1 規則決定；同時接受呼叫端給的 compute_fwer 就是兩個真相。D1 的 m 要用
+    評分實際用的窗長：呼叫端沒給窗長（None）時，decide 必須收到 config 的預設窗長，而不是 None 或 0。
+    驗收用的模型就是規則判定後的那一個（compute_fwer 與 fwer_rule 一致，判定與設定快照都跟著模型保存）。"""
+    from health_index.config import DEFAULT
+    from health_index.deploy import fwer_rule
+    with pytest.raises(ValueError, match="D1"):
+        acceptance_from_dataset("synthetic", golden=(0, 300), policy=SNAP, compute_fwer=True)
+    seen = []
+    real = fwer_rule.decide
+
+    def spy(hi, window, **kw):
+        seen.append((window, kw))
+        return real(hi, window, **kw)
+    monkeypatch.setattr(fwer_rule, "decide", spy)
+    report, bundle = acceptance_from_dataset("synthetic", golden=(0, 300), window=None, policy=SNAP,
+                                             return_bundle=True)
+    assert seen and seen[0][0] == DEFAULT.drift_window
+    assert seen[0][1] == {"min_cal_windows": 8, "max_seconds": 2.0}
+    assert bundle.compute_fwer is bundle.fwer_rule["enabled"] and report.fwer_rule == bundle.fwer_rule
+    assert bundle.policy_snapshot == SNAP

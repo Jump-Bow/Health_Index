@@ -16,6 +16,8 @@ import numpy as np
 import pandas as pd
 
 from ..health import HealthIndex
+from . import fwer_rule as _fwer_rule
+from . import policy as _policy
 from .bundle import build_bundle, load
 from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot
 from .sources import segment_starts, stop_gap_conflict, stop_gap_conflict_message
@@ -49,7 +51,37 @@ def _calibration(model, messages=()):
     enabled = bool(getattr(model, 'compute_fwer', True))
     return dict(enabled=enabled, split=getattr(model.health, '_fwer_split_', None) if enabled else None,
                 block=getattr(model.health, '_fwer_l2_block_', None) if enabled else None,
-                warnings=list(dict.fromkeys(messages)))
+                warnings=list(dict.fromkeys(messages)),
+                fwer_rule=getattr(model, 'fwer_rule', None),  # 2026-10 3b：D1 判定（舊模型沒有 → None）
+                policy=getattr(model, 'policy_snapshot', None))  # 建模當下的設定快照（含修改人／時間；Q3 標示用）
+
+
+# 窗無法逐一配對的設定（不同就拒絕合併）；加強檢查（compute_fwer）不同時放行並標示（2026-10 3b，使用者裁決）
+_SETTING_NAMES = {'window': '每段筆數 window', 'step': '步長 step', 'persistence_k': '持續告警段數 persistence_k',
+                  'sample_seconds': '取樣間隔 sample_seconds', 'anchor': '格線起算時間 anchor',
+                  'stop_gap_minutes': '停機門檻 stop_gap_minutes'}
+
+
+def settings_diff(results, *, message):
+    """兩版評分設定的差異（compare／validate 共用）。
+
+    只有加強檢查（``compute_fwer``）不同時不拒絕：候選依自己的訓練段長度套 D1 規則，與原模型不同是預期內的（使用者
+    裁決；與 codex §10.2「沿用原模型設定」衝突，依裁決擇此）。回傳 ``{"compute_fwer": {角色: 值}}`` 供報告醒目標示；
+    相同時回 ``{}``。其他設定（窗長、步長、持續 k、取樣、格線起算時間、停機門檻…）不同時，窗無法逐一配對、
+    合併結果是錯的 → ValueError。``window_source`` 只是來源標記（舊模型沒有明確窗長），不比較。
+    """
+    ignore = {'window_source', 'compute_fwer'}
+    items = list(results.items())
+    diff = {}
+    for _, result in items[1:]:
+        base, other = items[0][1]['settings'], result['settings']
+        bad = [k for k in sorted((set(base) | set(other)) - ignore) if base.get(k) != other.get(k)]
+        if bad:
+            detail = '、'.join(f"{_SETTING_NAMES.get(k, k)}：{base.get(k)} vs {other.get(k)}" for k in bad)
+            raise ValueError(f'{message}（{detail}）；兩版的時段無法逐一配對，拒絕合併結果。')
+        if bool(base.get('compute_fwer')) != bool(other.get('compute_fwer')):
+            diff = {'compute_fwer': {name: bool(r['settings'].get('compute_fwer')) for name, r in items}}
+    return diff
 
 
 def _summary(old, new):
@@ -220,6 +252,9 @@ class CandidateWorkspace(DataWorkspace):
             inputs=inputs, input_digest=_digest(_json(inputs).encode()), snapshot=rec, reference=report['model'],
             reference_report_id=report['id'], declaration=d, config=asdict(model.config),
             settings=report['result']['settings'], training=_descriptor(training), comparison=_descriptor(comparison),
+            # 3b：候選依自己的訓練段長度套 D1；預覽先給被動提示（資料前後相依時會不會開）。settings 仍是原模型的設定。
+            fwer_forecast=_fwer_rule.forecast(len(training), w, half=False, min_cal_windows=_fwer_rule.settings_from_policy(
+                _policy.snapshot(self.root))['min_cal_windows']),
             comparison_complete_windows=len(coverage), gap_seconds=(comparison.timestamp.iloc[0] - training.timestamp.iloc[-1]).total_seconds(),
             limitations='人工確認穩態與合格依據；時間間隔不保證獨立。舊模型訓練來源未知，結果僅供描述比較。')
         return self._publish('plan', plan)
@@ -243,10 +278,15 @@ class CandidateWorkspace(DataWorkspace):
             training = _range(selected, plan['training']['start'], plan['training']['end'])
             if _descriptor(training) != plan['training']: raise ValueError('訓練列與預覽不符。')
             x = training[[d['feature_map'][c] for c in reference.x_columns]].to_numpy(dtype=float)
+            snap = _policy.snapshot(self.root)  # 設定檔損壞 → PolicyUnreadable，擋下（不改用預設值硬建）
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter('always')
                 health = HealthIndex(reference.config).fit(x)
-                w = plan['settings']['window']; fw = plan['settings']['compute_fwer']
+                w = plan['settings']['window']
+                # 2026-10 3b（使用者裁決）：加強檢查依候選自己的訓練段長度套 D1 規則，不沿用原模型的設定
+                # （plan['settings'] 仍記原模型的設定，只供顯示）。與 codex §10.2「沿用原模型」衝突，依裁決擇此。
+                rule, health = _fwer_rule.decide(health, w, **_fwer_rule.settings_from_policy(snap))
+                fw = bool(rule['enabled'])
                 probe = health.score(x[:w], compute_fwer=fw)
                 if fw and (probe['pvalues'] is None or not all(np.isfinite(v) for v in probe['pvalues'].values())):
                     raise ValueError('候選 FWER 校準無法完成，未發布候選；請檢查訓練資料與樣本數。')
@@ -254,11 +294,13 @@ class CandidateWorkspace(DataWorkspace):
                     raise ValueError('候選模型無法產生有限分數，未發布候選。')
                 bundle = build_bundle(d['product'], health, reference.x_columns, golden=x, created_at=_now(), window=w, compute_fwer=fw)
                 bundle.training_rows = plan['training']['source_rows']
+                bundle.fwer_rule, bundle.policy_snapshot = rule, snap
                 content = io.BytesIO(); joblib.dump(bundle, content)
             path, digest = self._seal(content.getvalue(), '.joblib')
             artifact = dict(path=path, sha256=digest, bundle_id=bundle.model_id, versions=bundle.versions, x_columns=list(bundle.x_columns))
             self._model(artifact)  # No selectable candidate before checksum + fingerprint replay succeeds.
-            calibration = _calibration(bundle, [str(w.message) for w in caught])
+            calibration = _calibration(bundle, rule['warnings'] + [str(w.message) for w in caught])
+            calibration['policy'] = snap
             record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=title, snapshot_id=plan['snapshot_id'],
                 request_id=request_id, status='candidate', plan=plan, approval=approval, artifact=artifact, calibration=calibration,
                 limitations='連續 X 候選；僅完成建模與數值重放。未通過上線驗收，未啟用；Y、Ŷ、G1/G2/G3 未評。')
@@ -291,12 +333,11 @@ class CandidateWorkspace(DataWorkspace):
                 if name == 'candidate': messages += candidate['calibration']['warnings']
                 calibration[name] = _calibration(bundle, messages)
             old, new = results['reference'], results['candidate']
-            # window_source differs for legacy bundles with no explicit window;
-            # numerical settings must be identical.
-            if {k: v for k, v in old['settings'].items() if k != 'window_source'} != {k: v for k, v in new['settings'].items() if k != 'window_source'}:
-                raise ValueError('新舊模型比較設定不同，拒絕合併結果。')
+            # window_source differs for legacy bundles with no explicit window; other numerical settings must be
+            # identical. 2026-10 3b: a different FWER decision is expected (D1 on the candidate's own length).
+            diff = settings_diff(results, message='新舊模型比較設定不同')
             report = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=candidate['title'],
-                snapshot_id=plan['snapshot_id'], request_id=request_id, candidate=candidate,
+                snapshot_id=plan['snapshot_id'], request_id=request_id, candidate=candidate, settings_diff=diff,
                 reference_result=old, candidate_result=new, calibration=calibration, summary=_summary(old, new), ground_truth='unknown',
                 independence='unconfirmed_legacy_training_unknown',
                 limitations='描述比較，非上線驗收。觸發少不代表較好；舊模型訓練來源未知，不能證明比較資料獨立。Y 品質與 Ŷ 未評。')

@@ -225,3 +225,105 @@ def test_suggestion_names_stop_gap_conflict_instead_of_no_long_segment(case):
     policy.update(w.root, 'stop_gap_minutes', 1, by='engineer', reason='測試：門檻調得比取樣間隔還短')
     with pytest.raises(ValueError, match=r'停機門檻（1 分鐘）不大於這份資料的取樣間隔（1 分鐘）'):
         w.suggest(inputs['report_id'], inputs['snapshot_id'])
+
+
+def _autocorrelated_case(tmp_path, *, rows=700, train_end=479, compare_start=500):
+    """前後相依（AR(1) φ=0.9）的資料：原模型用前 100 列、不開加強檢查；候選訓練段 480 列（每段 20 筆 → m=8）。"""
+    w = CandidateWorkspace(tmp_path / 'workspace')
+    rng = np.random.default_rng(7)
+    x = np.zeros((rows, 3))
+    for i in range(1, rows):
+        x[i] = 0.9 * x[i - 1] + rng.normal(size=3)
+    config = replace(DEFAULT, drift_window=20, perm_B=9, w_null_reps=5, fwer_n_boot=9)
+    model = build_bundle('A', HealthIndex(config).fit(x[:100]), ['p', 't', 'f'],
+                         golden=x[:100], created_at='fixture', window=20, compute_fwer=False)
+    save(model, str(tmp_path / 'old.joblib'))
+    registry = tmp_path / 'registry.json'
+    registry.write_text(json.dumps(dict(processes=[dict(id='P', display_name='Line', current_model_id='old')],
+        models=[dict(id='old', process_id='P', version=1, path='old.joblib')])), encoding='utf-8')
+    frame = pd.DataFrame(x, columns=['p', 't', 'f'])
+    frame['time'] = pd.date_range('2026-09-01', periods=rows, freq='min', tz='UTC')
+    frame['mode'] = 'steady'; frame['product'] = 'A'; frame['campaign'] = 'A1'
+    spec = dict(timestamp='time', features=['p', 't', 'f'], timezone='UTC', machine='M1',
+        product_column='product', mode_column='mode', campaign_column='campaign',
+        units={c: 'unitless' for c in ['p', 't', 'f']}, sample_seconds=60)
+    upload = w.upload('ar.csv', frame.to_csv(index=False).encode())
+    snap = w.create_snapshot(upload['id'], spec, title='AR data')
+    d = dict(machine='M1', product='A', feature_map={c: c for c in ['p', 't', 'f']}, model_units=spec['units'],
+             sample_seconds=60, anchor=frame.time.iloc[0].isoformat(), confirmed=True, actor='engineer', note='ar')
+    report = w.evaluate(snap['id'], registry, tmp_path, 'old', d)
+    inputs = dict(report_id=report['id'], snapshot_id=snap['id'], train_start=frame.time.iloc[0].isoformat(),
+                  train_end=frame.time.iloc[train_end].isoformat(),
+                  compare_start=frame.time.iloc[compare_start].isoformat(), compare_end=frame.time.iloc[-1].isoformat())
+    return w, inputs
+
+
+def test_candidate_fwer_uses_its_own_training_length(tmp_path):
+    """T7-6 WHY（使用者裁決：M2 候選依自己的訓練段長度套 D1；與 codex §10.2「沿用原模型」衝突，依裁決擇此）：
+    原模型沒開加強檢查，但候選的訓練段夠長（前後相依、m ≥ 8）時候選要開；若沿用原模型的設定，長段候選
+    就會漏抓隱性偏移。plan 仍記原模型的設定（只供顯示），候選的判定與設定快照存在 calibration。
+    訓練段不夠長（m < 8）時不開，預覽就要先說「加強檢查不會開」。"""
+    w, inputs = _autocorrelated_case(tmp_path)
+    plan = w.prepare(inputs)
+    assert plan['settings']['compute_fwer'] is False
+    assert plan['fwer_forecast']['m_if_block'] == 8 and plan['fwer_forecast']['short'] is False
+    c = w.build_candidate(plan['id'], inputs, APPROVAL)
+    rule = c['calibration']['fwer_rule']
+    assert rule['path'] == 'block' and rule['m'] >= 8 and rule['enabled'] is True
+    assert c['calibration']['enabled'] is True and c['plan']['settings']['compute_fwer'] is False
+    assert c['calibration']['policy']['values']['fwer_min_cal_windows'] == 8
+    model = load(str(w.root / c['artifact']['path']))
+    assert model.compute_fwer is True and model.fwer_rule == rule
+    short_w, short = _autocorrelated_case(tmp_path / 'short', train_end=419, compare_start=440)
+    short_plan = short_w.prepare(short)
+    assert short_plan['fwer_forecast']['short'] is True and short_plan['fwer_forecast']['need_fit'] == 478
+    sc = short_w.build_candidate(short_plan['id'], short, APPROVAL)
+    assert sc['calibration']['fwer_rule']['enabled'] is False and sc['calibration']['fwer_rule']['m'] == 7
+    from frontend.candidate_workspace import plan_message
+    assert '加強檢查不會開' in str(plan_message(short_plan)) and '478' in str(plan_message(short_plan))
+    assert '加強檢查不會開' not in str(plan_message(plan))
+
+
+def test_compare_and_validate_accept_different_fwer_and_flag_it(case, monkeypatch):
+    """T7-7 WHY（裁決）：候選依自己的長度決定加強檢查，所以兩版設定可能不同；不能因此拒絕比較，但報告要醒目標示
+    「兩版加強檢查設定不同」，否則觸發數差異會被誤讀成基準改變。窗長等其他設定不同時，窗無法逐一配對，
+    合併結果是錯的，仍要拒絕。"""
+    import health_index.deploy.candidate_workspace as service
+    from frontend.candidate_workspace import comparison_view
+    w, _, imported, _ = case
+    inputs = imported(); c = w.build_candidate(w.prepare(inputs)['id'], inputs, APPROVAL)
+    assert c['calibration']['fwer_rule']['enabled'] is True  # iid 候選、計算快 → 開；原模型沒開
+    report = w.compare(c['id'])
+    assert report['settings_diff'] == {'compute_fwer': {'reference': False, 'candidate': True}}
+    text = str(comparison_view(report))
+    assert '兩版加強檢查設定不同' in text and '候選依自己的訓練段長度判斷' in text
+    real = service.score_snapshot
+
+    def other_window(bundle, *a, **k):
+        result = real(bundle, *a, **k)
+        if bundle.model_id == load(str(w.root / c['artifact']['path'])).model_id:
+            result['settings'] = {**result['settings'], 'window': 30}
+        return result
+    monkeypatch.setattr(service, 'score_snapshot', other_window)
+    with pytest.raises(ValueError, match='設定不同.*window'):
+        w.compare(c['id'])
+
+
+def test_compare_report_names_who_lowered_fwer_cap(case, monkeypatch):
+    """Q3（使用者裁決）WHY：候選的加強檢查若是因有人把計算上限調低而關閉，比較報告要寫出是誰、何時改的。
+    候選的設定快照（含修改紀錄）隨模型保存；報告若沒把它帶到畫面，會寫成「修改人未記錄」——紀錄明明存在，
+    卻讓人以為無從追溯。這條測試在比較報告沒有傳入候選的設定快照時必須失敗。"""
+    from health_index.deploy import fwer_rule, policy
+    from frontend.candidate_workspace import comparison_view
+    w, _, imported, _ = case
+    policy.update(w.root, 'fwer_max_seconds_per_window', 0.5, by='李工程師', reason='測試：排程太慢',
+                  at='2026-10-02T09:00:00+00:00')
+    monkeypatch.setattr(fwer_rule, '_time_once', lambda *a, **k: 0.6)  # 預設 2 秒下會開、0.5 秒下不開
+    inputs = imported(); c = w.build_candidate(w.prepare(inputs)['id'], inputs, APPROVAL)
+    assert c['calibration']['fwer_rule']['reason_code'] == 'iid_slow'
+    report = w.compare(c['id'])
+    assert report['calibration']['candidate']['policy']['changes']['fwer_max_seconds_per_window']['by'] == '李工程師'
+    text = str(comparison_view(report))
+    assert '計算上限被調低' in text and '李工程師' in text and '2026-10-02T09:00:00+00:00' in text
+    assert '修改人未記錄' not in text
+

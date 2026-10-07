@@ -85,6 +85,31 @@ def layout():
     ], id='cw-panel', style={'display': 'none'})
 
 
+def plan_message(plan):
+    """預覽範圍可用時的說明；3b 起附加強檢查的被動提示（候選依自己的訓練段長度套 D1，設計 §4.2）。
+    只在長度不足時出現、條件句，不附任何「改用…」。"""
+    text = (f"訓練 {plan['training']['rows']} 列；比較 {plan['comparison']['rows']} 列、{plan['comparison_complete_windows']} 個完整窗。"
+            '此處只檢查可運算性，不代表訓練資料已合格。')
+    f = plan.get('fwer_forecast') or {}
+    if f.get('short'):
+        text += (f"依目前長度，若資料前後相依，加強檢查不會開（約需 {f['need_fit']:,} 筆；"
+                 f"候選依自己的訓練段長度判斷，不沿用原模型的設定）。")
+    return wb.notice('範圍可用，請核對下方曲線與合格依據', text)
+
+
+def _fwer_role_notes(calibration):
+    """比較／驗證報告的加強檢查說明（每個角色一則）：有 D1 判定就用共用說明，舊紀錄寫「規則上線前」。"""
+    notes = []
+    for key, label in [('reference', '原模型'), ('candidate', '候選模型')]:
+        state = calibration.get(key)
+        if state is None:
+            continue
+        notes.append(html.Div([html.Small(label + '：'), wb.fwer_note(state.get('fwer_rule'), half=False,
+                                                                      legacy_enabled=state.get('enabled'),
+                                                                      policy_snapshot=state.get('policy'))]))
+    return notes
+
+
 def comparison_view(report):
     candidate = report['candidate']; plan = candidate['plan']; summary = report['summary']
     figure = go.Figure()
@@ -125,6 +150,7 @@ def comparison_view(report):
             calibration_notes.append(wb.notice(label + ' 的計算提示', '；'.join(state['warnings']), 'warning'))
     return html.Div([
         html.H3(report['title']),
+        wb.fwer_settings_diff_notice(report.get('settings_diff')),  # 3b：兩版加強檢查設定不同 → 最上方醒目黃框
         wb.notice('描述比較已保存' if summary['common_valid_windows'] else '無法比較：沒有共同可判讀的視窗', report['limitations'],
                   'info' if summary['common_valid_windows'] else 'warning'),
         html.P(f"資料：{plan['title']} · {plan['snapshot_id']}"),
@@ -141,6 +167,7 @@ def comparison_view(report):
         dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
         wb.notice('下一步：切換「驗證與使用版本」', '可選另一批資料驗證，或保留原模型只換資料。確認後能套用至首頁的離線回播；真實製程仍需獨立資料與已知異常案例驗收。品質 Y、預測 Ŷ 均未判定。', 'unknown'),
         *calibration_notes,
+        *_fwer_role_notes(calibration),
         html.Details([html.Summary('模型指紋、校準狀態與確認依據'),
             html.Pre(json.dumps(dict(reference_sha256=plan['reference']['sha256'], candidate_sha256=candidate['artifact']['sha256'],
                 calibration=calibration, approval=candidate.get('approval'), settings=plan.get('settings')),
@@ -189,9 +216,7 @@ def register(app, *, data_dir):
     def prepare_plan(n, snapshot_id, report_id, start, end, cstart, cend):
         try:
             plan = store().prepare(plan_inputs(snapshot_id, report_id, start, end, cstart, cend))
-            return plan['id'], wb.notice('範圍可用，請核對下方曲線與合格依據',
-                f"訓練 {plan['training']['rows']} 列；比較 {plan['comparison']['rows']} 列、{plan['comparison_complete_windows']} 個完整窗。"
-                '此處只檢查可運算性，不代表訓練資料已合格。'), []
+            return plan['id'], plan_message(plan), []
         except Exception as exc:
             return None, wb.notice('範圍尚不可用', str(exc), 'warning'), []
 
@@ -253,9 +278,12 @@ def register(app, *, data_dir):
             c = store().candidate(candidate_id)
             if c['snapshot_id'] != snapshot_id: raise ValueError('候選屬於另一資料版本，請重新選擇。')
             calibration = c['calibration']
-            warning = calibration['warnings'] or ([] if calibration['enabled'] else ['沿用原模型設定：未啟用 FWER。'])
+            rule = calibration.get('fwer_rule')  # 3b：候選依自己的訓練段長度套 D1；舊候選沒有 → 沿用原模型設定的舊說明
+            warning = list(calibration['warnings']) or ([] if calibration['enabled'] or rule else ['沿用原模型設定：未啟用 FWER。'])
             if calibration['enabled'] and not calibration['split']: warning.append('FWER 採訓練內校準，並非獨立校準。')
             return [wb.notice(c['title'] + ' · 候選建立紀錄', '建立時不自動啟用。現在是否使用，請到「驗證與使用版本」查看產線版本紀錄。'),
+                    wb.fwer_note(rule, half=False, legacy_enabled=calibration['enabled'],
+                                 policy_snapshot=calibration.get('policy')),
                     html.P('；'.join(warning), className='pg-help') if warning else None,
                     html.P(f"固定比較時間：{c['plan']['comparison']['start']} ～ {c['plan']['comparison']['end']}", className='pg-help')], False
         except Exception as exc: return wb.notice('候選無法使用', str(exc), 'warning'), True

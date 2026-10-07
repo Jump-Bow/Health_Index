@@ -135,8 +135,15 @@ def report_view(report, role=None):
             html.P('時間或 X 數值與候選訓練相同：可能重用資料，只可視為回歸檢查；相同數值不一定是同筆觀測。' if report['independence']['status'] == 'training_overlap'
                    else '尚未確認統計獨立性；換檔或時間較晚不等於獨立驗證。', className='pg-help')]
     rule = [wb.segment_rule_note(next(iter(results.values())))] if report.get('snapshot_id') and results else []
-    return html.Div([html.H3(report['title']), html.P(f"報告 {report['id']} · 保存 {report['created_at']} · 固定離線結果", className='pg-help'),
-        *status, *rule, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
+    # 3b：兩版加強檢查設定不同 → 最上方醒目黃框；各模型的加強檢查說明（舊報告沒有這些欄位時不顯示）
+    diff = wb.fwer_settings_diff_notice(report.get('settings_diff'))
+    calibration = report.get('calibration') or {}
+    fwer = [html.Div([html.Small(('原模型' if k == 'reference' else '候選') + '：'),
+                      wb.fwer_note(state.get('fwer_rule'), half=False, legacy_enabled=state.get('enabled'),
+                                   policy_snapshot=state.get('policy'))])
+            for k, state in calibration.items() if state and (role is None or k == role)]
+    return html.Div([html.H3(report['title']), diff, html.P(f"報告 {report['id']} · 保存 {report['created_at']} · 固定離線結果", className='pg-help'),
+        *status, *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
         table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
             alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
               [('model', '模型'), ('windows', '完整評分窗'), ('alarm', '持續告警窗'), ('excluded', '排除列（不足窗／其他產品等）')]),

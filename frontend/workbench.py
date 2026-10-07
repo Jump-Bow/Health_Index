@@ -45,7 +45,7 @@ def channel_status(result):
     return "未觸發", "healthy", "目前可判讀範圍內未觸發告警"
 
 
-BUSY_OPERATIONS = ("build", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change')
+BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change')
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
 
@@ -429,6 +429,155 @@ def acceptance_brief(acc, criteria=None):
     ok = not act.activation_blockers(acc, criteria)
     return (f"驗收（{act.basis_label(alarm_count)}）：" + "；".join(bits) + f"；{dtxt}"
             + f"（依 {acceptance_criteria_text(criteria)}：{'符合' if ok else '不符合'}啟用條件）")
+
+
+# ---------------- 2026-10 第三步 3b：加強檢查說明（D1）與設定差異提示 ----------------
+
+# 在模擬資料（tep_tp 保時序、每段 60 筆、持續告警口徑）上，比較樣本只有 m 段的模型開啟加強檢查後，正常時段持續告警
+# 平均多出的百分點（D1 實驗表，scratchpad d1/result.json）；查不到的 m 寫「約 4–16」。
+_FWER_EXTRA_PP = {1: "約 6", 2: "約 16", 3: "約 4–16", 4: "約 16", 5: "約 14", 6: "約 8", 7: "約 4"}
+
+
+def _fwer_extra_text(m):
+    if m == 0:
+        return "幾乎沒有差別，因為不開時本身就已經大量亮燈（約 95%）"
+    return f"平均多出{_FWER_EXTRA_PP.get(m, '約 4–16')} 個百分點"
+
+
+def fwer_cap_lowered(rule, policy_snapshot=None):
+    """Q3（使用者裁決）：加強檢查因「每段計算上限」被調低（低於預設）而關閉時，回傳要用橘色標示的一句話；否則 None。
+    不擋啟用（修改有稽核），只醒目標示。只有「照預設上限本來會開」（量到的秒數不超過預設）才歸因到調低；
+    秒數本來就超過預設時，不論上限多少都會關，寫成「被調低造成」是不實的（Rule 12）。"""
+    if not rule or rule.get("reason_code") != "iid_slow":
+        return None
+    cap, secs = rule.get("max_seconds"), rule.get("seconds_per_window")
+    default = float(policy.SETTINGS["fwer_max_seconds_per_window"].default)
+    if cap is None or secs is None or float(cap) >= default or float(secs) > default:
+        return None
+    change = ((policy_snapshot or {}).get("changes") or {}).get("fwer_max_seconds_per_window") or {}
+    who = f"（{change.get('by') or '修改人未記錄'} 於 {change.get('at') or '時間未記錄'} 修改）"
+    return f"加強檢查是因為「判斷規則設定」的計算上限被調低（{float(cap):g} 秒，預設 {float(default):g} 秒）而關閉{who}。"
+
+
+def fwer_note(rule, *, acc=None, alarm_count=2, blocked=False, window=None, half=True, legacy_enabled=None,
+              policy_snapshot=None):
+    """加強檢查說明（設計 §8.4）：開了沒、為什麼；精靈第④關、版本紀錄、產線明細、M2 候選、比較／驗證報告共用。
+
+    rule＝模型保存的 D1 判定（``bundle.fwer_rule``／其快取）；None＝規則上線前的舊模型。acc 給了時，「已開啟」先引用
+    這個模型自己的段外驗收數字。blocked（建模被擋或不符合啟用條件）時不顯示「要開啟需要的長度」，避免和擋下原因
+    並排被讀成補救方式（開了加強檢查不代表能通過驗收）。half：舊精靈前後各半（True）／M2 候選整段訓練（False）。
+    """
+    from health_index.deploy import activation as act, fwer_rule as fr
+    small = {"fontSize": "12px", "color": GRAY}
+    if not rule:
+        state = {True: "已開", False: "未開"}.get(legacy_enabled, "是否開啟")
+        return html.Div([html.Strong("加強檢查："), html.Span(
+            f"這個模型建於加強檢查規則上線前，加強檢查{state}是當時的固定設定，沒有依長度判斷的紀錄。"
+            + ("（精靈建的模型當時一律未開。）" if legacy_enabled is None else ""), style=small)], className="pg-fwer-note")
+    on, code = bool(rule.get("enabled")), rule.get("reason_code")
+    m, m_min = rule.get("m"), int(rule.get("threshold_m") or fr.DEFAULT_MIN_CAL_WINDOWS)
+    W = int(window or rule.get("window") or 60)
+    t, cap = rule.get("seconds_per_window"), float(rule.get("max_seconds") or fr.DEFAULT_MAX_SECONDS)
+    secs = "—" if t is None else f"{float(t):.2f}"
+    short = {"block_short": f"資料前後相依，比較樣本只有 {m} 段，門檻 {m_min} 段",
+             "block_enough": f"比較樣本 {m} 段，達到門檻 {m_min} 段",
+             "iid_fast": f"資料前後不相依，每段約 {secs} 秒，未超過上限 {cap:g} 秒",
+             "iid_slow": f"每段約 {secs} 秒，超過上限 {cap:g} 秒",
+             "no_split": "訓練資料太短，切不出比較樣本"}.get(code, "")
+    summary = html.Div([html.Strong("加強檢查：" + ("已開啟" if on else "未開啟")),
+                        html.Span(f"（{short}）" if short else "", style=small)])
+    body = []
+    cost = ("代價：每個儀表都還在規格內、但儀表之間的關係慢慢走樣的隱性偏移，這個模型可能較晚發現，甚至抓不到。")
+    same = f"驗收報告和上線監控用的是同一個設定（都{'已開' if on else '沒開'}），兩邊的告警數字口徑一致。"
+    own = ""
+    if acc and on:
+        view = act.fpr_view((acc.get("groups") or {}).get("outside"), alarm_count)
+        if view["available"] and view["denom"]:
+            own = (f"這個模型自己的驗收：段外 {view['alarms']}/{view['denom']} 段誤報"
+                   f"（上限 {_pct(view['upper95'])}）。")
+    if code == "block_short":
+        body += [html.P("這個模型的「加強檢查」沒有開，是系統依正常基準段長度自動判斷的，不是故障。"),
+                 html.P(f"原因：這條線的資料前後相依（連續製程常見）。加強檢查要從訓練資料的最後三分之一，切出至少 {m_min} 段"
+                        f"完整時段（每段 {W} 筆）當比較樣本。這次只切得出 {m} 段（訓練資料 {rule.get('n_fit')} 筆，其中最後 "
+                        f"{rule.get('n_cal')} 筆可用）。樣本這麼少就開，正常生產時也會常亮燈：在模擬資料上，比較樣本只有 "
+                        f"{m} 段的模型開啟後，正常時段的持續告警{_fwer_extra_text(m)}。"),
+                 html.P(cost)]
+        if not blocked:
+            need = fr.forecast(0, W, half=half, min_cal_windows=m_min)
+            need_text = (f"要開啟需要的長度：建模用的正常基準段約 {need['need_sel']:,} 筆以上"
+                         f"（其中前半 {need['need_fit']:,} 筆用來訓練）。" if half
+                         else f"要開啟需要的長度：候選的訓練段約 {need['need_fit']:,} 筆以上。")
+            body.append(html.P(need_text + "加強檢查開啟不代表能通過驗收。"))
+        body.append(html.P(same))
+    elif code == "block_enough":
+        body += [html.P("這個模型的「加強檢查」已開啟：除了一般檢查，還會比對儀表之間的關係有沒有慢慢走樣，"
+                        "用來抓「每個儀表都在規格內」的隱性偏移。"),
+                 html.P(f"依據：正常基準段夠長，訓練資料最後三分之一切得出 {m} 段完整時段，達到 {m_min} 段的門檻。"),
+                 html.P(own + "（模擬資料上，達門檻的模型開啟後正常時段持續告警平均只多約 2 個百分點。）"),
+                 html.P(f"每段加強檢查約需 {secs} 秒；出現告警的時段約 2 倍。" + same)]
+    elif code == "iid_fast":
+        body += [html.P("這個模型的「加強檢查」已開啟：除了一般檢查，還會比對儀表之間的關係有沒有慢慢走樣。"),
+                 html.P(f"依據：這條線的資料前後不相依，加強檢查的統計比較不受基準段長度影響。建模時用正常時段試算每段約 "
+                        f"{secs} 秒，未超過上限 {cap:g} 秒；出現告警的時段約 2 倍。"),
+                 html.P(own + "（在 TEP 模擬資料上，開啟後換線乾淨回來的時段持續告警平均約多 4 個百分點。）"),
+                 html.P(same)]
+    elif code == "iid_slow":
+        body += [html.P("這個模型的「加強檢查」沒有開，是系統依建模時的計算時間自動判斷的，不是故障。"),
+                 html.P(f"原因：建模時試算每段加強檢查要 {secs} 秒，超過設定上限 {cap:g} 秒。這是為了避免回播、首頁刷新與"
+                        "排程卡住。基準段長度本身不是問題；計算量主要隨訓練筆數增加。"),
+                 html.P(cost), html.P(same)]
+    else:  # no_split
+        body += [html.P("這個模型的「加強檢查」沒有開，是系統自動判斷的，不是故障。"),
+                 html.P("原因：訓練資料太短，切不出獨立的比較樣本；開啟後誤報無法控制。"), html.P(cost), html.P(same)]
+    if int(alarm_count) == 1:
+        body.append(html.P("目前驗收計法是「單次超標」，但加強檢查門檻是用持續告警標定的；在模擬資料上，"
+                           "達門檻的模型單次誤報約多 6 個百分點。"))
+    for w in rule.get("warnings") or []:
+        body.append(html.P("計算提示：" + str(w), style=small))
+    foot = html.Small(f"門檻（{m_min} 段）與上限（{cap:g} 秒）是暫定值。門檻是用模擬資料（TEP 保時序、每段 60 筆）在「持續告警」"
+                      "口徑下實測的；其他窗長、真實產線尚未驗證，上線後請持續觀察誤報。計算秒數會因電腦與負載不同而不同。"
+                      "可在「監控設定 → 判斷規則設定」調整。", style=small)
+    parts = [summary]
+    lowered = fwer_cap_lowered(rule, policy_snapshot if policy_snapshot is not None else (acc or {}).get("policy"))
+    if lowered:
+        parts.append(html.Div(lowered, style={"color": "#c2410c", "fontWeight": 600, "fontSize": "13px"}))
+    parts.append(html.Details([html.Summary("加強檢查說明", style={"fontSize": "12px", "cursor": "pointer"}),
+                               html.Div(body + [foot], style={"fontSize": "13px"})]))
+    return html.Div(parts, className="pg-fwer-note")
+
+
+def policy_diff_notes(diffs):
+    """設定差異提示（設計 §2.3、§8.6）：依作用範圍寫不同的話。
+    model（隨模型凍結）＝「此模型建立時是…（目前…）」；live（即時）＝「驗收時…，線上目前用…」；
+    decision（啟用當下判斷）＝不寫「舊設定」（一律依目前設定判斷），只加小字「建模當時：…」。"""
+    from health_index.deploy.activation import basis_label
+    out = []
+    for d in diffs or []:
+        then, now, unit = d["then"], d["now"], d["unit"]
+        if d["scope"] == "model":
+            name = d["label"].split("（")[0]
+            out.append(html.Div(f"此模型建立時的{name}是 {then:g} {unit}（目前 {now:g} {unit}）。"
+                                "舊模型不會自動改變；要套用新設定，請重新建模。", style={"fontSize": "12px", "color": AMBER}))
+        elif d["scope"] == "live":
+            out.append(html.Div(f"驗收時停機門檻是 {then:g} 分鐘，線上目前用 {now:g} 分鐘；驗收的持續告警數可能和線上不同。"
+                                "要一致，請重新建模。", style={"fontSize": "12px", "color": AMBER}))
+        elif d["key"] == "acceptance_alarm_count":
+            out.append(html.Small(f"建模當時：{basis_label(then)}", style={"color": GRAY}))
+        else:
+            out.append(html.Small(f"建模當時：最少 {then:g} {unit}", style={"color": GRAY}))
+    return out
+
+
+def fwer_settings_diff_notice(settings_diff):
+    """M2 比較／驗證報告（設計 §8.4 末）：兩版加強檢查設定不同時，放在報告最上方的醒目黃框；相同時回 None。"""
+    flags = (settings_diff or {}).get("compute_fwer")
+    if not flags:
+        return None
+    state = {k: "已開" if v else "未開" for k, v in flags.items()}
+    return notice("兩版加強檢查設定不同",
+                  f"原模型「{state.get('reference', '—')}」、候選「{state.get('candidate', '—')}」"
+                  "（候選依自己的訓練段長度判斷）。兩邊的觸發數不同，可能是加強檢查造成的，不一定代表基準改變；請分開解讀。",
+                  "warning")
 
 
 def save_policy(data_dir, key, value, actor, reason, version):

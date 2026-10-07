@@ -51,7 +51,9 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     if workspace_dir is not None:  # 驗收快照摘要依目前判斷規則（最少時段數、計法）顯示；讀不到就用建模當時的
         from health_index.deploy import activation, policy
         try:
-            history["criteria"] = activation.criteria_from_values(policy.read(workspace_dir)["values"])
+            state = policy.read(workspace_dir)
+            history["criteria"] = activation.criteria_from_values(state["values"])
+            history["policy_state"] = state  # 3b：設定差異提示（模型快照 vs 目前設定，依作用範圍寫）
         except policy.PolicyUnreadable:
             pass
     alarms = history["incidents"]
@@ -204,6 +206,15 @@ def _model_info_view(history: dict) -> html.Div:
         lines.append(html.Div(f"現役 v{cm['version']}｜golden {cm.get('golden_range')}｜{accs}｜"
                               f"建於 {cm['created_at'][:19]}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))
+        acc = cm.get("acceptance") or {}
+        new = acc.get("schema") == 2  # 3b：加強檢查說明（舊紀錄寫「規則上線前」）與設定差異提示
+        criteria = history.get("criteria") or {}
+        lines.append(wb.fwer_note(acc.get("fwer_rule") if new else None, acc=acc if new else None,
+                                  alarm_count=criteria.get("alarm_count", 2), window=acc.get("window"),
+                                  policy_snapshot=acc.get("policy")))
+        if history.get("policy_state") is not None:
+            from health_index.deploy import policy
+            lines.extend(wb.policy_diff_notes(policy.diff(acc.get("policy"), history["policy_state"])))
     lines.append(html.Div(f"服役期事件 {len(history.get('incidents', []))} 件　·　稽核 log "
                           f"{len(history.get('audit', []))} 筆", style={"fontSize": "12px", "color": "#94a3b8",
                                                                         "marginTop": "4px"}))

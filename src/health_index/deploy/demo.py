@@ -111,10 +111,18 @@ def dataset_preview(name: str, *, max_points: int = 500, **build_kwargs) -> dict
 def golden_arg_from_spec(name: str, spec, **build_kwargs):
     """UI golden 規格 → ``build_and_save_model`` 接受的引數（接出後端 _resolve_golden 既有能力）。
 
-    spec：``"auto"`` | ``(s,e)``/``[s,e]`` | ``{"range":[s,e]}`` | ``{"segments":[seg_id,...]}``（多段/非連續）。
+    spec：``"auto"``（穩定優先）| ``"auto_long"``（長度優先，2026-10 第三步 3b；回 bool mask）| ``(s,e)``/``[s,e]`` |
+    ``{"range":[s,e]}`` | ``{"segments":[seg_id,...]}``（多段/非連續）。
     """
     if spec == "auto":
         return "auto"
+    if spec == "auto_long":  # 長度優先：同一組變點、同一套乾淨準則，往後接相鄰同產品的平穩區段（不跨產品）
+        from ..adapters.dataframe import _auto_select_golden
+
+        ds, gt = registry.build(name, **build_kwargs)
+        x_arr = ds.frame[list(gt.x_columns)].to_numpy(dtype=float)
+        labels = ds.frame[GRADE_LABEL].to_numpy() if GRADE_LABEL in ds.frame.columns else None
+        return np.asarray(_auto_select_golden(x_arr, config=DEFAULT, stacklevel=3, prefer="long", labels=labels))
     if isinstance(spec, dict) and "segments" in spec:
         ds, gt = registry.build(name, **build_kwargs)
         n = len(ds.frame)
@@ -132,6 +140,17 @@ def golden_arg_from_spec(name: str, spec, **build_kwargs):
     if isinstance(spec, (list, tuple)) and len(spec) == 2:
         return (int(spec[0]), int(spec[1]))
     raise ValueError(f"非法 golden 規格: {spec!r}")
+
+
+def fwer_preview(name: str, golden_spec, window: int | None, features: list[str] | None = None, *,
+                 policy: dict | None = None, **build_kwargs) -> dict:
+    """第②關「試算加強檢查會不會開」（2026-10 第三步 3b）：與建模相同的選段、前後各半切分、擬合與 D1 判定
+    （``acceptance.fwer_preview``，同一段程式），不驗收、不存檔。policy＝目前的判斷規則快照（None→預設值）。"""
+    from .acceptance import fwer_preview as _preview
+
+    policy = _policy.snapshot(None) if policy is None else policy
+    return _preview(name, golden=golden_arg_from_spec(name, golden_spec, **build_kwargs), window=window,
+                    policy=policy, features=features, **build_kwargs)
 
 
 def resolve_golden_runs(name: str, spec, **build_kwargs) -> dict:

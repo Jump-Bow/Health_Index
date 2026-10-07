@@ -368,13 +368,24 @@ def _wizard_view():
             html.Div(id="wp2", style={"display": "none"}, children=[
                 html.Div("② 挑一段「正常」的資料當健康樣板", style={"fontWeight": 500, "marginBottom": "4px"}),
                 html.Div("系統要先看過一段「設備一切正常」的歷史資料，才能學會「正常長怎樣」，之後才抓得出異常。"
-                         "不確定就用「自動」（推薦）——系統會提出統計上較平穩的候選段，仍須核對製程與品質紀錄。",
+                         "不確定就用自動建議——系統會提出統計上較平穩的候選段，仍須核對製程與品質紀錄。",
                          style={"fontSize": "12.5px", "color": "#51607a", "marginBottom": "8px"}),
                 dcc.RadioItems(id="golden-mode", value="auto", inline=True,
-                               options=[{"label": " ✓ 自動建議平穩候選段", "value": "auto"},
+                               options=[{"label": " 自動建議：穩定優先（預設）", "value": "auto"},
+                                        {"label": " 自動建議：長度優先", "value": "auto_long"},
                                         {"label": " 進階：自選連續區間", "value": "range"},
                                         {"label": " 進階：勾選生產批次", "value": "segments"}],
                                style={"marginBottom": "8px", "fontSize": "13px"}),
+                # 2026-10 第三步 3b（使用者裁決）：兩種自動建議都讓使用者選，說明差異；不寫「推薦」
+                html.Div([
+                    html.Div([html.Strong("自動建議：穩定優先（預設）："),
+                              "從資料最前面找第一段「沒有漸變、儀表正常」的平穩區間。段落較短，但通常最乾淨。"]),
+                    html.Div([html.Strong("自動建議：長度優先："),
+                              "從同一個起點開始，把後面相鄰、同產品、同樣平穩的區間接起來，盡量拉長。基準段較長，能涵蓋更多"
+                              "正常操作狀態，也較容易達到加強檢查需要的長度；但可能包含好幾種操作狀態，請對照操作紀錄確認整段"
+                              "都是正常生產。"]),
+                    html.Div("兩者都只是統計建議，不等於品質放行；加強檢查開了也不代表一定能通過驗收。"),
+                ], style={"fontSize": "12px", "color": "#51607a", "marginBottom": "8px"}),
                 html.Div(id="gm-range", children=[
                     dcc.RangeSlider(id="golden-range", min=0, max=1500, value=[0, 600], allowCross=False,
                                     tooltip={"placement": "bottom", "always_visible": True}),
@@ -391,6 +402,8 @@ def _wizard_view():
                     _btn("重新自動挑選", "btn-auto-golden", style={"marginTop": "6px", "padding": "6px 14px"}),
                 ]),
                 html.Div(id="golden-readout", style={"fontSize": "13px", "color": _OK, "marginTop": "8px"}),
+                html.Div([_btn("試算加強檢查會不會開", "btn-fwer-preview", style={"marginTop": "6px", "padding": "6px 14px"}),
+                          dcc.Loading(html.Div(id="fwer-preview-result", style={"fontSize": "13px", "marginTop": "4px"}))]),
                 html.Div("下圖：標準化偏離度（越高＝越偏離全域平均，用來看資料長相）；色帶＝campaign；綠框＝已選 golden。",
                          style={"fontSize": "12px", "color": "#94a3b8", "marginTop": "8px"}),
                 dcc.Loading(dcc.Graph(id="golden-preview", config={"displayModeBar": False})),
@@ -829,48 +842,118 @@ def _golden_fig(pv, runs):
               Input("golden-mode", "value"))
 def _show_golden_mode(mode):
     vis, hid = {"display": "block"}, {"display": "none"}
-    return (vis if mode == "range" else hid, vis if mode == "segments" else hid, vis if mode == "auto" else hid)
+    return (vis if mode == "range" else hid, vis if mode == "segments" else hid,
+            vis if mode in ("auto", "auto_long") else hid)
+
+
+def _fwer_min_cal_windows():
+    """目前的加強檢查門檻（判斷規則設定；讀不到時用預設值，只影響第②關的被動提示）。"""
+    try:
+        return int(policy.read(_DATA_DIR)["values"]["fwer_min_cal_windows"]["value"])
+    except Exception:
+        return int(policy.SETTINGS["fwer_min_cal_windows"].default)
+
+
+def _fwer_length_hint(n_sel, window):
+    """第②關被動提示（設計 §5.3、§8.2）：只在長度不足時出現，條件句；實際判定請按「試算」。不引導改用任何選段方式。"""
+    from health_index.deploy import fwer_rule
+    w = int(window or 60)
+    f = fwer_rule.forecast(int(n_sel or 0), w, half=True, min_cal_windows=_fwer_min_cal_windows())
+    if not n_sel or not f["short"]:
+        return None
+    return html.Div(f"依目前長度（{n_sel} 筆、每段 {w} 筆），若這條線的資料前後相依（連續製程常見），加強檢查不會開："
+                    f"建模用的正常基準段約需 {f['need_sel']:,} 筆以上。按「試算加強檢查會不會開」可確認這條線實際的判定。",
+                    style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"})
 
 
 @app.callback(Output("golden-preview", "figure"), Output("golden-readout", "children"), Output("golden-spec", "data"),
               Input("golden-mode", "value"), Input("golden-range", "value"), Input("golden-segs", "value"),
-              Input("auto-runs", "data"), Input("preview-store", "data"), prevent_initial_call=True)
-def _golden_preview(mode, rng, segs, auto_runs, pv):
-    """依選法重繪預覽 + 算選取摘要 + 產生 build 用 golden 規格（連續/勾選/自動）。"""
+              Input("auto-runs", "data"), Input("preview-store", "data"), State("window", "value"),
+              prevent_initial_call=True)
+def _golden_preview(mode, rng, segs, auto_runs, pv, window=60):
+    """依選法重繪預覽 + 算選取摘要 + 產生 build 用 golden 規格（連續/勾選/自動：穩定優先或長度優先）。
+    讀數後附加強檢查的被動提示（長度不足時）。"""
     if not pv:
         return no_update, no_update, no_update
     seg_by = {s["id"]: s for s in pv["segments"]}
+    note = None
     if mode == "segments":
         runs = sorted([[seg_by[i]["start"], seg_by[i]["end"]] for i in (segs or []) if i in seg_by])
         spec = {"segments": list(segs or [])}
         n_sel = sum(e - s for s, e in runs)
         readout = f"已勾選 {len(runs)} 段 campaign，共 {n_sel} 筆作為 golden" if runs else "⚠ 尚未勾選 campaign"
-    elif mode == "auto":
-        runs = (auto_runs or {}).get("runs", [])
-        if not runs:  # 預設 auto：資料一載入就自動挑段並顯示綠框，不必等使用者按按鈕
+    elif mode in ("auto", "auto_long"):
+        stored = auto_runs or {}
+        runs = stored.get("runs", []) if stored.get("mode", "auto") == mode else []
+        if not runs:  # 資料一載入就自動挑段並顯示綠框，不必等使用者按按鈕
+            import warnings as _w
             try:
-                runs = demo.resolve_golden_runs(pv["name"], "auto")["runs"]
+                with _w.catch_warnings(record=True) as caught:
+                    _w.simplefilter("always")
+                    runs = demo.resolve_golden_runs(pv["name"], mode)["runs"]
+                if mode == "auto_long" and any("沒有可延長" in str(c.message) for c in caught):
+                    note = "沒有可延長的平穩段，已退回穩定優先的結果。"
             except Exception:
                 runs = []
-        spec, n_sel = "auto", sum(e - s for s, e in runs)
-        readout = (f"已建議訓練候選段：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）"
+        spec, n_sel = mode, sum(e - s for s, e in runs)
+        kind = "長度優先" if mode == "auto_long" else "穩定優先"
+        readout = (f"已建議訓練候選段（{kind}）：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）"
                    if runs else "系統會建議平穩訓練候選段")
     else:  # range
         s, e = (rng or [0, 0])
         runs, spec = [[s, e]], {"range": [s, e]}
+        n_sel = e - s
         readout = f"已選連續區間 [{s}:{e}]　約 {e - s} 筆"
-    return _golden_fig(pv, runs), readout, spec
+    extra = [x for x in (html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
+                         _fwer_length_hint(n_sel, window)) if x is not None]
+    return _golden_fig(pv, runs), (html.Div([readout, *extra]) if extra else readout), spec
 
 
 @app.callback(Output("auto-runs", "data"), Output("golden-mode", "value"),
-              Input("btn-auto-golden", "n_clicks"), State("dataset", "value"), prevent_initial_call=True)
-def _auto_golden(_n, name):
-    """一鍵自動挑乾淨段（接後端 'auto' 變點切段）→ 疊圖 + 切到自動模式。"""
+              Input("btn-auto-golden", "n_clicks"), State("dataset", "value"), State("golden-mode", "value"),
+              prevent_initial_call=True)
+def _auto_golden(_n, name, mode="auto"):
+    """一鍵重新自動挑段（接後端變點切段；依目前選的穩定優先／長度優先）→ 疊圖 + 留在自動模式。"""
+    mode = mode if mode in ("auto", "auto_long") else "auto"
     try:
-        r = demo.resolve_golden_runs(name, "auto")
+        r = demo.resolve_golden_runs(name, mode)
     except Exception:
         r = {"runs": [], "n_selected": 0}
-    return r, "auto"
+    return {**r, "mode": mode}, mode
+
+
+@app.callback(Output("fwer-preview-result", "children"),
+              Input("btn-fwer-preview", "n_clicks"), Input("dataset", "value"), Input("golden-spec", "data"),
+              Input("window", "value"), Input("feature-sel", "value"), State("feature-sel", "options"),
+              prevent_initial_call=True, running=wb.busy_controls("fwer_preview"))
+def _fwer_try(_n, name, gspec, window, feats, feat_opts):
+    """第②關「試算加強檢查會不會開」（設計 §5.3）：與建模相同的選段、切分、擬合與 D1 判定（demo.fwer_preview）。
+    選段、窗長或參數一改，舊的試算結果就清掉（避免拿舊結果當依據）。"""
+    if ctx.triggered_id != "btn-fwer-preview":
+        return ""
+    all_feats = [o["value"] for o in (feat_opts or [])]
+    features = None if (not feats or set(feats) == set(all_feats)) else feats
+    try:
+        snap = policy.snapshot(_DATA_DIR)
+        rule = demo.fwer_preview(name, gspec or "auto", int(window or 60), features, policy=snap)
+    except Exception as exc:
+        return html.Span(f"試算無法完成：{exc}", style={"color": _BAD})
+    head = html.Div(["試算結果：加強檢查", html.Strong("會開" if rule["enabled"] else "不會開"),
+                     f"（{_fwer_try_reason(rule)}）。"])
+    lowered = wb.fwer_cap_lowered(rule, snap)
+    return html.Div([head, html.Div(lowered, style={"color": "#c2410c", "fontWeight": 600}) if lowered else None,
+                     html.Small("與建模用同一套選段、切分與判定；資料前後不相依時依計算秒數判斷，秒數會因電腦與負載不同，"
+                                "建模時會重新量一次。", style={"color": "#637080"})])
+
+
+def _fwer_try_reason(rule):
+    secs = rule.get("seconds_per_window")
+    secs = "—" if secs is None else f"{float(secs):.2f}"
+    return {"block_short": f"資料前後相依，比較樣本只有 {rule.get('m')} 段，門檻 {rule.get('threshold_m')} 段",
+            "block_enough": f"資料前後相依，比較樣本 {rule.get('m')} 段，達到門檻 {rule.get('threshold_m')} 段",
+            "iid_fast": f"這條線的資料前後不相依，每段約 {secs} 秒，未超過上限 {rule.get('max_seconds'):g} 秒",
+            "iid_slow": f"這條線的資料前後不相依，但每段約 {secs} 秒，超過上限 {rule.get('max_seconds'):g} 秒",
+            "no_split": "訓練資料太短，切不出比較樣本"}.get(rule.get("reason_code"), "")
 
 
 # ---------- 建模 ----------
@@ -884,16 +967,28 @@ def _current_criteria(acc=None):
         return activation.criteria_from_values(snap), str(exc)
 
 
-def _build_scorecard(acc):
+def _policy_diff_notes(acc):
+    """模型保存的設定快照 vs 目前的判斷規則（設計 §8.6）；設定檔讀不到時不顯示差異。"""
+    try:
+        return wb.policy_diff_notes(policy.diff((acc or {}).get("policy"), policy.read(_DATA_DIR)))
+    except policy.PolicyUnreadable:
+        return []
+
+
+def _build_scorecard(acc, blocked=False):
     """白話成效卡：回答「這個模型好不好」（稽核指出缺的『有效』定義）。回 list[html]。
 
     2026-10 第三步 3a：新口徑（schema 2）用 ``wb.acceptance_card``（段外／段內、可判定時段、上限、依目前設定）；
-    舊紀錄維持原本兩行。"""
+    舊紀錄維持原本兩行。3b：附加強檢查一行摘要（可展開說明，§8.4）與設定差異提示；blocked（沒存檔或不符合啟用條件）
+    時不顯示「要開啟需要的長度」，避免和擋下原因並排被讀成補救方式。"""
     if not acc.get("available"):
         return [html.Div(f"（驗收未跑：{acc.get('error', '資料不足')}）", style={"fontSize": "13px", "color": "#888"})]
     if acc.get("schema") == 2:
         criteria, err = _current_criteria(acc)
-        card = [wb.acceptance_card(acc, criteria)]
+        card = [wb.acceptance_card(acc, criteria),
+                wb.fwer_note(acc.get("fwer_rule"), acc=acc, alarm_count=criteria.get("alarm_count", 2), blocked=blocked,
+                             window=acc.get("window"), policy_snapshot=acc.get("policy")),
+                *_policy_diff_notes(acc)]
         if err:
             card.insert(0, wb.notice("判斷規則設定檔無法讀取，以下依建模當時的設定顯示", err, "warning"))
         return card
@@ -958,7 +1053,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         return None, html.Div([
             html.Div("⛔ 這次沒有存檔：" + why["reason"], style={"color": _BAD, "fontWeight": 500}),
             html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
-            *(_build_scorecard(acc) if acc.get("available") else []),
+            *(_build_scorecard(acc, blocked=True) if acc.get("available") else []),
         ]), no_update
     m, mod = r["build"], r["model"]
     disp_name = AssetStore(_REGISTRY).get_process(pid)["display_name"]
@@ -976,9 +1071,11 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         head = html.Div(f"✅ 模型建立完成，可以用：{disp_name}（v{mod['version']}）",
                         style={"color": _OK, "fontWeight": 500})
         advice = html.Span()
+    act_blocked = False
     if acc.get("schema") == 2:
         from health_index.deploy import activation
-        if activation.activation_blockers(acc, _current_criteria(acc)[0]):
+        act_blocked = bool(activation.activation_blockers(acc, _current_criteria(acc)[0]))
+        if act_blocked:
             # 3a 過渡期（3c 才把啟用分開）：照實寫「已設為現役，但不符合新驗收規則」，不顯綠假成功（Rule 12）
             head = html.Div(f"⚠ 模型已建立並設為現役：{disp_name}（v{mod['version']}），但不符合新驗收規則的啟用條件",
                             style={"color": "#b26a00", "fontWeight": 500})
@@ -994,7 +1091,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
     msg = html.Div([
         head,
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
-        *_build_scorecard(acc),
+        *_build_scorecard(acc, blocked=act_blocked),
         advice,
         tech,
         html.Div("按「下一關」查看健康指標。", style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
@@ -1451,13 +1548,26 @@ def _history_body(pid, _r):
     for it in h["incidents"]:
         inc_by[tuple(it.get("window", []))] = inc_by.get(tuple(it.get("window", [])), 0) + 1
     vrows = []
+    from health_index.deploy import activation
     for m in h["models"]:
         acc = m.get("acceptance") or {}
-        accs = wb.acceptance_brief(acc, _current_criteria(acc)[0])  # 新舊格式都能顯示（舊紀錄標「舊版驗收」）
+        criteria = _current_criteria(acc)[0]
+        accs = wb.acceptance_brief(acc, criteria)  # 新舊格式都能顯示（舊紀錄標「舊版驗收」）
         tag = ("　← 原登錄版本" if bound else "　← 現役") if m["id"] == cur else ("　（已刪）" if m["deleted"] else "")
+        new = acc.get("schema") == 2
+        fwer = wb.fwer_note(acc.get("fwer_rule") if new else None, acc=acc if new else None,
+                            alarm_count=criteria.get("alarm_count", 2), window=acc.get("window"),
+                            blocked=bool(activation.activation_blockers(acc, criteria)), policy_snapshot=acc.get("policy"))
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(str(m.get("golden_range"))),
-                              html.Td(accs), html.Td(m["created_at"][:19]), html.Td(m.get("created_by", ""))]))
-    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "golden", "驗收快照", "建立時間", "建立者")])),
+                              html.Td(accs), html.Td(fwer), html.Td(m["created_at"][:19]), html.Td(m.get("created_by", ""))]))
+    shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
+        (m for m in reversed(h["models"]) if not m["deleted"]), None)
+    diff_notes = _policy_diff_notes(shown.get("acceptance")) if shown else []
+    if diff_notes:
+        diff_notes = [html.Div(f"v{shown['version']} 與目前的判斷規則設定不同：", style={"fontSize": "12px", "marginTop": "8px"}),
+                      *diff_notes]
+    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "golden", "驗收快照", "加強檢查", "建立時間",
+                                                                  "建立者")])),
                         html.Tbody(vrows)], style={"width": "100%", "fontSize": "13px", "borderCollapse": "collapse",
                                                    "marginTop": "10px"})
     # 稽核 log（log存取）
@@ -1468,6 +1578,7 @@ def _history_body(pid, _r):
                                                    "marginTop": "10px"})
     return html.Div(head + [
         html.Div("模型版本（含驗收快照——判斷是否該回退）", style={"fontWeight": 500, "marginTop": "12px"}), vtable,
+        *diff_notes,
         html.Div(f"服役期事件：{len(h['incidents'])} 件", style={"fontSize": "13px", "color": "#51607a", "marginTop": "10px"}),
         html.Div("稽核 log（log 存取）", style={"fontWeight": 500, "marginTop": "12px"}), atable,
     ])

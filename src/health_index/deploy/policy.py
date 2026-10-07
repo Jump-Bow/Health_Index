@@ -178,18 +178,42 @@ def value(data_dir: Any, key: str) -> Any:
 
 
 def snapshot(data_dir: Any, *, at: str | None = None) -> dict:
-    """建模當下的判斷規則快照（隨驗收紀錄保存）：``{version, taken_at, values: {鍵: 值}}``。
+    """建模當下的判斷規則快照（隨驗收紀錄保存）：``{version, taken_at, values: {鍵: 值}, changes: {鍵: {by, at, reason}}}``。
 
     data_dir 為 None（沒有工作區）→ 全部預設值、version 0。損壞拋 ``PolicyUnreadable``——不用預設值硬建（第三步 §2.4）。
     """
     if data_dir is None:
         values = {key: spec.default for key, spec in SETTINGS.items()}
         version = 0
+        changes: dict = {}
     else:
         state = read(data_dir)
         values = {key: item['value'] for key, item in state['values'].items()}
         version = state['version']
-    return dict(version=int(version), taken_at=at or _now(), values=values)
+        # 第三步 3b：改過的項目一併記下修改人、時間（例如「計算上限被調低而關閉」要寫出是誰、何時改的）
+        changes = {key: dict(by=item['updated_by'], at=item['updated_at'], reason=item['reason'])
+                   for key, item in state['values'].items() if not item['is_default']}
+    return dict(version=int(version), taken_at=at or _now(), values=values, changes=changes)
+
+
+def diff(snapshot: dict | None, current_state: dict | None) -> list[dict]:
+    """模型保存的設定快照 vs 目前的判斷規則（``read`` 的結果）→ 不同的項目（第三步 §2.3–§2.4）。
+
+    回傳 ``[{key, label, unit, scope, then, now}]``；畫面依 ``scope`` 寫不同的話：``model``＝「此模型建立時是…（目前…）」；
+    ``live``＝「驗收時…，線上目前用…」；``decision``＝不寫「舊設定」，一律依目前設定判斷，只加小字「建模當時：…」。
+    快照沒有的鍵（較舊的模型）不比較。
+    """
+    then_values = (snapshot or {}).get('values') or {}
+    now_values = (current_state or {}).get('values') or {}
+    out = []
+    for key, spec in SETTINGS.items():
+        if key not in then_values or key not in now_values:
+            continue
+        now = now_values[key]['value'] if isinstance(now_values[key], dict) else now_values[key]
+        then = then_values[key]
+        if float(then) != float(now):
+            out.append(dict(key=key, label=spec.label, unit=spec.unit, scope=spec.scope, then=then, now=now))
+    return out
 
 
 def update(data_dir: Any, key: str, new_value: Any, *, by: str, reason: str, at: str | None = None,

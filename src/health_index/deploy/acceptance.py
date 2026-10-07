@@ -23,7 +23,7 @@ import warnings
 import numpy as np
 
 from ..health import HealthIndex
-from . import activation
+from . import activation, fwer_rule
 from .activation import fpr_lower95, fpr_upper95  # noqa: F401  （對外沿用 acceptance.fpr_upper95 的名稱）
 from .bundle import ModelBundle
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k
@@ -388,7 +388,7 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
         raise ValueError("新口徑驗收需要整份資料的 X（x_all）")
     w = int(window or bundle.window or bundle.config.drift_window)
     k = resolve_persistence_k(bundle)
-    notes: list[str] = []
+    notes: list[str] = list((getattr(bundle, "fwer_rule", None) or {}).get("warnings") or [])  # D1 校準警告併入揭露
     inside_rows = np.asarray(groups.get("inside", []), dtype=int)
     in_runs, in_spans, _, _, caught = _score_group(bundle, x_all, inside_rows, w, segments)
     notes += caught
@@ -463,7 +463,7 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
         golden_selected_by_user=bool(golden_selected_by_user),
         selection_disclosure=_DISCLOSURE if golden_selected_by_user else None,
         schema=2, groups={"inside": inside, "outside": outside}, primary_group=primary, drift_stats=drift_stats,
-        selection_contamination=selection_contamination, fwer_rule=None, policy=policy,
+        selection_contamination=selection_contamination, fwer_rule=getattr(bundle, "fwer_rule", None), policy=policy,
         warnings=tuple(dict.fromkeys(notes)), persistence_k=int(k), target_fpr=float(target_fpr),
     )
     criteria = activation.criteria_from_values((policy or {}).get("values") or {})
@@ -500,30 +500,16 @@ def acceptance_from_dataset(
     policy：建模當下的判斷規則快照（``policy.snapshot``）。給了就走新口徑（2026-10 第三步；見模組說明）：段內＝
         基準段後半中真值正常且模型適用的列；段外＝真值正常、模型適用、不在整段選段內的列；偏移＝真值偏移且不在
         選段內的列。沒有真值（``drift_mask is None``）時段外不可得、主要群組退回段內並在報告標明。加強檢查由 D1 規則
-        決定（3b 接上），因此新路徑不接受 compute_fwer；3a 期間固定不開，與目前精靈的行為相同。
+        （``fwer_rule.decide``，3b）在擬合後決定，判定與設定快照寫進模型（``bundle.fwer_rule``／``policy_snapshot``），
+        驗收就在這個模型上跑（評分讀 ``bundle.compute_fwer``），所以新路徑不接受 compute_fwer（兩個值並存就是兩個真相）。
     """
     if policy is not None and compute_fwer is not None:
         raise ValueError("加強檢查由 D1 規則決定，不接受 compute_fwer")
     if policy is None:
         compute_fwer = True if compute_fwer is None else compute_fwer
-    else:
-        compute_fwer = False  # 3a：D1 規則（3b）接上前固定不開；驗收與存檔的模型同一個值
-    from ..adapters import registry
     from .bundle import build_bundle
 
-    ds, gt = registry.build(name, **build_kwargs)
-    cols = list(gt.x_columns)
-    if features:  # 子集驗收：保資料集原欄序，只取選定欄
-        cols = [c for c in cols if c in features]
-    fr = ds.frame
-    if golden is not None:  # 驗收對齊使用者選的 golden（非固定真值段）
-        from ..adapters.dataframe import _resolve_golden
-
-        gm = np.asarray(_resolve_golden(golden, len(fr), x_arr=fr[cols].to_numpy(dtype=float)))
-    else:
-        gm = np.asarray(gt.golden_mask)
-    gidx = np.flatnonzero(gm)
-    fit_idx, hold_idx = split_golden_indices(gidx, holdout_frac)
+    fr, gt, cols, gm, fit_idx, hold_idx = _golden_split(name, golden, features, holdout_frac, **build_kwargs)
     Xfit = fr.iloc[fit_idx][cols].to_numpy()
     Xhold = fr.iloc[hold_idx][cols].to_numpy()
     Xdrift = fr.loc[np.asarray(gt.drift_mask), cols].to_numpy() if gt.drift_mask is not None else None
@@ -546,22 +532,60 @@ def acceptance_from_dataset(
                 y_hold = fr.iloc[hold_idx][Y_VALUE].to_numpy(dtype=float)
             except (ValueError, RuntimeError):
                 y_health = y_hold = None
-    bundle = build_bundle(product or name, HealthIndex().fit(Xfit), cols, golden=Xfit, created_at=created_at,
-                          y_health=y_health, window=window, compute_fwer=compute_fwer)
+    hi = HealthIndex().fit(Xfit)
+    rule = None
+    if policy is not None:  # D1：用評分實際的窗長（window 沒給 → config 預設），只看訓練資料
+        rule, hi = fwer_rule.decide(hi, int(window or hi.config.drift_window), **fwer_rule.settings_from_policy(policy))
+        compute_fwer = bool(rule["enabled"])
+    bundle = build_bundle(product or name, hi, cols, golden=Xfit, created_at=created_at,
+                          y_health=y_health, window=window, compute_fwer=bool(compute_fwer))
     bundle.training_rows = fit_idx.tolist()
+    if policy is not None:
+        bundle.fwer_rule, bundle.policy_snapshot = rule, policy
     if policy is not None:
         report = _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, window=window,
                                            target_fpr=target_fpr, y_health=y_health, avail_all=avail_all,
                                            golden_selected_by_user=golden is not None)
         return (report, bundle) if return_bundle else report
     report = acceptance_report(
-        bundle, Xhold, target_fpr=target_fpr, window=window, drift=Xdrift, compute_fwer=compute_fwer, y_holdout=y_hold,
+        bundle, Xhold, target_fpr=target_fpr, window=window, drift=Xdrift, compute_fwer=bool(compute_fwer), y_holdout=y_hold,
         golden_selected_by_user=golden is not None,  # A10：使用者圈段→附選擇偏誤揭露
         golden_indices=hold_idx,
         y_available_rows=y_available_rows,
         drift_indices=np.flatnonzero(gt.drift_mask) if gt.drift_mask is not None else None,
     )
     return (report, bundle) if return_bundle else report
+
+
+def _golden_split(name: str, golden, features, holdout_frac: float, **build_kwargs):
+    """建模與第②關試算共用的選段與切分（同一段程式，試算才會和建模判定相同）：
+    回傳 (frame, gt, 監控欄, 選段 mask, 前半訓練列, 後半驗收列)。"""
+    from ..adapters import registry
+
+    ds, gt = registry.build(name, **build_kwargs)
+    cols = list(gt.x_columns)
+    if features:  # 子集驗收：保資料集原欄序，只取選定欄
+        cols = [c for c in cols if c in features]
+    fr = ds.frame
+    if golden is not None:  # 驗收對齊使用者選的 golden（非固定真值段）
+        from ..adapters.dataframe import _resolve_golden
+
+        gm = np.asarray(_resolve_golden(golden, len(fr), x_arr=fr[cols].to_numpy(dtype=float)))
+    else:
+        gm = np.asarray(gt.golden_mask)
+    gidx = np.flatnonzero(gm)
+    fit_idx, hold_idx = split_golden_indices(gidx, holdout_frac)
+    return fr, gt, cols, gm, fit_idx, hold_idx
+
+
+def fwer_preview(name: str, *, golden, window: int | None, policy: dict, features: list[str] | None = None,
+                 holdout_frac: float = 0.5, **build_kwargs) -> dict:
+    """第②關「試算加強檢查會不會開」：與 ``acceptance_from_dataset`` 新路徑相同的選段、切分、擬合與 D1 判定，
+    不跑驗收、不存檔。回傳 D1 的 rule。"""
+    fr, _, cols, _, fit_idx, _ = _golden_split(name, golden, features, holdout_frac, **build_kwargs)
+    hi = HealthIndex().fit(fr.iloc[fit_idx][cols].to_numpy())
+    rule, _ = fwer_rule.decide(hi, int(window or hi.config.drift_window), **fwer_rule.settings_from_policy(policy))
+    return rule
 
 
 def _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, *, window, target_fpr, y_health, avail_all,

@@ -72,6 +72,11 @@ class ModelBundle:
     model_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     window: int | None = None  # 紅隊 A20：模型部署評分窗長（單一真相）——下鑽/匯出/總覽燈一律讀此、不各自帶；
                                # None＝舊 bundle（getattr fallback 到呼叫端預設）。不入指紋（窗長與 fit 時凍結的控制限解耦）。
+    # 2026-10 第三步 3b（P0-7）：加強檢查的 D1 判定與建模當下的判斷規則快照；本模型檔是唯一權威來源（registry 驗收紀錄、
+    # M2 候選 calibration 裡的同名欄位是快取）。None＝舊 bundle（dataclass 預設值是類別屬性，舊 joblib 讀出來就是 None）。
+    # 不入指紋（判定不改變健康分數；compute_fwer 已是既有欄位）。
+    fwer_rule: dict | None = None
+    policy_snapshot: dict | None = None
 
     def verify(self, *, rtol: float = 1e-6, atol: float = 1e-9) -> None:
         """重放黃金指紋，比對存檔輸出；不符即 ``BundleIntegrityError``（fail-loud）。"""

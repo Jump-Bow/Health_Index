@@ -67,11 +67,23 @@ def test_subset_low_recall_warns_not_blocks(tmp_path):
 
     WHY：FPR 過高＝誤報→操作員警報疲勞→危險，硬擋；recall 低＝漏抓部分 drift，是使用者「少監控幾個參數」
     的知情靈敏度取捨，警告不擋。兩準則風險不同、不平均成一個硬閘（Rule 7）。
+
+    期望值改變（2026-10 第三步 3b，D1 規則）：synthetic 資料前後不相依、每段計算快，D1 依規則會**開**加強檢查；
+    加強檢查（比對儀表之間的關係）在丟掉 x08/x09 的 8 參數子集上仍抓得到這段隱性偏移，所以預設設定下 recall 不再低。
+    這正是加強檢查存在的理由（下面先斷言它）。本測試要守的是「recall 低時只警告、不擋存檔」，因此另用一份把
+    計算上限設成極小值的設定快照，讓 D1 依規則關掉加強檢查（iid_slow），重現原本「子集模型抓不到」的情境。
     """
+    from health_index.deploy import policy
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="子集線", dataset="synthetic", at=_AT)
-    feats = [f"x0{i}" for i in range(8)]  # 丟 x08/x09（synthetic drift 訊號所在）→ recall 掉、FPR 仍 0
-    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT, features=feats)
+    feats = [f"x0{i}" for i in range(8)]  # 丟 x08/x09（synthetic drift 訊號所在）→ 只靠一般檢查時 recall 掉、FPR 仍 0
+    on = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT, features=feats)
+    assert on["acceptance"]["fwer_rule"]["enabled"] is True and on["acceptance"]["recall_ok"] is True
+    snap = policy.snapshot(None, at=_AT)
+    snap["values"]["fwer_max_seconds_per_window"] = 1e-9  # 只為重現「加強檢查沒開」：D1 依計算上限關閉
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT, features=feats,
+                                     policy=snap)
+    assert r["acceptance"]["fwer_rule"]["enabled"] is False
     assert r["saved"] is True                       # FPR 合格 → 仍存檔（非硬擋）
     assert r["acceptance"]["fpr_ok"] is True and r["acceptance"]["recall_ok"] is False  # recall 低 → 前端警告
     from health_index.deploy.bundle import load
@@ -276,3 +288,29 @@ def test_holdout_inside_other_product_names_contamination_not_length(tmp_path):
     assert "其他產品" in msg["reason"] and "300 筆中有 300 筆" in msg["reason"]
     assert "同一產品" in msg["remedy"] and "請選更長" not in msg["remedy"]
     assert not list(tmp_path.glob("*.joblib"))
+
+
+def test_auto_long_extends_earliest_clean_run_within_product():
+    """T7-8 WHY（使用者裁決：保留「穩定優先」、另加「長度優先」，兩者都讓使用者選）：長度優先用同一組變點與同一套
+    乾淨準則，把最早的相鄰、同產品、各自平穩的區段接起來，盡量讓加強檢查能開；但不能跨到其他產品（會把 B 當成
+    A 的正常），也不能改變既有預設（穩定優先逐位不變）。tep_tp：穩定優先 [510,1245)、長度優先 [0,3000)
+    （在 3000 被產品 B 切斷）；synthetic 兩者都是 [0,300)。"""
+    import numpy as np
+    from health_index.adapters.dataframe import _auto_select_golden
+    from health_index.interface import GRADE_LABEL
+    assert demo.resolve_golden_runs("tep_tp", "auto")["runs"] == [[510, 1245]]
+    assert demo.resolve_golden_runs("tep_tp", "auto_long")["runs"] == [[0, 3000]]
+    ds, gt = registry.build("tep_tp")
+    mask = demo.golden_arg_from_spec("tep_tp", "auto_long")
+    assert isinstance(mask, np.ndarray) and set(ds.frame.loc[mask, GRADE_LABEL]) == {"A"}
+    X = ds.frame[list(gt.x_columns)].to_numpy(dtype=float)
+    assert np.array_equal(_auto_select_golden(X), _auto_select_golden(X, prefer="stable"))
+    for name in ("synthetic",):
+        assert demo.resolve_golden_runs(name, "auto")["runs"] == [[0, 300]]
+        assert demo.resolve_golden_runs(name, "auto_long")["runs"] == [[0, 300]]
+    # 不跨產品：把 tep_tp 第 1300 列起的產品標籤改成 B（變點不變），長度優先就只能延伸到 1300
+    labels = ds.frame[GRADE_LABEL].to_numpy().copy()
+    labels[1300:3000] = "B"
+    m = _auto_select_golden(X, prefer="long", labels=labels)
+    runs = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
+    assert runs.tolist() == [0, 1300]

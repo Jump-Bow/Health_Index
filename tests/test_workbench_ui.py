@@ -275,3 +275,52 @@ def test_scorecard_shows_bounds_basis_and_small_sample(syn_acc):
     assert "單次超標" in t1 and "首頁燈號仍用持續告警" in t1
     brief = str(wb.acceptance_brief(syn_acc))
     assert "段外" in brief and "上限" in brief and "舊版驗收" not in brief
+
+
+def _wizard_ui(monkeypatch, tmp_path):
+    from frontend import demo_app as ui
+    models, data = tmp_path / "models", tmp_path / "workspace"
+    models.mkdir(); data.mkdir()
+    monkeypatch.setattr(ui, "_MODELS_DIR", str(models))
+    monkeypatch.setattr(ui, "_REGISTRY", str(models / "registry.json"))
+    monkeypatch.setattr(ui, "_INCIDENTS", str(models / "incidents.json"))
+    monkeypatch.setattr(ui, "_DATA_DIR", str(data))
+    return ui
+
+
+def test_golden_readout_warns_when_too_short_for_fwer(tmp_path, monkeypatch):
+    """T7-10 WHY（使用者裁決）：所選基準段太短時，第②關要先提示「加強檢查不會開」與需要的長度（精確數字 2,876，
+    與測試一致、不四捨五入），並指向「試算」按鈕確認實際判定；但不得把「改用長度優先」當補救（流程紅隊 M3）。
+    長度足夠（長度優先 3000 筆）時不出現這個提示。兩種自動建議都要讓使用者選、說明差異。"""
+    from health_index.deploy import demo
+    ui = _wizard_ui(monkeypatch, tmp_path)
+    pv = demo.dataset_preview("tep_tp")
+    fig, readout, spec = ui._golden_preview("auto", [0, 600], [], None, pv, 60)
+    text = str(readout)
+    assert spec == "auto" and "735" in text and "不會開" in text and "2,876" in text and "試算" in text
+    assert "長度優先" not in text
+    fig, readout, spec = ui._golden_preview("auto_long", [0, 600], [], None, pv, 60)
+    assert spec == "auto_long" and "3000" in str(readout) and "不會開" not in str(readout)
+    options = {o["value"]: o["label"] for o in ui.app.layout["golden-mode"].options}
+    assert "穩定優先" in str(options["auto"]) and "長度優先" in str(options["auto_long"])
+    assert "推薦" not in str(options)
+    page = str(ui.app.layout["wp2"])
+    assert "加強檢查開了也不代表一定能通過驗收" in page and "對照操作紀錄" in page
+
+
+def test_fwer_preview_matches_build_decision(tmp_path, monkeypatch):
+    """T7-15 WHY：第②關「試算加強檢查會不會開」若和建模後的實際判定不同，提示就是誤導（例如 iid 的 tep 只看長度會說
+    「不會開」，實際上會開）。試算要走與建模相同的選段、切分與 D1 判定。"""
+    from health_index.deploy import acceptance, demo, policy
+    snap = policy.snapshot(None)
+    for name, spec in (("tep_tp", "auto"), ("tep", "auto")):
+        preview = demo.fwer_preview(name, spec, 60, policy=snap)
+        _, bundle = acceptance.acceptance_from_dataset(name, golden=demo.golden_arg_from_spec(name, spec), window=60,
+                                                       policy=snap, return_bundle=True)
+        assert (preview["enabled"], preview["reason_code"]) == (bundle.fwer_rule["enabled"],
+                                                                 bundle.fwer_rule["reason_code"]), name
+        assert preview["n_fit"] == bundle.fwer_rule["n_fit"] == len(bundle.health._golden_)
+    ui = _wizard_ui(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "ctx", type("C", (), {"triggered_id": "btn-fwer-preview"})())
+    text = str(ui._fwer_try(1, "tep_tp", "auto", 60, [], []))
+    assert "試算結果" in text and "不會開" in text and "2 段" in text and "門檻 8 段" in text
