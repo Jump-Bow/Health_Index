@@ -377,7 +377,11 @@ def test_quiesced_full_backup_restores_every_evidence_kind_at_original_namespace
     # The restored head supports the same append-only rollback, without refitting.
     initial = restored.history(root / 'registry.json', 'P')[-1]
     rollback = restored.prepare_change(root / 'registry.json', root, rollback_id=initial['id'])
-    back = apply(restored, rollback, root)
+    # 2026-10 P0-10（期望值改變）：r0 的資料只到 2026-08-01、目前版本到 2026-09-01，回退會讓首頁資料時間倒退，
+    # 必須明確勾選確認才能套用；這裡驗證的是還原後仍可回退，所以帶上確認。
+    assert rollback['time_regression']['comparable'] is True
+    back = restored.commit_change(rollback['id'], root / 'registry.json', root,
+        dict(actor='engineer', note='offline evaluation only', confirmed=True, ack_time_regression=True))
     assert back['revision'] == binding['revision'] + 1
     assert restored.current(root / 'registry.json', 'P')['result']['points'][0]['health_index'] == .91
 

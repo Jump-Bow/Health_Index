@@ -1278,7 +1278,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
              "active_incidents": 0}
         if st is not None and p["id"] in st.lines:  # 上次的使用版本找不到：不退回舊模型評分
             a.update(status="data_unavailable", workspace_error=st.lines[p["id"]],
-                     version_label="工作區（找不到上次的版本）· 離線回播")
+                     version_label="工作區（找不到上次的版本）· 離線回播・效能未驗證")
         else:
             try:
                 cur = store.current_model(p["id"])

@@ -12,9 +12,153 @@ import warnings
 from contextlib import contextmanager
 
 import numpy as np
+import pandas as pd
 
+from . import policy as _policy
 from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
+
+# 資料管理「套用」不是監控設定裡的現役模型，也沒有通過上線驗收（第三步 Q2 裁決）：首頁與確認框一律這樣標示
+OFFLINE_UNVERIFIED = '離線回播・效能未驗證'
+
+# 無法判讀／降級時段的原因代碼 → 中文（2026-10 3d；P0-11 之後會再指名到儀表）
+REASON_TEXT = {'nonfinite_input': '資料有空白或無效值', 'nonfinite_score': '分數算不出有限值',
+               'fwer_unavailable': '加強檢查算不出結果', 'scoring_error': '評分時發生錯誤'}
+
+
+def _excluded_label(point):
+    """一個被排除時段的白話原因（只用 REASON_TEXT 的代碼）。降級時段（有判定、加強檢查算不出結果）的 reasons 也列著
+    觸發的硬閘代碼（例如 'spe'），那不是排除原因：只認 REASON_TEXT 的代碼，所以降級時段只算「加強檢查算不出結果」。"""
+    codes = {str(reason).split(':', 1)[0] for reason in point['reasons']}
+    return [text for code, text in REASON_TEXT.items() if code in codes] or ['無法判讀']
+
+
+def local_time(value):
+    """資料時間 → 「2026-09-10 15:39（台灣時間）」（與資料管理畫面相同寫法）；沒有時區或讀不到時原樣顯示。"""
+    try:
+        t = pd.Timestamp(value)
+        if pd.isna(t) or t.tzinfo is None:
+            return str(value)
+        return t.tz_convert('Asia/Taipei').strftime('%Y-%m-%d %H:%M') + '（台灣時間）'
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def first_after_training(frame, plan):
+    """候選訓練段結束後 (W+1) 個取樣間隔的第一筆資料時間（與建立候選時「比較段須與訓練段隔 W 個取樣間隔」同一規則）；
+    沒有就回 None。畫面的預設驗證範圍與重疊被擋時的建議開始時間共用這一個規則（2026-10 P0-10）。"""
+    t1 = pd.Timestamp(plan['training']['end'])
+    gap = pd.Timedelta(seconds=(int(plan['settings']['window']) + 1) * float(plan['declaration']['sample_seconds']))
+    after = frame.timestamp[frame.timestamp >= t1 + gap]
+    return None if after.empty else after.iloc[0]
+
+
+def check(code, ok, text, *, warn=False, **detail):
+    """驗證報告的一項檢查（2026-10 3d）：``{code, ok, text, warn, ...}``。ok=False 的項目讓報告不能套用；
+    warn=True 只醒目標示（畫面用橘色），不擋。後續批次（例如 P0-11 的儀表無效值）用同一個函式追加項目。"""
+    return dict(code=code, ok=bool(ok), text=text, warn=bool(warn), **detail)
+
+
+def _min_windows_check(common, minimum, *, whose='這次'):
+    need = max(1, int(minimum))
+    return check('min_windows', common >= need,
+                 f'可判讀的共同時段 {common} 段，達到目前設定的最少 {need} 段。' if common >= need else
+                 f'依目前設定，至少要 {need} 段可判讀的共同時段；{whose}只有 {common} 段。', need=need, common=common)
+
+
+def _unreadable(point):
+    """與 candidate_workspace._summary 相同的口徑：沒有判定，或加強檢查算不出結果（降級）。"""
+    return point['raw_alarm'] is None or 'fwer_unavailable' in point['reasons']
+
+
+def interrupted_alarms(points):
+    """超標（raw_alarm）而且同一段號內緊鄰的前一個或後一個時段無法判讀的時段數（第四步 Q3）。算的是「時段數」，
+    不是被打斷的次數（已形成持續告警的時段也算）；揭露文字照此寫。無法判讀的時段會把連續計數歸零，這些超標是否其實
+    持續存在，系統無法判斷——只計數揭露，不改計數規則。"""
+    n = 0
+    for i, p in enumerate(points):
+        if not p.get('raw_alarm'):
+            continue
+        near = [points[j] for j in (i - 1, i + 1) if 0 <= j < len(points)
+                and points[j].get('segment', 0) == p.get('segment', 0)]
+        n += any(q['raw_alarm'] is None for q in near)
+    return n
+
+
+def validation_checks(*, results, summary, independence, window, min_windows):
+    """工程驗證的檢查清單（可擴充結構，2026-10 3d）。就緒＝全部 ok；prepare_change 列出所有未通過項目的文字。
+
+    使用者裁決（2026-10-07 第四步 Q2「放寬」）：無法判讀（儀表無效值或其他原因）的時段另外計算、不進比較分母，
+    只要可判讀的共同時段 ≥ max(1, 目前「驗收最少時段數」) 就可以套用；排除了幾段用橘色標出（warn）。
+    Q3：超標被無法判讀時段打斷的次數醒目揭露（warn，不擋）。
+    """
+    common = summary['common_valid_windows']
+    out = [_min_windows_check(common, min_windows)]
+    if len(results) > 1:  # 只用原模型時沒有第二個模型可配對，不列這一項
+        out.append(check('comparable', summary['unmatched_windows'] == 0,
+                         '兩個模型的時段可以逐一配對。' if summary['unmatched_windows'] == 0 else
+                         f"有 {summary['unmatched_windows']} 個時段無法在兩個模型之間配對，不能比較。"))
+    excluded = summary['unavailable_or_degraded_windows']
+    if excluded:
+        keyed = [{(p['timestamp'], p['end_timestamp'], tuple(p['source_rows'])): p for p in r['points']} for r in results.values()]
+        counts: dict = {}
+        for key in set.intersection(*(set(k) for k in keyed)):
+            bad = [points[key] for points in keyed if _unreadable(points[key])]
+            if not bad:
+                continue
+            # 每段只算一次：同一段（兩個模型）有多種原因時合併成一項，所以加總＝排除段數
+            label = '＋'.join(t for t in [*REASON_TEXT.values(), '無法判讀'] if any(t in _excluded_label(p) for p in bad))
+            counts[label] = counts.get(label, 0) + 1
+        detail = '、'.join(f'{label} {n} 段' for label, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+        out.append(check('unreadable_excluded', True,
+                         f'排除 {excluded} 段無法判讀的時段（不算進比較，也不算健康或告警）：{detail}'
+                         '（每段只算一次；同一段有多種原因時合併列出）。'
+                         f'其餘 {common} 段可判讀的共同時段照常比較。', warn=True, count=excluded, reasons=counts))
+    interrupted = {role: interrupted_alarms(r['points']) for role, r in results.items()}
+    if any(interrupted.values()):
+        n = max(interrupted.values())
+        per = '、'.join(f"{'原模型' if role == 'reference' else '候選'} {k} 段" for role, k in interrupted.items())
+        out.append(check('interrupted_by_unreadable', True,
+                         f'有 {n} 個超標時段緊鄰無法判讀的時段，持續告警可能被打斷、其實可能持續存在（{per}）。無法判讀的'
+                         '時段會把連續告警的計數歸零，這些超標是否其實持續，系統無法判斷；請查看曲線，必要時處理儀表後重新匯入。',
+                         warn=True, counts=interrupted))
+    if independence.get('identical_training_rows'):
+        out.append(check('training_identical_rows', True,
+                         f"有 {independence['identical_training_rows']} 列與候選訓練資料數值完全相同，但分布零散（最長連續 "
+                         f"{independence['identical_training_run_max']} 列，少於一段 {window} 列），只標註、不擋：量化或卡值的"
+                         '感測器常出現零散相同值。', warn=True))
+    return out
+
+
+def _last_end(result):
+    """證據最後一窗的資料時間（首頁讀的就是最後一窗）；沒有時段回 None。"""
+    points = (result or {}).get('points') or []
+    return points[-1].get('end_timestamp') if points else None
+
+
+def _aware(value):
+    try:
+        t = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return None
+    return None if pd.isna(t) or t.tzinfo is None else t
+
+
+def time_regression(current_end, new_end):
+    """套用後首頁資料時間會不會倒退（2026-10 P0-10）。
+
+    兩邊都有時區而且新的較早 → ``{comparable: True, current_end, new_end, seconds}``（commit 要明確勾選確認）；
+    其中一邊沒有時間或沒有時區 → ``{comparable: False, ...}``（只提示請人自行核對，不擋）；沒有倒退 → None。
+    兩邊都沒有時間（內建資料沒有時間欄）→ None。
+    """
+    if current_end is None and new_end is None:
+        return None
+    a, b = _aware(current_end), _aware(new_end)
+    if a is None or b is None:
+        return dict(comparable=False, current_end=current_end, new_end=new_end)
+    if b < a:
+        return dict(comparable=True, current_end=current_end, new_end=new_end, seconds=float((a - b).total_seconds()))
+    return None
 
 
 class HeadForked(ValueError):
@@ -167,6 +311,45 @@ class ReplayWorkspace(CandidateWorkspace):
             return dict(reference=report['model']), report['declaration'], None
         raise ValueError('請先選原模型檢查報告或候選模型。')
 
+    def _independence(self, candidate, artifacts, block, declaration, window, selected):
+        """驗證段與候選訓練段的獨立性（2026-10 P0-10；只讀訓練段與驗證段，不評分）。
+
+        時間重疊任何一列 → ValueError（建議的開始時間與畫面預設驗證範圍的起點相同，見 first_after_training；
+        selected＝這份資料已選機台的全部列）；驗證段中「連續、每列都與訓練資料某列數值完全相同」的最長長度 ≥ 一段（window）
+        → ValueError（多半是同一批資料重新匯入）。零散相同列只記總數、不擋：量化或卡值的感測器在長期資料中偶然出現
+        零散相同列很常見，用總數擋會誤擋。
+        """
+        plan = candidate['plan']; _, training_frame = self.read_snapshot(plan['snapshot_id'])
+        train = _range(training_frame[training_frame.machine_id == plan['declaration']['machine']],
+                       plan['training']['start'], plan['training']['end'])
+        columns = list(artifacts['reference']['x_columns'])
+
+        def hashes(data, d):
+            values = data[[d['feature_map'][c] for c in columns]].to_numpy(dtype='<f8')
+            values[values == 0] = 0  # canonicalize signed zero
+            return [_digest(row.tobytes()) for row in values]
+        t0, t1 = train.timestamp.iloc[0], train.timestamp.iloc[-1]
+        overlap = int(block.timestamp.between(t0, t1).sum())
+        if overlap:
+            after = first_after_training(selected, plan)
+            advice = (f'請把開始時間設在 {local_time(after.isoformat())}或更晚（與畫面預設的開始時間相同）。'
+                      if after is not None else '這份資料沒有訓練段之後的新資料，請改選較晚的資料。')
+            raise ValueError(f'驗證範圍和候選的訓練資料在時間上重疊 {overlap} 列（訓練 {local_time(t0.isoformat())}～'
+                             f'{local_time(t1.isoformat())}），不能拿訓練資料驗證自己。' + advice)
+        train_hashes = set(hashes(train, plan['declaration']))
+        same = [h in train_hashes for h in hashes(block, declaration)]
+        longest = run = 0
+        for s in same:
+            run = run + 1 if s else 0
+            longest = max(longest, run)
+        if longest >= window:
+            raise ValueError(f'這份資料有連續 {longest} 列與候選訓練資料數值完全相同，可能是同一批資料重新匯入，'
+                             '不能當作獨立驗證。')
+        identical = int(sum(same))
+        return dict(status='training_overlap' if identical else 'unconfirmed', time_overlap_rows=0,
+                    identical_training_rows=identical, identical_training_run_max=longest, window=window,
+                    reference_training='unknown')
+
     def validate(self, inputs, *, registry_path, models_dir, request_id=None):
         if inputs.get('confirmed') is not True or not str(inputs.get('actor') or '').strip() or not str(inputs.get('note') or '').strip():
             raise ValueError('請核對對應、填寫核對人與依據後確認。')
@@ -190,8 +373,16 @@ class ReplayWorkspace(CandidateWorkspace):
             block = _range(selected, inputs.get('start'), inputs.get('end'))
             results, calibration = {}, {}
             stop_gap = self.stop_gap_minutes()  # 判斷規則設定的停機門檻；兩個模型同一個值
+            min_windows = _policy.value(self.root, 'acceptance_min_windows')  # 啟用當下判斷；損壞 → 擋下
+            models = {role: self._model(artifact) for role, artifact in artifacts.items()}
+            window = int(getattr(models['reference'], 'window', None) or models['reference'].config.drift_window)
+            independence = dict(status='unconfirmed', time_overlap_rows=0, identical_training_rows=0,
+                                reference_training='unknown')
+            if candidate:
+                # 2026-10 P0-10：評分之前先查獨立性；與候選訓練段時間重疊、或連續 ≥ 一段數值完全相同 → 擋
+                independence = self._independence(candidate, artifacts, block, d, window, selected)
             for role, artifact in artifacts.items():
-                model = self._model(artifact)
+                model = models[role]
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
                     results[role] = score_snapshot(model, block, rec['mapping'], d, stop_gap_minutes=stop_gap)
@@ -203,30 +394,16 @@ class ReplayWorkspace(CandidateWorkspace):
             summary = _summary(reference, results.get('candidate', reference))
             # 2026-10 3b：只有加強檢查不同時放行並在報告標示（候選依自己的長度套 D1）；窗長等其他設定不同仍拒絕
             diff = settings_diff(results, message='模型的視窗與告警設定不同，不能使用同一比較口徑')
-            independence = dict(status='unconfirmed', time_overlap_rows=0, identical_training_rows=0,
-                                reference_training='unknown')
-            if candidate:
-                plan = candidate['plan']; _, training_frame = self.read_snapshot(plan['snapshot_id'])
-                train = _range(training_frame[training_frame.machine_id == plan['declaration']['machine']],
-                               plan['training']['start'], plan['training']['end'])
-                columns = list(artifacts['reference']['x_columns'])
-                def hashes(data, declaration):
-                    values = data[[declaration['feature_map'][c] for c in columns]].to_numpy(dtype='<f8')
-                    values[values == 0] = 0  # canonicalize signed zero
-                    return [_digest(row.tobytes()) for row in values]
-                train_hashes = set(hashes(train, plan['declaration']))
-                independence['time_overlap_rows'] = int(block.timestamp.between(train.timestamp.iloc[0], train.timestamp.iloc[-1]).sum())
-                independence['identical_training_rows'] = sum(h in train_hashes for h in hashes(block, d))
-                if independence['time_overlap_rows'] or independence['identical_training_rows']:
-                    independence['status'] = 'training_overlap'
-            ready = (summary['common_valid_windows'] > 0 and summary['unmatched_windows'] == 0
-                     and summary['unavailable_or_degraded_windows'] == 0
-                     and all(r['unavailable_windows'] == 0 for r in results.values()))
+            # 2026-10 3d：就緒只由 checks 推導（可擴充）；無法判讀的時段另計、不擋（第四步 Q2 放寬）
+            checks = validation_checks(results=results, summary=summary, independence=independence,
+                                       window=window, min_windows=min_windows)
+            ready = all(c['ok'] for c in checks)
             report = dict(id=uuid4().hex, schema_version=1, title=rec['title'] + ' · 工程驗證', created_at=_now(),
                 snapshot_id=rec['id'], snapshot=rec, source=inputs['source'], candidate_id=candidate['id'] if candidate else None,
                 process_id=artifacts['reference']['process_id'], process_identity=identity,
                 artifacts=artifacts, declaration=d, range=_descriptor(block),
                 results=results, calibration=calibration, summary=summary, technical_ready=ready, independence=independence,
+                checks=checks, min_windows=int(min_windows),
                 settings_diff=diff,
                 performance=dict(status='unknown', fpr=None, recall=None, early_warning=None, reentry=None),
                 scope='offline_replay', limitations=[
@@ -314,7 +491,7 @@ class ReplayWorkspace(CandidateWorkspace):
             action = 'rollback'
         else:
             report = self.validation(validation_id)
-            if not report['technical_ready']: raise ValueError('工程檢查尚有無法判讀或不可比較的視窗，不能啟用。')
+            self._recheck(report)
             pid = report['process_id']; evidence = dict(kind='validation', id=validation_id, role=role)
             action = 'activate'
         identity, p = self._process(registry, pid)
@@ -329,12 +506,52 @@ class ReplayWorkspace(CandidateWorkspace):
             initial = self._capture_legacy(registry, models_dir, pid)
         if rollback_id and (not head or not _same(target['process'], identity)): raise ValueError('回退版本不屬於此製程身分。')
         legacy_state = dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset'))
+        # 2026-10 P0-10：首頁資料時間不得無聲倒退（回退同樣適用）
+        try:  # 目前版本證據讀不到時（例如損壞，正要回退）不能因此擋住預覽：當成無法判斷，只提示
+            current_end = _last_end(self._evidence(self.binding(head['binding_id'])['evidence'] if head else initial)[1])
+        except (ValueError, OSError, KeyError):
+            current_end = None
+        regression = time_regression(current_end, _last_end(self._evidence(evidence)[1]))
         plan = dict(id=uuid4().hex, schema_version=1, title=p['display_name'] + ' · 版本切換預覽',
             created_at=_now(), snapshot_id=report.get('snapshot_id', ''), process=identity, display_name=p['display_name'],
             evidence=evidence, action=action, rollback_id=rollback_id, initial=initial, legacy_state=legacy_state,
             expected_revision=head['revision'] if head else -1, previous_id=head['binding_id'] if head else None,
-            target_title=report['title'], scope='offline_replay')
+            target_title=report['title'], scope='offline_replay', time_regression=regression)
         return self._publish('change_plan', plan)
+
+    def _recheck(self, report):
+        """套用前依報告已存的欄位重查（2026-10 P0-10；只讀、不改封存）。舊報告（沒有 checks）不能繞過新規則。
+
+        最少時段數用**目前**的判斷規則設定（啟用當下判斷）；其他未通過的檢查照報告保存的結果。錯誤訊息列出所有未通過項目。
+        """
+        independence = report.get('independence') or {}
+        checks = report.get('checks')
+        window = independence.get('window') or next(
+            (r.get('settings', {}).get('window') for r in (report.get('results') or {}).values()), None)
+        problems = []
+        if (independence.get('time_overlap_rows') or 0) > 0:
+            problems.append(f"驗證範圍和候選的訓練資料在時間上重疊 {independence['time_overlap_rows']} 列，不能拿訓練資料驗證自己，請重新驗證。")
+        if window and (independence.get('identical_training_run_max') or 0) >= window:
+            problems.append(f"有連續 {independence['identical_training_run_max']} 列與候選訓練資料數值完全相同，可能是同一批資料"
+                            '重新匯入，請重新驗證。')
+        if checks is None and independence.get('status') == 'training_overlap' and not problems:
+            problems.append('此報告建立於新規則前，與訓練資料重疊（時間或數值相同），請重新驗證。')
+        common = int((report.get('summary') or {}).get('common_valid_windows') or 0)
+        current = _min_windows_check(common, _policy.value(self.root, 'acceptance_min_windows'), whose='這份報告')
+        if not current['ok']:
+            problems.append(current['text'] + '請改選較長的驗證範圍後重新驗證，或由有權限的人在「判斷規則設定」調整'
+                            '「驗收最少時段數」（需填理由，會留紀錄）。')
+        if checks is None:
+            if not report.get('technical_ready') and not problems:
+                summary = report.get('summary') or {}
+                if (summary.get('unavailable_or_degraded_windows') or 0) > 0 and not (summary.get('unmatched_windows') or 0):
+                    problems.append('此報告建立於新規則前，請重新驗證（無法判讀的時段現在會另外計算，可能就能套用）。')
+                else:
+                    problems.append('工程檢查尚有無法判讀或不可比較的視窗，不能啟用。')
+        else:
+            problems += [c['text'] for c in checks if not c.get('ok') and c.get('code') != 'min_windows']
+        if problems:
+            raise ValueError('這份驗證報告不能套用：' + ' '.join(problems))
 
     def commit_change(self, plan_id, registry, models_dir, approval, *, request_id=None):
         if approval.get('confirmed') is not True or not str(approval.get('actor') or '').strip() or not str(approval.get('note') or '').strip():
@@ -344,6 +561,11 @@ class ReplayWorkspace(CandidateWorkspace):
         if prior: return prior
         try:
             plan = self._record('change_plan', plan_id)
+            regression = plan.get('time_regression') or {}
+            if regression.get('comparable') and approval.get('ack_time_regression') is not True:
+                raise ValueError(f"首頁資料時間會倒退（目前到 {local_time(regression['current_end'])}，"
+                                 f"這次只到 {local_time(regression['new_end'])}）；"
+                                 '請勾選「我了解首頁資料時間會倒退到較早的時段」後再套用。本次未切換。')
             identity, p = self._process(registry, plan['process']['id'])
             if not _same(identity, plan['process']): raise ValueError('製程身分已變更，請重新預覽。')
             if plan['legacy_state'] != dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset')):
@@ -395,11 +617,11 @@ class ReplayWorkspace(CandidateWorkspace):
         except ValueError as exc:  # 分岔、登錄或紀錄讀不到：明講，不退回原登錄版本
             return dict(version=None, current_model_id=None, bundle_path=None, health=None, alarm=None,
                         status='data_unavailable', workspace_revision=None, workspace_error=str(exc),
-                        version_label='工作區（無法判斷）· 離線回播', dataset='工作區資料（無法讀取）')
+                        version_label=f'工作區（無法判斷）· {OFFLINE_UNVERIFIED}', dataset='工作區資料（無法讀取）')
         if not head: return None
         base = dict(version=None, current_model_id=head['binding_id'], bundle_path=None, health=None,
                     alarm=None, status='data_unavailable', workspace_revision=head['revision'],
-                    version_label=f"工作區 r{head['revision']} · 離線回播", dataset='工作區資料（無法讀取）')
+                    version_label=f"工作區 r{head['revision']} · {OFFLINE_UNVERIFIED}", dataset='工作區資料（無法讀取）')
         try:
             view = self.current(registry, pid); report = view['report']; result = view['result']
             base.update(dataset=report['title'], workspace_report_id=report['id'])

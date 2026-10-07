@@ -587,6 +587,16 @@ def save_policy(data_dir, key, value, actor, reason, version):
     return f"已儲存：{item['label']}改為 {item['value']:g} {item['unit']}（修改人 {item['updated_by']}）。"
 
 
+def version_cells(a):
+    """首頁「建議下一步」欄的版本標示。資料管理套用的線（「工作區 rN · 離線回播・效能未驗證」）把後半用橘色
+    單獨標出（2026-10 P0-10，第三步 Q2 裁決）：套用不是現役模型，也沒有通過上線驗收。"""
+    label = a.get('version_label') or (f"模型 v{a['version']}" if a.get("version") else "無現役模型")
+    if label.startswith("工作區") and "·" in label:
+        head, _, tail = label.partition("·")
+        return [html.Small(head.strip()), html.Small(tail.strip(), style={"color": "#c2410c", "fontWeight": 600})]
+    return [html.Small(label)]
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
@@ -624,7 +634,7 @@ def overview(data, search="", status="all", *, summary=True):
         cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
                  status_cell,
                  f"{a['health']:.3f}" if a.get("health") is not None else "尚無有效分數",
-                 html.Div([next_steps.get(state, "確認資料"), html.Small(a.get('version_label') or (f"模型 v{a['version']}" if a.get("version") else "無現役模型")),
+                 html.Div([next_steps.get(state, "確認資料"), *version_cells(a),
                            html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
