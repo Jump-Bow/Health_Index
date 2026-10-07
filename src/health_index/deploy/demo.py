@@ -144,13 +144,27 @@ def golden_arg_from_spec(name: str, spec, **build_kwargs):
 
 def fwer_preview(name: str, golden_spec, window: int | None, features: list[str] | None = None, *,
                  policy: dict | None = None, **build_kwargs) -> dict:
-    """第②關「試算加強檢查會不會開」（2026-10 第三步 3b）：與建模相同的選段、前後各半切分、擬合與 D1 判定
-    （``acceptance.fwer_preview``，同一段程式），不驗收、不存檔。policy＝目前的判斷規則快照（None→預設值）。"""
+    """第②關「試算加強檢查會不會開」（2026-10 第三步 3b）：與建模相同的選段、建模方式（3e：整段建模或前後各半，
+    ``acceptance.plan_fit``）、擬合與 D1 判定（``acceptance.fwer_preview``，同一段程式），不驗收、不存檔。
+    policy＝目前的判斷規則快照（None→預設值）。"""
     from .acceptance import fwer_preview as _preview
 
     policy = _policy.snapshot(None) if policy is None else policy
     return _preview(name, golden=golden_arg_from_spec(name, golden_spec, **build_kwargs), window=window,
                     policy=policy, features=features, **build_kwargs)
+
+
+def fit_plan_preview(name: str, golden_spec, window: int | None, features: list[str] | None = None, *,
+                     policy: dict | None = None, **build_kwargs) -> dict:
+    """第②關「建模方式」預告（2026-10 第三步 3e）：與建模同一個 ``acceptance.plan_fit``（只看真值標記與時間分段，
+    不擬合）。回傳驗收紀錄同格式的 ``fit_plan``。policy＝目前的判斷規則快照（停機門檻；None→預設值）。
+    golden_spec 也可以是已解析好的 bool 選段 mask（第②關自動建議已算出的選段，避免再跑一次自動選段；Rule 6）。"""
+    from .acceptance import fit_plan_preview as _plan
+
+    policy = _policy.snapshot(None) if policy is None else policy
+    garg = (np.asarray(golden_spec, dtype=bool) if isinstance(golden_spec, np.ndarray)
+            else golden_arg_from_spec(name, golden_spec, **build_kwargs))
+    return _plan(name, golden=garg, window=window, policy=policy, features=features, **build_kwargs)
 
 
 def resolve_golden_runs(name: str, spec, **build_kwargs) -> dict:
@@ -826,7 +840,10 @@ def _acceptance_dict(r) -> dict:
     }
     if getattr(r, "schema", 1) == 2:
         out.update(r.schema2_fields())
-        out["estimate_note"] = ("誤報率在基準段外的已確認正常資料（以及基準段後半）上量測，依時間線同一套分段與計數規則；"
+        where = ("基準段外的已確認正常資料（整段建模，基準段全部用於訓練）"
+                 if (getattr(r, "fit_plan", None) or {}).get("mode") == "full"
+                 else "基準段外的已確認正常資料（以及基準段後半）")
+        out["estimate_note"] = (f"誤報率在{where}上量測，依時間線同一套分段與計數規則；"
                                 "上限假設各時段獨立，連續製程前後相依時實際不確定性更大；不保證真實產線效果。")
     return out
 

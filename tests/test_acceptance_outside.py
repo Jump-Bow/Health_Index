@@ -70,8 +70,12 @@ def tep_acc():
 
 def test_outside_baseline_normal_exposes_auto_segment_false_alarms():
     """T5-2 WHY（FX1／FX2）：tep_tp 自動選段（穩定優先）只看段內 0 誤報、舊驗收 PASS；但真值正常的段外時段
-    持續告警大量出現。新口徑必須把它揭露出來並成為擋下原因，舊路徑（明確關掉加強檢查）維持原結果不變。"""
-    acc, _ = _acc("tep_tp", golden="auto")
+    持續告警大量出現。新口徑必須把它揭露出來並成為擋下原因，舊路徑（明確關掉加強檢查）維持原結果不變。
+
+    期望值改變（2026-10 第三步 3e，使用者裁決 Q1 (e)）：tep_tp 自動選段的基準段外有 39 段已確認正常的資料可判定，
+    精靈預設改用整段建模（段內不適用），段外持續告警由 24 變 15（訓練資料加倍、管制界限較寬）。原本的示範（段內 0、
+    段外 24）用私有參數 ``_fit_mode="half"`` 保留；預設（整段建模）下段外仍有證據超標、仍擋下——3e 不能讓它過關。"""
+    acc, _ = _acc("tep_tp", golden="auto", _fit_mode="half")
     out = acc["groups"]["outside"]
     assert acc["schema"] == 2 and acc["primary_group"] == "outside" and out["source"] == "truth_normal"
     assert out["windows"] == 42 and out["includes_clean_reentry"] is True
@@ -81,6 +85,10 @@ def test_outside_baseline_normal_exposes_auto_segment_false_alarms():
     assert acc["holdout_golden_fpr"] == 0.0  # 只看段內的話仍是 0：舊口徑會讓它過關
     old = acceptance_from_dataset("tep_tp", golden="auto", window=60, compute_fwer=False)
     assert old.holdout_golden_fpr == 0.0 and old.fpr_ok is True
+    full, _ = _acc("tep_tp", golden="auto")
+    assert full["fit_plan"]["mode"] == "full" and full["primary_group"] == "outside"
+    assert full["groups"]["outside"]["persistent"] == 15 and full["groups"]["outside"]["eligible"] == 39
+    assert "fpr_high_outside" in _codes(full) and full["fpr_ok"] is False
 
 
 def test_no_ground_truth_falls_back_to_inside_and_says_so(monkeypatch):
@@ -164,10 +172,21 @@ def test_selection_with_known_drift_is_excluded_and_disclosed(monkeypatch):
         dm[280:300] = True
         return ds, dataclasses.replace(gt, drift_mask=dm)
     monkeypatch.setattr(registry, "build", build)
-    acc, _ = _acc("synthetic", golden=(0, 300))
+    from frontend import workbench as wb
+    # 期望值改變（2026-10 第三步 3e）：synthetic (0,300) 段外有 4 段可判定 → 預設整段建模，段內不適用；原本的段內
+    # 排除檢查改用私有參數 _fit_mode="half" 保留。兩種做法下偏移群組都不得含選段列、污染列數都要揭露；揭露文字依
+    # 建模方式不同：前後各半時「訓練用到的前半仍包含它們」，整段建模時這些列「全部用於訓練」（寫錯會讓人低估污染）。
+    acc, _ = _acc("synthetic", golden=(0, 300), _fit_mode="half")
     assert acc["groups"]["inside"]["rows"] == 130 and acc["groups"]["inside"]["row_runs"] == [[150, 280]]
     assert acc["selection_contamination"]["drift_rows"] == 20
     assert acc["drift"]["rows"] == 300 and acc["drift"]["windows"] == 5  # 只剩 [1200,1500)
+    assert "訓練用到的前半仍包含它們" in str(wb.acceptance_card(acc, NOW))
+    full, _ = _acc("synthetic", golden=(0, 300))
+    assert full["fit_plan"]["mode"] == "full" and full["groups"]["inside"]["source"] == "full_fit"
+    assert full["selection_contamination"]["drift_rows"] == 20
+    assert full["drift"]["rows"] == 300 and full["drift"]["windows"] == 5
+    text = str(wb.acceptance_card(full, NOW))
+    assert "整段建模時全部用於訓練" in text and "訓練用到的前半" not in text
 
 
 def _nan_at(monkeypatch, row):
@@ -210,10 +229,15 @@ def test_outside_cap_keeps_whole_runs(monkeypatch):
 def test_holdout_golden_fpr_keeps_legacy_meaning_and_json_safe(tep_acc):
     """T5-16 WHY：舊鍵 holdout_golden_fpr 被很多沒經過新畫面的地方讀（歷史頁、匯出、舊存檔關卡）；
     同一個鍵若改成段外或持續口徑，就會被無聲混用。它維持「段內單次超標率」；0 時段時寫 null（不是 NaN，
-    NaN 會讓 JSON 存檔失敗或被當成 0）。"""
-    inside = tep_acc["groups"]["inside"]
-    assert tep_acc["holdout_golden_fpr"] == round(inside["single"] / inside["scored"], 4)
-    short, _ = _acc("synthetic", golden=(0, 110))
+    NaN 會讓 JSON 存檔失敗或被當成 0）。
+
+    期望值改變（2026-10 第三步 3e）：tep (0,600) 與 synthetic (0,110) 的段外都有 ≥ 2 段可判定 → 預設整段建模，
+    沒有段內，舊鍵依原意是 null（不是 0、不是段外的數字）。「段內單次超標率」的原意改用前後各半的建模驗證。"""
+    assert tep_acc["fit_plan"]["mode"] == "full" and tep_acc["holdout_golden_fpr"] is None
+    half, _ = _acc("synthetic", golden=(0, 300), _fit_mode="half")
+    inside = half["groups"]["inside"]
+    assert inside["scored"] and half["holdout_golden_fpr"] == round(inside["single"] / inside["scored"], 4)
+    short, _ = _acc("synthetic", golden=(0, 110), _fit_mode="half")
     assert short["groups"]["inside"]["windows"] == 0 and short["holdout_golden_fpr"] is None
     json.dumps(short, allow_nan=False)
     json.dumps(tep_acc, allow_nan=False)

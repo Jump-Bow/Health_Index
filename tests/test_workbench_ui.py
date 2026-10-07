@@ -291,14 +291,22 @@ def _wizard_ui(monkeypatch, tmp_path):
 def test_golden_readout_warns_when_too_short_for_fwer(tmp_path, monkeypatch):
     """T7-10 WHY（使用者裁決）：所選基準段太短時，第②關要先提示「加強檢查不會開」與需要的長度（精確數字 2,876，
     與測試一致、不四捨五入），並指向「試算」按鈕確認實際判定；但不得把「改用長度優先」當補救（流程紅隊 M3）。
-    長度足夠（長度優先 3000 筆）時不出現這個提示。兩種自動建議都要讓使用者選、說明差異。"""
+    長度足夠（長度優先 3000 筆）時不出現這個提示。兩種自動建議都要讓使用者選、說明差異。
+
+    期望值改變（2026-10 第三步 3e）：tep_tp 穩定優先的基準段外有 39 段可判定，改用整段建模（整段都用來訓練），
+    需要的長度變成 1,438 筆（＝3·8·60−2，原本前後各半要 2,876 筆）；讀數同時要寫出「建模方式：整段建模」與原因。
+    沿用前後各半的情境（tep 勾選 campaign {0,2}：段外沒有已確認正常資料）仍要說 2,876 與「前後各半」。"""
     from health_index.deploy import demo
     ui = _wizard_ui(monkeypatch, tmp_path)
     pv = demo.dataset_preview("tep_tp")
     fig, readout, spec = ui._golden_preview("auto", [0, 600], [], None, pv, 60)
     text = str(readout)
-    assert spec == "auto" and "735" in text and "不會開" in text and "2,876" in text and "試算" in text
+    assert spec == "auto" and "735" in text and "不會開" in text and "1,438" in text and "試算" in text
+    assert "整段建模" in text and "基準段外有 39 段已確認正常的資料可以驗收" in text and "2,876" not in text
     assert "長度優先" not in text
+    tep = demo.dataset_preview("tep")
+    half = str(ui._golden_preview("segments", [0, 600], [0, 2], None, tep, 60)[1])
+    assert "900" in half and "2,876" in half and "前後各半" in half and "不足 2 段" in half
     fig, readout, spec = ui._golden_preview("auto_long", [0, 600], [], None, pv, 60)
     assert spec == "auto_long" and "3000" in str(readout) and "不會開" not in str(readout)
     options = {o["value"]: o["label"] for o in ui.app.layout["golden-mode"].options}
@@ -306,24 +314,49 @@ def test_golden_readout_warns_when_too_short_for_fwer(tmp_path, monkeypatch):
     assert "推薦" not in str(options)
     page = str(ui.app.layout["wp2"])
     assert "加強檢查開了也不代表一定能通過驗收" in page and "對照操作紀錄" in page
+    # 3e：建模方式跟以前不一樣，第②關事先講清楚兩種做法與整段建模少了哪個檢查
+    assert "整段建模、段外驗收" in page and "前後各半" in page and "基準段前半和後半是否一致" in page
 
 
 def test_fwer_preview_matches_build_decision(tmp_path, monkeypatch):
     """T7-15 WHY：第②關「試算加強檢查會不會開」若和建模後的實際判定不同，提示就是誤導（例如 iid 的 tep 只看長度會說
-    「不會開」，實際上會開）。試算要走與建模相同的選段、切分與 D1 判定。"""
+    「不會開」，實際上會開）。試算要走與建模相同的選段、切分與 D1 判定。
+
+    期望值改變（2026-10 第三步 3e）：試算也要走同一個建模方式（plan_fit）。tep_tp 與 tep 的穩定優先都改用整段建模，
+    試算必須在整段模型上判定與計時（n_fit＝整段選段長度：735、600），不能沿用前半模型（367、300）的結果；
+    tep_tp 的比較樣本因此由 2 段變 4 段（仍未達門檻 8 段，仍不會開）。"""
     from health_index.deploy import acceptance, demo, policy
     snap = policy.snapshot(None)
-    for name, spec in (("tep_tp", "auto"), ("tep", "auto")):
+    for name, spec, n_sel in (("tep_tp", "auto", 735), ("tep", "auto", 600)):
         preview = demo.fwer_preview(name, spec, 60, policy=snap)
         _, bundle = acceptance.acceptance_from_dataset(name, golden=demo.golden_arg_from_spec(name, spec), window=60,
                                                        policy=snap, return_bundle=True)
         assert (preview["enabled"], preview["reason_code"]) == (bundle.fwer_rule["enabled"],
                                                                  bundle.fwer_rule["reason_code"]), name
-        assert preview["n_fit"] == bundle.fwer_rule["n_fit"] == len(bundle.health._golden_)
+        assert preview["n_fit"] == bundle.fwer_rule["n_fit"] == len(bundle.health._golden_) == n_sel
     ui = _wizard_ui(monkeypatch, tmp_path)
     monkeypatch.setattr(ui, "ctx", type("C", (), {"triggered_id": "btn-fwer-preview"})())
     text = str(ui._fwer_try(1, "tep_tp", "auto", 60, [], []))
-    assert "試算結果" in text and "不會開" in text and "2 段" in text and "門檻 8 段" in text
+    assert "試算結果" in text and "不會開" in text and "4 段" in text and "門檻 8 段" in text
+
+
+def test_preview_and_build_share_one_fit_plan():
+    """T3e-4 WHY（2026-10 第三步 3e）：第②關預告的建模方式（整段建模或前後各半、原因、證據段數）若和實際建模不同，
+    提示就是誤導；加強檢查試算若用另一種擬合（例如前半模型），判定與秒數也會和建模不同。預告、試算、建模必須走
+    同一個 plan_fit 與同一種擬合。tep_tp 穩定優先（整段）與 tep 勾選 {0,2}（段外 0 列 → 前後各半）各驗一次。"""
+    from health_index.deploy import acceptance, demo, policy
+    snap = policy.snapshot(None)
+    for name, spec in (("tep_tp", "auto"), ("tep", {"segments": [0, 2]})):
+        plan = demo.fit_plan_preview(name, spec, 60, policy=snap)
+        rule = demo.fwer_preview(name, spec, 60, policy=snap)
+        report, bundle = acceptance.acceptance_from_dataset(name, golden=demo.golden_arg_from_spec(name, spec),
+                                                            window=60, policy=snap, return_bundle=True)
+        built = report.fit_plan
+        for key in ("mode", "reason_code", "outside_decidable", "inside_decidable_if_half", "fit_rows"):
+            assert plan[key] == built[key], (name, key)
+        assert rule["n_fit"] == bundle.fwer_rule["n_fit"] == len(bundle.training_rows) == built["fit_rows"]
+    assert demo.fit_plan_preview("tep_tp", "auto", 60, policy=snap)["mode"] == "full"
+    assert demo.fit_plan_preview("tep", {"segments": [0, 2]}, 60, policy=snap)["mode"] == "half"
 
 
 # ---------------- 2026-10 第三步 3c：建模與啟用分開（啟用區）----------------
@@ -584,6 +617,57 @@ def test_older_pending_version_is_never_offered_once_newer_is_current(tmp_path, 
     assert "另有 1 個待啟用版本（v4）" in info and "查看與啟用" in info
     assert "請先在監控設定啟用" in opts[f"{p['id']}__v4"]["label"]
     assert "請先在監控設定啟用" not in opts[f"{p['id']}__v2"]["label"]
+
+
+def test_done_step_text_follows_activation_state(tmp_path, monkeypatch):
+    """WHY（3e 行為驗證者 minor；D2 的狀態呈現）：第⑤關原本固定寫「待啟用版本已保存。啟用前，首頁顯示原本的現役版本…」，
+    剛在第④關按了「啟用為現役」也照寫——使用者會以為啟用沒成功、或首頁還沒換版本。第⑤關文字要依這個版本目前的狀態：
+    待啟用時說明啟用前的情況；已是現役時說已啟用、首頁改用這個版本、回播會建立事件。要接上登錄更新訊號才會即時改。"""
+    ui = _ui3c(monkeypatch, tmp_path)
+    entry = next(v for k, v in ui.app.callback_map.items() if "wp5-text.children" in k)
+    assert {"wizard-pending", "registry-refresh"} <= {i["id"] for i in entry["inputs"]}
+    pending = ui._build(1, {"mode": "new"}, "合成線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])[3]
+    before = str(ui._wizard_done(pending, 0))
+    assert "待啟用版本已保存" in before and "啟用前" in before and "已啟用為現役" not in before
+    ui._activate([1], ["王工程師"], [""], triggered={"type": "activate-model", "mid": pending["model_id"],
+                                                       "where": "wizard"})
+    after = str(ui._wizard_done(pending, 1))
+    assert "已啟用為現役" in after and "v1" in after and "首頁" in after
+    for token in ("待啟用版本已保存", "啟用前", "回播待啟用版本不會建立事件"):
+        assert token not in after, token
+
+
+def test_stale_build_hint_is_cleared_once_model_is_built(tmp_path, monkeypatch):
+    """WHY（3e 行為驗證者 minor）：在第④關建模完成前按「下一關」（建模約十幾秒，等的時候很容易按）會留下
+    「請先按『建立模型』，完成驗收後才能查看結果。」；建模完成後這行字還在，用「繼續上次的基準設定」回到第④關時
+    就和上方已顯示的驗收卡互相矛盾。模型建好（wizard-bundle 有模型）或回到精靈畫面時，過時的提示要清掉。"""
+    ui = _ui3c(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "ctx", type("C", (), {"triggered_id": "btn-next"})())
+    step, hint = ui._wstep(1, 0, 4, None, ["a", "b"])
+    assert step == 4 and "請先按「建立模型」" in hint
+    entry = next(v for k, v in ui.app.callback_map.items()
+                 if "legacy-navmsg.children" in k and "wstep.data" not in k)
+    assert {"wizard-bundle", "screen"} <= {i["id"] for i in entry["inputs"]}
+    bundle = ui._build(1, {"mode": "new"}, "合成線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])[0]
+    assert ui._clear_build_hint(bundle, "wizard") == ""
+    assert ui._clear_build_hint(None, "wizard") is ui.no_update  # 還沒有模型：提示仍成立，不清
+    assert ui._wstep(1, 0, 4, bundle, ["a", "b"]) == (5, "")
+
+
+def test_batch_hint_only_when_batches_were_picked(tmp_path, monkeypatch):
+    """WHY（3e 兩位驗證者 minor）：第②關退回前後各半的原因後面固定附「勾選的正常批次越多，基準段外可檢查誤報的資料
+    越少」。這句只對勾選批次的使用者有意義；用連續區間選段時與他的操作無關，反而讓人以為自己勾錯了東西。"""
+    from health_index.deploy import demo
+    ui = _wizard_ui(monkeypatch, tmp_path)
+    plan = {"version": "3e-2026-10", "mode": "half", "reason_code": "outside_too_short", "selection_rows": 600,
+            "fit_rows": 300, "holdout_rows": 300, "selection_products": {"A": 600}, "outside_decidable": 1,
+            "inside_decidable_if_half": 4, "outside_decidable_if_half": 1, "min_blockable": 2, "window": 60, "k": 2}
+    monkeypatch.setattr(demo, "fit_plan_preview", lambda *a, **k: plan)
+    pv = demo.dataset_preview("tep")
+    ranged = str(ui._golden_preview("range", [0, 600], [], None, pv, 60)[1])
+    picked = str(ui._golden_preview("segments", [0, 600], [0], None, pv, 60)[1])
+    assert "不足 2 段" in ranged and "勾選的正常批次越多" not in ranged
+    assert "不足 2 段" in picked and "勾選的正常批次越多" in picked
 
 
 def test_settings_list_refreshes_when_policy_changes():

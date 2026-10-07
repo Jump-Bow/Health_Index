@@ -80,8 +80,12 @@ def test_registry_saves_the_same_model_that_was_accepted(tmp_path, monkeypatch):
     p = demo.create_process(reg, display_name="A", dataset="synthetic", at="t")
     result = demo.build_model_for_process(reg, str(tmp_path), p["id"], golden=(0, 300), window=60, at="t")
     assert result["saved"]
-    assert calls == [150]  # No full-golden refit after acceptance.
-    assert load(result["build"]["bundle_path"]).training_rows == list(range(150))
+    # 期望值改變（2026-10 第三步 3e，使用者裁決 Q1 (e)）：synthetic 選 (0,300) 時基準段外有 4 段已確認正常的資料
+    # 可判定，精靈改用整段建模（300 筆全部訓練、誤報只在段外量），原本是前後各半（150 筆）。這條要守的 WHY 不變：
+    # 驗收過的模型就是存檔的模型——只擬合一次，存檔前不得再把驗收資料加回去重訓（3e 也不得因加強檢查沒開而再擬合一次）。
+    assert result["acceptance"]["fit_plan"]["mode"] == "full"
+    assert calls == [300]  # No refit after acceptance.
+    assert load(result["build"]["bundle_path"]).training_rows == list(range(300))
 
 
 def test_noncontiguous_golden_split_uses_selected_row_count():

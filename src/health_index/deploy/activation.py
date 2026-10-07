@@ -23,6 +23,9 @@ TARGET_FPR = 0.05  # 目標誤報率：程式常數，不開成設定（使用�
 FPR_GATE_RULE = "lower"  # "lower"＝(c) 95% 下限 > 目標才算超標（使用者裁決 Q1）；"point"＝(a) 點估計 > 目標
 CONFIDENT_WINDOWS = 59  # 0 次誤報要證明 ≤ 5% 至少要 59 段（U(0,59)=4.95%）；少於這個數就是「樣本少」
 GROUP_LABEL = {"outside": "基準段外的已確認正常資料", "inside": "基準段後半"}
+# 3e（設計 step3e §2.2）：(c) 關卡下，n 段全部誤報時能被擋下的最小 n。1/1 的 95% 下限剛好等於 5%（擋不下），
+# 2/2 是 22.4%。舊精靈「整段建模 vs 前後各半」的切換門檻與驗收主要群組共用這個數（同一個判斷，不各算一套）。
+MIN_BLOCKABLE_WINDOWS = 2
 DATA_LIMITED_NOTE = "這是驗收規則對這份資料的誠實結果，不是操作錯誤；換選段不一定能通過。"
 
 
@@ -79,9 +82,32 @@ def fpr_exceeds(view: dict) -> bool:
     """依 ``FPR_GATE_RULE`` 判斷是否超標；0 時段（未量測）一律不算超標（另由 fpr_unmeasured 處理）。"""
     if not view.get("denom"):
         return False
-    if FPR_GATE_RULE == "lower":
-        return float(view["lower95"]) > TARGET_FPR
+    if FPR_GATE_RULE == "lower":  # 1/1 的下限是浮點的 0.05：明訂「等於不算超標」，不靠浮點運氣（3e）
+        return float(view["lower95"]) - TARGET_FPR > 1e-9
     return float(view["rate"]) > TARGET_FPR
+
+
+def choose_primary(mode: str, out_dec: int | None, in_dec: int | None, out_available: bool) -> str:
+    """驗收的主要群組（3e，設計 step3e §2.2；``acceptance.plan_fit`` 的切換門檻用同一個 ``MIN_BLOCKABLE_WINDOWS``）。
+
+    整段建模：一定是段外（沒有段內）。前後各半：段外自己就能顯示超標（可判定 ≥ MIN_BLOCKABLE_WINDOWS 段）就用段外
+    （較不樂觀）；否則用可判定段數較多的一組，同數且 > 0 時用段外。out_dec／in_dec 是評分後的可判定時段數（模型的 k）。
+    取代 3a 的「段外有任何時段就用段外」（Rule 7：段外只有 0–1 段時，那條規則讓段內量到的證據失效）。
+    """
+    if mode == "full":
+        return "outside"
+    if not out_available:
+        return "inside"
+    o, i = int(out_dec or 0), int(in_dec or 0)
+    if o >= MIN_BLOCKABLE_WINDOWS:
+        return "outside"
+    return "outside" if o > 0 and o >= i else "inside"
+
+
+def fit_mode(acc: dict) -> str:
+    """驗收紀錄的建模方式：``"full"``（整段建模、段外驗收）或 ``"half"``（前後各半）。3e 以前的紀錄沒有
+    ``fit_plan``，一律視為前後各半（當時只有這一種做法）。"""
+    return ((acc or {}).get("fit_plan") or {}).get("mode") or "half"
 
 
 def _pct(x: float | None) -> str:
@@ -134,6 +160,12 @@ def selection_contamination_text(acc: dict) -> str | None:
 def _unmeasured_text(acc: dict, primary: str, view: dict) -> str:
     w = int(acc.get("window") or 0)
     groups = acc.get("groups") or {}
+    if primary == "outside" and fit_mode(acc) == "full":  # 3e：整段建模沒有段內，段外是唯一的誤報證據
+        out = groups.get("outside") or {}
+        bad = int(out.get("unavailable") or 0)
+        return (f"沒有可驗收的正常時段：整段建模時誤報只在基準段外量；基準段外的已確認正常資料共 {out.get('windows', 0)} 段，"
+                f"其中沒有可判定{view['basis']}的時段" + (f"（{bad} 段無法評分）" if bad else "")
+                + f"（每段 {w} 筆；跨換線、停機或其他產品的時段不評分）。")
     if primary == "outside":
         out = groups.get("outside") or {}
         return (f"沒有可驗收的正常時段：基準段外的已確認正常資料共 {out.get('windows', 0)} 段，"
@@ -184,7 +216,15 @@ def activation_blockers(acc: dict | None, criteria: dict) -> list[dict]:
     pview = fpr_view(groups.get(primary), alarm_count)
     if not pview["denom"]:
         excluded = holdout_exclusion(acc) if primary == "inside" else None
-        if primary == "outside":  # 段外資料本身切不出可判定的時段：與基準段長度無關（3a 驗證者）
+        out_group = groups.get("outside") or {}
+        if primary == "outside" and fit_mode(acc) == "full":  # 3e：補救只寫做得到的事（設計 step3e §4.3）
+            scored = int(out_group.get("scored") or 0)
+            if scored and alarm_count != 1:
+                remedy = (f"改用單次計法可以量到 {scored} 段（「判斷規則設定」，需填理由）；"
+                          "或提供更多已確認正常的資料。")
+            else:
+                remedy = "請檢查這些時段的資料品質；這是資料本身的限制，換選段不一定有用。"
+        elif primary == "outside":  # 段外資料本身切不出可判定的時段：與基準段長度無關（3a 驗證者）
             remedy = ("段外的已確認正常資料由這份資料決定，與基準段長度無關（跨換線、停機或其他產品的時段不評分）；"
                       "請提供更多已確認正常、同一產品且連續的資料。")
         elif excluded:
@@ -223,12 +263,36 @@ def activation_blockers(acc: dict | None, criteria: dict) -> list[dict]:
         out.append(_blocker(
             "drift_low", f"已知偏移的 {drift.get('scored')} 段只抓到 {drift.get('single')} 段（以單次超標計）。"
                          "這個模型可能抓不到真正的偏移。",
-            "若第①關取消勾選了部分參數，請改回全參數。目前精靈用基準段前半訓練、後半驗收，訓練資料只有一半；"
-            "若仍抓不到，代表這份基準段訓練出的模型偵測力不足。"))
+            "若第①關取消勾選了部分參數，請改回全參數。" + _drift_low_remedy(acc)))
     if acc.get("y_fpr_ok") is False:
-        out.append(_blocker("y_fpr_high", f"品質（Y）側在基準段後半誤報 {_pct(acc.get('y_holdout_fpr'))}，超過 5%。",
+        where = ("基準段外的已確認正常資料" if acc.get("y_fpr_group") == "outside" else "基準段後半")
+        out.append(_blocker("y_fpr_high", f"品質（Y）側在{where}誤報 {_pct(acc.get('y_holdout_fpr'))}，超過 5%。",
                             "品質預測在正常段也報異常，請確認基準段的品質量測正常。"))
     return out
+
+
+def _drift_low_remedy(acc: dict) -> str:
+    """偵測力不足的補救（3e，設計 step3e §4.3）：只寫事實與做得到的事。前後各半維持 3a 的說法；整段建模依加強檢查
+    的判定分三種，不寫沒有證據的因果（例如「基準段涵蓋多種操作狀態」），也不引導改用前後各半或自動建議。"""
+    if fit_mode(acc) != "full":
+        return ("目前精靈用基準段前半訓練、後半驗收，訓練資料只有一半；"
+                "若仍抓不到，代表這份基準段訓練出的模型偵測力不足。")
+    rule = acc.get("fwer_rule") or {}
+    n_fit = rule.get("n_fit") or (acc.get("fit_plan") or {}).get("fit_rows")
+    whole = f"這次已用整段基準（{int(n_fit):,} 筆）訓練" if n_fit else "這次已用整段基準訓練"
+    code = rule.get("reason_code")
+    if code == "block_short":
+        # 1,438＝3·門檻·W−2（fwer_rule.need_fit；本模組不 import 偵測器，直接用同一條算式）
+        need = 3 * int(rule.get("threshold_m") or 8) * int(rule.get("window") or acc.get("window") or 0) - 2
+        return (f"{whole}，但加強檢查沒有開（資料前後相依；建模用的正常基準段約 {need:,} 筆以上才會開），偏移只靠一般檢查。"
+                "加長確認正常的基準段可以讓加強檢查開啟，但不保證抓得到偏移（模擬資料上，加強檢查開了的選段也有抓不到的）；"
+                "請對照操作紀錄，只選確認正常的期間。")
+    if code == "iid_slow":
+        return (f"{whole}，但加強檢查因計算時間超過上限沒有開，偏移只靠一般檢查。有權限的人可以調高"
+                "「加強檢查每段計算上限」（會讓時間線與首頁變慢）後重新建模。")
+    return (f"{whole}" + ("、加強檢查也已開啟" if rule.get("enabled") else "")
+            + "，仍抓不到這些偏移，代表這份基準段訓練出的模型偵測力不足。換選段的結果不一定較好"
+              "（模擬資料上結果隨選段長度不單調），請對照操作紀錄。")
 
 
 def fpr_ok(blockers: list[dict]) -> bool:

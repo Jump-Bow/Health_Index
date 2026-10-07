@@ -71,27 +71,68 @@ def _group_stats(runs, k: int) -> dict:
     """
     st = dict(windows=0, not_applicable=0, unavailable=0, scored=0, eligible=0, single=0, persistent=0, events=0)
     for scores, segs in runs:
-        streak, prev_seg, prev_persist = 0, None, False
+        grid, prev_persist = _PersistGrid(k), False
         for s in scores:
             st["windows"] += 1
             if s.status in ("not_applicable", "unavailable"):
                 st[s.status] += 1
-                streak, prev_seg, prev_persist = 0, None, False
+                grid.reset()
+                prev_persist = False
                 continue
-            seg = None if segs is None else int(segs[s.start])
-            if prev_seg is not None and seg != prev_seg:
-                streak, prev_persist = 0, False  # 段號改變（格線剛好落在段界）＝新段，重新累計
-            prev_seg = seg
+            eligible, new_segment = grid.step(None if segs is None else int(segs[s.start]))
+            if new_segment:
+                prev_persist = False
             st["scored"] += 1
-            if streak >= k - 1:
-                st["eligible"] += 1
-            streak += 1
+            st["eligible"] += int(eligible)
             st["single"] += int(bool(s.raw_alarm))
             if s.persisted_alarm:
                 st["persistent"] += 1
                 st["events"] += int(not prev_persist)
             prev_persist = bool(s.persisted_alarm)
     return st
+
+
+class _PersistGrid:
+    """「可判定持續告警」的累計規則（``_group_stats`` 與 ``decidable_windows`` 共用，評分前後同一套；3e）：
+    同一連續區段、同一段號內，前面已有 k−1 個適用時段的時段才可判定；不適用／無法評分的時段、段號改變都歸零。"""
+
+    def __init__(self, k: int):
+        self.k = int(k)
+        self.reset()
+
+    def reset(self) -> None:
+        self.streak, self.prev_seg = 0, None
+
+    def step(self, seg) -> tuple[bool, bool]:
+        """一個適用時段（段號 seg）→ (可判定, 是否新段)。"""
+        new_segment = self.prev_seg is not None and seg != self.prev_seg
+        if new_segment:
+            self.streak = 0  # 段號改變（格線剛好落在段界）＝新段，重新累計
+        self.prev_seg = seg
+        eligible = self.streak >= self.k - 1
+        self.streak += 1
+        return eligible, new_segment
+
+
+def decidable_windows(rows, segments, window: int, k: int) -> int:
+    """不評分就能算的「可判定持續告警時段數」（3e，設計 step3e §2.3）：與實際驗收同一套格線與累計規則。
+
+    格線：每個連續列區段從自己的第一列起、每 ``window`` 列一段（同 ``_score_group``）；一段跨段號或含 −1（其他產品）
+    → 不適用、累計歸零（同 ``poll_once`` 的 ``segments`` 規則）。評分後的 ``eligible`` 只會因無法評分的時段或段外
+    100 段上限而**變少**，不會變多；建模時不比對兩者（長歷史資料超過上限時一定不相等）。
+    """
+    seg = np.asarray(segments)
+    w = int(window)
+    total = 0
+    for a, b in _row_runs(rows):
+        grid = _PersistGrid(k)
+        for cur in range(a, b - w + 1, w):
+            ids = seg[cur:cur + w]
+            if ids.min() < 0 or ids.min() != ids.max():
+                grid.reset()
+                continue
+            total += int(grid.step(int(ids[0]))[0])
+    return total
 
 
 @dataclass
@@ -128,6 +169,11 @@ class AcceptanceReport:
     persistence_k: int | None = None
     target_fpr: float = TARGET_FPR
     blockers: tuple = ()  # 建模當下設定下的 activation_blockers（fpr_ok／passed／verdict 由它衍生）
+    # 3e（schema 2 上加法，沒有的舊紀錄視為前後各半）：建模方式、SPC 盲對照的基準、品質（Y）側誤報量在哪一組
+    fit_plan: dict | None = None
+    spc_ref_group: str | None = None  # "training"（整段建模：訓練列）| "inside"（前後各半：基準段後半）
+    y_fpr_group: str | None = None  # "outside"（整段建模）| "inside"（前後各半）
+    has_y_health: bool | None = None  # 有品質（Y）模型；它在而 y_holdout_fpr 是 None 時畫面寫「未量測」
 
     def schema2_fields(self) -> dict:
         """schema 2 的驗收紀錄欄位（``activation_blockers`` 與 registry 快照共用同一份）。"""
@@ -138,6 +184,8 @@ class AcceptanceReport:
             "drift_recall": self.drift_recall, "recall_ok": self.recall_ok,
             "y_holdout_fpr": self.y_holdout_fpr, "y_fpr_ok": self.y_fpr_ok,
             "fwer_rule": self.fwer_rule, "policy": self.policy, "warnings": list(self.warnings),
+            "fit_plan": self.fit_plan, "spc_ref_group": self.spc_ref_group, "y_fpr_group": self.y_fpr_group,
+            "has_y_health": self.has_y_health,
         }
 
     @property
@@ -215,6 +263,14 @@ _DISCLOSURE = (
 )
 
 
+def _full_fit_disclosure(outside: dict) -> str:
+    """整段建模時的 A10 揭露（3e 驗證者）：誤報不在所選基準段上量（它全部用於訓練），``_DISCLOSURE`` 的
+    「在使用者圈選的 golden 段上量測…保證範圍僅限此段」與事實相反；改寫實際量在哪裡、證據幾段，選擇偏誤警告照留。"""
+    return (f"整段建模：所選基準段全部用於訓練，誤報只在基準段外的已確認正常資料上量測（評分 {outside.get('scored')} 段，"
+            f"其中可判定持續告警 {outside.get('eligible')} 段）；若反覆改選基準段直到通過＝跨次選擇偏誤(p-hacking)，"
+            "此值為『選最佳』估計、非獨立 out-of-sample 保證，上線實際 FPR 可能更高")
+
+
 def acceptance_report(
     bundle: ModelBundle,
     golden_holdout: np.ndarray,
@@ -236,6 +292,7 @@ def acceptance_report(
     x_all: np.ndarray | None = None,
     timestamps=None,
     selection_contamination: dict | None = None,
+    fit_plan: dict | None = None,
 ) -> AcceptanceReport:
     """對已建模型在 hold-out golden（+選配事故段）評估部署 gate。
 
@@ -246,6 +303,9 @@ def acceptance_report(
     新路徑（2026-10 第三步，傳 ``policy``）：``groups={"inside": 列號, "outside": 列號或 None, "drift": 列號或 None}``
     是 ``x_all``（整份資料的 X）的列號；``segments`` 是時間線同一個 helper 的段號（-1＝不適用）；``policy`` 是建模
     當下的判斷規則快照。評分一律讀 bundle 的加強檢查與持續 k（與線上 ``poll_once`` 預設相同）。
+    3e：``fit_plan``（``plan_fit`` 的結果）決定主要群組、SPC 盲對照的基準與品質（Y）側量在哪一組；整段建模時
+    ``groups["inside"]`` 為空、``groups["spc_ref"]`` 是訓練列中真值正常的列，``y_holdout``／``y_available_rows``
+    對齊段外列。沒有 ``fit_plan`` 視為前後各半。
 
     Args:
         bundle: 已建並驗證的模型 bundle。
@@ -270,7 +330,7 @@ def acceptance_report(
             bundle, x_all=x_all, groups=groups or {}, segments=segments, policy=policy, target_fpr=target_fpr,
             window=window, spc_blind_max=spc_blind_max, y_holdout=y_holdout, y_available_rows=y_available_rows,
             golden_selected_by_user=golden_selected_by_user, timestamps=timestamps,
-            selection_contamination=selection_contamination)
+            selection_contamination=selection_contamination, fit_plan=fit_plan)
     hi = bundle.health
     w = int(window or bundle.window or bundle.config.drift_window)
     cols = bundle.x_columns
@@ -378,31 +438,46 @@ def _group_dict(source, rows, spans, stats, timestamps):
 
 def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr, window, spc_blind_max,
                           y_holdout, y_available_rows, golden_selected_by_user, timestamps,
-                          selection_contamination) -> AcceptanceReport:
+                          selection_contamination, fit_plan=None) -> AcceptanceReport:
     """新路徑（設計 §3.1–§3.6）：段內（基準段後半）、段外（已確認正常、扣掉整段選段）、已知偏移三組。
 
     段內與偏移群組出現無法評分的時段＝使用者選的資料有問題，沿用舊行為拋錯；段外常是整段歷史，無法評分的
     時段排除、計數並揭露，不讓整個驗收失敗。誤報判準只在 activation.activation_blockers。
+    3e（設計 step3e §3）：整段建模（``fit_plan["mode"] == "full"``）時沒有段內，段內群組標「不適用」（計數全 None）；
+    主要群組由 ``activation.choose_primary`` 決定（與切換門檻同一個判斷）；SPC 盲對照以訓練列中真值正常的列訂基準；
+    品質（Y）側改量段外（只在實際評分的段外區段上，與段外 100 段上限一致）。
     """
     if x_all is None:
         raise ValueError("新口徑驗收需要整份資料的 X（x_all）")
     w = int(window or bundle.window or bundle.config.drift_window)
     k = resolve_persistence_k(bundle)
     notes: list[str] = list((getattr(bundle, "fwer_rule", None) or {}).get("warnings") or [])  # D1 校準警告併入揭露
+    mode = (fit_plan or {}).get("mode") or "half"
     inside_rows = np.asarray(groups.get("inside", []), dtype=int)
-    in_runs, in_spans, _, _, caught = _score_group(bundle, x_all, inside_rows, w, segments)
-    notes += caught
-    in_scores: list[WindowScore] = [s for part, _ in in_runs for s in part]
-    if any(s.status == "unavailable" for s in in_scores):
-        raise ValueError("holdout contains unavailable windows; acceptance cannot be evaluated")
-    inside = _group_dict("holdout_in_selection", inside_rows, in_spans, _group_stats(in_runs, k), timestamps)
+    if mode == "full":
+        if len(inside_rows):
+            raise ValueError("整段建模沒有基準段內的驗收資料（inside 必須是空的）")
+        in_scores: list[WindowScore] = []
+        inside: dict = {"source": "full_fit", "rows": 0, "row_runs": [], "evaluated_runs": [], "time_span": None,
+                        **{key: None for key in ("windows", "not_applicable", "unavailable", "scored", "eligible",
+                                                 "single", "persistent", "events")}}
+    else:
+        in_runs, in_spans, _, _, caught = _score_group(bundle, x_all, inside_rows, w, segments)
+        notes += caught
+        in_scores = [s for part, _ in in_runs for s in part]
+        if any(s.status == "unavailable" for s in in_scores):
+            raise ValueError("holdout contains unavailable windows; acceptance cannot be evaluated")
+        inside = _group_dict("holdout_in_selection", inside_rows, in_spans, _group_stats(in_runs, k), timestamps)
     scored_in = [s for s in in_scores if s.status not in ("not_applicable", "unavailable")]
     fpr = float(np.mean([bool(s.raw_alarm) for s in scored_in])) if scored_in else float("nan")
     his = [float(s.health_index) for s in scored_in if s.health_index is not None]
     floor = float(min(his)) if his else float("nan")
 
     out_rows = groups.get("outside")
+    o_spans: list = []
     if out_rows is None:
+        if mode == "full":
+            raise ValueError("整段建模需要基準段外的已確認正常資料")
         outside: dict = {"source": "unavailable", "rows": None, "row_runs": None, "time_span": None,
                          "windows": None, "not_applicable": None, "unavailable": None, "scored": None,
                          "eligible": None, "single": None, "persistent": None, "events": None, "capped": False,
@@ -421,13 +496,17 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
             notes.append(f"段外共 {total} 段，只評了前 {outside['windows']} 段（避免建模等太久）。")
         if outside["unavailable"]:
             notes.append(f"段外有 {outside['unavailable']} 段無法評分（資料缺值或算不出分數），已排除，不算進誤報分母。")
-    primary = "outside" if outside["source"] != "unavailable" and outside["windows"] else "inside"
+    primary = activation.choose_primary(mode, outside.get("eligible"), inside.get("eligible"),
+                                        outside["source"] != "unavailable")
 
     drift_rows = groups.get("drift")
     recall = spc_excess = None
     recall_ok = spc_blind = None
     drift_stats = None
     G = x_all[inside_rows] if len(inside_rows) else np.empty((0, x_all.shape[1]))
+    # SPC 盲對照的基準：前後各半＝段內（基準段後半）；整段建模＝訓練列中真值正常的列（現場管制線本來就由基準段訂）
+    spc_rows = np.asarray(groups.get("spc_ref", []), dtype=int) if mode == "full" else inside_rows
+    G_spc = x_all[spc_rows] if len(spc_rows) else np.empty((0, x_all.shape[1]))
     if drift_rows is not None:
         drift_rows = np.asarray(drift_rows, dtype=int)
         d_runs, _, _, _, caught = _score_group(bundle, x_all, drift_rows, w, segments)
@@ -444,14 +523,23 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
         if st["scored"]:
             recall = st["single"] / st["scored"]  # 偵測力沿用單次窗告警率 > 0.5 的定義（Rule 3）
             recall_ok = recall > 0.5
-            if len(G):
+            if len(G_spc):
                 D = x_all[drift_rows]
-                gmean, gstd = G.mean(axis=0), G.std(axis=0) + 1e-9
+                gmean, gstd = G_spc.mean(axis=0), G_spc.std(axis=0) + 1e-9
                 exc = lambda A: float((np.abs(A - gmean) > 3 * gstd).any(axis=1).mean())  # noqa: E731
-                spc_excess = exc(D) - exc(G)
+                spc_excess = exc(D) - exc(G_spc)
                 spc_blind = bool(spc_excess < spc_blind_max)
 
-    y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, G, y_holdout, inside_rows, y_available_rows, w, target_fpr)
+    if mode == "full":  # 使用者裁決 Q-3e-2：品質（Y）側改在段外的已確認正常資料上量（只看實際評分的段外區段）
+        y_rows = np.asarray(out_rows, dtype=int)
+        keep: np.ndarray = np.zeros(len(y_rows), dtype=bool)
+        for a, b in o_spans:
+            keep |= (y_rows >= a) & (y_rows < b)
+        y_vals = None if y_holdout is None else np.asarray(y_holdout, dtype=float)[keep]
+        y_av = None if y_available_rows is None else np.asarray(y_available_rows)[keep]
+        y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, x_all[y_rows[keep]], y_vals, y_rows[keep], y_av, w, target_fpr)
+    else:
+        y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, G, y_holdout, inside_rows, y_available_rows, w, target_fpr)
     report = AcceptanceReport(
         product=bundle.product, window=w, n_golden_holdout=int(len(inside_rows)),
         holdout_golden_fpr=round(fpr, 4) if np.isfinite(fpr) else fpr,
@@ -461,10 +549,13 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
         fpr_ok=False, recall_ok=recall_ok, spc_blind=spc_blind,
         y_holdout_fpr=None if y_fpr is None else round(y_fpr, 4), y_fpr_ok=y_fpr_ok,
         golden_selected_by_user=bool(golden_selected_by_user),
-        selection_disclosure=_DISCLOSURE if golden_selected_by_user else None,
+        selection_disclosure=(None if not golden_selected_by_user
+                              else _full_fit_disclosure(outside) if mode == "full" else _DISCLOSURE),
         schema=2, groups={"inside": inside, "outside": outside}, primary_group=primary, drift_stats=drift_stats,
         selection_contamination=selection_contamination, fwer_rule=getattr(bundle, "fwer_rule", None), policy=policy,
         warnings=tuple(dict.fromkeys(notes)), persistence_k=int(k), target_fpr=float(target_fpr),
+        fit_plan=fit_plan, spc_ref_group="training" if mode == "full" else "inside",
+        y_fpr_group="outside" if mode == "full" else "inside", has_y_health=bundle.y_health is not None,
     )
     criteria = activation.criteria_from_values((policy or {}).get("values") or {})
     report.blockers = tuple(activation.activation_blockers(report.schema2_fields(), criteria))
@@ -485,6 +576,7 @@ def acceptance_from_dataset(
     return_bundle: bool = False,
     product: str | None = None,
     policy: dict | None = None,
+    _fit_mode: str | None = None,
     **build_kwargs,
 ) -> AcceptanceReport | tuple[AcceptanceReport, ModelBundle]:
     """便利：用公開資料集做**時間連續 hold-out 驗收**——golden 前段 fit、後段驗 FPR；drift_mask 段評 recall。
@@ -502,14 +594,30 @@ def acceptance_from_dataset(
         選段內的列。沒有真值（``drift_mask is None``）時段外不可得、主要群組退回段內並在報告標明。加強檢查由 D1 規則
         （``fwer_rule.decide``，3b）在擬合後決定，判定與設定快照寫進模型（``bundle.fwer_rule``／``policy_snapshot``），
         驗收就在這個模型上跑（評分讀 ``bundle.compute_fwer``），所以新路徑不接受 compute_fwer（兩個值並存就是兩個真相）。
+        **3e（使用者裁決 Q1 (e)，設計 step3e §2–§3）**：建模前先用 ``plan_fit``（只看真值標記與時間分段、不擬合）決定
+        建模方式：段外「已確認正常、模型適用、不在選段內」的資料至少有 ``activation.MIN_BLOCKABLE_WINDOWS`` 段可判定
+        持續告警、而且選段只含一種產品 → **整段建模**（整段選段訓練，誤報只在段外量，段內不適用）；否則維持前後各半。
+        真值在這裡**只**決定「整段 vs 前半」這一個二選一（Rule 7 明確例外：第三步 §3.1「真值只用來評估」的措辭待修正）；
+        不決定用哪些列、不改選段、不排除任何訓練列（選段內的已知偏移列照樣進訓練，只揭露）。建模方式隨驗收紀錄
+        保存（``fit_plan``）。整段建模後加強檢查仍沒開時**不**改回前後各半（使用者裁決 Q-3e-1；一次建模只擬合一次）。
+    _fit_mode：僅供測試與研究的私有參數（``"auto"``＝預設、``"half"``＝強制前後各半，紀錄標 ``forced_half``）；
+        舊路徑不接受（建模方式只能有一個來源），不提供強制整段（段外不足時整段等於沒有誤報驗收）。
     """
     if policy is not None and compute_fwer is not None:
         raise ValueError("加強檢查由 D1 規則決定，不接受 compute_fwer")
+    if policy is None and _fit_mode is not None:
+        raise ValueError("建模方式只在新口徑（policy）由 plan_fit 決定；舊路徑不接受 _fit_mode")
     if policy is None:
         compute_fwer = True if compute_fwer is None else compute_fwer
     from .bundle import build_bundle
 
-    fr, gt, cols, gm, fit_idx, hold_idx = _golden_split(name, golden, features, holdout_frac, **build_kwargs)
+    fr, gt, cols, gm = _golden_select(name, golden, features, **build_kwargs)
+    plan = None
+    if policy is not None:
+        plan, fit_idx, hold_idx = _plan_rows(fr, gt, gm, window=window, policy=policy, holdout_frac=holdout_frac,
+                                             mode=_fit_mode or "auto")
+    else:
+        fit_idx, hold_idx = split_golden_indices(np.flatnonzero(gm), holdout_frac)
     Xfit = fr.iloc[fit_idx][cols].to_numpy()
     Xhold = fr.iloc[hold_idx][cols].to_numpy()
     Xdrift = fr.loc[np.asarray(gt.drift_mask), cols].to_numpy() if gt.drift_mask is not None else None
@@ -545,7 +653,7 @@ def acceptance_from_dataset(
     if policy is not None:
         report = _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, window=window,
                                            target_fpr=target_fpr, y_health=y_health, avail_all=avail_all,
-                                           golden_selected_by_user=golden is not None)
+                                           golden_selected_by_user=golden is not None, plan=plan)
         return (report, bundle) if return_bundle else report
     report = acceptance_report(
         bundle, Xhold, target_fpr=target_fpr, window=window, drift=Xdrift, compute_fwer=bool(compute_fwer), y_holdout=y_hold,
@@ -557,9 +665,8 @@ def acceptance_from_dataset(
     return (report, bundle) if return_bundle else report
 
 
-def _golden_split(name: str, golden, features, holdout_frac: float, **build_kwargs):
-    """建模與第②關試算共用的選段與切分（同一段程式，試算才會和建模判定相同）：
-    回傳 (frame, gt, 監控欄, 選段 mask, 前半訓練列, 後半驗收列)。"""
+def _golden_select(name: str, golden, features, **build_kwargs):
+    """建模與第②關試算共用的選段（同一段程式，試算才會和建模判定相同）：回傳 (frame, gt, 監控欄, 選段 mask)。"""
     from ..adapters import registry
 
     ds, gt = registry.build(name, **build_kwargs)
@@ -573,32 +680,131 @@ def _golden_split(name: str, golden, features, holdout_frac: float, **build_kwar
         gm = np.asarray(_resolve_golden(golden, len(fr), x_arr=fr[cols].to_numpy(dtype=float)))
     else:
         gm = np.asarray(gt.golden_mask)
-    gidx = np.flatnonzero(gm)
+    return fr, gt, cols, gm
+
+
+def _stop_gap(policy: dict | None) -> float:
+    from .policy import SETTINGS
+
+    values = (policy or {}).get("values") or {}
+    return float(values.get("stop_gap_minutes", SETTINGS["stop_gap_minutes"].default))
+
+
+def _plan_rows(fr, gt, gm, *, window, policy, holdout_frac, mode):
+    """建模、第②關預告與試算共用：``plan_fit`` → (plan, 訓練列, 後半驗收列)。整段建模時後半為空。"""
+    from ..config import DEFAULT
+
+    W = int(window or DEFAULT.drift_window)  # 與 D1 的有效窗長相同（window 沒給 → config 預設）
+    plan = plan_fit(gm, gt.drift_mask, fr, window=W, stop_gap_minutes=_stop_gap(policy),
+                    k=DEFAULT.drift_persistence_k, mode=mode, holdout_frac=holdout_frac)
+    gidx = np.flatnonzero(np.asarray(gm, dtype=bool))
+    if plan["mode"] == "full":
+        return plan, gidx, gidx[:0]
     fit_idx, hold_idx = split_golden_indices(gidx, holdout_frac)
-    return fr, gt, cols, gm, fit_idx, hold_idx
+    return plan, fit_idx, hold_idx
+
+
+FIT_PLAN_VERSION = "3e-2026-10"
+
+
+def plan_fit(selection, drift_mask, frame, *, window: int, stop_gap_minutes: float, k: int, mode: str = "auto",
+             holdout_frac: float = 0.5) -> dict:
+    """舊建模精靈的建模方式（3e，設計 step3e §2.1）：建模前呼叫，只看真值標記與時間分段，**不擬合**。
+
+    1. ``mode == "half"`` → 前後各半（``forced_half``，僅供測試與研究）。
+    2. 沒有真值（``drift_mask is None``）→ 前後各半（``no_truth``）。
+    3. 所選基準段含一種以上產品 → 前後各半（``selection_mixed_products``）：整段建模時模型適用產品取自整段選段，
+       混進的少數列會讓另一個產品整個 campaign 變成「段外」，誤報改在別的產品上量。
+    4. 假設整段訓練時的段外（已確認正常、模型適用、不在選段內）可判定持續告警的時段數 ``outside_decidable``
+       ≥ ``activation.MIN_BLOCKABLE_WINDOWS`` → **整段建模**（``outside_available``）；否則前後各半（段外 0 列
+       ``no_outside_rows``，其餘 ``outside_too_short``）。
+    分段用時間線與首頁同一個 helper（``demo._timeline_scope``，停機門檻取設定快照）；k 用模型的持續段數（建模方式在
+    建模當下凍結，不隨啟用當下可改的誤報計法變動）。``inside_decidable_if_half``／``outside_decidable_if_half`` 是
+    「若用前後各半」時的段數，只供揭露、不參與判斷。回傳可 JSON 序列化的 dict（驗收紀錄的 ``fit_plan``）。
+    """
+    from types import SimpleNamespace
+
+    from ..interface import GRADE_LABEL
+    from .demo import _timeline_scope
+
+    if mode not in ("auto", "half"):
+        raise ValueError(f"_fit_mode 只接受 'auto' 或 'half'（得 {mode!r}）")
+    sel = np.asarray(selection, dtype=bool)
+    gidx = np.flatnonzero(sel)
+    half_fit, half_hold = split_golden_indices(gidx, holdout_frac)  # 與前後各半同一個切分（不足 2 列照舊拋錯）
+    W = int(window)
+    products = None
+    if GRADE_LABEL in frame.columns:
+        counts = frame[GRADE_LABEL].iloc[gidx].value_counts()
+        products = {str(g): int(c) for g, c in sorted(counts.items(), key=lambda kv: str(kv[0]))}
+
+    def segments(rows):
+        return np.asarray(_timeline_scope(SimpleNamespace(training_rows=rows.tolist()), frame, W,
+                                          float(stop_gap_minutes))["segments"])
+
+    seg_half = segments(half_fit)
+    e_out = e_out_half = None
+    n_out_rows = 0
+    if drift_mask is not None:
+        dm = np.asarray(drift_mask, dtype=bool)
+        seg_full = segments(gidx)
+        outside = np.flatnonzero((seg_full >= 0) & ~dm & ~sel)
+        n_out_rows = int(len(outside))
+        e_out = decidable_windows(outside, seg_full, W, k)
+        e_out_half = decidable_windows(np.flatnonzero((seg_half >= 0) & ~dm & ~sel), seg_half, W, k)
+        inside_half = half_hold[((seg_half >= 0) & ~dm)[half_hold]]
+    else:
+        inside_half = half_hold  # 沒有真值：段內不排除任何列（同 _acceptance_from_frame_v2）
+    e_in_half = decidable_windows(inside_half, seg_half, W, k)
+
+    if mode == "half":
+        fit_mode, reason = "half", "forced_half"
+    elif drift_mask is None:
+        fit_mode, reason = "half", "no_truth"
+    elif products is not None and len(products) > 1:
+        fit_mode, reason = "half", "selection_mixed_products"
+    elif int(e_out or 0) >= activation.MIN_BLOCKABLE_WINDOWS:
+        fit_mode, reason = "full", "outside_available"
+    else:
+        fit_mode, reason = "half", ("no_outside_rows" if n_out_rows == 0 else "outside_too_short")
+    full = fit_mode == "full"
+    return {"version": FIT_PLAN_VERSION, "mode": fit_mode, "reason_code": reason,
+            "selection_rows": int(len(gidx)), "fit_rows": int(len(gidx) if full else len(half_fit)),
+            "holdout_rows": 0 if full else int(len(half_hold)), "selection_products": products,
+            "outside_decidable": e_out, "inside_decidable_if_half": int(e_in_half),
+            "outside_decidable_if_half": e_out_half, "min_blockable": int(activation.MIN_BLOCKABLE_WINDOWS),
+            "window": W, "k": int(k)}
+
+
+def fit_plan_preview(name: str, *, golden, window: int | None, policy: dict | None,
+                     features: list[str] | None = None, holdout_frac: float = 0.5, **build_kwargs) -> dict:
+    """第②關「建模方式」預告（3e）：與建模同一個 ``plan_fit``、同一段選段程式；不擬合（約 0.1–0.2 秒）。"""
+    fr, gt, _, gm = _golden_select(name, golden, features, **build_kwargs)
+    return _plan_rows(fr, gt, gm, window=window, policy=policy, holdout_frac=holdout_frac, mode="auto")[0]
 
 
 def fwer_preview(name: str, *, golden, window: int | None, policy: dict, features: list[str] | None = None,
                  holdout_frac: float = 0.5, **build_kwargs) -> dict:
-    """第②關「試算加強檢查會不會開」：與 ``acceptance_from_dataset`` 新路徑相同的選段、切分、擬合與 D1 判定，
-    不跑驗收、不存檔。回傳 D1 的 rule。"""
-    fr, _, cols, _, fit_idx, _ = _golden_split(name, golden, features, holdout_frac, **build_kwargs)
+    """第②關「試算加強檢查會不會開」：與 ``acceptance_from_dataset`` 新路徑相同的選段、建模方式（``plan_fit``；3e：
+    整段建模時在整段模型上計時，不沿用前半模型的秒數）、擬合與 D1 判定，不跑驗收、不存檔。回傳 D1 的 rule。"""
+    fr, gt, cols, gm = _golden_select(name, golden, features, **build_kwargs)
+    _, fit_idx, _ = _plan_rows(fr, gt, gm, window=window, policy=policy, holdout_frac=holdout_frac, mode="auto")
     hi = HealthIndex().fit(fr.iloc[fit_idx][cols].to_numpy())
     rule, _ = fwer_rule.decide(hi, int(window or hi.config.drift_window), **fwer_rule.settings_from_policy(policy))
     return rule
 
 
 def _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, *, window, target_fpr, y_health, avail_all,
-                              golden_selected_by_user) -> AcceptanceReport:
+                              golden_selected_by_user, plan=None) -> AcceptanceReport:
     """新口徑的群組切分（設計 §3.1）。分段直接用時間線與首頁同一個 helper（lazy import 避免 demo↔acceptance 循環）。
-    真值只用來評估，不參與建模或選段。"""
+    真值只用來評估與決定建模方式（3e：整段 vs 前半這一個二選一，見 ``acceptance_from_dataset``），不參與選段。
+    整段建模（``plan["mode"] == "full"``）時沒有段內：hold_idx 為空，SPC 基準取訓練列中真值正常的列，Y 改量段外。"""
     from ..interface import TIMESTAMP, Y_VALUE
     from .demo import _timeline_scope
-    from .policy import SETTINGS
 
     w = int(window or bundle.window or bundle.config.drift_window)
-    values = (policy or {}).get("values") or {}
-    stop_gap = float(values.get("stop_gap_minutes", SETTINGS["stop_gap_minutes"].default))
+    stop_gap = _stop_gap(policy)
+    full = (plan or {}).get("mode") == "full"
     seg_all = np.asarray(_timeline_scope(bundle, fr, w, stop_gap)["segments"])
     applicable = seg_all >= 0
     gm = np.asarray(gm, dtype=bool)
@@ -622,13 +828,20 @@ def _acceptance_from_frame_v2(bundle, fr, gt, cols, gm, hold_idx, policy, *, win
         contamination = {"drift_rows": None, "other_product_rows": int((gm & ~applicable).sum())}
         excl = {"holdout_drift_excluded": None, "holdout_other_excluded": 0}  # 沒有真值：段內不排除任何列
     contamination.update(holdout_rows=int(len(hold_idx)), **excl)
+    contamination["products"] = (plan or {}).get("selection_products")
+    groups: dict = {"inside": inside_idx, "outside": outside_idx, "drift": drift_idx}
+    y_idx = inside_idx
+    if full and gt.drift_mask is not None:  # 整段建模：SPC 管制線以訓練列（排除選段內已知偏移）訂；品質（Y）側量段外
+        train = np.asarray(bundle.training_rows, dtype=int)
+        groups["spc_ref"] = train[~np.asarray(gt.drift_mask, dtype=bool)[train]]
+        y_idx = outside_idx if outside_idx is not None else inside_idx
     y_in = avail_in = None
     if y_health is not None:
-        y_in = fr.iloc[inside_idx][Y_VALUE].to_numpy(dtype=float)
-        avail_in = None if avail_all is None else avail_all[inside_idx]
+        y_in = fr.iloc[y_idx][Y_VALUE].to_numpy(dtype=float)
+        avail_in = None if avail_all is None else avail_all[y_idx]
     return acceptance_report(
         bundle, x_all[inside_idx], target_fpr=target_fpr, window=window, y_holdout=y_in,
         golden_selected_by_user=golden_selected_by_user, golden_indices=inside_idx, y_available_rows=avail_in,
-        groups={"inside": inside_idx, "outside": outside_idx, "drift": drift_idx}, segments=seg_all, policy=policy,
+        groups=groups, segments=seg_all, policy=policy,
         x_all=x_all, timestamps=fr[TIMESTAMP] if TIMESTAMP in fr.columns else None,
-        selection_contamination=contamination)
+        selection_contamination=contamination, fit_plan=plan)

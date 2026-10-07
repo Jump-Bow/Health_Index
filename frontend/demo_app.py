@@ -352,6 +352,11 @@ def _tile(k, v, small=False):
 _STEPS = ["選製程資料", "確認正常基準", "設定評分窗長", "建立與驗收", "完成"]
 
 
+_DONE_PENDING_TEXT = ("待啟用版本已保存。啟用前，首頁顯示原本的現役版本；沒有現役時顯示「待啟用」。"
+                      "下一步可以回播歷史資料看它的表現；回播待啟用版本不會建立事件。"
+                      "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
+
+
 def _wizard_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
@@ -395,6 +400,11 @@ def _wizard_view():
                               "正常操作狀態，也較容易達到加強檢查需要的長度；但可能包含好幾種操作狀態，請對照操作紀錄確認整段"
                               "都是正常生產。"]),
                     html.Div("兩者都只是統計建議，不等於品質放行；加強檢查開了也不代表一定能通過驗收。"),
+                    # 2026-10 第三步 3e（使用者裁決）：建模方式跟以前不一樣，事先講清楚兩種做法與差別
+                    html.Div([html.Strong("建模方式（依資料自動決定，選段後下方會寫出這次用哪一種、為什麼）："),
+                              "所選基準段外若有至少 2 段已確認正常的資料可以驗收，就用整段基準建模、誤報改在這些段外資料上"
+                              "檢查（整段建模、段外驗收；沒有「基準段前半和後半是否一致」的檢查）；不足 2 段時沿用前後各半"
+                              "（前半訓練、後半檢查誤報）。"], style={"marginTop": "4px"}),
                 ], style={"fontSize": "12px", "color": "#51607a", "marginBottom": "8px"}),
                 html.Div(id="gm-range", children=[
                     dcc.RangeSlider(id="golden-range", min=0, max=1500, value=[0, 600], allowCross=False,
@@ -435,9 +445,8 @@ def _wizard_view():
             ]),
             html.Div(id="wp5", style={"display": "none"}, children=[
                 html.Div("⑤ 完成", style={"fontWeight": 500, "marginBottom": "8px"}),
-                html.Div("待啟用版本已保存。啟用前，首頁顯示原本的現役版本；沒有現役時顯示「待啟用」。"
-                         "下一步可以回播歷史資料看它的表現；回播待啟用版本不會建立事件。"
-                         "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。",
+                # 3e 驗證者：文字依這個版本目前的狀態（待啟用／已啟用為現役）由 _wizard_done 重畫
+                html.Div(_DONE_PENDING_TEXT, id="wp5-text",
                          style={"fontSize": "14px", "color": "#51607a", "marginBottom": "12px"}),
                 _btn("查看健康指標 →", "go-results", primary=True),
             ]),
@@ -871,25 +880,42 @@ def _fwer_min_cal_windows():
         return int(policy.SETTINGS["fwer_min_cal_windows"].default)
 
 
-def _fwer_length_hint(n_sel, window):
-    """第②關被動提示（設計 §5.3、§8.2）：只在長度不足時出現，條件句；實際判定請按「試算」。不引導改用任何選段方式。"""
+def _fwer_length_hint(n_sel, window, *, half=True):
+    """第②關被動提示（設計 §5.3、§8.2）：只在長度不足時出現，條件句；實際判定請按「試算」。不引導改用任何選段方式。
+    half：這次的建模方式（3e：整段建模時整段都用來訓練，需要的長度是前後各半的一半）。"""
     from health_index.deploy import fwer_rule
     w = int(window or 60)
-    f = fwer_rule.forecast(int(n_sel or 0), w, half=True, min_cal_windows=_fwer_min_cal_windows())
+    f = fwer_rule.forecast(int(n_sel or 0), w, half=half, min_cal_windows=_fwer_min_cal_windows())
     if not n_sel or not f["short"]:
         return None
+    need = (f"建模用的正常基準段約需 {f['need_sel']:,} 筆以上（前後各半，其中前半用來訓練）" if half
+            else f"建模用的正常基準段約需 {f['need_fit']:,} 筆以上（整段建模，整段都用來訓練）")
     return html.Div(f"依目前長度（{n_sel} 筆、每段 {w} 筆），若這條線的資料前後相依（連續製程常見），加強檢查不會開："
-                    f"建模用的正常基準段約需 {f['need_sel']:,} 筆以上。按「試算加強檢查會不會開」可確認這條線實際的判定。",
+                    f"{need}。按「試算加強檢查會不會開」可確認這條線實際的判定。",
                     style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"})
+
+
+def _fit_plan_hint(name, spec, window, features, *, picked_batches=False):
+    """第②關「建模方式」一行（3e；與建模同一個 plan_fit，不擬合）。回 (html 或 None, 是否前後各半)。
+    picked_batches：選法是「勾選批次」（只有這時才附「勾選的正常批次越多…」）。"""
+    try:
+        snap = policy.snapshot(_DATA_DIR)
+        plan = demo.fit_plan_preview(name, spec, int(window or 60), features, policy=snap)
+    except Exception as exc:  # 選段無效或設定檔讀不到：明講預告不了，建模時會再判斷一次（Rule 12）
+        return html.Div(f"建模方式：目前無法預告（{exc}）；建模時會依同一套規則判斷。",
+                        style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"}), True
+    return wb.fit_plan_preview_text(plan, picked_batches=picked_batches), plan["mode"] == "half"
 
 
 @app.callback(Output("golden-preview", "figure"), Output("golden-readout", "children"), Output("golden-spec", "data"),
               Input("golden-mode", "value"), Input("golden-range", "value"), Input("golden-segs", "value"),
               Input("auto-runs", "data"), Input("preview-store", "data"), State("window", "value"),
+              State("feature-sel", "value"), State("feature-sel", "options"),
               prevent_initial_call=True)
-def _golden_preview(mode, rng, segs, auto_runs, pv, window=60):
+def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_opts=None):
     """依選法重繪預覽 + 算選取摘要 + 產生 build 用 golden 規格（連續/勾選/自動：穩定優先或長度優先）。
-    讀數後附加強檢查的被動提示（長度不足時）。"""
+    讀數後附「建模方式」一行（3e：整段建模、段外驗收／前後各半與原因；與建模同一個 plan_fit）與加強檢查的被動提示
+    （長度不足時；需要的長度依建模方式）。"""
     if not pv:
         return no_update, no_update, no_update
     seg_by = {s["id"]: s for s in pv["segments"]}
@@ -921,8 +947,21 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60):
         runs, spec = [[s, e]], {"range": [s, e]}
         n_sel = e - s
         readout = f"已選連續區間 [{s}:{e}]　約 {e - s} 筆"
+    plan_line, half = None, True
+    if n_sel:
+        all_feats = [o["value"] for o in (feat_opts or [])]
+        features = None if (not feats or set(feats) == set(all_feats)) else feats
+        plan_spec = spec
+        if mode in ("auto", "auto_long") and features is None and runs and pv.get("n_rows"):
+            # 自動建議的選段剛算過（與建模同一套、全參數）：直接用，不再跑一次自動選段（tep_tp 約 7 秒；Rule 6）。
+            # 有取消勾選參數時，建模的自動選段依子集重算，預告也照建模的方式重算，才會和建模一致。
+            import numpy as _np
+            plan_spec = _np.zeros(int(pv["n_rows"]), dtype=bool)
+            for a, b in runs:
+                plan_spec[int(a):int(b)] = True
+        plan_line, half = _fit_plan_hint(pv["name"], plan_spec, window, features, picked_batches=mode == "segments")
     extra = [x for x in (html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
-                         _fwer_length_hint(n_sel, window)) if x is not None]
+                         plan_line, _fwer_length_hint(n_sel, window, half=half)) if x is not None]
     return _golden_fig(pv, runs), (html.Div([readout, *extra]) if extra else readout), spec
 
 
@@ -1130,6 +1169,32 @@ def _wizard_activation(pending, _refresh=0, _policy_refresh=0, last_actor=None):
     return html.Div([html.Div("啟用", style={"fontWeight": 500, "marginBottom": "4px"}),
                      _activation_panel(m, pending["process_id"], where="wizard", last_actor=last_actor)],
                     className="pg-panel")
+
+
+@app.callback(Output("wp5-text", "children"), Input("wizard-pending", "data"), Input("registry-refresh", "data"))
+def _wizard_done(pending, _refresh=0):
+    """第⑤關文字依第④關這個版本目前的狀態（3e 行為驗證者）：剛啟用成功時不得再寫「待啟用版本已保存。啟用前…」。"""
+    m = _model_record(pending["process_id"], pending["model_id"]) if (pending or {}).get("model_id") else None
+    if m is None or m.get("pending_activation") is True:
+        return _DONE_PENDING_TEXT
+    try:
+        cur = AssetStore(_REGISTRY).current_model(pending["process_id"])
+    except (KeyError, OSError, ValueError):
+        cur = None
+    if cur is not None and cur["id"] == m["id"]:
+        return (f"已啟用為現役（v{m['version']}）：首頁、產線明細與異常證據改用這個版本。"
+                "下一步可以回播歷史資料看它的表現；回播現役版本時，持續告警會建立事件。"
+                "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
+    return (f"這個版本（v{m['version']}）目前不是現役，也不是待啟用（可能已有其他版本啟用或已刪除），"
+            "請到「版本與驗收紀錄」確認。此動作不代表已接入現場。")
+
+
+@app.callback(Output("legacy-navmsg", "children", allow_duplicate=True), Input("wizard-bundle", "data"),
+              Input("screen", "data"), prevent_initial_call=True)
+def _clear_build_hint(bundle, _screen=None):
+    """模型建好後（或用「繼續上次的基準設定」回到精靈時已有模型），清掉建模完成前按「下一關」留下的
+    「請先按『建立模型』…」，避免和上方的驗收卡互相矛盾（3e 行為驗證者）。還沒有模型時提示仍成立，不動。"""
+    return "" if (bundle or {}).get("bundle_path") else no_update
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True), Output("activate-result", "data"),

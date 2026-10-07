@@ -218,12 +218,17 @@ def test_no_measurable_window_names_the_real_reason(tmp_path, monkeypatch):
 def test_inside_unmeasured_but_outside_measured_is_one_truth(tmp_path):
     """T5-7b WHY（統計紅隊 M1）：段內 0 時段、段外量得到而且 0 次誤報時，關卡（blockers）與驗收紀錄（fpr_ok）
     若各算各的，就會一個說可以、一個說不行。只能有一個真相：fpr_ok 由 activation_blockers 推導；
-    畫面寫明段內「未量測」、只用段外判斷。"""
+    畫面寫明段內「未量測」、只用段外判斷。
+
+    期望值改變（2026-10 第三步 3e）：synthetic (0,110) 的段外有 6 段可判定，精靈預設改用整段建模（段內不適用，
+    不再有「段內 0 時段」）。這條要守的「一個真相」仍適用於前後各半，所以改用私有參數 ``_fit_mode="half"`` 建同一個
+    情境；整段建模的版本由 tests/test_fit_plan.py（T3e-2、T3e-5）守。"""
     from frontend import workbench as wb
-    from health_index.deploy import activation
-    reg, md = _reg(tmp_path), str(tmp_path)
-    p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
-    acc = demo.build_model_for_process(reg, md, p["id"], golden=(0, 110), window=60, at=_AT)["acceptance"]
+    from health_index.deploy import activation, policy
+    from health_index.deploy.acceptance import acceptance_from_dataset
+    acc = demo._acceptance_dict(acceptance_from_dataset("synthetic", golden=(0, 110), window=60,
+                                                        policy=policy.snapshot(None), _fit_mode="half"))
+    assert acc["fit_plan"]["reason_code"] == "forced_half" and acc["primary_group"] == "outside"
     assert acc["groups"]["inside"]["windows"] == 0 and acc["groups"]["outside"]["windows"] == 8
     criteria = {"min_windows": 0, "alarm_count": 2}
     fpr_codes = [b["code"] for b in activation.activation_blockers(acc, criteria) if b["code"].startswith("fpr_")]
@@ -271,20 +276,23 @@ def test_inside_single_rate_keeps_meaning_and_gate_follows_ruling_c(tmp_path):
     期望值改變（3c；原名 test_save_gate_blocks_on_inside_single_rate_with_real_reason）：3a 的存檔關卡靠這個舊鍵擋
     存檔；3c 起存檔不再是關卡（D2：存成待啟用），啟用關卡依使用者裁決 Q1 (c) 只在「95% 下限 > 5%」才算誤報超標。
     段內持續 2/24 的下限約 1.5%，不是超標證據，所以不列 fpr_high_inside；這個版本被擋的真正原因是抓不到已知偏移
-    （drift_low，前後各半切分的已知缺口）。若關卡退回「點估計 > 5%」或把段內誤報算成 0，這條都會失敗（Rule 9）。"""
-    reg, md = _reg(tmp_path), str(tmp_path)
-    p = demo.create_process(reg, display_name="段內誤報線", dataset="tep_tp", at=_AT)
-    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 3000), window=60, at=_AT)
-    acc = r["acceptance"]
+    （drift_low，前後各半切分的已知缺口）。若關卡退回「點估計 > 5%」或把段內誤報算成 0，這條都會失敗（Rule 9）。
+
+    期望值改變（2026-10 第三步 3e，使用者裁決 Q1 (e)）：tep_tp (0,3000) 的段外有 4 段可判定，精靈預設改用整段建模，
+    補上的正是這個「前後各半切分的已知缺口」（偏移 0/5 → 5/5，可以啟用；由 tests/test_fit_plan.py T3e-2 與
+    test_demo_datasets_follow_user_ruling 守）。段內單次率的原意與 (c) 關卡的判斷仍要守，改用私有參數
+    ``_fit_mode="half"`` 建同一個前後各半的情境，啟用關卡直接呼叫 activation（與登錄層同一個真相）。"""
+    from health_index.deploy import activation, policy
+    from health_index.deploy.acceptance import acceptance_from_dataset
+    acc = demo._acceptance_dict(acceptance_from_dataset("tep_tp", golden=(0, 3000), window=60,
+                                                        policy=policy.snapshot(None), _fit_mode="half"))
     inside = acc["groups"]["inside"]
     assert (inside["single"], inside["scored"]) == (3, 25) and (inside["persistent"], inside["eligible"]) == (2, 24)
     assert acc["holdout_golden_fpr"] == round(inside["single"] / inside["scored"], 4) == 0.12
-    assert r["saved"] is True and r["pending"] is True
-    codes = [b["code"] for b in r["activation"]["blockers"]]
-    assert codes == ["drift_low"]
-    text = "".join(b["reason"] + b["remedy"] for b in r["activation"]["blockers"])
+    blockers = activation.activation_blockers(acc, {"min_windows": 0, "alarm_count": 2})
+    assert [b["code"] for b in blockers] == ["drift_low"]
+    text = "".join(b["reason"] + b["remedy"] for b in blockers)
     assert "波動太大" not in text and "自動建議" not in text and "長度優先" not in text
-    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
 
 
 def test_holdout_inside_known_drift_names_contamination_not_length(tmp_path):
@@ -402,15 +410,23 @@ def test_activation_refused_on_workspace_bound_line(tmp_path, monkeypatch):
 def test_demo_datasets_follow_user_ruling(tmp_path):
     """T6-13 WHY（相容紅隊 M6）：每批單元測試都綠，仍可能讓「建模 → 啟用 → 首頁」整條示範流程斷掉。依使用者裁決 Q1
     (c)：精靈預設選段（穩定優先）下，tep 可以啟用；tep_tp 段外 39 段中 24 段持續告警（95% 下限 47%）有證據超標，
-    不能啟用，而且段外樣本少（< 59 段），畫面要明講這是驗收規則對這份資料的誠實結果。"""
+    不能啟用，而且段外樣本少（< 59 段），畫面要明講這是驗收規則對這份資料的誠實結果。
+
+    T3e-11（併入；期望值改變，2026-10 第三步 3e，使用者裁決 Q1 (c)+(e)）：用**目前畫面走得到的路徑**檢查整條示範流程。
+    精靈清單上的單一產品、單一連續選段都改用整段建模、段外驗收：tep 穩定優先仍可啟用；tep_tp 穩定優先仍不能
+    （段外持續告警由 24/39 變 15/39，下限仍 > 5%）；tep_tp「勾選生產批次 → campaign 0」與「自選連續區間 (0,3000)」
+    原本因前後各半抓不到隱性偏移（0/5）而被擋，3e 下偏移 5/5、可以啟用。長度優先（3b）實際算出的區間是附加情境，
+    不取代前兩者（它若和推論不同，主線仍有測試守門）。"""
     reg, md = _reg(tmp_path), str(tmp_path)
-    expect = {"tep": True, "tep_tp": False}
-    assert set(demo.available_datasets()) == set(expect)
-    for name in demo.available_datasets():
-        p = demo.create_process(reg, display_name=name, dataset=name, at=_AT)
-        r = demo.build_model_for_process(reg, md, p["id"], golden="auto", window=60, at=_AT)
-        assert r["saved"] is True and r["activation"]["allowed"] is expect[name], (name, r["activation"])
-        if expect[name]:
+    assert set(demo.available_datasets()) == {"tep", "tep_tp"}
+    cases = [("tep", "auto", True), ("tep_tp", "auto", False), ("tep_tp", {"segments": [0]}, True),
+             ("tep_tp", (0, 3000), True), ("tep_tp", "auto_long", True)]
+    for name, spec, allowed in cases:
+        p = demo.create_process(reg, display_name=f"{name} {spec}", dataset=name, at=_AT)
+        r = demo.build_model_for_process(reg, md, p["id"], golden=spec, window=60, at=_AT)
+        assert r["saved"] is True and r["activation"]["allowed"] is allowed, (name, spec, r["activation"])
+        assert r["acceptance"]["fit_plan"]["mode"] == "full", (name, spec)
+        if allowed:
             _activate(tmp_path, reg, md, r["model"]["id"])
             a = next(x for x in demo.assets_overview(reg, md, window=60)["assets"] if x["process_id"] == p["id"])
             assert a["status"] in ("healthy", "alarm") and a["version"] == 1

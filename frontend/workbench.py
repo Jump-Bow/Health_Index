@@ -274,6 +274,100 @@ def _acceptance_basis_note(acc, alarm_count):
             f"換產品或{stop}就重新計數。")
 
 
+_FEW_EVIDENCE = 16  # 可判定段數少於這個數時，無法分辨誤報率 2% 和 20% 的模型（第三步 §0.3 操作特性表）
+
+
+def fit_plan_lines(plan, *, where="card", picked_batches=True):
+    """建模方式的白話說明（2026-10 第三步 3e；第②關預告與第④關驗收卡共用同一段文字）。
+
+    使用者特別關心「建模跟以前不一樣」：一律寫出這次用「整段建模、段外驗收」還是「前後各半」、為什麼、代價。
+    plan＝驗收紀錄或 ``demo.fit_plan_preview`` 的 ``fit_plan``；None＝3e 以前的紀錄（當時一律前後各半）。
+    picked_batches：第②關使用者是否用「勾選批次」選段；False（連續區間、自動建議）時不附「勾選的正常批次越多…」
+    （與使用者的操作無關）。驗收卡不知道當初的選段方式，沿用預設 True。
+    回傳 {mode, head, why, cost, evidence, few}（沒有的項目為 None）。
+    """
+    from health_index.deploy.activation import MIN_BLOCKABLE_WINDOWS as need
+    if not plan:
+        return {"mode": "half", "head": "建模方式：前後各半", "few": None, "evidence": None,
+                "why": "為什麼：這個版本建於整段建模規則上線前，當時一律用基準段前半訓練、後半檢查誤報。",
+                "cost": "代價：訓練資料只有一半；同一段資料的後半檢查誤報可能偏樂觀。"}
+    e_out, e_in = plan.get("outside_decidable"), plan.get("inside_decidable_if_half")
+    look = "請看驗收卡上的 95% 上限" if where == "preview" else "請看下面的 95% 上限"
+    if plan.get("mode") == "full":
+        few = (f"誤報證據只有 {e_out} 段；這麼少的段數無法分辨誤報率 2% 和 20% 的模型，{look}。"
+               if e_out is not None and e_out < _FEW_EVIDENCE else None)
+        evidence = (f"誤報證據：整段建模只在基準段外 {e_out} 段上量；若用前後各半，還會多基準段後半 {e_in} 段"
+                    "（同一段資料，可能偏樂觀）。" if e_out is not None and e_in is not None and e_out < e_in else None)
+        return {"mode": "full",
+                "head": f"建模方式：整段建模、段外驗收（所選基準段 {plan.get('selection_rows', 0):,} 筆全部用來訓練）",
+                "why": (f"為什麼：基準段外有 {e_out} 段已確認正常的資料可以驗收（至少 {need} 段才可能顯示誤報超標），"
+                        "所以用整段資料建模、誤報改在這些基準段外的資料上檢查，不必把基準段切一半。"
+                        "訓練資料多一倍，加強檢查也較容易開啟。"),
+                "cost": ("代價：整段建模沒有「基準段前半和後半是否一致」的檢查，基準段本身的問題只能從"
+                         + ("下面的「偵測力」" if where == "card" else "驗收卡的「偵測力」") + "看出來。"),
+                "evidence": evidence, "few": few}
+    fit, hold = plan.get("fit_rows", 0), plan.get("holdout_rows", 0)
+    code = plan.get("reason_code")
+    if code in ("outside_too_short", "no_outside_rows"):
+        why = (f"為什麼：基準段外可驗收的已確認正常資料不足 {need} 段（可判定 {e_out or 0} 段；至少要 {need} 段才可能"
+               "顯示誤報超標），所以沿用前後各半。"
+               + ("勾選的正常批次越多，基準段外可檢查誤報的資料越少。" if picked_batches else ""))
+    elif code == "selection_mixed_products":
+        prods = plan.get("selection_products") or {}
+        main = max(prods, key=lambda g: prods[g]) if prods else ""
+        others = "、".join(g for g in prods if g != main)
+        listing = "、".join(f"{g} {n:,} 筆" for g, n in prods.items())
+        why = (f"為什麼：所選基準段含 {len(prods)} 種產品（{listing}）；整段建模會把 {others} 也當成適用產品、"
+               f"在 {others} 的資料上檢查誤報，所以改用前後各半。請確認是否要把 {others} 的資料選進來。")
+    elif code == "no_truth":
+        why = "為什麼：這份資料沒有「已確認正常」的標記，只能用基準段前半訓練、後半檢查誤報。"
+    else:  # forced_half（測試／研究用）
+        why = "為什麼：這次由測試／研究設定指定前後各半。"
+    return {"mode": "half", "head": f"建模方式：前後各半（前半 {fit:,} 筆訓練、後半 {hold:,} 筆檢查誤報）",
+            "why": why, "cost": "代價：訓練資料只有一半；同一段資料的後半檢查誤報可能偏樂觀。",
+            "evidence": None, "few": None}
+
+
+def fit_plan_preview_text(plan, *, picked_batches=False):
+    """第②關選段讀數後面的「建模方式」一段（與建模同一個 plan_fit；不擬合）。picked_batches＝選法是「勾選批次」。"""
+    lines = fit_plan_lines(plan, where="preview", picked_batches=picked_batches)
+    body = " ".join(x for x in (lines["why"], lines["cost"], lines["few"]) if x)
+    return html.Div([html.Strong(lines["head"]), html.Span("。" + body)],
+                    className="pg-fit-plan", style={"fontSize": "12px", "marginTop": "4px"})
+
+
+def _fit_plan_block(acc):
+    lines = fit_plan_lines(acc.get("fit_plan"))
+    rows = [html.Div(html.Strong(lines["head"]))]
+    rows += [html.Div(lines[key]) for key in ("why", "cost", "evidence", "few") if lines[key]]
+    return html.Div(rows, className="pg-fit-plan", style={"fontSize": "13px", "marginBottom": "8px"})
+
+
+def _full_fit_cost_notice(acc):
+    """整段建模但加強檢查因 block_short／iid_slow 沒開時的代價提示（設計 step3e §4.2）；其餘回 None。"""
+    from health_index.deploy import activation as act, fwer_rule as fr
+    rule = acc.get("fwer_rule") or {}
+    if act.fit_mode(acc) != "full" or rule.get("enabled") is not False:
+        return None
+    if rule.get("reason_code") == "block_short":  # 需要的長度用 fwer_rule 的算式（單一來源，同 fwer_note）
+        need = fr.need_fit(int(rule.get("window") or acc.get("window") or 0),
+                           int(rule.get("threshold_m") or fr.DEFAULT_MIN_CAL_WINDOWS))
+        return notice("整段建模，但加強檢查沒有開：", (
+            f"這條線的資料前後相依，比較樣本只有 {rule.get('m')} 段（門檻 {rule.get('threshold_m')} 段；建模用的正常基準段"
+            f"約 {need:,} 筆以上才會開）。這時偵測只靠一般檢查；在模擬資料上，這種情況下整段建模的偵測力可能比前後各半差"
+            "（例：0/5 對 5/5）。請看下面的偵測力：持續告警段數若明顯少於單次超標段數，代表偏移要拖比較久才會變成待辦。"),
+            "warning")
+    if rule.get("reason_code") == "iid_slow":
+        secs, cap = rule.get("seconds_per_window"), rule.get("max_seconds")
+        secs_text = "—" if secs is None else f"{float(secs):.2f}"
+        cap_text = "—" if cap is None else f"{float(cap):g}"
+        return notice("整段建模，加強檢查因計算時間沒有開：", (
+            f"整段建模的訓練資料是前後各半的兩倍，建模時這台電腦上加強檢查每段要 {secs_text} 秒，超過上限 {cap_text} 秒"
+            "（模擬資料上，訓練筆數加倍時計算時間約變 4 倍；秒數會隨電腦與當下負載不同）。偵測只靠一般檢查。"
+            "有權限的人可以在「判斷規則設定」調高上限，但時間線、首頁與排程都會變慢。"), "warning")
+    return None
+
+
 def acceptance_card(acc, criteria):
     """第④關驗收卡（設計 §8.3）：段外／段內誤報、可判定時段數、誤報事件、醒目的 95% 上限、偵測力、啟用條件。
 
@@ -286,14 +380,17 @@ def acceptance_card(acc, criteria):
     blockers = act.activation_blockers(acc, criteria)
     codes = {b["code"] for b in blockers}
     persistent = alarm_count != 1
+    full = act.fit_mode(acc) == "full"
     small_font = {"fontSize": "12px", "color": GRAY}
     title = [html.Strong("誤報：正常時會不會亂報")]
     if "fpr_unverified" in codes:
         title.append(html.Span("誤報未驗證", className="pg-status alarm", style={"marginLeft": "8px"}))
-    parts = [html.Div(title), html.Div(_acceptance_basis_note(acc, alarm_count), style=small_font)]
+    parts = [_fit_plan_block(acc), html.Div(title), html.Div(_acceptance_basis_note(acc, alarm_count), style=small_font)]
 
     def cells(name, group):
         view = act.fpr_view(group, alarm_count)
+        if name == "inside" and full:  # 3e：整段建模時基準段全部用於訓練，段內不適用（不是「無資料」）
+            return [html.Td("—"), html.Td("—"), html.Td("—"), html.Td("—"), html.Td("不適用", style={"color": GRAY})]
         if not view["available"]:
             return [html.Td("—"), html.Td("—"), html.Td("—"), html.Td("—"), html.Td("無資料", style={"color": GRAY})]
         denom, up = view["denom"], view["upper95"]
@@ -322,10 +419,17 @@ def acceptance_card(acc, criteria):
             where += "，含換線後乾淨回來的段"
         out_label += [html.Small(where, style=small_font),
                       html.Small("段外資料隨所選基準段不同而不同，不同選段的數字不能直接比較", style=small_font)]
-    in_label = [html.Div("基準段後半"),
-                html.Small("只用同一段正常資料的後半檢查，可能偏樂觀"
-                           + ("；" + _row_runs_text(inside.get("row_runs")) if inside.get("row_runs") else ""),
-                           style=small_font)]
+        out_dec = act.fpr_view(outside, 2)["denom"]
+        if not full and acc.get("primary_group") == "inside" and out_dec:  # 3e：段外不足以顯示超標，以段內為準
+            out_label.append(html.Small(f"段外只有 {out_dec} 段可判定，不足以顯示誤報超標，誤報以基準段後半為準",
+                                        style=small_font))
+    if full:
+        in_label = [html.Div("基準段後半：不適用（整段建模，基準段全部用於訓練）")]
+    else:
+        in_label = [html.Div("基準段後半"),
+                    html.Small("只用同一段正常資料的後半檢查，可能偏樂觀"
+                               + ("；" + _row_runs_text(inside.get("row_runs")) if inside.get("row_runs") else ""),
+                               style=small_font)]
     head = ["驗收資料", "時段數（可判定的）", f"誤報（{act.basis_label(alarm_count)}）", "誤報事件",
             html.Span(["95% 上限", html.Br(), html.Small("真實誤報率很可能不超過這個數字（95% 信心）",
                                                          style={"fontWeight": 400})]), "結果"]
@@ -342,15 +446,21 @@ def acceptance_card(acc, criteria):
         parts.append(html.Div("持續告警（供參考）：" + "、".join(f"{n} {g.get('persistent')} 段" for n, g in other),
                               style=small_font))
     in_view = act.fpr_view(inside, alarm_count)
-    if not in_view["denom"] and acc.get("primary_group") == "outside":
+    if not full and not in_view["denom"] and acc.get("primary_group") == "outside":
         parts.append(html.Div(f"基準段後半未量測：只有 {inside.get('rows', 0)} 筆、可判定的時段 0 段，"
                               "只用段外資料判斷。", style=small_font))
     for note in acc.get("warnings") or []:
         parts.append(html.Div(note, style=small_font))
     contamination = acc.get("selection_contamination") or {}
     if contamination.get("drift_rows"):
-        parts.append(html.Div(f"所選基準段含已知偏移 {contamination['drift_rows']} 列（已從驗收排除，"
-                              "但訓練用到的前半仍包含它們）。", style={"fontSize": "12px", "color": AMBER}))
+        used = ("但整段建模時全部用於訓練" if full else "但訓練用到的前半仍包含它們")
+        parts.append(html.Div(f"所選基準段含已知偏移 {contamination['drift_rows']} 列（已從驗收排除，{used}）。",
+                              style={"fontSize": "12px", "color": AMBER}))
+    products = contamination.get("products") or {}
+    if len(products) > 1:
+        parts.append(html.Div("所選基準段含 {} 種產品（{}）。".format(
+            len(products), "、".join(f"{g} {n:,} 列" for g, n in products.items())),
+            style={"fontSize": "12px", "color": AMBER}))
     if outside.get("source") == "unavailable":
         parts.append(notice("這份資料沒有已確認正常的對照資料。",
                             "誤報率只能用基準段後半檢查（同一段正常資料，可能偏樂觀）；上線後請用確認正常的時段再驗證。",
@@ -362,7 +472,18 @@ def acceptance_card(acc, criteria):
         parts.append(notice("樣本有限：", (
             f"{label}只測了 {pview['denom']} 段可判定的時段。{pview['alarms']} 段誤報只表示真實誤報率"
             f"「很可能不超過 {_pct(pview['upper95'])}」；要證明不超過 5%，需要 59 段都不誤報。"
-            "這個上限假設每段互相獨立；連續製程前後相依時，實際不確定性更大。"), "warning"))
+            "這個上限假設每段互相獨立；連續製程前後相依時，實際不確定性更大。"
+            + ("整段建模時誤報證據只來自基準段外；這些時段多是同一段連續資料，彼此相關，實際的不確定性比上限顯示的更大。"
+               if full else "")), "warning"))
+    cost = _full_fit_cost_notice(acc)
+    if cost is not None:
+        parts.append(cost)
+    y_where = "基準段外" if acc.get("y_fpr_group") == "outside" else "基準段後半"
+    if acc.get("y_holdout_fpr") is not None:
+        parts.append(html.Div(f"品質（Y）側誤報（{y_where}）：{_pct(acc.get('y_holdout_fpr'))}"
+                              + ("" if acc.get("y_fpr_ok") is not False else "，超過 5%"), style=small_font))
+    elif acc.get("has_y_health"):  # 有品質模型但量不到：明講未量測（使用者裁決 Q-3e-2），不能什麼都不說
+        parts.append(html.Div("品質（Y）側誤報：未量測（每段的品質量測少於 5 筆，無法評估）。", style=small_font))
     unverified = next((b for b in blockers if b["code"] == "fpr_unverified"), None)
     if unverified:
         parts.append(html.Div(unverified["reason"] + "依規定不能啟用為現役。", style={"color": RED, "fontSize": "13px"}))
@@ -384,6 +505,15 @@ def acceptance_card(acc, criteria):
             extra = (f"；持續告警 {drift.get('persistent')} 段，第 {first} 段起持續告警" if first else "；沒有持續告警")
             parts.append(html.Div(f"✓ 已知偏移 {scored} 段中有 {single} 段超標（{_pct(acc.get('drift_recall'))}）{extra}",
                                   style={"color": GREEN, "fontSize": "13px"}))
+    if acc.get("spc_blind") is not None:  # 3e：註明 SPC 管制線的基準（整段建模時以訓練用的整段基準訂）
+        base = ("以訓練用的基準段（整段）訂管制線" if acc.get("spc_ref_group") == "training"
+                else "以基準段後半訂管制線")
+        parts.append(html.Div(f"單變數 SPC 對照（{base}）：" + (
+            "逐參數管制圖對這些已知偏移幾乎看不出來（隱性偏移，正是多變量檢查要抓的）" if acc.get("spc_blind")
+            else "逐參數管制圖也看得出這些已知偏移（不是隱性偏移）"), style=small_font))
+    if full:  # A10 選擇偏誤揭露：整段建模時改成一般字級（結果隨選段長度不單調，設計 step3e §4.2）
+        parts.append(html.Div("同一份資料換不同選段，結果不一定隨長度變好；反覆換選段直到通過，會讓驗收數字偏樂觀。"
+                              "每次建模都會留下一個待啟用版本。", style={"fontSize": "13px", "marginTop": "6px"}))
 
     verdict_head = (f"依新驗收規則（建模當下的設定：{acceptance_criteria_text(criteria)}；之後改了設定，"
                     "請看下方啟用區、版本紀錄或產線明細的最新判定）："
@@ -414,10 +544,13 @@ def acceptance_brief(acc, criteria=None):
         criteria = act.criteria_from_values((acc.get("policy") or {}).get("values") or {})
     alarm_count = int(criteria.get("alarm_count", 2))
     groups = acc.get("groups") or {}
+    full = act.fit_mode(acc) == "full"
     bits = []
     for name, label in (("outside", "段外"), ("inside", "段內")):
         view = act.fpr_view(groups.get(name), alarm_count)
-        if not view["available"]:
+        if name == "inside" and full:
+            bits.append("段內不適用")
+        elif not view["available"]:
             bits.append(f"{label}不可得")
         elif not view["denom"]:
             bits.append(f"{label}未量測")
@@ -427,7 +560,8 @@ def acceptance_brief(acc, criteria=None):
     dtxt = (f"已知偏移 {drift.get('single')}/{drift.get('scored')} 段超標" if acc.get("drift_recall") is not None
             else "偵測力未驗證")
     ok = not act.activation_blockers(acc, criteria)
-    return (f"驗收（{act.basis_label(alarm_count)}）：" + "；".join(bits) + f"；{dtxt}"
+    return (f"驗收（{'整段建模' if full else '前後各半'}，{act.basis_label(alarm_count)}）："
+            + "；".join(bits) + f"；{dtxt}"
             + f"（依 {acceptance_criteria_text(criteria)}：{'符合' if ok else '不符合'}啟用條件）")
 
 
@@ -503,10 +637,15 @@ def fwer_note(rule, *, acc=None, alarm_count=2, blocked=False, window=None, half
                         f"{m} 段的模型開啟後，正常時段的持續告警{_fwer_extra_text(m)}。"),
                  html.P(cost)]
         if not blocked:
-            need = fr.forecast(0, W, half=half, min_cal_windows=m_min)
-            need_text = (f"要開啟需要的長度：建模用的正常基準段約 {need['need_sel']:,} 筆以上"
-                         f"（其中前半 {need['need_fit']:,} 筆用來訓練）。" if half
-                         else f"要開啟需要的長度：候選的訓練段約 {need['need_fit']:,} 筆以上。")
+            full_fit = bool(acc) and act.fit_mode(acc) == "full"  # 3e：整段建模時整段都用來訓練
+            need = fr.forecast(0, W, half=half and not full_fit, min_cal_windows=m_min)
+            if full_fit:
+                need_text = f"要開啟需要的長度：建模用的正常基準段約 {need['need_fit']:,} 筆以上（整段建模，整段都用來訓練）。"
+            elif half:
+                need_text = (f"要開啟需要的長度：建模用的正常基準段約 {need['need_sel']:,} 筆以上"
+                             f"（其中前半 {need['need_fit']:,} 筆用來訓練）。")
+            else:
+                need_text = f"要開啟需要的長度：候選的訓練段約 {need['need_fit']:,} 筆以上。"
             body.append(html.P(need_text + "加強檢查開啟不代表能通過驗收。"))
         body.append(html.P(same))
     elif code == "block_enough":
