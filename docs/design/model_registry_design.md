@@ -66,6 +66,12 @@
 6. **製程 id = ascii-slug(display_name) + 衝突時短 hash**；中文 display_name 僅供顯示，不入路徑（紅隊 RT-1#9）。
 7. **持久化原子**：寫 temp + `os.replace`（同卷原子）→ 寫一半不會損毀整個 registry（紅隊 RT-1#5）。
 8. **時間字串統一 ISO-8601 帶 offset**（與 events.py 對齊）。
+9. （2026-10 第三步 3c 新增，使用者裁決 D2：建模與啟用分開）`current_model_id` **永不指向待啟用版本**
+   （`pending_activation is True`）。`_recompute_current` 只在「未刪、已啟用」的版本中取最高版。
+10. （同上）**現役＝同製程「最高版、已啟用、未刪除」**。由 `activate_model` 拒絕「版本低於目前現役」的待啟用版本保證；
+    因此刪除不相干版本或還原製程時，重算不會悄悄換現役。舊資料沒有 `pending_activation` 鍵＝已啟用過
+    （舊模型都是建好即設為現役）。`_SCHEMA_VERSION` 維持 1（加法欄位；舊程式不檢查版本號，提高也擋不住舊程式，
+    降版風險寫在部署指南）。
 
 ---
 
@@ -75,6 +81,8 @@
 |---|---|---|
 | `create_process(display_name, dataset, by, at, area=None)` | 建 placeholder（current=null, deleted=false, next_version=1） | create_process |
 | `record_build(pid, path, dataset, golden_range, fingerprint_hi, has_y_health, acceptance, by, at, note)` | 新版本（取 next_version 後 +1）→ 設 current_model_id | build_model（v1）/ swap_model（v>1）|
+| `record_build(..., activate=False)`（2026-10 3c，建模精靈一律用這個） | 新版本存成**待啟用**（`pending_activation=true`），不動 current_model_id | build_pending |
+| `activate_model(model_id, by, at, note, criteria)`（2026-10 3c） | 待啟用 → 現役。`by` 必填；`criteria`＝啟用當下的判斷規則（最少時段數、誤報計法），**必填、無預設**，寫進稽核；依 `activation.activation_blockers` 判斷，不符拋 `ActivationBlocked`（檔案不變）；版本低於現役者拒絕。寫入 `activated_at／activated_by／activation_note／activation_criteria` | activate_model |
 | `soft_delete_model(model_id, reason, by, at)` | `deleted=true`；若為 current → current 退回**同製程最高版未刪** model 或 null | delete_model |
 | `soft_delete_process(pid, reason, by, at, incident_store=None)` | `deleted=true`；給 store 則**強制關閉其 active incidents**（reason=process_deleted）解孤兒 | delete_process |
 | `restore_process(pid)` / `restore_model(model_id)` | 反轉 deleted（入口僅在歷史/稽核頁，呼應「完全隱藏」）| restore_* |

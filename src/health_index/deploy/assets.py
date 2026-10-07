@@ -7,6 +7,10 @@
 - 軟刪除只翻 ``deleted`` 旗標、**絕不刪 .joblib**（歷史頁要重放）。
 - 軟刪製程強制關閉其 active incidents（解孤兒事件）。
 - 持久化 temp + ``os.replace``（原子）。
+- 2026-10 第三步 3c（使用者裁決 D2：建模與啟用分開）：``record_build(activate=False)`` 存成**待啟用版本**
+  （``pending_activation=True``），通過啟用關卡才由 ``activate_model`` 設為現役。新增兩條不變式：
+  current 永不指向待啟用版本；現役＝同製程「最高版、已啟用、未刪除」（``activate_model`` 拒絕比現役舊的版本）。
+  舊資料沒有 ``pending_activation`` 鍵＝已啟用過（舊模型都是建好就設為現役）。
 
 確定性、無 LLM（Rule 5）。命名刻意避開 ``ModelRegistry``（lifecycle.py）/ ``registry``（adapters.registry）。
 """
@@ -20,6 +24,7 @@ from collections.abc import Iterable
 from datetime import datetime
 
 from ..adapters import registry as _ds_registry
+from . import activation as _activation
 
 _SCHEMA_VERSION = 1
 _ANON = "未具名"
@@ -52,6 +57,14 @@ def registry_problem(d) -> str | None:
     if any(not isinstance(m, dict) or not isinstance(m.get("id"), str) for m in d.get("models", [])):
         return "模型紀錄缺少代號"
     return None
+
+
+class ActivationBlocked(ValueError):
+    """待啟用版本不符合啟用條件（依啟用當下的設定判斷）。``blockers``＝``activation.activation_blockers`` 的原因清單。"""
+
+    def __init__(self, blockers: list[dict]):
+        self.blockers = blockers
+        super().__init__("不能啟用為現役（依目前設定判斷），原因：" + "；".join(b["reason"].rstrip("。") for b in blockers) + "。")
 
 
 class AssetStore:
@@ -99,9 +112,9 @@ class AssetStore:
                            "process_id": process_id, "model_id": model_id, "detail": detail})
 
     def _recompute_current(self, d: dict, pid: str) -> None:
-        """current_model_id 指向同製程**最高版未刪** model，無則 None（不變式：永不指向已刪）。"""
+        """current_model_id 指向同製程**最高版、已啟用、未刪** model，無則 None（不變式：永不指向已刪或待啟用）。"""
         p = self._proc(d, pid)
-        live = [m for m in d["models"] if m["process_id"] == pid and not m["deleted"]]
+        live = [m for m in d["models"] if m["process_id"] == pid and not m["deleted"] and not m.get("pending_activation")]
         p["current_model_id"] = max(live, key=lambda m: m["version"])["id"] if live else None
 
     # ---------- 製程 ----------
@@ -131,8 +144,12 @@ class AssetStore:
 
     def record_build(self, process_id: str, *, path: str, dataset: str, golden_range, fingerprint_hi: float,
                      has_y_health: bool = False, acceptance: dict | None = None,
-                     by: str = _ANON, at: str | None = None, note: str = "") -> dict:
-        """登錄一個新模型版本（version 由單調計數器給）→ 設為現役。v1=build_model、v>1=swap_model（重建基準）。"""
+                     by: str = _ANON, at: str | None = None, note: str = "", activate: bool = True) -> dict:
+        """登錄一個新模型版本（version 由單調計數器給）→ 設為現役。v1=build_model、v>1=swap_model（重建基準）。
+
+        activate=False（2026-10 第三步 3c）：存成待啟用版本（``pending_activation=True``），不動現役、稽核 build_pending；
+        之後由 ``activate_model`` 依啟用關卡設為現役。預設 True 維持舊行為（工具與既有呼叫端不變）。
+        """
         d = self._load()
         p = self._proc(d, process_id)
         if p["deleted"]:
@@ -147,13 +164,60 @@ class AssetStore:
                "fingerprint_hi": round(float(fingerprint_hi), 4), "has_y_health": bool(has_y_health),
                "acceptance": acceptance, "deleted": False, "created_at": now,
                "created_by": str(by or _ANON), "note": str(note)}
+        if not activate:
+            rec["pending_activation"] = True
         d["models"].append(rec)
-        p["current_model_id"] = mid
         p["updated_at"] = now
-        self._audit(d, actor=by, action="swap_model" if had_prev else "build_model", process_id=process_id,
-                    model_id=mid, detail=f"v{version} golden={rec['golden_range']}", at=at)
+        if activate:
+            p["current_model_id"] = mid
+            self._audit(d, actor=by, action="swap_model" if had_prev else "build_model", process_id=process_id,
+                        model_id=mid, detail=f"v{version} golden={rec['golden_range']}", at=at)
+        else:
+            self._audit(d, actor=by, action="build_pending", process_id=process_id, model_id=mid,
+                        detail=f"v{version} golden={rec['golden_range']}，待啟用", at=at)
         self._save(d)
         return rec
+
+    def activate_model(self, model_id: str, *, by: str, at: str | None = None, note: str = "",
+                       criteria: dict) -> dict:
+        """把待啟用版本設為現役（2026-10 第三步 3c，使用者裁決 D2）。關卡放在 registry 層，任何呼叫端都繞不過。
+
+        criteria＝啟用當下的判斷規則 ``{min_windows, alarm_count}``（必填、沒有預設值；registry 不知道 DATA_DIR，
+        由呼叫端讀目前設定傳入，並寫進稽核可追溯）。依 ``activation.activation_blockers`` 判斷，有原因就拋
+        ``ActivationBlocked``，檔案不變。比目前現役舊的版本不能啟用（維持「現役＝最高版已啟用未刪除」，
+        之後刪除不相干版本時，重算不會悄悄換現役）。
+        """
+        if not str(by or "").strip():
+            raise ValueError("請填寫啟用人姓名／工號")
+        d = self._load()
+        m = next((x for x in d["models"] if x["id"] == model_id), None)
+        if m is None:
+            raise KeyError(f"找不到模型 '{model_id}'")
+        p = self._proc(d, m["process_id"])
+        if p["deleted"]:
+            raise ValueError(f"製程 '{p['id']}' 已刪除，不能啟用（請先還原）")
+        if m["deleted"]:
+            raise ValueError(f"v{m['version']} 已刪除，不能啟用")
+        if not m.get("pending_activation"):
+            raise ValueError("只有待啟用的版本可以啟用")
+        cur = next((x for x in d["models"] if x["id"] == p["current_model_id"]), None)
+        if cur is not None and int(cur["version"]) > int(m["version"]):
+            raise ValueError(f"較新的 v{cur['version']} 已是現役，較舊的待啟用版本不能啟用；要退回請先刪除 v{cur['version']}")
+        criteria = {"min_windows": int(criteria["min_windows"]), "alarm_count": int(criteria["alarm_count"])}
+        blockers = _activation.activation_blockers(m.get("acceptance"), criteria)
+        if blockers:
+            raise ActivationBlocked(blockers)
+        now = _iso(at)
+        m.update(pending_activation=False, activated_at=now, activated_by=str(by).strip(),
+                 activation_note=str(note or ""), activation_criteria=criteria)
+        p["current_model_id"] = m["id"]
+        p["updated_at"] = now
+        replaced = f"取代 v{cur['version']}" if cur is not None else "（原本沒有現役）"
+        rule = f"最少 {criteria['min_windows']} 段、{_activation.basis_label(criteria['alarm_count'])}"
+        self._audit(d, actor=str(by).strip(), action="activate_model", process_id=p["id"], model_id=m["id"],
+                    detail=f"v{m['version']} {replaced}；依{rule}" + (f"；理由：{note}" if note else ""), at=at)
+        self._save(d)
+        return m
 
     def soft_delete_model(self, model_id: str, *, reason: str = "", by: str = _ANON, at: str | None = None) -> dict:
         """軟刪除模型（只翻旗標、不刪檔）。若為現役 → current 退回最高版未刪 model 或 None。"""

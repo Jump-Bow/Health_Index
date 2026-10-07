@@ -201,6 +201,17 @@ def report_view(report):
     ])
 
 
+def model_options(catalog):
+    """原模型下拉選項。待啟用版本（2026-10 第三步 3c）列出但不能選：還沒通過啟用關卡，不能當原模型（D2）。"""
+    def label(m):
+        if m.get('superseded_by'):  # 較新的已是現役：永遠不能啟用，不寫「請先啟用」（3c 驗證者）
+            return f"{m['display_name']} · v{m['version']}（待啟用；較新的 v{m['superseded_by']} 已是現役，這個版本不能再啟用）"
+        if m.get('is_pending'):
+            return f"{m['display_name']} · v{m['version']}（待啟用，請先在監控設定啟用）"
+        return f"{m['display_name']} · v{m['version']}" + ('（原登錄版本）' if m['is_current'] else '（歷史版本）')
+    return [dict(label=label(m), value=m['id'], disabled=bool(m.get('is_pending'))) for m in catalog]
+
+
 def register(app, *, data_dir, registry_path, models_dir):
     cw.register(app, data_dir=data_dir)
     rw.register(app, data_dir=data_dir, registry_path=registry_path, models_dir=models_dir)
@@ -299,8 +310,7 @@ def register(app, *, data_dir, registry_path, models_dir):
             sources = snapshot_choices(workspace.snapshots())
             reports = report_choices(workspace.reports())
             try:
-                models = [dict(label=f"{m['display_name']} · v{m['version']}" + ('（原登錄版本）' if m['is_current'] else '（歷史版本）'), value=m['id'])
-                          for m in read_model_catalog(registry_path, models_dir)]
+                models = model_options(read_model_catalog(registry_path, models_dir))
                 message = '' if models else wb.notice('目前沒有可選的連續模型', '資料仍可匯入與看曲線。候選建模須先有連續模型檢查報告以沿用設定；不能把批次報告直接當連續模型。', 'unknown')
             except Exception as exc:
                 models, message = [], wb.notice('模型名冊需要確認', str(exc), 'warning')

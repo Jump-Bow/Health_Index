@@ -21,7 +21,7 @@ from ..config import DEFAULT
 from ..health import HealthIndex
 from ..interface import GRADE_LABEL, TIMESTAMP, Y_VALUE
 from ..y_health import YHealthIndex
-from .acceptance import TARGET_FPR as _TARGET_FPR, acceptance_from_dataset
+from .acceptance import acceptance_from_dataset
 from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
@@ -1050,43 +1050,19 @@ def _artifact_exists(process_id: str, stem: str) -> dict:
                        "請工程師執行 verify 查看，把該檔移到別處（不要刪除）後重試。"}
 
 
-def _save_block_message(acc: dict, reason: str) -> dict:
-    """存檔關卡擋下時的真正原因與做得到的補救（不再一律說「波動太大」，也不引導改走自動選段）。"""
-    w = int(acc.get("window") or 0)
-    inside = (acc.get("groups") or {}).get("inside") or {}
-    rule = "目前的存檔規則只看基準段後半（同一段正常資料的後半、單次超標）"
-    if reason == "fpr_unmeasured":
-        excluded = activation.holdout_exclusion(acc)  # 後半被已知偏移／其他產品排除：真正原因是混到，不是太短
-        if excluded:
-            return {"reason": f"{excluded['head']}；{rule}，量不到任何一段，所以這次沒有存檔。",
-                    "remedy": excluded["remedy"]}
-        rows, windows = int(inside.get("rows") or 0), int(inside.get("windows") or 0)
-        head = (f"基準段後半只有 {rows} 筆，不足一段（每段 {w} 筆）" if windows == 0 and rows < w
-                else f"基準段後半切出的 {windows} 段都無法評分（跨換線、停機或其他產品）")
-        return {"reason": f"{head}；{rule}，量不到任何一段，所以這次沒有存檔。",
-                "remedy": f"請選更長的正常基準段：至少 {2 * w} 筆（每段 {w} 筆），後半才切得出 1 段；"
-                          f"要量得出持續告警，至少 {4 * w} 筆。"}
-    if reason == "fpr":
-        return {"reason": f"基準段後半 {inside.get('scored')} 段中有 {inside.get('single')} 段超標"
-                          f"（{acc.get('holdout_golden_fpr'):.0%}），超過 5%；{rule}，所以這次沒有存檔。",
-                "remedy": "基準段前後半不一致：請改選前後狀態一致的正常期間（對照操作紀錄）。"}
-    return {"reason": f"品質（Y）側在基準段後半誤報 {acc.get('y_holdout_fpr'):.0%}，超過 5%，所以這次沒有存檔。",
-            "remedy": "品質預測在正常段也報異常，請確認基準段的品質量測正常。"}
-
-
 def build_model_for_process(registry_path: str, models_dir: str, process_id: str, *, golden, window: int,
                             by: str = "未具名", at: str, holdout_frac: float = 0.5,
                             features: list[str] | None = None, policy: dict | None = None) -> dict:
-    """為製程建立/更換模型（重建基準）：先驗收 gate（FAIL 不存檔不登錄）→ 存版本化 bundle → 登錄 registry。
+    """為製程建立/更換模型（重建基準）：驗收 → 存版本化 bundle → 登錄成**待啟用版本**（不動現役）。
 
-    更換模型＝同製程再呼一次（version 單調+1、舊版自動成歷史、current 指新版）。acceptance 快照存入 model record
+    2026-10 第三步 3c（使用者裁決 D2：建模與啟用分開）：誤報、Y 誤報、偵測力都**不再擋存檔**；驗收能跑完就存檔、
+    ``record_build(activate=False)``，之後由 ``activate_model_for_process`` 依啟用關卡（目前設定）設為現役。
+    證據不足的模型可存成候選，但不能設為現役。驗收跑不起來時維持 ``saved=False``、``block_reason="acceptance_unavailable"``。
+    更換模型＝同製程再建一次（version 單調+1；舊現役在新版本啟用前照常使用）。acceptance 快照存入 model record
     供歷史頁判 rollback（紅隊 RT-3）。golden 可為 (s,e) / "auto" / {"segments":[...]}（接出 mask/auto 選法）。
-    features：監控特徵子集（None→全用）；驗收與建模同步用此子集。回傳 {saved, acceptance, model?, build?}。
-    policy：建模當下的判斷規則快照（``policy.snapshot``；None→預設值）。2026-10 第三步 3a：驗收改新口徑
-    （段外、持續、上下限，schema 2），但**存檔關卡仍用舊鍵**：段內單次誤報率 ``holdout_golden_fpr`` 為 null 或
-    > 5%、或 Y 側誤報過高 → 不存檔（與改前相同），只是擋下訊息改寫成真正原因（``block_message``）。新口徑的
-    啟用關卡（``activation.activation_blockers``）在 3c 才接成「存成待啟用、通過才能啟用」；這段期間可能出現
-    「驗收卡寫不符合啟用條件、但模型已是現役」的落差，畫面明講。
+    features：監控特徵子集（None→全用）；驗收與建模同步用此子集。policy：建模當下的判斷規則快照
+    （``policy.snapshot``；None→預設值），同時是本次回傳的啟用判定所用的「目前設定」。
+    回傳 {saved, pending, acceptance, model, build, activation: {allowed, blockers, data_limited_note}}。
     """
     if policy is None:
         policy = _policy.snapshot(None, at=at)
@@ -1108,17 +1084,8 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     except (ValueError, RuntimeError) as exc:
         return {"saved": False, "acceptance": {"available": False, "error": str(exc)},
                 "process_id": process_id, "block_reason": "acceptance_unavailable"}
-    # 治理 gate（Rule 7：兩準則風險不同，不平均成一個硬擋）：
-    #   FPR 過高＝誤報→操作員警報疲勞→危險，**硬擋不存檔**；
-    #   recall 偏低＝漏抓部分 drift，多半是「監控子集」時丟掉帶訊號的參數——是使用者**知情的靈敏度取捨**，
-    #   **警告不擋**（fpr 合格仍允許上線，前端顯著標示偵測力下降）。
-    # FPR 硬擋擴及 Y 側（#3）：X 側或 Y 側誤報率過高皆阻擋（誤報治理）；recall 仍只警告不擋。
-    # 2026-10 第三步 3a：這道存檔關卡維持舊鍵（段內單次誤報率），不改成新口徑的 fpr_ok（3c 才改）。
-    legacy_fpr = acc.get("holdout_golden_fpr")
-    if legacy_fpr is None or legacy_fpr > _TARGET_FPR or acc.get("y_fpr_ok") is False:
-        reason = "fpr_unmeasured" if legacy_fpr is None else ("fpr" if legacy_fpr > _TARGET_FPR else "y_fpr")
-        return {"saved": False, "acceptance": acc, "process_id": process_id, "block_reason": reason,
-                "block_message": _save_block_message(acc, reason)}
+    # 治理（2026-10 第三步 3c，D2）：誤報（段外／段內、持續／單次）、Y 側誤報、偵測力都改在「啟用」時把關
+    # （activation.activation_blockers，依啟用當下的設定）；存檔不再是關卡，證據不足的版本也存成待啟用供查看與回播。
     os.makedirs(models_dir, exist_ok=True)
     if os.path.exists(path):  # 驗收期間才出現的同名檔：同樣不覆寫
         return _artifact_exists(process_id, stem)
@@ -1129,10 +1096,46 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
          "has_y_health": bundle.y_health is not None, "x_columns": list(bundle.x_columns), "window": bundle.window}
     rec = store.record_build(process_id, path=f"{stem}.joblib", dataset=dataset, golden_range=m["golden_range"],
                              fingerprint_hi=m["fingerprint_hi"], has_y_health=m["has_y_health"],
-                             acceptance=acc if acc.get("available") else None, by=by, at=at)
+                             acceptance=acc if acc.get("available") else None, by=by, at=at, activate=False)
     if rec["version"] != version:  # fail-loud：版本 peek 與登錄不一致（registry 被並發改動）
         raise RuntimeError(f"版本不一致：peek v{version} vs 登錄 v{rec['version']}")
-    return {"saved": True, "acceptance": acc, "model": rec, "build": m, "process_id": process_id}
+    gate = activation.describe(rec["acceptance"], activation.criteria_from_values(policy.get("values") or {}))
+    return {"saved": True, "pending": True, "acceptance": acc, "model": rec, "build": m, "process_id": process_id,
+            "activation": gate}
+
+
+def activate_model_for_process(registry_path: str, models_dir: str, data_dir, model_id: str, *, by: str, at: str,
+                               note: str = "", storage_ctx=None) -> dict:
+    """把待啟用版本設為現役（2026-10 第三步 3c，使用者裁決 D2）。回傳更新後的模型紀錄。
+
+    依序：資料不見或損壞時不寫（``storage.require_writable``）→ 讀**目前**判斷規則（損壞拋錯，不用預設值）→
+    綁定工作區使用版本的線拒絕（首頁看的是工作區版本，啟用不會生效）→ 模型檔存在且指紋相符 →
+    ``AssetStore.activate_model``（關卡在 registry 層：版本檢查、啟用條件，不符拋 ``ActivationBlocked``）。
+    """
+    from . import storage
+    from .replay_workspace import ReplayWorkspace
+    ctx = storage_ctx or storage.StorageContext(
+        models_dir=str(models_dir), data_dir=str(data_dir), registry_path=str(registry_path),
+        incidents_path=os.path.join(str(models_dir), "incidents.json"))
+    storage.require_writable(ctx, "registry_write")
+    try:
+        criteria = activation.criteria_from_values(_policy.read(data_dir)["values"])
+    except _policy.PolicyUnreadable as exc:
+        raise ValueError(f"判斷規則設定檔無法讀取，不能判斷啟用條件，這次沒有啟用：{exc}") from exc
+    store = AssetStore(registry_path)
+    m = next((x for q in store.list_processes(include_deleted=True)
+              for x in store.list_models(q["id"], include_deleted=True) if x["id"] == model_id), None)
+    if m is None:
+        raise KeyError(f"找不到模型 '{model_id}'")
+    if ReplayWorkspace(data_dir).head(registry_path, m["process_id"]):
+        raise ValueError("此製程已有工作區使用版本，啟用不會改變首頁；請從「資料管理 → 驗證與使用版本」更換。")
+    load(os.path.join(models_dir, m["path"]), verify=True)  # 模型檔不見或被換掉：拋錯，不啟用
+    rec = store.activate_model(model_id, by=by, at=at, note=note, criteria=criteria)
+    try:
+        storage.remember(ctx, storage.inspect(ctx))
+    except OSError:
+        pass  # 記錄失敗不影響啟用；下一次刷新首頁會再記
+    return rec
 
 
 def delete_model(registry_path: str, model_id: str, *, reason: str = "", by: str = "未具名", at: str) -> dict:
@@ -1221,6 +1224,23 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
         return None, None, "data_unavailable"
 
 
+def _pending_version(models: list[dict], criteria: dict | None) -> dict:
+    """最高版、未刪除、**比現役新**的待啟用版本摘要（首頁「○ 待啟用（vN）」、監控設定「另有待啟用 vN」與第一個原因）；
+    沒有就回空 dict。比現役舊的待啟用版本永遠不能啟用（``AssetStore.activate_model`` 拒絕），不列入提示（3c 驗證者：
+    否則監控設定寫「可啟用」，版本紀錄與 registry 卻拒絕）。現役＝最高版、已啟用、未刪除（registry 不變式）。"""
+    live = [int(m["version"]) for m in models if not m.get("deleted") and not m.get("pending_activation")]
+    floor = max(live, default=0)
+    pend = [m for m in models if m.get("pending_activation") and not m.get("deleted") and int(m["version"]) > floor]
+    if not pend:
+        return {}
+    m = max(pend, key=lambda x: x["version"])
+    info: dict = {"version": m["version"], "model_id": m["id"], "allowed": None, "first_reason": None}
+    if criteria is not None:
+        blockers = activation.activation_blockers(m.get("acceptance"), criteria)
+        info.update(allowed=not blockers, first_reason=blockers[0]["reason"] if blockers else None)
+    return {"pending_version": info}
+
+
 def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60,
                     workspace_dir=None, storage_ctx=None) -> dict:
     """總覽資料源（取代 plant_hierarchy 接 registry）：列非刪製程（含 placeholder「待建模」），健康燈**三態**
@@ -1228,6 +1248,9 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
 
     回傳 {plant_status, n_assets, n_monitored, n_alarm, n_placeholder, configured, areas, assets}。
     無 registry 檔 → 空 registry（n_assets=0），前端顯「尚無製程」。
+    2026-10 第三步 3c：沒有現役、但有未刪除的待啟用版本的線，加 ``pending_version``＝{version, allowed, first_reason}
+    （最高版的待啟用版本；依目前判斷規則判斷，設定讀不到時只給版本號）。不新增燈號、仍是 placeholder，不進綠紅分母。
+    欄名不用 ``pending``（那是「最後一段單次超標、待確認」）。
     有給 workspace_dir（2026-10 P0-3）：另回 storage（資料不見／損壞的判定）與 incidents_error；
     registry 或事件檔讀不到不拋錯，一條線出錯只影響那條線；最後把這次看到的身分集合記下來。
     """
@@ -1238,12 +1261,15 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     incidents_error = None
     stop_gap: float | None = default_stop_gap_minutes()
     policy_error = None
+    criteria: dict | None = activation.criteria_from_values({})  # 沒有工作區（單元測試的舊路徑）：預設值
     if workspace_dir is not None:  # 判斷規則設定（停機門檻）；損壞時明講，不改用預設值
         try:
             stop_gap = _policy.value(workspace_dir, "stop_gap_minutes")
+            criteria = activation.criteria_from_values(_policy.read(workspace_dir)["values"])
         except _policy.PolicyUnreadable as exc:
             policy_error = str(exc)
             stop_gap = None  # 讀不到設定時畫面不得顯示預設 30 分鐘（說明改寫成「見判斷規則設定」）
+            criteria = None  # 待啟用版本只給版本號，不猜能不能啟用
     if workspace_dir is not None:
         from . import storage
         from .assets import RegistryUnreadable
@@ -1297,6 +1323,11 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                         a.update(pending=bool(extra.get("pending", False)), evidence_time=extra.get("evidence_time"))
                         if extra.get("unavailable_reason"):
                             a["unavailable_reason"] = extra["unavailable_reason"]
+                else:
+                    try:  # 只是附加資訊：最小或舊格式的登錄紀錄（缺欄位）照舊顯示 placeholder，不讓整條線變成不可得
+                        a.update(_pending_version(store.list_models(p["id"]), criteria))
+                    except (KeyError, TypeError):
+                        pass
             except (ValueError, OSError, KeyError) as exc:
                 if workspace is None:
                     raise

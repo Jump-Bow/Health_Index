@@ -196,3 +196,51 @@ def test_episode_interrupted_by_product_change():
               dict(start=8, end=12, raw_alarm=None, persisted_alarm=False, status="not_applicable")]
     episode = alarm_episodes(points)[0]
     assert episode["status"] == "interrupted" and episode["cleared_at"] is None
+
+
+def _pending_line(tmp_path, monkeypatch):
+    from frontend import demo_app
+    from health_index.deploy import demo
+    models = tmp_path / "models"; models.mkdir()
+    monkeypatch.setattr(demo_app, "_MODELS_DIR", str(models))
+    monkeypatch.setattr(demo_app, "_REGISTRY", str(models / "registry.json"))
+    monkeypatch.setattr(demo_app, "_INCIDENTS", str(models / "incidents.json"))
+    reg = str(models / "registry.json")
+    p = demo.create_process(reg, display_name="A", dataset="synthetic", at="2026-10-07T10:00:00+08:00")
+    r = demo.build_model_for_process(reg, str(models), p["id"], golden=(0, 300), window=60,
+                                     at="2026-10-07T10:00:00+08:00")
+    p_ = dict(start=0, end=4, health_index=.2, confidence=.8, persisted_alarm=True,
+              raw_alarm=True, status="alarm", evidence_id="a", spe_mean=1., gsi_mean=.5, region="other")
+    tl = dict(points=[p_], all_points=[p_], n_alarms=1, model_version="v1")
+    monkeypatch.setattr(demo_app.demo, "score_timeline", lambda *args, **kwargs: tl)
+    monkeypatch.setattr(demo_app.demo, "window_detail", lambda *args, **kwargs: {"rbc_ranking": [("temperature", .8)]})
+    bundle = {"bundle_path": str(models / r["model"]["path"]), "dataset": "synthetic", "process_id": p["id"],
+              "display_name": "A", "model_id": r["model"]["id"]}
+    return demo_app, reg, bundle
+
+
+def test_pending_replay_opens_no_incidents(tmp_path, monkeypatch):
+    """T6-7 WHY（D2）：待啟用版本可以回播歷史資料看表現（第⑤關），但它不是現役；若回播時照常開事件，
+    沒通過啟用關卡的模型就會產生正式待辦。事件檔要一個位元組都不變，畫面要寫明這是尚未啟用的版本。"""
+    ui, reg, bundle = _pending_line(tmp_path, monkeypatch)
+    status = str(ui._run("results", bundle, "A", 4)[0])
+    assert "這是尚未啟用的版本 v1：只回播歷史資料，不建立事件" in status
+    assert not (tmp_path / "models" / "incidents.json").exists()
+
+
+def test_unknown_or_activated_bundle_keeps_existing_event_behavior(tmp_path, monkeypatch):
+    """T6-7b WHY（相容紅隊 M3）：擋事件的判定只能對到「registry 中 pending_activation 為 True 的紀錄」。若擴大成
+    「找不到紀錄就不開事件」，舊的、沒帶 model_id 的回播與已啟用的版本都會悄悄失去事件。對不到紀錄、或同一版本
+    啟用之後，要照常開事件。"""
+    from health_index.deploy import demo
+    ui, reg, bundle = _pending_line(tmp_path, monkeypatch)
+    unknown = {**bundle, "model_id": None, "bundle_path": str(tmp_path / "models" / "someone_else.joblib")}
+    ui._run("results", unknown, "A", 4)
+    assert len(IncidentStore(ui._INCIDENTS).list()) == 1
+    IncidentStore(ui._INCIDENTS).close(IncidentStore(ui._INCIDENTS).list()[0]["id"], note="ok", by="engineer")
+    data = tmp_path / "ws"; data.mkdir()
+    demo.activate_model_for_process(reg, ui._MODELS_DIR, str(data), bundle["model_id"], by="王工", at="2026-10-07T11:00:00+08:00")
+    monkeypatch.setattr(ui, "_INCIDENTS", str(tmp_path / "models" / "incidents_after.json"))
+    status = str(ui._run("results", bundle, "A", 4)[0])
+    assert "尚未啟用" not in status and "最嚴重" in status
+    assert len(IncidentStore(ui._INCIDENTS).list()) == 1  # 已啟用的同一版本：照常開事件

@@ -109,6 +109,9 @@ app.layout = html.Div(
         dcc.Store(id="wstep", data=1),
         dcc.Store(id="bundle-store"),
         dcc.Store(id="wizard-bundle"),  # The in-progress wizard never borrows a model viewed on another process.
+        dcc.Store(id="wizard-pending"),  # 2026-10 第三步 3c：第④關剛建好的待啟用版本 {process_id, model_id}
+        dcc.Store(id="activate-actor-last", storage_type="local"),  # 啟用人預填（只存在這台瀏覽器，個人便利）
+        dcc.Store(id="activate-result"),  # 3c：最近一次按「啟用為現役」的結果；依目前顯示的版本／產線決定要不要顯示
         dcc.Store(id="nrows", data=1500),
         dcc.Store(id="events-refresh", data=0),
         dcc.Store(id="registry-refresh", data=0),  # 建製程/建模/刪除後刷新總覽
@@ -165,7 +168,7 @@ def _home_view():
                   dcc.Dropdown(id="home-filter", value="all", clearable=False, options=[
                       {"label": "全部製程", "value": "all"}, {"label": "需要處理", "value": "attention"},
                       {"label": "製程告警", "value": "alarm"}, {"label": "資料無法判斷", "value": "data_unavailable"},
-                      {"label": "待建模", "value": "placeholder"}])], className="pg-toolbar"),
+                      {"label": "待建模／待啟用", "value": "placeholder"}])], className="pg-toolbar"),
         dcc.Loading(html.Div(id="home-metrics")),
         html.P("這裡顯示資料末窗的判斷；未結事件是另外需要處理的紀錄。實際資料時間請進入製程核對。", className="pg-help"),
     ]
@@ -280,8 +283,9 @@ def _home_metrics(screen, _r, _rr, _t, search=None, status="all"):
 
 
 @app.callback(Output("settings-metrics", "children"), Input("screen", "data"), Input("registry-refresh", "data"),
-              Input("settings-search", "value"), Input("settings-focus", "data"))
-def _settings_metrics(screen, _refresh, search, selected):
+              Input("settings-search", "value"), Input("settings-focus", "data"),
+              Input("policy-refresh", "data"))  # 改判斷規則設定後，待啟用提示（可啟用／未通過）要立即依新設定更新
+def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None):
     if screen != "settings":
         return no_update
     st = storage.inspect(_storage_ctx())
@@ -293,8 +297,14 @@ def _settings_metrics(screen, _refresh, search, selected):
             return html.Div(notices)
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(_DATA_DIR)
+        criteria, err = _current_criteria()
         for p, _model in items:
             p['workspace_binding'] = workspace.asset(_REGISTRY, p['id'])
+            # 2026-10 第三步 3c：另有待啟用版本時，「基準狀態」加一行（依目前設定判斷；設定讀不到時只給版本號）
+            try:  # 附加資訊：缺欄位的舊登錄紀錄照舊顯示，不讓整頁載入失敗
+                p.update(demo._pending_version(store.list_models(p['id']), None if err else criteria))
+            except (KeyError, TypeError):
+                pass
         return html.Div([*notices, wb.settings_list(items, search, selected)]) if notices else wb.settings_list(items, search, selected)
     except Exception as exc:
         return html.Div(notices) if notices else wb.notice("無法載入製程設定", str(exc), "unknown")
@@ -419,10 +429,15 @@ def _wizard_view():
                 html.Div("④ 建立模型並自動驗收", style={"fontWeight": 500, "marginBottom": "10px"}),
                 _btn("建立模型", "btn-build", primary=True),
                 dcc.Loading(html.Div(id="build-result", style={"marginTop": "12px", "fontSize": "14px"})),
+                # 2026-10 第三步 3c：啟用區（依目前設定即時重算；設定或登錄改變時重畫）
+                html.Div(id="wizard-activate", style={"marginTop": "12px", "fontSize": "14px"}),
+                html.Div(id="wizard-activate-feedback", role="status"),
             ]),
             html.Div(id="wp5", style={"display": "none"}, children=[
                 html.Div("⑤ 完成", style={"fontWeight": 500, "marginBottom": "8px"}),
-                html.Div("模型已保存至此示範工作區。下一步回播歷史資料，確認趨勢與異常；此動作不代表已接入現場。",
+                html.Div("待啟用版本已保存。啟用前，首頁顯示原本的現役版本；沒有現役時顯示「待啟用」。"
+                         "下一步可以回播歷史資料看它的表現；回播待啟用版本不會建立事件。"
+                         "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。",
                          style={"fontSize": "14px", "color": "#51607a", "marginBottom": "12px"}),
                 _btn("查看健康指標 →", "go-results", primary=True),
             ]),
@@ -512,6 +527,7 @@ def _history_view():
                                style={"color": "#51607a", "fontSize": "14px"})]),
             _btn("← 監控設定", "btn-hist-home"),
         ]),
+        html.Div(id="history-activate-feedback", role="status"),
         dcc.Loading(html.Div(id="history-body", style={"marginTop": "12px"})),
     ]
 
@@ -706,11 +722,12 @@ def _enter_wizard(_new, _cta):
 
 
 @app.callback(Output("hist-proc", "data"), Output("screen", "data", allow_duplicate=True),
-              Input({"type": "hist-cta", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
-def _enter_history(clicks):
-    """點製程卡「歷史」→ 進歷史/稽核頁（含已軟刪除製程的還原入口）。"""
+              Input({"type": "hist-cta", "pid": ALL}, "n_clicks"),
+              Input({"type": "ui-history", "pid": ALL, "source": ALL}, "n_clicks"), prevent_initial_call=True)
+def _enter_history(clicks, _home=None):
+    """點製程卡「歷史」→ 進歷史/稽核頁（含已軟刪除製程的還原入口）。首頁只有待啟用版本的線（3c）也從這裡進。"""
     t = ctx.triggered_id
-    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks:
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not (any(clicks or []) or any(_home or [])):
         return no_update, no_update
     return t["pid"], "history"
 
@@ -737,7 +754,7 @@ def _wiz_bind(wp):
         info = "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
         return no_update, False, name_show, [paused, info] if paused else info
     info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wp['dataset']}（鎖定）。"
-            "更換＝以新黃金段重建基準，舊版自動轉為歷史版本。")
+            "更換＝以新黃金段建立新的待啟用版本；啟用為現役之前，首頁仍用目前的版本，啟用後舊版轉為歷史版本。")
     return wp["dataset"], True, {"display": "none"}, [paused, info] if paused else info
 
 
@@ -1009,19 +1026,22 @@ def _build_scorecard(acc, blocked=False):
 
 
 @app.callback(Output("wizard-bundle", "data"), Output("build-result", "children"),
-              Output("registry-refresh", "data", allow_duplicate=True),
+              Output("registry-refresh", "data", allow_duplicate=True), Output("wizard-pending", "data"),
               Input("btn-build", "n_clicks"), State("wiz-proc", "data"), State("wiz-name", "value"),
               State("dataset", "value"), State("golden-spec", "data"), State("golden-range", "value"),
               State("window", "value"), State("feature-sel", "value"), State("feature-sel", "options"),
               prevent_initial_call=True, running=wb.busy_controls("build"))
 def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
-    """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。FAIL gate 物理擋存檔。"""
+    """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。
+
+    2026-10 第三步 3c（D2）：建模一律存成待啟用版本，不再直接成為現役；能不能啟用由下方啟用區依目前設定判斷
+    （``_wizard_activation``），這裡只回傳 wizard-pending。驗收跑不起來或模型檔已存在時仍不存檔，寫真正原因。"""
     wp = wp or {"mode": "new"}
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     golden = gspec or {"range": list(grange or [0, 600])}  # 連續/勾選/自動 規格；無則退回 RangeSlider 連續
     feats = feats or []
     if feats and len(feats) < 2:  # 子集至少 2（PCA 需求）——前端先擋，給友善訊息
-        return None, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update
+        return None, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update, None
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats  # 全選→None（全用）；子集→傳清單
     try:
@@ -1041,47 +1061,26 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
                                          window=int(window or 60), at=at, features=features, policy=snap)
     except Exception as e:
-        return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update
+        return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update, None
     if r.get("saved"):
         _remember()
     acc = r.get("acceptance") or {}
     if r.get("block_reason") == "artifact_exists":  # P0-4：不覆寫既有模型檔，說明真正原因（不是波動太大）
-        return None, html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), no_update
-    if not r.get("saved"):
-        # 2026-10 第三步 3a：寫出真正原因與做得到的補救（不再一律說「波動太大」，也不引導改走自動選段）
+        return None, html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), no_update, None
+    if not r.get("saved"):  # 驗收跑不起來（acceptance_unavailable）：寫真正原因，不存檔
         why = r.get("block_message") or {"reason": acc.get("error") or "驗收無法完成。", "remedy": ""}
         return None, html.Div([
             html.Div("⛔ 這次沒有存檔：" + why["reason"], style={"color": _BAD, "fontWeight": 500}),
             html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
             *(_build_scorecard(acc, blocked=True) if acc.get("available") else []),
-        ]), no_update
+        ]), no_update, None
     m, mod = r["build"], r["model"]
     disp_name = AssetStore(_REGISTRY).get_process(pid)["display_name"]
     bundle = {"bundle_path": os.path.join(_MODELS_DIR, mod["path"]), "dataset": dataset,
-              "process_id": pid, "display_name": disp_name}
-    recall_bad = acc.get("available") and acc.get("recall_ok") is False
-    if recall_bad:  # FPR 過但抓不到飄移＝形同無效監控——不再顯綠假成功（稽核 blocker）
-        head = html.Div(f"⚠ 模型已存檔，但偵測力未過關：{disp_name}（v{mod['version']}）",
-                        style={"color": "#b26a00", "fontWeight": 500})
-        advice = html.Div("這個模型「不會誤報」但也「抓不到問題」，形同無效監控。"
-                          "建議回第①關改回全參數監控（不要取消勾選）後重建。",
-                          style={"background": "#fff7ed", "border": "1px solid #fdba74", "color": "#b26a00",
-                                 "padding": "8px 12px", "borderRadius": "8px", "fontSize": "13px", "margin": "6px 0"})
-    else:
-        head = html.Div(f"✅ 模型建立完成，可以用：{disp_name}（v{mod['version']}）",
-                        style={"color": _OK, "fontWeight": 500})
-        advice = html.Span()
-    act_blocked = False
-    if acc.get("schema") == 2:
-        from health_index.deploy import activation
-        act_blocked = bool(activation.activation_blockers(acc, _current_criteria(acc)[0]))
-        if act_blocked:
-            # 3a 過渡期（3c 才把啟用分開）：照實寫「已設為現役，但不符合新驗收規則」，不顯綠假成功（Rule 12）
-            head = html.Div(f"⚠ 模型已建立並設為現役：{disp_name}（v{mod['version']}），但不符合新驗收規則的啟用條件",
-                            style={"color": "#b26a00", "fontWeight": 500})
-            advice = wb.notice("過渡期說明", "這個版本依舊的存檔規則（只看基準段後半、單次超標）已設為現役；"
-                               "上方新驗收規則的結果目前只供參考。之後的版本會改成：建模先存成待啟用版本，"
-                               "符合啟用條件才能設為現役。", "warning")
+              "process_id": pid, "display_name": disp_name, "model_id": mod["id"]}
+    # 3c（D2）：一律只存成待啟用版本；能不能啟用、原因與補救在下方啟用區依目前設定即時判斷（不在這張卡寫死）
+    head = html.Div(f"✅ 已存成待啟用版本：{disp_name}（v{mod['version']}）", style={"color": _OK, "fontWeight": 500})
+    act_blocked = not (r.get("activation") or {}).get("allowed", False)
     tech = html.Details([
         html.Summary("建模摘要 / 技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
         html.Div(f"golden {m['golden_range']}，{m['n_golden']} 樣本，監控 {len(m.get('x_columns', []))} 參數"
@@ -1090,13 +1089,128 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts):
                  style={"fontSize": "12px", "color": "#888", "marginTop": "4px"})])
     msg = html.Div([
         head,
+        html.Div("還不是現役：通過下方的啟用條件、按「啟用為現役」之後，首頁才會改用這個版本。",
+                 style={"fontSize": "13px", "color": "#51607a"}),
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
         *_build_scorecard(acc, blocked=act_blocked),
-        advice,
         tech,
-        html.Div("按「下一關」查看健康指標。", style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
+        html.Div("按「下一關」可回播歷史資料看這個版本的表現（待啟用版本回播不建立事件）。",
+                 style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
     ])
-    return bundle, msg, _dt.datetime.now().timestamp()
+    return bundle, msg, _dt.datetime.now().timestamp(), {"process_id": pid, "model_id": mod["id"]}
+
+
+def _model_record(pid, model_id):
+    """registry 中的模型紀錄（含已刪）；登錄讀不到或找不到回 None。"""
+    try:
+        return next((m for m in AssetStore(_REGISTRY).list_models(pid, include_deleted=True) if m["id"] == model_id),
+                    None)
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def _activation_panel(m, pid, *, where, last_actor):
+    """啟用區（依目前設定即時判斷）；精靈第④關與版本紀錄頁共用。"""
+    criteria, err = _current_criteria()
+    store = AssetStore(_REGISTRY)
+    return wb.activation_panel(m, current=store.current_model(pid), criteria=None if err else criteria,
+                               policy_error=err, bound=bool(_workspace_head({"process_id": pid})), where=where,
+                               last_actor=last_actor)
+
+
+@app.callback(Output("wizard-activate", "children"), Input("wizard-pending", "data"),
+              Input("registry-refresh", "data"), Input("policy-refresh", "data"), State("activate-actor-last", "data"))
+def _wizard_activation(pending, _refresh=0, _policy_refresh=0, last_actor=None):
+    """第④關啟用區：每次依目前判斷規則重算（改了設定或啟用後即時更新，不沿用建模當下的判定）。"""
+    if not pending or not pending.get("model_id"):
+        return ""
+    m = _model_record(pending["process_id"], pending["model_id"])
+    if m is None:
+        return wb.notice("找不到這個版本", "登錄讀不到或版本已不存在，請到「版本與驗收紀錄」確認。", "unknown")
+    return html.Div([html.Div("啟用", style={"fontWeight": 500, "marginBottom": "4px"}),
+                     _activation_panel(m, pending["process_id"], where="wizard", last_actor=last_actor)],
+                    className="pg-panel")
+
+
+@app.callback(Output("registry-refresh", "data", allow_duplicate=True), Output("activate-result", "data"),
+              Output("activate-actor-last", "data"),
+              Input({"type": "activate-model", "mid": ALL, "where": ALL}, "n_clicks"),
+              State({"type": "activate-actor", "mid": ALL, "where": ALL}, "value"),
+              State({"type": "activate-note", "mid": ALL, "where": ALL}, "value"),
+              prevent_initial_call=True)
+def _activate(_clicks, actors, notes, triggered=None):
+    """「啟用為現役」：關卡在 registry 層（依目前設定），這裡只收姓名／理由；被擋時寫真正原因。
+
+    3c 第 2 輪複驗：結果只存進 activate-result（含哪個版本、在哪一區按、時間），由 ``_wizard_activate_feedback`` ／
+    ``_history_activate_feedback`` 依目前顯示的版本／產線與目前現役決定要不要顯示，換版本、換線或在別處啟用後不殘留。"""
+    t = triggered or ctx.triggered_id
+    if triggered is None:
+        if not isinstance(t, dict) or not ctx.triggered[0].get("value"):
+            return (no_update,) * 3  # 重新掛載的按鈕不是新的點擊
+        i = [x["id"] for x in ctx.inputs_list[0]].index(t)
+    else:
+        i = 0
+    actor, note = (actors[i] or "").strip(), (notes[i] or "").strip()
+
+    def result(ok, title, text):
+        return {"mid": t["mid"], "where": t.get("where"), "ok": ok, "title": title, "text": text,
+                "ts": _dt.datetime.now().timestamp()}
+    if not actor:
+        return no_update, result(False, "沒有啟用", "請填寫啟用人姓名／工號。"), no_update
+    at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        rec = demo.activate_model_for_process(_REGISTRY, _MODELS_DIR, _DATA_DIR, t["mid"], by=actor, at=at, note=note,
+                                              storage_ctx=_storage_ctx())
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        return no_update, result(False, "沒有啟用", str(exc)), no_update
+    _remember()
+    done = result(True, "已啟用為現役", f"v{rec['version']} 已設為現役（{actor}）；首頁、產線明細與異常證據改用這個版本。")
+    return done["ts"], done, actor
+
+
+def _refresh_ts(value):
+    """registry-refresh／policy-refresh 的值（時間戳；初值 0）轉成數字，非數字當 0。"""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _activate_feedback_view(res, pid, refresh, policy_refresh):
+    """依目前狀態判斷啟用結果還成不成立：成功＝該版本仍是 pid 這條線的現役；失敗＝之後登錄與設定都沒變。
+
+    版本不屬於 pid（換線）、已不是現役（在別處啟用了別的版本、已刪除）或登錄讀不到時一律不顯示，不沿用舊訊息。"""
+    if not res or not pid or not res.get("mid"):
+        return ""
+    try:
+        store = AssetStore(_REGISTRY)
+        if not any(m["id"] == res["mid"] for m in store.list_models(pid, include_deleted=True)):
+            return ""
+        cur = store.current_model(pid)
+    except (KeyError, OSError, ValueError):
+        return ""
+    if res.get("ok"):
+        still = cur is not None and cur["id"] == res["mid"]
+        return wb.notice(res["title"], res["text"]) if still else ""
+    ts = float(res.get("ts") or 0)
+    if _refresh_ts(refresh) > ts or _refresh_ts(policy_refresh) > ts:
+        return ""  # 之後登錄或設定改變過：失敗原因可能已不成立，交給上方即時重算的啟用區
+    return wb.notice(res["title"], res["text"], "warning")
+
+
+@app.callback(Output("wizard-activate-feedback", "children"), Input("activate-result", "data"),
+              Input("wizard-pending", "data"), Input("registry-refresh", "data"), Input("policy-refresh", "data"))
+def _wizard_activate_feedback(res, pending, refresh=0, policy_refresh=0):
+    """第④關的啟用結果：只在第④關正顯示那個版本、且結果仍成立時顯示（換版本、換線就清掉）。"""
+    if not res or res.get("where") != "wizard" or not pending or pending.get("model_id") != res.get("mid"):
+        return ""
+    return _activate_feedback_view(res, pending.get("process_id"), refresh, policy_refresh)
+
+
+@app.callback(Output("history-activate-feedback", "children"), Input("activate-result", "data"),
+              Input("hist-proc", "data"), Input("registry-refresh", "data"), Input("policy-refresh", "data"))
+def _history_activate_feedback(res, pid, refresh=0, policy_refresh=0):
+    """版本紀錄頁的啟用結果：只在正顯示那個版本所屬的產線、且結果仍成立時顯示（換線就清掉）。"""
+    if not res or res.get("where") != "history":
+        return ""
+    return _activate_feedback_view(res, pid, refresh, policy_refresh)
 
 
 def _timeline_fig(pts, threshold):
@@ -1123,6 +1237,22 @@ def _timeline_fig(pts, threshold):
     fig.update_layout(yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
                       xaxis={"title": "時間"}, height=420, legend={"orientation": "h"})
     return fig
+
+
+def _pending_model(bundle):
+    """回播的 bundle 若對到 registry 中 ``pending_activation is True`` 的紀錄，回傳該紀錄；其餘一律 None（相容紅隊 M3：
+    沒有 process_id、對不到紀錄、登錄讀不到時維持現行行為，不擴大擋事件的範圍）。"""
+    pid = (bundle or {}).get("process_id")
+    if not pid:
+        return None
+    try:
+        models = AssetStore(_REGISTRY).list_models(pid, include_deleted=True)
+    except (KeyError, OSError, ValueError):
+        return None
+    name = os.path.basename(str(bundle.get("bundle_path") or ""))
+    m = next((x for x in models if x["id"] == bundle.get("model_id")), None) if bundle.get("model_id") else \
+        next((x for x in models if os.path.basename(str(x.get("path") or "")) == name), None)
+    return m if m is not None and m.get("pending_activation") is True else None
 
 
 # ---------- 結果（進入 results 屏時評分）----------
@@ -1159,9 +1289,10 @@ def _run(screen, bundle, name, window):
     if pid in st.lines:
         return wb.notice("這條線的使用版本找不到", st.lines[pid], "unknown"), go.Figure(), go.Figure(), []
     events_blocked = st.blocks("open_incident", pid)
+    pending_rec = _pending_model(bundle)  # 3c：回播待啟用版本只看表現，不建立事件
     # 增量5：持續告警 → 開事件（同裝置防重複；reuse 已算 pts，不重複評分）。最嚴重窗取 RBC 首位當肇因。
     worst_top = None
-    inc_store = None if events_blocked else IncidentStore(_INCIDENTS)
+    inc_store = None if events_blocked or pending_rec else IncidentStore(_INCIDENTS)
     all_alarmed = [p for p in evidence if p["persisted_alarm"]]
     alarmed = inc_store.unseen_windows(pid, all_alarmed) if inc_store is not None else []
     if alarmed:
@@ -1277,6 +1408,8 @@ def _run(screen, bundle, name, window):
         html.Div("① 健康指標", style={"color": "#94a3b8", "fontSize": "12px"}),
         html.Span([html.Span(msg, style={"color": status_color}),
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
+        wb.notice(f"這是尚未啟用的版本 v{pending_rec['version']}：只回播歷史資料，不建立事件。",
+                  "啟用為現役之前，首頁與待辦不使用這個版本。", "warning") if pending_rec else None,
         *wb.timeline_notes(tl),  # P0-9：三處共用的告警口徑說明（放在 msg 之後，不改 children[1] 的位置）
         worst_line,
         q_line,
@@ -1520,8 +1653,8 @@ def _del_proc(clicks, actor):
 
 
 @app.callback(Output("history-body", "children"), Input("hist-proc", "data"), Input("registry-refresh", "data"),
-              prevent_initial_call=True)
-def _history_body(pid, _r):
+              Input("policy-refresh", "data"), State("activate-actor-last", "data"), prevent_initial_call=True)
+def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
     """製程歷史/稽核：版本清單（含 acceptance 快照）+ 稽核 log + 服役期事件；已刪製程給還原入口。"""
     if not pid:
         return ""
@@ -1532,9 +1665,11 @@ def _history_body(pid, _r):
     p = h["process"]
     cur = p.get("current_model_id")
     bound = _workspace_head({'process_id': pid})
+    pend = [m["version"] for m in h["models"] if m.get("pending_activation") and not m["deleted"]]
+    none_text = f"（無現役，另有待啟用 v{max(pend)}）" if pend else "（無，待建模）"  # 3c：不寫成「待建模」
     head = [html.H3(f"製程歷史：{p['display_name']}", style={"margin": "0 0 4px"}),
             html.Div(f"資料源 {p['dataset']}　·　狀態 {'已刪除' if p['deleted'] else '使用中'}"
-                     f"　·　原登錄 {cur or '（無，待建模）'}", style={"color": "#51607a", "fontSize": "13px"})]
+                     f"　·　原登錄 {cur or none_text}", style={"color": "#51607a", "fontSize": "13px"})]
     if bound:
         if 'unresolved' in bound:  # P0-3：使用版本無法判斷時明講，不整頁錯誤、不假裝知道是哪一版
             head.insert(0, wb.notice('使用版本無法判斷', f"{bound['unresolved'].rstrip('。')}。以下是原登錄版本歷史，不代表目前使用版本。", 'unknown'))
@@ -1549,6 +1684,7 @@ def _history_body(pid, _r):
         inc_by[tuple(it.get("window", []))] = inc_by.get(tuple(it.get("window", [])), 0) + 1
     vrows = []
     from health_index.deploy import activation
+    cur_rec = next((m for m in h["models"] if m["id"] == cur), None)
     for m in h["models"]:
         acc = m.get("acceptance") or {}
         criteria = _current_criteria(acc)[0]
@@ -1558,16 +1694,19 @@ def _history_body(pid, _r):
         fwer = wb.fwer_note(acc.get("fwer_rule") if new else None, acc=acc if new else None,
                             alarm_count=criteria.get("alarm_count", 2), window=acc.get("window"),
                             blocked=bool(activation.activation_blockers(acc, criteria)), policy_snapshot=acc.get("policy"))
-        vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(str(m.get("golden_range"))),
-                              html.Td(accs), html.Td(fwer), html.Td(m["created_at"][:19]), html.Td(m.get("created_by", ""))]))
+        pending = bool(m.get("pending_activation")) and not m["deleted"] and not p["deleted"]
+        act = (_activation_panel(m, pid, where="history", last_actor=last_actor) if pending else "—")
+        vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
+                              html.Td(str(m.get("golden_range"))), html.Td(accs), html.Td(fwer),
+                              html.Td(m["created_at"][:19]), html.Td(m.get("created_by", "")), html.Td(act)]))
     shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
         (m for m in reversed(h["models"]) if not m["deleted"]), None)
     diff_notes = _policy_diff_notes(shown.get("acceptance")) if shown else []
     if diff_notes:
         diff_notes = [html.Div(f"v{shown['version']} 與目前的判斷規則設定不同：", style={"fontSize": "12px", "marginTop": "8px"}),
                       *diff_notes]
-    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "golden", "驗收快照", "加強檢查", "建立時間",
-                                                                  "建立者")])),
+    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "狀態", "golden", "驗收快照", "加強檢查", "建立時間",
+                                                                  "建立者", "啟用")])),
                         html.Tbody(vrows)], style={"width": "100%", "fontSize": "13px", "borderCollapse": "collapse",
                                                    "marginTop": "10px"})
     # 稽核 log（log存取）
@@ -1582,6 +1721,22 @@ def _history_body(pid, _r):
         html.Div(f"服役期事件：{len(h['incidents'])} 件", style={"fontSize": "13px", "color": "#51607a", "marginTop": "10px"}),
         html.Div("稽核 log（log 存取）", style={"fontWeight": 500, "marginTop": "12px"}), atable,
     ])
+
+
+def _version_state(m, cur, cur_rec, bound, criteria):
+    """版本表「狀態」欄（3c）：現役（綁定工作區的線沿用既有規則寫「原登錄版本」）／待啟用（可啟用｜未通過）／
+    曾啟用／已刪除。待啟用的判斷依目前設定即時重算。"""
+    from health_index.deploy import activation
+    if m["deleted"]:
+        return "已刪除"
+    if m["id"] == cur:
+        return "原登錄版本" if bound else "現役"
+    if m.get("pending_activation"):
+        if cur_rec is not None and int(cur_rec["version"]) > int(m["version"]):
+            return "待啟用（較新的版本已是現役，不能啟用）"
+        ok = not activation.activation_blockers(m.get("acceptance"), criteria)
+        return "待啟用（可啟用）" if ok else "待啟用（未通過）"
+    return "曾啟用" if m.get("activated_at") else "曾啟用（舊版，建立即啟用）"
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True),
@@ -1727,13 +1882,13 @@ def _event_evidence(clicks):
 
 
 @app.callback(Output("wizard-bundle", "data", allow_duplicate=True), Output("build-result", "children", allow_duplicate=True),
-              Output("wstep", "data", allow_duplicate=True),
+              Output("wstep", "data", allow_duplicate=True), Output("wizard-pending", "data", allow_duplicate=True),
               Input("wiz-proc", "data"), Input("dataset", "value"), Input("feature-sel", "value"),
               Input("golden-spec", "data"), Input("window", "value"), Input("wiz-name", "value"),
               State("wstep", "data"), prevent_initial_call=True)
 def _invalidate_legacy(*values):
     step = values[-1] or 1
-    return None, "設定已更新，請重新建立並驗收模型。", 1 if ctx.triggered_id == "wiz-proc" else min(step, 4)
+    return None, "設定已更新，請重新建立並驗收模型。", 1 if ctx.triggered_id == "wiz-proc" else min(step, 4), None
 
 
 @app.callback(Output("go-results", "disabled"), Input("wizard-bundle", "data"), Input("registry-refresh", "data"))

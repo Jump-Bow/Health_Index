@@ -18,6 +18,13 @@ def _reg(tmp_path):
     return str(tmp_path / "registry.json")
 
 
+def _activate(tmp_path, reg, md, model_id, *, by="王工程師"):
+    """3c 起建模只存成待啟用版本；需要現役模型的測試，照使用者的實際流程再按一次「啟用為現役」。"""
+    data = tmp_path / "ws"
+    data.mkdir(exist_ok=True)
+    return demo.activate_model_for_process(reg, md, str(data), model_id, by=by, at=_AT)
+
+
 def test_catalog_covers_every_registered_dataset():
     """item3：每個已註冊資料集都要有導引說明（title/blurb 非空、window>0）——否則使用者點到會無說明。"""
     for name in registry.available():
@@ -62,11 +69,12 @@ def test_build_model_accepts_segments_and_auto_spec(tmp_path):
     assert r["saved"] is True and r["model"]["version"] == 1
 
 
-def test_subset_low_recall_warns_not_blocks(tmp_path):
-    """增量9（Rule 7）：監控子集丟掉帶訊號參數 → recall 低但 FPR 合格 → **允許上線 + 警告**，非硬擋。
+def test_subset_low_recall_saves_pending_but_cannot_activate(tmp_path):
+    """增量9 → 2026-10 第三步 3c：監控子集丟掉帶訊號參數 → recall 低但 FPR 合格 → **存成待啟用、不能設為現役**。
 
-    WHY：FPR 過高＝誤報→操作員警報疲勞→危險，硬擋；recall 低＝漏抓部分 drift，是使用者「少監控幾個參數」
-    的知情靈敏度取捨，警告不擋。兩準則風險不同、不平均成一個硬閘（Rule 7）。
+    期望值改變（3c，使用者裁決 D2）：原本「recall 低只警告、允許上線」（舊名 test_subset_low_recall_warns_not_blocks）。
+    使用者裁決 D2：證據不足（抓不到已知偏移）的模型**可存成候選，但不能設為現役**。所以 recall 低時仍存檔
+    （存檔不再是硬閘），但啟用關卡要擋（drift_low），首頁不會用它；若這條仍斷言「允許上線」，就是違反 D2。
 
     期望值改變（2026-10 第三步 3b，D1 規則）：synthetic 資料前後不相依、每段計算快，D1 依規則會**開**加強檢查；
     加強檢查（比對儀表之間的關係）在丟掉 x08/x09 的 8 參數子集上仍抓得到這段隱性偏移，所以預設設定下 recall 不再低。
@@ -84,18 +92,25 @@ def test_subset_low_recall_warns_not_blocks(tmp_path):
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT, features=feats,
                                      policy=snap)
     assert r["acceptance"]["fwer_rule"]["enabled"] is False
-    assert r["saved"] is True                       # FPR 合格 → 仍存檔（非硬擋）
-    assert r["acceptance"]["fpr_ok"] is True and r["acceptance"]["recall_ok"] is False  # recall 低 → 前端警告
+    assert r["saved"] is True and r["pending"] is True  # 存成待啟用（存檔不是硬閘）
+    assert r["acceptance"]["fpr_ok"] is True and r["acceptance"]["recall_ok"] is False
+    assert r["activation"]["allowed"] is False and "drift_low" in [b["code"] for b in r["activation"]["blockers"]]
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None  # D2：不能設為現役
     from health_index.deploy.bundle import load
     assert list(load(os.path.join(md, r["model"]["path"])).x_columns) == feats  # 子集確實落地
 
 
 def test_create_build_overview_healthy(tmp_path):
+    """期望值改變（3c，D2 建模與啟用分開）：原本建模後首頁立刻是 healthy/alarm v1；現在建模只存成待啟用版本，
+    首頁維持 placeholder 並標出待啟用 v1（不得把沒啟用的模型當現役評分），按「啟用為現役」之後才有燈號。"""
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="蒸餾A", dataset="synthetic", at=_AT, area="常壓")
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
     assert r["saved"] is True and r["model"]["version"] == 1
     assert os.path.exists(os.path.join(md, f"{p['id']}__v1.joblib"))  # 版本化 bundle 落地
+    a = demo.assets_overview(reg, md, window=60)["assets"][0]
+    assert a["status"] == "placeholder" and a["version"] is None and a["pending_version"]["version"] == 1
+    _activate(tmp_path, reg, md, r["model"]["id"])
     ov = demo.assets_overview(reg, md, window=60)
     a = next(x for x in ov["assets"] if x["process_id"] == p["id"])
     assert a["status"] in ("healthy", "alarm") and a["version"] == 1
@@ -113,12 +128,18 @@ def test_placeholder_not_in_green_red_denominator(tmp_path):
 
 
 def test_swap_model_bumps_version_and_current(tmp_path):
-    """更換模型＝重建基準：version 單調+1、current 指新版、舊版成歷史版本。"""
+    """更換模型＝重建基準：version 單調+1、舊版成歷史版本。
+
+    期望值改變（3c，D2）：原本第二次建模後 current 立刻指 v2；現在 v2 是待啟用版本，首頁仍用 v1，
+    啟用 v2 之後 current 才指 v2（現役只因明確的啟用動作改變）。"""
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
-    demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    r1 = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    _activate(tmp_path, reg, md, r1["model"]["id"])
     r2 = demo.build_model_for_process(reg, md, p["id"], golden=(0, 250), window=60, at=_AT)
     assert r2["saved"] and r2["model"]["version"] == 2
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] == r1["model"]["id"]
+    _activate(tmp_path, reg, md, r2["model"]["id"])
     assert AssetStore(reg).get_process(p["id"])["current_model_id"] == r2["model"]["id"]
 
 
@@ -135,14 +156,20 @@ def test_delete_process_hidden_and_closes_orphan(tmp_path):
 
 
 def test_model_history_merges_versions_acceptance_incidents(tmp_path):
-    """歷史頁：版本清單(含 acceptance 快照) + audit log + 服役期 incidents（紅隊 RT-3）。"""
+    """歷史頁：版本清單(含 acceptance 快照) + audit log + 服役期 incidents（紅隊 RT-3）。
+
+    期望值改變（3c，D2）：建模的稽核動作由 build_model 改成 build_pending（建模不再隱含啟用），
+    啟用另留 activate_model（誰、何時、依什麼條件）；兩步都要在稽核看得到。"""
     reg, md, inc = _reg(tmp_path), str(tmp_path), str(tmp_path / "inc.json")
     p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
-    demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
     IncidentStore(inc).open_incident(product=p["id"], window=[0, 60], health=0.4, confidence=0.9, top_cause="x1")
     h = demo.model_history(reg, p["id"], incidents_path=inc)
     assert len(h["models"]) == 1 and h["models"][0].get("acceptance") is not None
-    assert any(a["action"] == "build_model" for a in h["audit"]) and len(h["incidents"]) == 1
+    assert any(a["action"] == "build_pending" for a in h["audit"]) and len(h["incidents"]) == 1
+    _activate(tmp_path, reg, md, r["model"]["id"])
+    h = demo.model_history(reg, p["id"], incidents_path=inc)
+    assert any(a["action"] == "activate_model" and a["actor"] == "王工程師" for a in h["audit"])
 
 
 # ---------------- 2026-10 第三步 3a：驗收口徑與擋下原因 ----------------
@@ -175,14 +202,16 @@ def test_no_measurable_window_names_the_real_reason(tmp_path, monkeypatch):
     p = demo.create_process(reg, display_name="短基準線", dataset="synthetic", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 110), window=60, at=_AT)
     acc = r["acceptance"]
-    assert r["saved"] is False and r["block_reason"] == "fpr_unmeasured"
+    # 期望值改變（3c，D2）：量不到誤報不再擋存檔，而是存成待啟用、啟用關卡擋下（證據不足可存成候選、不能設為現役）
+    assert r["saved"] is True and r["pending"] is True and r["activation"]["allowed"] is False
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
     blockers = activation.activation_blockers(acc, {"min_windows": 0, "alarm_count": 2})
     first = next(b for b in blockers if b["code"] == "fpr_unmeasured")
     assert "不足一段" in first["reason"] and "120" in first["remedy"]
     ui = _ui(monkeypatch, tmp_path)
     out = ui._build(1, {"mode": "new"}, "短基準線2", "synthetic", {"range": [0, 110]}, [0, 110], 60, [], [])
-    text = str(out[1])
-    assert out[0] is None and "不足一段" in text
+    text = str(out[1]) + str(ui._wizard_activation(out[3], 0, 0, None))
+    assert "已存成待啟用版本" in text and "不足一段" in text
     assert "波動太大" not in text and "自動建議平穩候選段" not in text
 
 
@@ -202,20 +231,27 @@ def test_inside_unmeasured_but_outside_measured_is_one_truth(tmp_path):
     assert "基準段後半未量測" in str(wb.acceptance_card(acc, criteria))
 
 
-def test_save_gate_unchanged_until_3c(tmp_path):
-    """T5-17 WHY：3a 只換驗收口徑，存檔關卡仍用舊鍵（段內單次誤報 ≤ 5%）；每批綠燈 commit 都不能讓示範流程倒退
-    （tep_tp 自動選段仍能建出現役模型）。但驗收紀錄已經是新口徑：段外持續告警的擋下原因要在裡面，
-    建模當下的判斷規則快照也要隨紀錄保存（事後可追溯）。3c 起改成存成待啟用版本，屆時改這條的期望。"""
-    from health_index.deploy import activation, policy
+def test_build_never_activates_and_reports_blockers(tmp_path):
+    """T6-5 WHY（D2 主線；取代 3a 的 test_save_gate_unchanged_until_3c，期望值改變）：3a／3b 期間存檔關卡仍用舊鍵，
+    tep_tp 自動選段建模後直接成為現役，驗收卡卻寫「不符合啟用條件」。3c 起建模一律只存成待啟用版本：tep_tp
+    穩定優先存檔、新製程沒有現役，回傳的啟用判定（依目前設定）含段外有證據超標（fpr_high_outside）；判斷規則
+    快照仍隨紀錄保存。可以啟用的版本（synthetic (0,300)）也不會自動成為現役，要按啟用才會。"""
+    from health_index.deploy import policy
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="保時序", dataset="tep_tp", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden="auto", window=60, at=_AT)
-    assert r["saved"] is True
-    assert AssetStore(reg).get_process(p["id"])["current_model_id"] == r["model"]["id"]
+    assert r["saved"] is True and r["pending"] is True and r["model"]["pending_activation"] is True
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
+    assert r["activation"]["allowed"] is False
+    assert [b["code"] for b in r["activation"]["blockers"]] == ["fpr_high_outside"]
     acc = r["model"]["acceptance"]
-    assert acc["schema"] == 2 and "fpr_high_outside" in [
-        b["code"] for b in activation.activation_blockers(acc, {"min_windows": 0, "alarm_count": 2})]
-    assert set(acc["policy"]["values"]) == set(policy.SETTINGS)
+    assert acc["schema"] == 2 and set(acc["policy"]["values"]) == set(policy.SETTINGS)
+    q = demo.create_process(reg, display_name="合成", dataset="synthetic", at=_AT)
+    ok = demo.build_model_for_process(reg, md, q["id"], golden=(0, 300), window=60, at=_AT)
+    assert ok["activation"] == {"allowed": True, "blockers": [], "data_limited_note": None}
+    assert AssetStore(reg).get_process(q["id"])["current_model_id"] is None
+    _activate(tmp_path, reg, md, ok["model"]["id"])
+    assert AssetStore(reg).get_process(q["id"])["current_model_id"] == ok["model"]["id"]
 
 
 def test_corrupt_policy_blocks_building_instead_of_defaulting(tmp_path, monkeypatch):
@@ -228,25 +264,27 @@ def test_corrupt_policy_blocks_building_instead_of_defaulting(tmp_path, monkeypa
     assert not list((tmp_path / "models").glob("*.joblib"))
 
 
-def test_save_gate_blocks_on_inside_single_rate_with_real_reason(tmp_path):
-    """T5-16／T5-17 姊妹 WHY：3a 的存檔關卡靠舊鍵 holdout_golden_fpr（段內單次超標率）決定擋不擋。
-    tep 預設段段內 0 次誤報，「0 == 0」測不出這個鍵是否仍是段內單次率、也走不到 block_reason "fpr"。
-    tep_tp 選 [0,3000) 時段內後半 25 段有 3 段單次超標（12%）：舊鍵必須等於 single/scored、存檔被擋、
-    不成為現役，而且訊息寫真正原因（段內超標幾段、超過 5%），不是「波動太大」，也不引導改走自動選段。
-    若舊鍵被改成段外／持續口徑，或新路徑把段內誤報算成 0（永遠不擋），這條必須失敗（Rule 9）。"""
+def test_inside_single_rate_keeps_meaning_and_gate_follows_ruling_c(tmp_path):
+    """T5-16 姊妹 WHY：tep_tp 選 [0,3000) 時段內後半 25 段有 3 段單次超標（12%）。舊鍵 holdout_golden_fpr 必須仍是
+    段內單次率（single/scored），否則沒經過新畫面的讀取端會無聲混用口徑。
+
+    期望值改變（3c；原名 test_save_gate_blocks_on_inside_single_rate_with_real_reason）：3a 的存檔關卡靠這個舊鍵擋
+    存檔；3c 起存檔不再是關卡（D2：存成待啟用），啟用關卡依使用者裁決 Q1 (c) 只在「95% 下限 > 5%」才算誤報超標。
+    段內持續 2/24 的下限約 1.5%，不是超標證據，所以不列 fpr_high_inside；這個版本被擋的真正原因是抓不到已知偏移
+    （drift_low，前後各半切分的已知缺口）。若關卡退回「點估計 > 5%」或把段內誤報算成 0，這條都會失敗（Rule 9）。"""
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="段內誤報線", dataset="tep_tp", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 3000), window=60, at=_AT)
     acc = r["acceptance"]
     inside = acc["groups"]["inside"]
-    assert (inside["single"], inside["scored"]) == (3, 25)
+    assert (inside["single"], inside["scored"]) == (3, 25) and (inside["persistent"], inside["eligible"]) == (2, 24)
     assert acc["holdout_golden_fpr"] == round(inside["single"] / inside["scored"], 4) == 0.12
-    assert r["saved"] is False and r["block_reason"] == "fpr"
-    text = r["block_message"]["reason"] + r["block_message"]["remedy"]
-    assert "25 段中有 3 段超標" in text and "12%" in text and "超過 5%" in text
-    assert "波動太大" not in text and "自動建議" not in text
+    assert r["saved"] is True and r["pending"] is True
+    codes = [b["code"] for b in r["activation"]["blockers"]]
+    assert codes == ["drift_low"]
+    text = "".join(b["reason"] + b["remedy"] for b in r["activation"]["blockers"])
+    assert "波動太大" not in text and "自動建議" not in text and "長度優先" not in text
     assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
-    assert not list(tmp_path.glob("*.joblib"))
 
 
 def test_holdout_inside_known_drift_names_contamination_not_length(tmp_path):
@@ -261,11 +299,15 @@ def test_holdout_inside_known_drift_names_contamination_not_length(tmp_path):
     p = demo.create_process(reg, display_name="混到偏移線", dataset="tep", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(1400, 1700), window=60, at=_AT)
     acc = r["acceptance"]
-    assert r["saved"] is False and r["block_reason"] == "fpr_unmeasured"
+    # 期望值改變（3c，D2）：不再擋存檔（原本 saved False＋block_message），改存成待啟用、由啟用關卡擋；
+    # 段外可量（主要群組是段外），所以原因是段外誤報有證據超標，補救要點出「所選基準段含已知偏移」，
+    # 不能標成資料限制（不得寫「不是操作錯誤」），也不能叫人把段選長。
+    assert r["saved"] is True and r["pending"] is True
     assert acc["groups"]["inside"]["rows"] == 0 and acc["selection_contamination"]["drift_rows"] == 200
-    msg = r["block_message"]
-    assert "已知偏移" in msg["reason"] and "150 筆中有 150 筆" in msg["reason"]
-    assert "不含已知偏移" in msg["remedy"] and "請選更長" not in msg["remedy"]
+    assert "150 筆中有 150 筆" in activation.holdout_exclusion(acc)["head"]
+    msg = next(b for b in r["activation"]["blockers"] if b["code"] == "fpr_high_outside")
+    assert "已知偏移 200 列" in msg["remedy"] and "不含已知偏移" in msg["remedy"] and "請選更長" not in msg["remedy"]
+    assert r["activation"]["data_limited_note"] is None
 
     acc2 = copy.deepcopy(acc)  # 段外沒有可判定時段 → 主要群組退回段內，啟用關卡也要說同一個真正原因
     acc2["primary_group"] = "inside"
@@ -273,7 +315,6 @@ def test_holdout_inside_known_drift_names_contamination_not_length(tmp_path):
     first = next(b for b in activation.activation_blockers(acc2, {"min_windows": 0, "alarm_count": 2})
                  if b["code"] == "fpr_unmeasured")
     assert "已知偏移" in first["reason"] and "不含已知偏移" in first["remedy"] and "請選更長" not in first["remedy"]
-    assert not list(tmp_path.glob("*.joblib"))
 
 
 def test_holdout_inside_other_product_names_contamination_not_length(tmp_path):
@@ -283,11 +324,13 @@ def test_holdout_inside_other_product_names_contamination_not_length(tmp_path):
     reg, md = _reg(tmp_path), str(tmp_path)
     p = demo.create_process(reg, display_name="混到其他產品線", dataset="tep_tp", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(2700, 3300), window=60, at=_AT)
-    msg = r["block_message"]
-    assert r["saved"] is False
-    assert "其他產品" in msg["reason"] and "300 筆中有 300 筆" in msg["reason"]
-    assert "同一產品" in msg["remedy"] and "請選更長" not in msg["remedy"]
-    assert not list(tmp_path.glob("*.joblib"))
+    # 期望值改變（3c，D2）：不再擋存檔，改存成待啟用；擋下原因由啟用關卡給（段外可量 → fpr_high_outside），
+    # 補救同樣要點出混到其他產品、改選同一產品的期間，不叫人選更長。
+    from health_index.deploy import activation
+    assert r["saved"] is True and r["pending"] is True
+    assert "300 筆中有 300 筆" in activation.holdout_exclusion(r["acceptance"])["head"]
+    msg = next(b for b in r["activation"]["blockers"] if b["code"] == "fpr_high_outside")
+    assert "其他產品 300 列" in msg["remedy"] and "同一產品" in msg["remedy"] and "請選更長" not in msg["remedy"]
 
 
 def test_auto_long_extends_earliest_clean_run_within_product():
@@ -314,3 +357,137 @@ def test_auto_long_extends_earliest_clean_run_within_product():
     m = _auto_select_golden(X, prefer="long", labels=labels)
     runs = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
     assert runs.tolist() == [0, 1300]
+
+
+# ---------------- 2026-10 第三步 3c：建模與啟用分開（D2）----------------
+
+def test_home_shows_pending_not_unbuilt_after_blocked_build(tmp_path):
+    """T6-11 WHY（流程紅隊 M4）：建模被啟用關卡擋下後，首頁若仍顯示「待建模」，使用者會以為建模失敗而一再重建
+    （每次都多一個版本）。要顯示「待啟用（v1）」與第一個原因；但它沒有現役模型，不能進綠紅分母、不能評分。"""
+    from frontend import workbench as wb
+    from health_index.deploy import policy
+    reg, md, data = _reg(tmp_path), str(tmp_path), tmp_path / "ws"
+    data.mkdir()
+    policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    p = demo.create_process(reg, display_name="待啟用線", dataset="synthetic", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT,
+                                     policy=policy.snapshot(data, at=_AT))
+    assert r["activation"]["allowed"] is False
+    ov = demo.assets_overview(reg, md, window=60, workspace_dir=str(data))
+    a = ov["assets"][0]
+    assert a["status"] == "placeholder" and a["health"] is None and a["version"] is None
+    assert a["pending_version"]["version"] == 1 and a["pending_version"]["allowed"] is False
+    assert "至少要 30 段" in a["pending_version"]["first_reason"]
+    assert ov["n_monitored"] == 0 and ov["n_alarm"] == 0 and ov["n_placeholder"] == 1
+    text = str(wb.overview(ov))
+    assert "待啟用（v1）" in text and "至少要 30 段" in text and "待建模" not in text.replace("待建模／待啟用", "")
+    assert "待建模／待啟用" in str(wb.status_summary(ov))
+
+
+def test_activation_refused_on_workspace_bound_line(tmp_path, monkeypatch):
+    """T6-12 WHY：綁定工作區使用版本的線，首頁看的是工作區版本；這時啟用 registry 的待啟用版本不會反映到首頁，
+    使用者會以為已生效。要拒絕並指向資料管理，registry 不得改變。"""
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    reg, md = _reg(tmp_path), str(tmp_path)
+    p = demo.create_process(reg, display_name="綁定線", dataset="synthetic", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    monkeypatch.setattr(ReplayWorkspace, "head", lambda self, registry_path, pid: {"revision": 1})
+    before = open(reg, "rb").read()
+    import pytest
+    with pytest.raises(ValueError, match="資料管理"):
+        _activate(tmp_path, reg, md, r["model"]["id"])
+    assert open(reg, "rb").read() == before
+
+
+def test_demo_datasets_follow_user_ruling(tmp_path):
+    """T6-13 WHY（相容紅隊 M6）：每批單元測試都綠，仍可能讓「建模 → 啟用 → 首頁」整條示範流程斷掉。依使用者裁決 Q1
+    (c)：精靈預設選段（穩定優先）下，tep 可以啟用；tep_tp 段外 39 段中 24 段持續告警（95% 下限 47%）有證據超標，
+    不能啟用，而且段外樣本少（< 59 段），畫面要明講這是驗收規則對這份資料的誠實結果。"""
+    reg, md = _reg(tmp_path), str(tmp_path)
+    expect = {"tep": True, "tep_tp": False}
+    assert set(demo.available_datasets()) == set(expect)
+    for name in demo.available_datasets():
+        p = demo.create_process(reg, display_name=name, dataset=name, at=_AT)
+        r = demo.build_model_for_process(reg, md, p["id"], golden="auto", window=60, at=_AT)
+        assert r["saved"] is True and r["activation"]["allowed"] is expect[name], (name, r["activation"])
+        if expect[name]:
+            _activate(tmp_path, reg, md, r["model"]["id"])
+            a = next(x for x in demo.assets_overview(reg, md, window=60)["assets"] if x["process_id"] == p["id"])
+            assert a["status"] in ("healthy", "alarm") and a["version"] == 1
+        else:
+            assert [b["code"] for b in r["activation"]["blockers"]] == ["fpr_high_outside"]
+            assert "不是操作錯誤" in r["activation"]["data_limited_note"]
+
+
+def test_activation_uses_current_settings(tmp_path):
+    """T6-14 WHY（流程紅隊 M2；使用者裁決：設了最少時段後，未達者不能設為現役）：最少時段數是「啟用當下」判斷。
+    建模時設定是 0，之後改成 30：設定頁寫 30，關卡卻用建模當時的 0 放行，就違反裁決。改回 0 後要能啟用。"""
+    import pytest
+    from health_index.deploy import policy
+    from health_index.deploy.assets import ActivationBlocked
+    reg, md, data = _reg(tmp_path), str(tmp_path), tmp_path / "ws"
+    data.mkdir()
+    p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT,
+                                     policy=policy.snapshot(data, at=_AT))
+    assert r["activation"]["allowed"] is True
+    policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    with pytest.raises(ActivationBlocked) as exc:
+        demo.activate_model_for_process(reg, md, str(data), r["model"]["id"], by="王工程師", at=_AT)
+    assert [b["code"] for b in exc.value.blockers] == ["fpr_unverified"] and "依目前設定" in str(exc.value)
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] is None
+    policy.update(data, "acceptance_min_windows", 0, by="王工程師", reason="回復")
+    rec = demo.activate_model_for_process(reg, md, str(data), r["model"]["id"], by="王工程師", at=_AT, note="核可")
+    assert rec["activation_criteria"] == {"min_windows": 0, "alarm_count": 2}
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] == r["model"]["id"]
+
+
+def test_activation_fails_loud_when_policy_model_file_or_storage_is_not_trustworthy(tmp_path):
+    """WHY（Rule 12 fail-loud；設計 §6.2）：啟用是把模型推上首頁的唯一動作，前提有一個不可信就不能寫 registry。
+    (a) 判斷規則設定檔損壞：若改用預設值，設成「最少 30 段」的關卡會默默變成 0 而放行——要拒絕並講「無法讀取」。
+    (b) 模型檔被換掉（指紋重放不符）或不見：啟用後首頁會拿一個不是當初驗收的模型評分——要拋錯、不啟用。
+    (c) 資料不見或被舊備份蓋回（storage 擋寫入）：此時寫 registry 會讓狀態更亂——要擋下，不寫。
+    三種情況 registry 檔案一個位元組都不變；排除問題後同一個版本可以正常啟用（關卡本身沒有誤擋）。"""
+    import joblib
+    import pytest
+    from health_index.deploy import policy, storage
+    from health_index.deploy.bundle import BundleIntegrityError, load
+    reg, md, data = _reg(tmp_path), str(tmp_path), tmp_path / "ws"
+    data.mkdir()
+    p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    mid, model_path = r["model"]["id"], os.path.join(md, r["model"]["path"])
+
+    def refused(exc_type, match):
+        before = open(reg, "rb").read()
+        with pytest.raises(exc_type, match=match):
+            demo.activate_model_for_process(reg, md, str(data), mid, by="王工程師", at=_AT)
+        assert open(reg, "rb").read() == before and AssetStore(reg).get_process(p["id"])["current_model_id"] is None
+
+    policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    good_policy = (data / policy.POLICY_FILE).read_bytes()
+    (data / policy.POLICY_FILE).write_text("{壞掉", encoding="utf-8")
+    refused(ValueError, "判斷規則設定檔無法讀取")
+    (data / policy.POLICY_FILE).write_bytes(good_policy)
+    policy.update(data, "acceptance_min_windows", 0, by="王工程師", reason="回復")
+
+    original = open(model_path, "rb").read()
+    b = load(model_path, verify=False)
+    b.fingerprint_hi = float(b.fingerprint_hi) + 0.1
+    joblib.dump(b, model_path)
+    refused(BundleIntegrityError, "指紋重放不符")
+    os.remove(model_path)
+    refused(FileNotFoundError, None)
+    open(model_path, "wb").write(original)
+
+    demo.assets_overview(reg, md, window=60, workspace_dir=str(data))  # 記下目前看到的產線
+    older = open(reg, "rb").read()
+    demo.create_process(reg, display_name="B", dataset="synthetic", at=_AT)
+    demo.assets_overview(reg, md, window=60, workspace_dir=str(data))
+    open(reg, "wb").write(older)  # 被少一條線的舊備份蓋回
+    refused(storage.StorageBlocked, "少了 1 條產線")
+    ctx = storage.StorageContext(models_dir=md, data_dir=str(data), registry_path=reg,
+                                 incidents_path=os.path.join(md, "incidents.json"))
+    assert storage.acknowledge(ctx, yes=True)[0] == 0
+    rec = demo.activate_model_for_process(reg, md, str(data), mid, by="王工程師", at=_AT)
+    assert AssetStore(reg).get_process(p["id"])["current_model_id"] == rec["id"] == mid

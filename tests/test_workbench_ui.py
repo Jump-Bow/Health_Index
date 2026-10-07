@@ -324,3 +324,272 @@ def test_fwer_preview_matches_build_decision(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "ctx", type("C", (), {"triggered_id": "btn-fwer-preview"})())
     text = str(ui._fwer_try(1, "tep_tp", "auto", 60, [], []))
     assert "試算結果" in text and "不會開" in text and "2 段" in text and "門檻 8 段" in text
+
+
+# ---------------- 2026-10 第三步 3c：建模與啟用分開（啟用區）----------------
+
+def _ui3c(monkeypatch, tmp_path):
+    from frontend import demo_app as ui
+    models, data = tmp_path / "models", tmp_path / "workspace"
+    models.mkdir(); data.mkdir()
+    monkeypatch.setattr(ui, "_MODELS_DIR", str(models))
+    monkeypatch.setattr(ui, "_REGISTRY", str(models / "registry.json"))
+    monkeypatch.setattr(ui, "_INCIDENTS", str(models / "incidents.json"))
+    monkeypatch.setattr(ui, "_DATA_DIR", str(data))
+    return ui
+
+
+def _walk(c):
+    yield c
+    kids = getattr(c, "children", None)
+    for k in (kids if isinstance(kids, (list, tuple)) else [kids] if kids is not None else []):
+        if hasattr(k, "to_plotly_json"):
+            yield from _walk(k)
+
+
+def _activate_buttons(view):
+    return [c for c in _walk(view) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "activate-model"]
+
+
+def test_blocked_message_is_the_real_reason_with_feasible_remedy(tmp_path, monkeypatch):
+    """T6-6 WHY（R2.4.2；流程紅隊 M1／M3）：舊畫面擋下時一律說「這段基準資料波動太大」，還引導「改回自動建議平穩
+    候選段」——tep_tp 本來就是自動建議選的段，照做只會原地打轉。3c 起建模存成待啟用版本，啟用區要寫真正原因
+    （基準段外的正常資料有證據超標、幾次誤報事件）與做得到的補救；段外樣本少時明講這是資料本身的限制；
+    不得出現「波動太大」「自動建議平穩候選段」「長度優先」；按鈕不能按。"""
+    ui = _ui3c(monkeypatch, tmp_path)
+    out = ui._build(1, {"mode": "new"}, "保時序線", "tep_tp", "auto", [0, 600], 60, [], [])
+    assert out[0]["model_id"] and out[3]["model_id"] == out[0]["model_id"]
+    area = ui._wizard_activation(out[3], 0, 0, None)
+    text = str(out[1]) + str(area)
+    assert "已存成待啟用版本" in text and "不能啟用為現役（依目前設定判斷）" in text
+    for token in ("基準段外", "誤報事件", "改選涵蓋更多正常操作狀態", "這是驗收規則對這份資料的誠實結果"):
+        assert token in text, token
+    for token in ("波動太大", "自動建議平穩候選段", "長度優先", "已設為現役"):
+        assert token not in text, token
+    buttons = _activate_buttons(area)
+    assert len(buttons) == 1 and buttons[0].disabled is True
+
+
+def test_wizard_activation_follows_current_settings_and_activates(tmp_path, monkeypatch):
+    """WHY（使用者裁決：啟用判斷一律用「目前設定」；3a 驗證者：第④關的卡片是建模當下產生的，改設定後會過時）：
+    啟用區必須每次依目前設定重算——設定改成最少 30 段，原本可啟用的版本要變成「不能啟用」並寫「依目前設定」；
+    改回 0 後按「啟用為現役」，現役才改成這個版本，啟用區改寫成已啟用；沒填啟用人時不得啟用。"""
+    from health_index.deploy import policy
+    from health_index.deploy.assets import AssetStore
+    ui = _ui3c(monkeypatch, tmp_path)
+    out = ui._build(1, {"mode": "new"}, "合成線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])
+    pending = out[3]
+    area = ui._wizard_activation(pending, 0, 0, "王工程師")
+    assert "符合啟用條件（依目前設定：最少 0 段、持續告警）" in str(area)
+    assert _activate_buttons(area)[0].disabled is False and "王工程師" in str(area)
+    policy.update(ui._DATA_DIR, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    blocked = str(ui._wizard_activation(pending, 0, 1, None))
+    assert "不能啟用為現役（依目前設定判斷）" in blocked and "至少要 30 段" in blocked
+    policy.update(ui._DATA_DIR, "acceptance_min_windows", 0, by="王工程師", reason="回復")
+    trig = {"type": "activate-model", "mid": pending["model_id"], "where": "wizard"}
+    res = ui._activate([1], [""], [""], triggered=trig)
+    assert "啟用人" in str(res[1]) and AssetStore(ui._REGISTRY).get_process(pending["process_id"])["current_model_id"] is None
+    res = ui._activate([1], ["王工程師"], ["主管核可"], triggered=trig)
+    assert AssetStore(ui._REGISTRY).get_process(pending["process_id"])["current_model_id"] == pending["model_id"]
+    # 期望改變 WHY（3c 第 2 輪複驗）：啟用結果改成先存進 activate-result（res[1]），再依目前顯示的版本／產線決定要不要
+    # 顯示（見下一條測試），所以 _activate 少了兩個直接寫畫面的輸出，啟用人從 res[3] 移到 res[2]。
+    assert res[2] == "王工程師"  # 記住啟用人，下次預填
+    assert "已啟用為現役" in str(ui._wizard_activation(pending, 1, 1, "王工程師"))
+
+
+def _feedback_inputs(ui, target):
+    """畫出某個回饋區的 callback 的所有 Input id（Dash callback_map）。"""
+    return {str(i["id"]) for k, v in ui.app.callback_map.items()
+            if f"{target}.children" in k.strip(".").split("...") for i in v["inputs"]}
+
+
+def test_activation_message_never_shows_on_another_version_or_line(tmp_path, monkeypatch):
+    """WHY（3c 第 2 輪複驗 blocking；D2 的狀態呈現）：「vN 已設為現役」只對那個版本、那條線、而且它仍是現役時成立。
+    舊畫面只在按下啟用時寫入回饋，之後建別的版本、換產線或在別處啟用別的版本都不清掉，於是被擋下的 tep_tp v1 第④關
+    下面寫著「v1 已設為現役」、已刪除的 v3 還被說成現役——和同一區塊「不能啟用」互相矛盾，讓人以為這版已是現役。
+    回饋必須依目前顯示的版本（第④關）／產線（版本紀錄頁）與目前現役重新判斷；失敗訊息在登錄或設定改變後也不得殘留。"""
+    from health_index.deploy import policy
+    from health_index.deploy.assets import AssetStore
+    ui = _ui3c(monkeypatch, tmp_path)
+    # 接線：回饋區要跟著第④關顯示的版本／版本紀錄頁的產線重畫（舊畫面只接在啟用按鈕上）
+    assert "wizard-pending" in _feedback_inputs(ui, "wizard-activate-feedback")
+    assert "hist-proc" in _feedback_inputs(ui, "history-activate-feedback")
+    pend_a = ui._build(1, {"mode": "new"}, "合成線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])[3]
+    trig_a = {"type": "activate-model", "mid": pend_a["model_id"], "where": "wizard"}
+    ok_a = ui._activate([1], ["驗證者丙"], [""], triggered=trig_a)[1]
+    assert "v1 已設為現役" in str(ui._wizard_activate_feedback(ok_a, pend_a, 1, 1))
+    # 換一條線建模（依目前設定被擋）：第④關不得出現上一條線的「已設為現役」
+    policy.update(ui._DATA_DIR, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    pend_b = ui._build(1, {"mode": "new"}, "合成線二", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [])[3]
+    assert "不能啟用為現役" in str(ui._wizard_activation(pend_b, 2, 2, None))
+    assert "已設為現役" not in str(ui._wizard_activate_feedback(ok_a, pend_b, 2, 2))
+    # 同一條線重建 v2、在版本紀錄頁啟用：只在這條線的紀錄頁顯示；切到別條線不得出現
+    policy.update(ui._DATA_DIR, "acceptance_min_windows", 0, by="王工程師", reason="回復")
+    pid_a = pend_a["process_id"]
+    pend_a2 = ui._build(1, {"mode": "build", "process_id": pid_a, "dataset": "synthetic"}, "", "synthetic",
+                        {"range": [0, 300]}, [0, 300], 60, [], [])[3]
+    assert "已設為現役" not in str(ui._wizard_activate_feedback(ok_a, pend_a2, 3, 3))
+    ok_a2 = ui._activate([1], ["驗證者R2"], [""], triggered={"type": "activate-model", "mid": pend_a2["model_id"],
+                                                               "where": "history"})[1]
+    assert AssetStore(ui._REGISTRY).get_process(pid_a)["current_model_id"] == pend_a2["model_id"]
+    assert "v2 已設為現役" in str(ui._history_activate_feedback(ok_a2, pid_a, 4, 4))
+    assert "已設為現役" not in str(ui._history_activate_feedback(ok_a2, pend_b["process_id"], 4, 4))
+    # v1 已不是現役：回到 v1 的第④關，不得再寫「v1 已設為現役」
+    assert "已設為現役" not in str(ui._wizard_activate_feedback(ok_a, pend_a, 4, 4))
+    # 失敗訊息：當下顯示；之後登錄或設定改變（refresh 晚於訊息）就清掉，不殘留在已改變的啟用區下方
+    err = ui._activate([1], [""], [""], triggered={"type": "activate-model", "mid": pend_b["model_id"],
+                                                    "where": "wizard"})[1]
+    assert "啟用人" in str(ui._wizard_activate_feedback(err, pend_b, 4, 4))
+    assert "啟用人" not in str(ui._wizard_activate_feedback(err, pend_b, err["ts"] + 1, 4))
+    assert "啟用人" not in str(ui._wizard_activate_feedback(err, pend_b, 4, err["ts"] + 1))
+
+
+# ---- 3c 驗證者回報：啟用區、版本紀錄、設定清單、較舊待啟用版本的提示（補測試）----
+
+_AT3C = "2026-10-07T10:00:00+08:00"
+_CRIT3C = {"min_windows": 0, "alarm_count": 2}
+
+
+def _acc3c(ok=True, unavailable=0, fwer_rule=None, policy_snapshot=None):
+    """最小的新格式（schema 2）驗收紀錄：ok＝段外 4 段 0 次持續告警；否則段外 39 段 24 段持續告警（下限 47%）。"""
+    out = dict(source="truth_normal", rows=300, windows=5 + unavailable, not_applicable=0, unavailable=unavailable,
+               scored=5, eligible=4, single=0, persistent=0, events=0)
+    if not ok:
+        out.update(windows=42 + unavailable, scored=42, eligible=39, single=31, persistent=24, events=5)
+    inside = dict(source="holdout_in_selection", rows=300, windows=5, not_applicable=0, unavailable=0, scored=5,
+                  eligible=4, single=0, persistent=0, events=0)
+    acc = {"available": True, "schema": 2, "window": 60, "persistence_k": 2, "holdout_golden_fpr": 0.0,
+           "groups": {"inside": inside, "outside": out}, "primary_group": "outside",
+           "drift": dict(windows=5, scored=5, single=5, eligible=4, persistent=4), "drift_recall": 1.0,
+           "recall_ok": True, "y_fpr_ok": None}
+    if fwer_rule is not None:
+        acc["fwer_rule"] = fwer_rule
+    if policy_snapshot is not None:
+        acc["policy"] = policy_snapshot
+    return acc
+
+
+def _texts_with_style(view, token):
+    """含 token 的元件（只看直接文字子節點）。"""
+    return [c for c in _walk(view) if isinstance(getattr(c, "children", None), str) and token in c.children]
+
+
+def test_activation_panel_flags_lowered_cap_and_unreadable_windows_without_blocking():
+    """WHY（使用者裁決第三步 Q3、第四步 Q2）：計算上限被調低而讓加強檢查關閉 → 不擋啟用，但啟用區要用橘色標出
+    「因計算上限被調低而關閉」（誰、何時改的），否則啟用人看不到這個版本的檢查比預設弱；段外有無法判讀的時段
+    → 另計、不進誤報率分母，也要用橘色寫出排除了幾段，否則 0/4 的誤報率看起來比實際量到的更完整。
+    兩者都只是標示：符合條件時按鈕仍可按（不能被當成擋下原因）。"""
+    from frontend import workbench as wb
+    rule = {"enabled": False, "reason_code": "iid_slow", "max_seconds": 0.5, "seconds_per_window": 1.2}
+    snap = {"changes": {"fwer_max_seconds_per_window": {"by": "李主管", "at": "2026-10-06T09:00:00+08:00"}}}
+    m = {"id": "A__v1", "version": 1, "pending_activation": True, "deleted": False,
+         "acceptance": _acc3c(unavailable=3, fwer_rule=rule, policy_snapshot=snap)}
+    view = wb.activation_panel(m, current=None, criteria=_CRIT3C)
+    lowered = _texts_with_style(view, "計算上限被調低")
+    skipped = _texts_with_style(view, "段外有 3 段無法判讀，已另計、不進誤報率分母")
+    assert lowered and "李主管" in lowered[0].children and lowered[0].style["color"] == "#c2410c"
+    assert skipped and skipped[0].style["color"] == "#c2410c"
+    assert "可以啟用" in str(view) and _activate_buttons(view)[0].disabled is False  # 不擋
+    plain = wb.activation_panel({**m, "acceptance": _acc3c()}, current=None, criteria=_CRIT3C)
+    assert "計算上限被調低" not in str(plain) and "無法判讀" not in str(plain)  # 沒有這些情況就不標
+
+
+def _row(view, version):
+    rows = [c for c in _walk(view) if isinstance(c, html.Tr)]
+    return next(r for r in rows if isinstance(r.children[0].children, str)
+                and r.children[0].children.startswith(f"v{version}"))
+
+
+def test_history_rows_show_state_and_activation_by_current_rules(tmp_path, monkeypatch):
+    """WHY（設計 §8.5；使用者裁決 (3)）：版本紀錄頁是待啟用版本關掉精靈後唯一的啟用入口。每個待啟用版本都要有
+    狀態與啟用區，而且依**目前**設定即時判斷：比現役舊的寫「不能啟用」且按鈕停用（registry 會拒絕，按鈕不能讓人
+    以為可以）；符合條件的寫「可啟用」、按鈕可按；不符合的寫「未通過」、按鈕停用。改了最少時段數後，同一個版本
+    要立刻改寫成「未通過」。"""
+    from health_index.deploy import policy
+    from health_index.deploy.assets import AssetStore
+    ui = _ui3c(monkeypatch, tmp_path)
+    s = AssetStore(ui._REGISTRY)
+    p = s.create_process(display_name="A", dataset="synthetic")
+    kw = dict(dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9, by="建模者")
+    s.record_build(p["id"], path="A__v1.joblib", acceptance=_acc3c(), activate=False, **kw)
+    s.record_build(p["id"], path="A__v2.joblib", acceptance=_acc3c(), **kw)  # 現役
+    s.record_build(p["id"], path="A__v3.joblib", acceptance=_acc3c(), activate=False, **kw)
+    s.record_build(p["id"], path="A__v4.joblib", acceptance=_acc3c(ok=False), activate=False, **kw)
+    view = ui._history_body(p["id"], 0, 0, None)
+    expect = {1: ("待啟用（較新的版本已是現役，不能啟用）", True), 3: ("待啟用（可啟用）", False),
+              4: ("待啟用（未通過）", True)}
+    for v, (state, disabled) in expect.items():
+        row = _row(view, v)
+        assert row.children[1].children == state, v
+        buttons = _activate_buttons(row)
+        assert len(buttons) == 1 and buttons[0].disabled is disabled, v
+    assert "較新的 v2 已是現役，這個版本不能再啟用" in str(_row(view, 1))
+    assert _row(view, 2).children[1].children == "現役" and not _activate_buttons(_row(view, 2))
+    policy.update(ui._DATA_DIR, "acceptance_min_windows", 30, by="王工程師", reason="試行")
+    row3 = _row(ui._history_body(p["id"], 0, 1, None), 3)
+    assert row3.children[1].children == "待啟用（未通過）" and _activate_buttons(row3)[0].disabled is True
+    assert "至少要 30 段" in str(row3)
+
+
+def test_settings_list_tells_pending_version_and_its_state():
+    """WHY（設計 §6.3）：監控設定是工程師管理產線的地方；有待啟用版本卻不提，使用者會以為建模沒成功而一再重建。
+    有現役時加「另有待啟用 vN（…）」；沒有現役時「目前使用」改寫成「待啟用 vN」，並附能不能啟用或第一個原因。"""
+    from frontend import workbench as wb
+    p = {"id": "a", "display_name": "A", "dataset": "synthetic", "deleted": False,
+         "pending_version": {"version": 3, "model_id": "a__v3", "allowed": True, "first_reason": None}}
+    model = {"id": "a__v2", "version": 2, "acceptance": {"passed": True}}
+    text = str(wb.settings_list([(p, model)]))
+    assert "目前使用 v2" in text and "另有待啟用 v3（可啟用，請到版本與驗收紀錄啟用）" in text
+    blocked = {**p, "pending_version": {**p["pending_version"], "allowed": False, "first_reason": "至少要 30 段"}}
+    text = str(wb.settings_list([(blocked, None)]))
+    assert "待啟用 v3" in text and "未通過：至少要 30 段" in text and "待建立基準" not in text
+
+
+def test_older_pending_version_is_never_offered_once_newer_is_current(tmp_path, monkeypatch):
+    """WHY（3c 行為驗證者；使用者裁決 (3)、§8.5）：v1 現役、建 v2、再建 v3 並啟用 v3 之後，v2 已經永遠不能啟用
+    （registry 拒絕「比現役舊」）。版本紀錄頁寫得對，但監控設定清單、產線明細、資料管理下拉仍寫「可啟用」
+    「查看與啟用」「請先在監控設定啟用」——幾處互相矛盾，使用者照著做只會被拒絕。所有提示都要依同一條規則：
+    只提比現役新的待啟用版本；較舊的不寫任何「啟用」引導。另建 v4（比現役新）時提示要正常出現（不能用全拿掉來過關）。"""
+    from frontend import fleet as flt
+    from frontend.data_workspace import model_options
+    from health_index.deploy import demo
+    from health_index.deploy.assets import AssetStore
+    from health_index.deploy.data_workspace import read_model_catalog
+    ui = _ui3c(monkeypatch, tmp_path)
+    s = AssetStore(ui._REGISTRY)
+    p = s.create_process(display_name="A", dataset="synthetic")
+    kw = dict(dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9, by="建模者")
+    s.record_build(p["id"], path="A__v1.joblib", acceptance=_acc3c(), **kw)
+    s.record_build(p["id"], path="A__v2.joblib", acceptance=_acc3c(), activate=False, **kw)
+    m3 = s.record_build(p["id"], path="A__v3.joblib", acceptance=_acc3c(), activate=False, **kw)
+    s.activate_model(m3["id"], by="王工", at=_AT3C, criteria=_CRIT3C)
+
+    def views():
+        settings = str(ui._settings_metrics("settings", 0, "", None))
+        info = str(flt._model_info_view({**demo.model_history(ui._REGISTRY, p["id"]), "criteria": _CRIT3C}))
+        opts = {o["value"]: o for o in model_options(read_model_catalog(ui._REGISTRY, ui._MODELS_DIR))}
+        return settings, info, opts
+    assert demo._pending_version(s.list_models(p["id"]), _CRIT3C) == {}
+    settings, info, opts = views()
+    assert "目前使用 v3" in settings and "另有待啟用" not in settings and "可啟用" not in settings
+    assert "現役 v3" in info and "v2" not in info and "查看與啟用" not in info
+    v2 = opts[f"{p['id']}__v2"]
+    assert v2["disabled"] is True and "請先在監控設定啟用" not in v2["label"]
+    assert "較新的 v3 已是現役，這個版本不能再啟用" in v2["label"]
+    ov = demo.assets_overview(ui._REGISTRY, ui._MODELS_DIR, window=60, workspace_dir=ui._DATA_DIR)
+    assert "pending_version" not in ov["assets"][0]
+    s.record_build(p["id"], path="A__v4.joblib", acceptance=_acc3c(), activate=False, **kw)  # 正向對照
+    settings, info, opts = views()
+    assert "另有待啟用 v4（可啟用，請到版本與驗收紀錄啟用）" in settings and "v2" not in settings
+    assert "另有 1 個待啟用版本（v4）" in info and "查看與啟用" in info
+    assert "請先在監控設定啟用" in opts[f"{p['id']}__v4"]["label"]
+    assert "請先在監控設定啟用" not in opts[f"{p['id']}__v2"]["label"]
+
+
+def test_settings_list_refreshes_when_policy_changes():
+    """驗證者回報 WHY：在監控設定頁把「驗收最少時段數」改成 30 之後，同一頁的製程清單仍寫「另有待啟用 v3（可啟用）」，
+    要離開再回來才更新——工程師會依過時的「可啟用」去版本紀錄頁按啟用而被擋。清單必須接上判斷規則設定的更新訊號。"""
+    from frontend import demo_app as ui
+    entry = next(v for k, v in ui.app.callback_map.items() if "settings-metrics.children" in k)
+    inputs = {(i["id"], i["property"]) for i in entry["inputs"]}
+    assert ("policy-refresh", "data") in inputs

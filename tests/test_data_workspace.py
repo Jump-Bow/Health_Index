@@ -312,3 +312,47 @@ def test_hourly_data_with_default_stop_gap_fails_loud_with_the_real_reason():
         score_snapshot(fake_bundle(), data, spec, d)
     ok = score_snapshot(fake_bundle(), data, spec, d, stop_gap_minutes=90)
     assert ok['valid_windows'] == 6 and ok['stop_gaps'] == 0
+
+
+def test_pending_version_cannot_be_reference_model(tmp_path):
+    """T6-8 WHY（使用者裁決 D2）：待啟用版本還沒通過啟用關卡；若資料管理能把它選成「原模型」做檢查、建候選、
+    再套用上首頁，就繞過了 D2。evaluate 要拒絕、下拉選單要列成不能選的項目；切換前快照（_capture_legacy）
+    遇到「沒有現役、只有待啟用版本」時，錯誤訊息要說真正原因（請先啟用），不能只說「原版本模型不可用」。"""
+    from frontend.data_workspace import model_options
+    from health_index.deploy.assets import AssetStore
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    reg = tmp_path / 'registry.json'
+    s = AssetStore(str(reg))
+    p = s.create_process(display_name='Line A', dataset='synthetic', at='2026-10-07T10:00:00+08:00')
+    m = s.record_build(p['id'], path='A__v1.joblib', dataset='synthetic', golden_range=[0, 1], fingerprint_hi=.9,
+                       activate=False)
+    catalog = read_model_catalog(reg, tmp_path)
+    assert catalog[0]['is_pending'] is True and catalog[0]['is_current'] is False
+    opts = model_options(catalog)
+    assert opts[0]['disabled'] is True and '待啟用' in opts[0]['label']
+    w = DataWorkspace(tmp_path / 'workspace'); rec = snapshot(w)
+    with pytest.raises(ValueError, match='尚未啟用.*請先在監控設定啟用'):
+        w.evaluate(rec['id'], reg, tmp_path, m['id'], declaration())
+    assert w.jobs() == []  # 擋在建立任務之前，不留下失敗紀錄
+    with pytest.raises(ValueError, match=r'還沒有啟用的現役模型（另有待啟用 v1），請先在監控設定啟用'):
+        ReplayWorkspace(tmp_path / 'workspace')._capture_legacy(reg, tmp_path, p['id'])
+
+
+def test_older_pending_version_refusal_says_it_can_never_be_activated(tmp_path):
+    """WHY（3c 行為驗證者）：較新的 v2 已是現役時，待啟用的 v1 永遠不能啟用（registry 拒絕比現役舊的版本）。
+    資料管理若仍說「請先在監控設定啟用」，使用者照做只會被拒絕；要講真正原因並指向現役版本。"""
+    from frontend.data_workspace import model_options
+    from health_index.deploy.assets import AssetStore
+    reg = tmp_path / 'registry.json'
+    s = AssetStore(str(reg))
+    p = s.create_process(display_name='Line A', dataset='synthetic', at='2026-10-07T10:00:00+08:00')
+    old = s.record_build(p['id'], path='A__v1.joblib', dataset='synthetic', golden_range=[0, 1], fingerprint_hi=.9,
+                         activate=False)
+    s.record_build(p['id'], path='A__v2.joblib', dataset='synthetic', golden_range=[0, 1], fingerprint_hi=.9)
+    opts = {o['value']: o for o in model_options(read_model_catalog(reg, tmp_path))}
+    assert opts[old['id']]['disabled'] is True and '請先在監控設定啟用' not in opts[old['id']]['label']
+    assert '較新的 v2 已是現役，這個版本不能再啟用' in opts[old['id']]['label']
+    w = DataWorkspace(tmp_path / 'workspace'); rec = snapshot(w)
+    with pytest.raises(ValueError, match='較新的 v2 已是現役，這個版本不能再啟用') as exc:
+        w.evaluate(rec['id'], reg, tmp_path, old['id'], declaration())
+    assert '請先在監控設定啟用' not in str(exc.value) and w.jobs() == []

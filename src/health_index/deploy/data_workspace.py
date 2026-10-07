@@ -141,6 +141,13 @@ def normalize_frame(frame, mapping):
     return out, summary
 
 
+def _superseded_by(model, current_version):
+    """待啟用版本若已有較新的現役版本，回傳現役版本號；其餘 None（2026-10 第三步 3c）。"""
+    if model.get('pending_activation') and current_version is not None and int(current_version) > int(model['version']):
+        return int(current_version)
+    return None
+
+
 def read_model_catalog(registry_path, models_dir):
     """Do not inherit AssetStore's legacy corrupt-JSON-as-empty fallback."""
     path, root = Path(registry_path), Path(models_dir).resolve()
@@ -149,6 +156,7 @@ def read_model_catalog(registry_path, models_dir):
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
         processes = {p['id']: p for p in data['processes'] if not p.get('deleted')}
+        versions = {m['id']: m['version'] for m in data['models']}
         result = []
         for model in data['models']:
             if model.get('deleted') or model['process_id'] not in processes:
@@ -160,7 +168,11 @@ def read_model_catalog(registry_path, models_dir):
             result.append({**model, 'display_name': process['display_name'], 'artifact_path': str(artifact),
                            'process_identity': dict(namespace=str(path.resolve()).casefold(), id=process['id'],
                                                     created_at=process.get('created_at')),
-                           'is_current': process.get('current_model_id') == model['id']})
+                           'is_current': process.get('current_model_id') == model['id'],
+                           # 2026-10 第三步 3c：待啟用版本（還沒通過啟用關卡）不能當原模型（D2）
+                           'is_pending': bool(model.get('pending_activation')),
+                           # 較新的版本已是現役：這個待啟用版本永遠不能啟用（registry 拒絕），提示不得寫「請先啟用」
+                           'superseded_by': _superseded_by(model, versions.get(process.get('current_model_id')))})
         if len({m['id'] for m in result}) != len(result):
             raise ValueError('模型編號重複。')
         return result
@@ -466,6 +478,11 @@ class DataWorkspace:
         entry = next((r for r in candidates if r['id'] == model_id), None)
         if entry is None:
             raise ValueError('找不到可使用的模型版本，請重新選擇。')
+        if entry.get('superseded_by'):  # 較新的已是現役：講真正原因，不叫人去啟用一個永遠不能啟用的版本
+            raise ValueError(f"此版本 v{entry['version']} 尚未啟用，而較新的 v{entry['superseded_by']} 已是現役，"
+                             f"這個版本不能再啟用，也不能作為原模型；請改選 v{entry['superseded_by']}。")
+        if entry.get('is_pending'):  # D2：未通過啟用關卡的版本不能經資料管理繞道上首頁
+            raise ValueError(f"此版本 v{entry['version']} 尚未啟用，不能作為原模型；請先在監控設定啟用。")
         # Pin the trusted local artifact before loading; later legacy overwrites cannot change this run.
         path, digest = self._seal(Path(entry['artifact_path']).read_bytes(), '.joblib')
         if declaration.get('expected_model_sha256') and declaration['expected_model_sha256'] != digest:

@@ -165,7 +165,7 @@ def status_summary(data):
     unbuilt = sum(a["status"] == "placeholder" for a in all_assets)
     pending = "無法確認" if data.get("incidents_error") else sum(a.get("active_incidents") or 0 for a in all_assets)
     counts = [("製程告警", data["n_alarm"], "alarm"), ("未結事件", pending, "warning"),
-              ("資料待確認", unknown, "unknown"), ("待建立模型", unbuilt, "neutral")]
+              ("資料待確認", unknown, "unknown"), ("待建模／待啟用", unbuilt, "neutral")]
     return html.Div([html.Div([html.Small(label), html.Strong(str(n))], className=f"pg-metric {tone}")
                     for label, n, tone in counts], className="pg-metrics")
 
@@ -386,7 +386,7 @@ def acceptance_card(acc, criteria):
                                   style={"color": GREEN, "fontSize": "13px"}))
 
     verdict_head = (f"依新驗收規則（建模當下的設定：{acceptance_criteria_text(criteria)}；之後改了設定，"
-                    "請到版本紀錄或產線明細看最新判定）："
+                    "請看下方啟用區、版本紀錄或產線明細的最新判定）："
                     + ("符合啟用條件" if not blockers else "不符合啟用條件"))
     reasons = [html.Li([b["reason"], html.Span(" → " + b["remedy"], style={"color": GRAY})]) for b in blockers]
     parts.append(html.Div([html.Span(verdict_head, className="pg-status " + ("healthy" if not blockers else "alarm")),
@@ -587,6 +587,82 @@ def save_policy(data_dir, key, value, actor, reason, version):
     return f"已儲存：{item['label']}改為 {item['value']:g} {item['unit']}（修改人 {item['updated_by']}）。"
 
 
+def _pending_next_step(pv):
+    """首頁「建議下一步」（只有待啟用版本的線）：查看驗收原因，並附第一個原因（設計 §6.3）。"""
+    if pv.get("first_reason"):
+        why = "未通過：" + pv["first_reason"]
+    elif pv.get("allowed"):
+        why = "符合啟用條件，請到版本與驗收紀錄啟用"
+    else:
+        why = "判斷規則設定讀不到，無法判斷能否啟用"
+    return html.Div(["查看待啟用版本的驗收原因", html.Small(why, style={"color": AMBER})])
+
+
+def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound=False, where="history",
+                     last_actor=None):
+    """啟用區（2026-10 第三步 3c；設計 §8.5）：精靈第④關與版本紀錄頁共用。
+
+    一律依**目前**判斷規則（criteria）即時重算 ``activation.describe``，不讀建模當時的卡片或紀錄裡的 fpr_ok／passed；
+    不能啟用時按鈕停用、逐條寫原因與做得到的補救；全部原因都是資料限制時加結語。輸入框與按鈕一律三個一起出現
+    （啟用 callback 用 ALL 依序對應）。m＝registry 模型紀錄；current＝目前現役紀錄（或 None）。
+    """
+    from health_index.deploy import activation as act
+    mid = m["id"]
+    key = {"mid": mid, "where": where}
+    if m.get("deleted"):
+        return html.Div(f"v{m['version']} 已刪除，不能啟用。", className="pg-help")
+    if not m.get("pending_activation"):
+        if current is not None and current["id"] == mid:
+            who = (f"（{m['activated_by']} 於 {str(m.get('activated_at') or '')[:19]} 啟用）" if m.get("activated_by")
+                   else "（舊版，建立即啟用）")
+            return html.Div(html.Span(f"✅ 已啟用為現役：v{m['version']}{who}", className="pg-status healthy"))
+        return html.Div(f"v{m['version']} 不是待啟用版本。", className="pg-help")
+    acc = m.get("acceptance") or {}
+    newer = current is not None and int(current["version"]) > int(m["version"])
+    parts, allowed = [], False
+    if bound:
+        parts.append(html.Div("此製程已有工作區使用版本，啟用不會改變首頁；請從「資料管理 → 驗證與使用版本」更換。",
+                              style={"color": RED}))
+    elif newer:
+        parts.append(html.Div(f"較新的 v{current['version']} 已是現役，這個版本不能再啟用。", style={"color": RED}))
+    elif policy_error or criteria is None:
+        parts.append(notice("判斷規則設定檔無法讀取，不能判斷啟用條件", policy_error or "", "warning"))
+    else:
+        view = act.describe(acc, criteria)
+        allowed = view["allowed"]
+        rule = acceptance_criteria_text(criteria)
+        if allowed:
+            after = (f"目前的 v{current['version']} 保留為歷史版本。" if current is not None else "這條線目前沒有現役版本。")
+            parts.append(html.Div([html.Span("可以啟用", className="pg-status healthy", style={"marginRight": "8px"}),
+                                   f"這個待啟用版本符合啟用條件（依目前設定：{rule}）。啟用後，首頁、產線明細與異常證據"
+                                   f"改用 v{m['version']}；{after}"]))
+        else:
+            parts.append(html.Div([html.Span("不能啟用", className="pg-status alarm", style={"marginRight": "8px"}),
+                                   html.Strong("不能啟用為現役（依目前設定判斷），原因：")]))
+            parts.append(html.Ul([html.Li([html.Span(b["reason"], style={"color": RED}),
+                                           html.Span(" → " + b["remedy"], style={"color": GRAY})])
+                                  for b in view["blockers"]], style={"fontSize": "13px"}))
+            if view["data_limited_note"]:
+                parts.append(html.Div(view["data_limited_note"], style={"fontSize": "13px"}))
+            parts.append(html.Div(f"這個版本已保存（依目前設定：{rule}判斷）" +
+                                  ("，可在「版本與驗收紀錄」查看。" if where != "history" else "。"), className="pg-help"))
+    lowered = fwer_cap_lowered(acc.get("fwer_rule"), acc.get("policy"))  # 第三步 Q3：不擋，但橘色標示
+    if lowered:
+        parts.append(html.Div(lowered, style={"color": "#c2410c", "fontWeight": 600, "fontSize": "13px"}))
+    skipped = int(((acc.get("groups") or {}).get("outside") or {}).get("unavailable") or 0)
+    if skipped:  # 第四步 Q2：無法判讀的時段另計、不進誤報率分母
+        parts.append(html.Div(f"段外有 {skipped} 段無法判讀，已另計、不進誤報率分母。",
+                              style={"color": "#c2410c", "fontWeight": 600, "fontSize": "13px"}))
+    parts.append(html.Div([
+        dcc.Input(id={"type": "activate-actor", **key}, type="text", value=last_actor or "", disabled=not allowed,
+                  placeholder="啟用人姓名／工號（必填）", style={"width": "200px"}),
+        dcc.Input(id={"type": "activate-note", **key}, type="text", disabled=not allowed, placeholder="理由（選填）",
+                  style={"width": "240px"}),
+        html.Button("啟用為現役", id={"type": "activate-model", **key}, n_clicks=0, disabled=not allowed,
+                    className="pg-button primary")], className="pg-actions"))
+    return html.Div(parts, className="pg-activation")
+
+
 def version_cells(a):
     """首頁「建議下一步」欄的版本標示。資料管理套用的線（「工作區 rN · 離線回播・效能未驗證」）把後半用橘色
     單獨標出（2026-10 P0-10，第三步 Q2 裁決）：套用不是現役模型，也沒有通過上線驗收。"""
@@ -619,8 +695,11 @@ def overview(data, search="", status="all", *, summary=True):
                   "data_unavailable": "先查資料來源與模型載入紀錄"}
     for a in assets:
         pid, state = a["process_id"], a["status"]
+        pv = a.get("pending_version") if state == "placeholder" else None  # 3c：沒有現役、只有待啟用版本
         if state in ("alarm", "healthy"):
             primary = button("查看製程與異常" if state == "alarm" else "查看製程", {"type": "ui-line", "pid": pid}, primary=True)
+        elif pv:
+            primary = button("查看版本與驗收紀錄", {"type": "ui-history", "pid": pid, "source": "home"}, primary=True)
         elif state == "placeholder":
             primary = button("完成監控設定", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         else:
@@ -628,13 +707,14 @@ def overview(data, search="", status="all", *, summary=True):
         actions = [primary]
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
-        status_cell = html.Span(labels.get(state, "未知"), className=f"pg-status {state}")
+        status_cell = html.Span(f"○ 待啟用（v{pv['version']}）" if pv else labels.get(state, "未知"),
+                                className=f"pg-status {state}")
         if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
         cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
                  status_cell,
                  f"{a['health']:.3f}" if a.get("health") is not None else "尚無有效分數",
-                 html.Div([next_steps.get(state, "確認資料"), *version_cells(a),
+                 html.Div([_pending_next_step(pv) if pv else next_steps.get(state, "確認資料"), *version_cells(a),
                            html.Small(f"資料末窗 {a.get('evidence_time') or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
@@ -666,6 +746,15 @@ def settings_list(items, search="", selected=None):
         version = f"目前使用 v{model['version']}" if model else "待建立基準"
         acceptance = (model or {}).get("acceptance") or {}
         state = "驗收有不足項目，請查看版本紀錄" if model and not acceptance.get("passed") else "可回播歷史資料" if model else "完成建模後才會有監控分數"
+        pv = p.get("pending_version")  # 2026-10 第三步 3c：另有待啟用版本
+        pending_note = None
+        if pv:
+            why = (f"未通過：{pv['first_reason']}" if pv.get("first_reason") else
+                   "可啟用，請到版本與驗收紀錄啟用" if pv.get("allowed") else "能否啟用：判斷規則設定讀不到")
+            if model:
+                pending_note = f"另有待啟用 v{pv['version']}（{why}）"
+            else:
+                version, state = f"待啟用 v{pv['version']}", why
         actions = [button("重建基準" if model else "建立監控基準", {"type": "build-cta", "pid": pid}, primary=True),
                    button("版本與驗收紀錄", {"type": "hist-cta", "pid": pid}),
                    html.Details([html.Summary("移除…"), html.P("移除會隱藏製程並關閉其未結事件。請先確認處置紀錄。"),
@@ -678,7 +767,9 @@ def settings_list(items, search="", selected=None):
         else:
             actions.insert(1, button('換資料／驗證版本', {'type': 'ui-validation', 'pid': pid}))
         rows.append(html.Tr([html.Td([html.Strong(p["display_name"]), html.Small(f"{p.get('area') or '未分區'} · {p['dataset']}")]),
-                            html.Td([html.Strong(version), html.Small(state)]), html.Td(html.Div(actions, className="pg-actions"))]))
+                            html.Td([html.Strong(version), html.Small(state),
+                                     html.Small(pending_note, style={"color": AMBER}) if pending_note else None]),
+                            html.Td(html.Div(actions, className="pg-actions"))]))
     active = html.Div(html.Table([html.Thead(html.Tr([html.Th("監控對象"), html.Th("基準狀態"), html.Th("設定與維護")])),
                      html.Tbody(rows)], className="pg-asset-table pg-settings-table"), className="pg-table-wrap") if rows else (
         notice("沒有符合條件的使用中製程", "可清除篩選，或按「新增監控製程」開始設定。"))

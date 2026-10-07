@@ -172,3 +172,145 @@ def test_truncated_registry_or_events_fail_loud_and_keep_bytes(tmp_path):
     with pytest.raises(IncidentsUnreadable, match="未做任何更動"):
         inc.open_incident(product="b", window=[0, 1], health=0.2, confidence=0.9, top_cause="x")
     assert path.read_bytes() == raw
+
+
+# ---------------- 2026-10 第三步 3c：建模與啟用分開（D2；設計 step3 §6.1）----------------
+
+def _acc(ok=True):
+    """最小的新格式（schema 2）驗收紀錄：ok＝段外 4 段 0 次持續告警；否則段外 39 段 24 段持續告警（下限 47%）。"""
+    out = dict(source="truth_normal", rows=300, windows=5, not_applicable=0, unavailable=0, scored=5, eligible=4,
+               single=0, persistent=0, events=0)
+    if not ok:
+        out.update(windows=42, scored=42, eligible=39, single=31, persistent=24, events=5)
+    inside = dict(source="holdout_in_selection", rows=300, windows=5, not_applicable=0, unavailable=0, scored=5,
+                  eligible=4, single=0, persistent=0, events=0)
+    return {"available": True, "schema": 2, "window": 60, "persistence_k": 2, "holdout_golden_fpr": 0.0,
+            "groups": {"inside": inside, "outside": out}, "primary_group": "outside",
+            "drift": dict(windows=5, scored=5, single=5, eligible=4, persistent=4), "drift_recall": 1.0,
+            "recall_ok": True, "y_fpr_ok": None}
+
+
+_CRIT = {"min_windows": 0, "alarm_count": 2}
+
+
+def _pending(s, pid, v, ok=True):
+    return s.record_build(pid, path=f"A__v{v}.joblib", dataset="synthetic", golden_range=[0, 1],
+                          fingerprint_hi=0.9, acceptance=_acc(ok), activate=False, by="建模者")
+
+
+def test_pending_build_does_not_change_current(tmp_path):
+    """T6-1 WHY（使用者裁決 D2）：證據不足的模型可以存成候選，但不能設為現役；建模若仍隱含「設為現役」，
+    首頁、產線明細與異常證據就會用一個沒通過啟用關卡的模型。待啟用版本必須不動 current、留下 build_pending 稽核。"""
+    s = _store(tmp_path)
+    p = s.create_process(display_name="A", dataset="synthetic")
+    m1 = s.record_build(p["id"], path="A__v1.joblib", dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9)
+    m2 = _pending(s, p["id"], 2)
+    assert m2["pending_activation"] is True and m2["version"] == 2
+    assert s.get_process(p["id"])["current_model_id"] == m1["id"]
+    q = s.create_process(display_name="B", dataset="synthetic")
+    _pending(s, q["id"], 1)
+    assert s.current_model(q["id"]) is None  # 新製程只有待啟用版本：沒有現役
+    audit = [a for a in s.audit_log(p["id"]) if a["model_id"] == m2["id"]]
+    assert [a["action"] for a in audit] == ["build_pending"] and "待啟用" in audit[0]["detail"]
+
+
+def test_recompute_never_selects_pending(tmp_path):
+    """T6-2 WHY（新不變式）：current 永遠不指向待啟用版本。刪掉現役 v1 時，舊的「取最高版未刪」會把待啟用 v2
+    悄悄推上現役——等於繞過啟用關卡。還原製程也一樣不能選到它。"""
+    s = _store(tmp_path)
+    p = s.create_process(display_name="A", dataset="synthetic")
+    m1 = s.record_build(p["id"], path="A__v1.joblib", dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9)
+    _pending(s, p["id"], 2)
+    s.soft_delete_model(m1["id"])
+    assert s.get_process(p["id"])["current_model_id"] is None
+    s.soft_delete_process(p["id"])
+    s.restore_process(p["id"])
+    assert s.get_process(p["id"])["current_model_id"] is None
+
+
+def test_legacy_registry_without_pending_field(tmp_path):
+    """T6-3 WHY：舊 registry 沒有 pending_activation 欄位，舊模型都是「建好就設為現役」；讀進來現役不能變，
+    也不能被當成待啟用版本再啟用一次（重複寫入啟用紀錄、亂改現役）。"""
+    path = tmp_path / "registry.json"
+    s = AssetStore(str(path))
+    p = s.create_process(display_name="A", dataset="synthetic")
+    m1 = s.record_build(p["id"], path="A__v1.joblib", dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9)
+    d = json.loads(path.read_text(encoding="utf-8"))
+    for m in d["models"]:
+        m.pop("pending_activation", None)
+    path.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    s2 = AssetStore(str(path))
+    assert s2.current_model(p["id"])["id"] == m1["id"]
+    with pytest.raises(ValueError, match="只有待啟用的版本可以啟用"):
+        s2.activate_model(m1["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+
+
+def test_activate_is_gated_in_registry_layer(tmp_path):
+    """T6-4 WHY：關卡若只放在畫面（按鈕停用），任何其他呼叫端（工具、舊畫面、腳本）都能把不合格的版本設為現役。
+    關卡在 registry 層：有原因 → ActivationBlocked、檔案一個位元組都不變；沒填啟用人 → 拒絕；
+    criteria 必填（沒有預設值，呼叫端不能默默用寬鬆條件）；通過 → current 改變，稽核記下啟用人、理由與條件。"""
+    from health_index.deploy.assets import ActivationBlocked
+    path = tmp_path / "registry.json"
+    s = AssetStore(str(path))
+    p = s.create_process(display_name="A", dataset="synthetic")
+    bad = _pending(s, p["id"], 1, ok=False)
+    before = path.read_bytes()
+    with pytest.raises(ActivationBlocked) as exc:
+        s.activate_model(bad["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    assert [b["code"] for b in exc.value.blockers] == ["fpr_high_outside"] and "基準段外" in str(exc.value)
+    assert isinstance(exc.value, ValueError) and path.read_bytes() == before
+    good = _pending(s, p["id"], 2)
+    with pytest.raises(ValueError, match="啟用人"):
+        s.activate_model(good["id"], by="  ", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    with pytest.raises(TypeError):
+        s.activate_model(good["id"], by="王工", at="2026-10-07T10:00:00+08:00")  # criteria 必填
+    with pytest.raises(ActivationBlocked):  # 依目前設定的最少時段數判斷，不是建模當時的
+        s.activate_model(good["id"], by="王工", at="2026-10-07T10:00:00+08:00",
+                         criteria={"min_windows": 30, "alarm_count": 2})
+    rec = s.activate_model(good["id"], by="王工", at="2026-10-07T10:00:00+08:00", note="主管核可", criteria=_CRIT)
+    assert rec["pending_activation"] is False and rec["activated_by"] == "王工"
+    assert rec["activation_criteria"] == _CRIT and rec["activation_note"] == "主管核可"
+    assert s.get_process(p["id"])["current_model_id"] == good["id"]
+    act = next(a for a in s.audit_log(p["id"]) if a["action"] == "activate_model")
+    assert act["actor"] == "王工" and "主管核可" in act["detail"] and "最少 0 段" in act["detail"]
+    assert "持續告警" in act["detail"]
+
+
+def test_current_is_highest_activated_and_never_silently_changes(tmp_path):
+    """T6-9 WHY（相容紅隊 M1）：現役＝同製程「最高版、已啟用、未刪除」。若允許在 v3 已是現役時啟用較舊的 v2，
+    之後刪一個不相干的版本，重算就會把現役從 v2 悄悄換回 v3。所以較舊的待啟用版本不能啟用；
+    啟用 v3 後刪 v1，現役仍是 v3（現役只因明確動作改變）。"""
+    s = _store(tmp_path)
+    p = s.create_process(display_name="A", dataset="synthetic")
+    m1 = s.record_build(p["id"], path="A__v1.joblib", dataset="synthetic", golden_range=[0, 1], fingerprint_hi=0.9)
+    m2 = _pending(s, p["id"], 2)
+    m3 = _pending(s, p["id"], 3)
+    s.activate_model(m3["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    with pytest.raises(ValueError, match="較新的 v3 已是現役"):
+        s.activate_model(m2["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    s.soft_delete_model(m1["id"])
+    assert s.get_process(p["id"])["current_model_id"] == m3["id"]
+    s.soft_delete_model(m3["id"])  # 刪掉現役：退回最高版「已啟用」未刪（v1 已刪、v2 待啟用）→ 無現役
+    assert s.get_process(p["id"])["current_model_id"] is None
+
+
+def test_activate_refuses_deleted_version_or_deleted_process(tmp_path):
+    """WHY（設計 §6.1；新不變式「current 永不指向已刪除」）：已刪除的版本或已刪除製程的待啟用版本若能啟用，
+    current_model_id 會指向一個已刪除的東西——首頁、產線明細拿它評分，刪除就形同沒刪。要在 registry 層拒絕，
+    檔案一個位元組都不變（任何呼叫端都繞不過）。"""
+    path = tmp_path / "registry.json"
+    s = AssetStore(str(path))
+    p = s.create_process(display_name="A", dataset="synthetic")
+    gone = _pending(s, p["id"], 1)
+    s.soft_delete_model(gone["id"])
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="v1 已刪除，不能啟用"):
+        s.activate_model(gone["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    assert path.read_bytes() == before
+    q = s.create_process(display_name="B", dataset="synthetic")
+    orphan = _pending(s, q["id"], 1)
+    s.soft_delete_process(q["id"])
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="已刪除，不能啟用（請先還原）"):
+        s.activate_model(orphan["id"], by="王工", at="2026-10-07T10:00:00+08:00", criteria=_CRIT)
+    assert path.read_bytes() == before and s.get_process(q["id"])["current_model_id"] is None

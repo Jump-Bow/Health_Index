@@ -73,7 +73,8 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
                 realtime[key] = tl[key]
     else:
         reason = ("（找不到此產線）" if asset is None else
-                  asset.get("unavailable_reason") or _UNAVAIL.get(asset["status"], "（無現役模型）"))
+                  asset.get("unavailable_reason") or _pending_text(asset)
+                  or _UNAVAIL.get(asset["status"], "（無現役模型）"))
         realtime = {"unavailable": reason}
     return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history}
 
@@ -103,11 +104,24 @@ def realtime_figure(rt: dict) -> go.Figure:
     return fig
 
 
+def _pending_text(a: dict) -> str | None:
+    """沒有現役、只有待啟用版本的線（2026-10 第三步 3c）：寫「尚未啟用」而不是「尚未建立」，並附第一個原因。"""
+    pv = a.get("pending_version") if a.get("status") == "placeholder" else None
+    if not pv:
+        return None
+    why = (f"；未通過：{pv['first_reason']}" if pv.get("first_reason") else
+           "；符合啟用條件，可到監控設定啟用" if pv.get("allowed") else "")
+    return f"尚未啟用現役模型（另有待啟用 v{pv['version']}{why}）"
+
+
 # ---------- 呈現（layout-builds 驗證，視覺 NOT VERIFIED）----------
 def _line_card(a: dict, selected: bool) -> html.Div:
     txt, col = _STATUS.get(a["status"], _STATUS["unknown"])
+    pv = a.get("pending_version") if a["status"] == "placeholder" else None
+    if pv:  # 3c：建模被擋後不再顯示「待建模」（使用者會以為建模失敗而一再重建）
+        txt = f"○ 待啟用（v{pv['version']}）"
     hp = (f"健康度 {a['health']}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
-          else ("尚未建立監控模型" if a["status"] == "placeholder" else "（資料源不可得）"))
+          else (_pending_text(a) or "尚未建立監控模型") if a["status"] == "placeholder" else "（資料源不可得）")
     ai = a.get("active_incidents", 0)
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
     return html.Div([
@@ -135,7 +149,7 @@ def line_cards(overview: dict, selected_pid: str | None = None) -> list:
     ptxt = {"alarm": "有產線需確認", "healthy": "已監控產線未觸發告警", "empty": "尚無監控中產線",
             "data_unavailable": "部分產線資料無法判斷，請檢查資料來源"}[overview["plant_status"]]
     banner = html.Div(f"全廠：{ptxt}　·　{overview['n_monitored']} 監控中／{overview['n_alarm']} 告警／"
-                      f"{overview['n_placeholder']} 待建模",
+                      f"{overview['n_placeholder']} 待建模／待啟用",
                       className="pg-flash" if overview["plant_status"] == "alarm" else "",
                       style={"borderLeft": f"4px solid {pcol}", "background": "#f6f7f9", "padding": "10px 14px",
                              "color": pcol, "fontWeight": 500, "marginBottom": "12px"})
@@ -194,18 +208,35 @@ def _alarm_history_view(alarms: list) -> html.Div:
 
 
 def _model_info_view(history: dict) -> html.Div:
+    """模型資訊。2026-10 第三步 3c（相容紅隊 M2）：沒有現役時**不退回** models[-1]（會把待啟用版本寫成現役），
+    改寫「現役：無（另有待啟用 vN）」，待啟用版本的資訊標明尚未啟用；有現役時另列「另有 N 個待啟用版本」——只列比現役
+    新的（較舊的永遠不能啟用，不寫「查看與啟用」；3c 驗證者）。"""
     p = history["process"]
     cur = p.get("current_model_id")
     models = history.get("models", [])
-    cm = next((m for m in models if m["id"] == cur), models[-1] if models else None)
-    lines = [html.Div(f"資料源 {p['dataset']}　·　現役 {cur or '（無，待建模）'}　·　共 {len(models)} 個版本",
-                      style={"fontSize": "13px", "color": "#51607a"})]
+    pend = [m for m in models if m.get("pending_activation") and not m.get("deleted")]
+    cm = next((m for m in models if m["id"] == cur), None)
+    shown = cm or (max(pend, key=lambda m: m["version"]) if pend else None)
     if cm is not None:
+        head = f"現役 v{cm['version']}"
+    elif pend:
+        head = f"現役：無（另有待啟用 v{max(m['version'] for m in pend)}）"
+    else:
+        head = "現役 （無，待建模）"
+    lines = [html.Div(f"資料源 {p['dataset']}　·　{head}　·　共 {len(models)} 個版本",
+                      style={"fontSize": "13px", "color": "#51607a"})]
+    if shown is not None:
         from frontend import workbench as wb
+        cm = shown
         accs = wb.acceptance_brief(cm.get("acceptance"), history.get("criteria"))  # 新舊格式都能顯示
-        lines.append(html.Div(f"現役 v{cm['version']}｜golden {cm.get('golden_range')}｜{accs}｜"
+        label = f"現役 v{cm['version']}" if cm["id"] == cur else f"待啟用 v{cm['version']}（尚未啟用，不是現役）"
+        lines.append(html.Div(f"{label}｜golden {cm.get('golden_range')}｜{accs}｜"
                               f"建於 {cm['created_at'][:19]}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))
+        newer = [m for m in pend if m["id"] != cm["id"] and (cm["id"] != cur or m["version"] > cm["version"])]
+        if newer:
+            lines.append(html.Div(f"另有 {len(newer)} 個待啟用版本（" + "、".join(f"v{m['version']}" for m in newer)
+                                  + "），可在「版本與驗收紀錄」查看與啟用。", style={"fontSize": "12px", "color": "#946200"}))
         acc = cm.get("acceptance") or {}
         new = acc.get("schema") == 2  # 3b：加強檢查說明（舊紀錄寫「規則上線前」）與設定差異提示
         criteria = history.get("criteria") or {}

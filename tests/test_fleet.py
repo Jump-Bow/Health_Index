@@ -22,10 +22,19 @@ def _reg(tmp_path):
     return str(tmp_path / "registry.json"), str(tmp_path), str(tmp_path / "inc.json")
 
 
+def _activate(tmp_path, reg, md, model_id):
+    data = tmp_path / "ws"
+    data.mkdir(exist_ok=True)
+    return demo.activate_model_for_process(reg, md, str(data), model_id, by="王工程師", at=_AT)
+
+
 def _built_line(tmp_path, name="蒸餾A", area="常壓"):
+    """期望值改變（2026-10 第三步 3c，D2）：建模只存成待啟用版本，不再直接成為現役；需要「已監控產線」的測試，
+    照使用者流程建模後再啟用（synthetic (0,300) 符合啟用條件）。"""
     reg, md, inc = _reg(tmp_path)
     p = demo.create_process(reg, display_name=name, dataset="synthetic", at=_AT, area=area)
-    demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    _activate(tmp_path, reg, md, r["model"]["id"])
     return reg, md, inc, p["id"]
 
 
@@ -53,7 +62,8 @@ def test_line_detail_is_line_scoped(tmp_path):
     # WHY(b)：三部分都綁該線——別線的告警/歷史不得混入。
     reg, md, inc, pidA = _built_line(tmp_path, name="A線", area="區1")
     pB = demo.create_process(reg, display_name="B線", dataset="synthetic", at=_AT, area="區2")
-    demo.build_model_for_process(reg, md, pB["id"], golden=(0, 300), window=60, at=_AT)
+    rB = demo.build_model_for_process(reg, md, pB["id"], golden=(0, 300), window=60, at=_AT)
+    _activate(tmp_path, reg, md, rB["model"]["id"])  # 3c：建模後要啟用才是已監控產線
     IncidentStore(inc).open_incident(product=pidA, window=[0, 60], health=0.4, confidence=0.9, top_cause="x03")
     IncidentStore(inc).open_incident(product=pB["id"], window=[0, 60], health=0.4, confidence=0.9, top_cause="x07")
     d = flt.line_detail_data(reg, md, inc, pidA, window=60)
@@ -136,6 +146,8 @@ def test_line_detail_uses_model_window_and_matches_home(tmp_path):
     p = demo.create_process(reg, display_name="窗30", dataset="synthetic", at=_AT)
     built = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=30, at=_AT)
     assert built["saved"], built
+    # 期望值改變（3c，D2）：建模後沒有現役（asset 沒有 bundle）；先啟用（窗長 30 的 synthetic 符合啟用條件）再比對
+    _activate(tmp_path, reg, md, built["model"]["id"])
     d = flt.line_detail_data(reg, md, inc, p["id"], window=60)
     rt = d["realtime"]
     assert rt["window"] == 30
@@ -153,3 +165,17 @@ def test_realtime_figure_marks_segment_breaks_without_changing_traces():
     fig = flt.realtime_figure({"points": pts})
     assert len(fig.data[0].x) == 4
     assert [round(s.x0, 1) for s in fig.layout.shapes] == [2.5]
+
+
+def test_model_info_never_shows_pending_as_current(tmp_path):
+    """T6-10 WHY（相容紅隊 M2）：產線明細原本在沒有現役時退回 models[-1]，把待啟用版本寫成「現役 v1」，
+    主管會以為這條線已經用它在監控。只有待啟用版本時要寫「現役：無（另有待啟用 v1）」，待啟用版本的資訊要標明
+    尚未啟用；即時記錄也要說明是「尚未啟用」而不是「尚未建立」。"""
+    reg, md, inc = _reg(tmp_path)
+    p = demo.create_process(reg, display_name="待啟用線", dataset="synthetic", at=_AT)
+    demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT)
+    d = flt.line_detail_data(reg, md, inc, p["id"], window=60)
+    text = str(flt._model_info_view(d["model_info"]))
+    assert "現役：無（另有待啟用 v1）" in text and "現役 v" not in text and "尚未啟用" in text
+    assert "待啟用 v1" in d["realtime"]["unavailable"]
+    assert "待啟用（v1）" in str(flt._line_card(d["asset"], False))

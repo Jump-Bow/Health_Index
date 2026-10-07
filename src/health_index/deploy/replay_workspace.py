@@ -431,7 +431,12 @@ class ReplayWorkspace(CandidateWorkspace):
         _, p = self._process(registry, pid)
         models = read_model_catalog(registry, models_dir)
         model = next((m for m in models if m['id'] == p.get('current_model_id') and m['process_id'] == pid), None)
-        if model is None: raise ValueError('原版本模型不可用，無法建立回退快照；請先修復原版本。')
+        if model is None:
+            pending = [m for m in models if m['process_id'] == pid and m.get('is_pending')]
+            if not p.get('current_model_id') and pending:  # 2026-10 第三步 3c：講真正原因（沒有現役，只有待啟用）
+                raise ValueError(f"這條線還沒有啟用的現役模型（另有待啟用 v{max(m['version'] for m in pending)}），"
+                                 '請先在監控設定啟用。')
+            raise ValueError('原版本模型不可用，無法建立回退快照；請先修復原版本。')
         content = Path(model['artifact_path']).read_bytes()
         path, digest = self._seal(content, '.joblib')
         bundle = self._model(dict(path=path, sha256=digest))
