@@ -284,6 +284,13 @@ def _model_info_view(history: dict) -> html.Div:
     return html.Div(lines)
 
 
+def _threshold_note(asset):
+    """改了停機門檻之後，時間線依目前門檻重算、之前的待辦依當時門檻（lifecycle §6.3.1-4；P1-M3）。"""
+    from frontend import workbench as wb
+    note = wb.epoch_threshold_note((asset or {}).get("monitor_line"))
+    return html.P(note, className="pg-help", style={"color": wb.BLUE}) if note else None
+
+
 def detail_panel(detail: dict) -> html.Div:
     """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）。"""
     if 'workspace_view' in detail:
@@ -309,6 +316,7 @@ def detail_panel(detail: dict) -> html.Div:
     return html.Div([
         html.H2(name),
         html.P("歷史資料回播。下列時間與分數不代表現場已持續採集。", className="pg-help"),
+        _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
         _section("歷史健康趨勢", _realtime_view(detail["realtime"])),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),

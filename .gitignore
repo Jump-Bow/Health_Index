@@ -22,3 +22,6 @@ Thumbs.db
 
 # 待使用者確認後手動刪除的盤點暫存區
 TEMP/
+
+# 自動監控啟動檔（範本見 docs/guides/deploy_guide.md §2.3a；放在專案資料夾以外，不得寫入金鑰）
+start_monitor.cmd

@@ -6,6 +6,7 @@ WHY：待辦要對應「一段持續異常」。審查報告實測：舊做法�
 """
 import json
 import threading
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -478,54 +479,66 @@ def test_l2b_concurrent_upserts_and_human_actions_all_take_effect(tmp_path):
     assert all(len(it["evidence"]) == 2 and it["severity"] == "critical" for it in items)
 
 
-# ---------------- 異常證據頁 _run（本批仍由頁面觸發開案） ----------------
+# ---------------- 自動監控開案（P1-M3 起；原「異常證據頁 _run 開案」改由自動監控） ----------------
+# 期望值改變（P1-M3，監控設計 D-24、lifecycle §6.3.1-5「事件只有一個寫入者」）：以下各測試原本由異常證據頁（_run）
+# 觸發開案；批次 3 起頁面不再開案、改由自動監控（monitor.run_once）開。各測試的 WHY 與斷言不變，只把觸發者換成
+# 自動監控；「換模型重看」改成在登錄裡建新的現役版本（自動監控只用現役模型、換模型＝新 epoch）。頁面不開案另見
+# test_monitor_static.test_page_no_longer_opens_cases_and_says_who_does。
 
 def _page(tmp_path, monkeypatch, tl, *, detail=None):
-    from frontend import demo_app
     from health_index.deploy import demo
+    from health_index.deploy.assets import AssetStore
     models, ws = tmp_path / "models", tmp_path / "ws"
     models.mkdir(exist_ok=True)
     ws.mkdir(exist_ok=True)
     reg = str(models / "registry.json")
-    monkeypatch.setattr(demo_app, "_MODELS_DIR", str(models))
-    monkeypatch.setattr(demo_app, "_REGISTRY", reg)
-    monkeypatch.setattr(demo_app, "_INCIDENTS", str(models / "incidents.json"))
-    monkeypatch.setattr(demo_app, "_DATA_DIR", str(ws))
     p = demo.create_process(reg, display_name="A 線", dataset="synthetic", at="2026-01-01T00:00:00+08:00")
+    AssetStore(reg).record_build(p["id"], path="a_v2.joblib", dataset="synthetic", golden_range=(0, 10),
+                                 fingerprint_hi=1.0, at="2026-01-01T00:00:00+08:00")
     holder = {"tl": tl, "calls": 0}
 
     def fake_detail(*args, **kwargs):
         holder["calls"] += 1
         return detail or {"rbc_ranking": [["TI101", 0.8]], "layers": {"L1": {"unhealthy": True}},
                           "direction": {"variable": "TI101", "z": 2.5}}
-    monkeypatch.setattr(demo_app.demo, "score_timeline", lambda *a, **k: holder["tl"])
-    monkeypatch.setattr(demo_app.demo, "window_detail", fake_detail)
-    bundle = {"bundle_path": "unused", "dataset": "synthetic", "process_id": p["id"], "display_name": "A 線",
-              "model_id": "m-v2"}
-    return demo_app, bundle, holder, IncidentStore(str(models / "incidents.json"))
+    monkeypatch.setattr(demo, "score_timeline", lambda *a, **k: holder["tl"])
+    monkeypatch.setattr(demo, "window_detail", fake_detail)
+
+    def run(now=_NOW):
+        from health_index.deploy import monitor
+        rep = monitor.run_once(str(models), str(ws), now=now)
+        assert rep.exit_code == 0, rep.lines
+        return rep
+
+    def new_model(tl2):
+        AssetStore(reg).record_build(p["id"], path=f"a_v{len(AssetStore(reg).list_models(p['id'])) + 2}.joblib",
+                                     dataset="synthetic", golden_range=(0, 10), fingerprint_hi=1.0,
+                                     at="2026-02-01T00:00:00+08:00")
+        holder["tl"] = tl2
+    return SimpleNamespace(run=run, new_model=new_model, p=p), holder, IncidentStore(str(models / "incidents.json"))
 
 
 def test_page_seven_runs_open_seven_and_rerun_reopens_nothing(tmp_path, monkeypatch):
-    """I1＋I4（static 重播）WHY：異常證據頁看一次開 7 件；重新整理、再看一次，件數不變、檔案一個位元組都不變，
-    而且已存證據的最嚴重窗不再下鑽（重播同一段資料不必重算主因）。"""
-    ui, bundle, holder, store = _page(tmp_path, monkeypatch, _timeline("N" + "AAAN" * 7))
-    ui._run("results", bundle, "synthetic", 4)
+    """I1＋I4（static 重播）WHY：自動監控跑一輪開 7 件；再跑一輪，件數不變、檔案一個位元組都不變，而且同一個
+    epoch 不重算（每個期間的最嚴重窗只下鑽一次，重跑不再下鑽）。"""
+    page, holder, store = _page(tmp_path, monkeypatch, _timeline("N" + "AAAN" * 7))
+    page.run()
     items = store.list()
-    assert len(items) == 7 and all(it["line"]["id"] == bundle["process_id"] for it in items)
+    assert len(items) == 7 and all(it["line"]["id"] == page.p["id"] for it in items)
     assert all(it["episode"]["start_ts"] and it["stop_gap"]["minutes"] == 30 for it in items)
     raw = (tmp_path / "models" / "incidents.json").read_bytes()
     calls = holder["calls"]
-    assert calls >= 7
-    status = str(ui._run("results", bundle, "synthetic", 4)[0])
+    assert calls == 7
+    page.run()
     assert (tmp_path / "models" / "incidents.json").read_bytes() == raw
-    assert holder["calls"] - calls <= 1 and "最嚴重" in status  # 至多畫面摘要的最嚴重窗下鑽一次
+    assert holder["calls"] == calls
 
 
 def test_page_product_change_between_runs_opens_two(tmp_path, monkeypatch):
-    """I2 WHY：A（異常）→B→A（仍異常）在頁面上也要開 2 件；舊做法同線只有一件、代表時間可能落在 B。"""
+    """I2 WHY：A（異常）→B→A（仍異常）也要開 2 件；舊做法同線只有一件、代表時間可能落在 B。"""
     tl = _timeline("NAAA XX AAAN")
-    ui, bundle, _, store = _page(tmp_path, monkeypatch, tl)
-    ui._run("results", bundle, "synthetic", 4)
+    page, _, store = _page(tmp_path, monkeypatch, tl)
+    page.run()
     items = sorted(store.list(), key=lambda it: it["episode"]["start_ts"])
     assert len(items) == 2
     b0 = datetime.fromisoformat(tl["excluded_windows"][0]["ts"])
@@ -534,64 +547,65 @@ def test_page_product_change_between_runs_opens_two(tmp_path, monkeypatch):
 
 
 def test_page_new_model_rescoring_does_not_reopen_closed_case(tmp_path, monkeypatch):
-    """I3（改寫，頁面）WHY：舊做法換模型 evidence_id 就變、已關的案會被當成沒見過而重開一件。換 v3 重看同一段：
+    """I3（改寫）WHY：舊做法換模型 evidence_id 就變、已關的案會被當成沒見過而重開一件。換 v3 重看同一段：
     件數不變、證據兩筆、沒有紅框。"""
-    ui, bundle, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAAN"))
-    ui._run("results", bundle, "synthetic", 4)
+    page, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAAN"))
+    page.run()
     iid = store.list()[0]["id"]
     store.close(iid, note="已處置", by="乙")
-    holder["tl"] = _timeline("NAAAN", model="v3")
-    ui._run("results", {**bundle, "model_id": "m-v3"}, "synthetic", 4)
+    page.new_model(_timeline("NAAAN", model="v3"))
+    page.run()
     items = store.list()
     assert len(items) == 1 and items[0]["status"] == "closed"
     assert len(items[0]["evidence"]) == 2 and items[0]["after_close"]["count"] == 0
 
 
 def test_page_new_model_flagging_one_more_window_does_not_red_frame_closed_case(tmp_path, monkeypatch):
-    """I3（頁面，驗證者反例）WHY：本批唯一的開案路徑是靜態重播，資料永遠不會變長；換模型在同一份資料上多判一窗
-    超標，不得讓已關的案出現「關案之後的資料仍有 N 段異常」。頁面寫入的證據要帶「已評到的資料時間」才擋得住。"""
-    ui, bundle, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAANN"))
-    ui._run("results", bundle, "synthetic", 4)
+    """I3（驗證者反例）WHY：示範線的資料永遠不會變長；換模型在同一份資料上多判一窗超標，不得讓已關的案出現
+    「關案之後的資料仍有 N 段異常」。寫入的證據要帶「已評到的資料時間」才擋得住。"""
+    page, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAANN"))
+    page.run()
     [it] = store.list()
     assert it["evidence"][0]["data_until_ts"] == _until("NAAANN")
     store.close(it["id"], note="已處置", by="乙")
-    holder["tl"] = _timeline("NAAAAN", model="v3")
-    ui._run("results", {**bundle, "model_id": "m-v3"}, "synthetic", 4)
+    page.new_model(_timeline("NAAAAN", model="v3"))
+    page.run()
     [after] = store.list()
     assert len(after["evidence"]) == 2 and after["after_close"]["count"] == 0
 
 
 def test_page_new_model_with_different_window_on_same_data_raises_no_red_frame(tmp_path, monkeypatch):
-    """I3（頁面，窗長不同；驗證者 probe_tail）WHY：時間線每窗不重疊、尾端湊不滿一窗的列不評分；精靈的窗長由使用者
-    自己填。同一份 22 列的資料：v2 窗長 4 只評到第 19 列，v3 窗長 3 評到第 20 列。異常延續到資料結尾時，v3 最後
-    一窗結束得比 v2 晚——但那幾列在關案前就已經存在，不是關案後的新資料。基準若取「最後一個完整窗的結束」，
-    換一個窗長就出現假紅框；要取「這次實際讀到的資料的最後一列」。"""
+    """I3（窗長不同；驗證者 probe_tail）WHY：時間線每窗不重疊、尾端湊不滿一窗的列不評分。同一份 22 列的資料：
+    v2 窗長 4 只評到第 19 列，v3 窗長 3 評到第 20 列。異常延續到資料結尾時，v3 最後一窗結束得比 v2 晚——但那幾列在
+    關案前就已經存在，不是關案後的新資料。基準若取「最後一個完整窗的結束」，換一個窗長就出現假紅框；要取「這次實際
+    讀到的資料的最後一列」。"""
     from frontend import workbench as wb
     v2 = _timeline("NAAAA", n_rows=22)  # 窗長 4：評到第 0–19 列，第 20、21 列湊不滿一窗
-    ui, bundle, holder, store = _page(tmp_path, monkeypatch, v2)
-    ui._run("results", bundle, "synthetic", 4)
+    page, holder, store = _page(tmp_path, monkeypatch, v2)
+    page.run()
     [it] = store.list()
     assert it["evidence"][0]["data_until_ts"] == _ts(21) and it["evidence"][0]["data_until_row"] == 22
     store.close(it["id"], note="已處置", by="乙")
     v3 = _timeline("NAAAAAA", model="v3", w=3, n_rows=22)  # 窗長 3：最後一窗 [18, 21) 結束在第 20 列
     assert v3["all_points"][-1]["evaluated_at"] > v2["all_points"][-1]["evaluated_at"]  # 反例的前提
-    holder["tl"] = v3
-    ui._run("results", {**bundle, "model_id": "m-v3"}, "synthetic", 3)
+    page.new_model(v3)
+    page.run()
     [after] = store.list()
     assert len(after["evidence"]) == 2 and after["after_close"]["count"] == 0
     assert "關案之後的資料仍有" not in str(wb.event_list({"incidents": [after]}, {}, status="all"))
 
 
 def test_page_closed_case_gets_red_frame_when_later_data_keeps_alarming(tmp_path, monkeypatch):
-    """I3b（頁面）WHY：頁面寫入的證據都帶 data_until；關案後再看**更長**的資料、同一段異常仍在超標 → 卡片要出現
-    紅框提醒重開（但不自動重開）。修假紅框的基準不能讓關案後真正的新資料被吞掉。"""
+    """I3b WHY：寫入的證據都帶 data_until；關案後新的評分看到**更長**的資料、同一段異常仍在超標 → 卡片要出現紅框
+    提醒重開（但不自動重開）。修假紅框的基準不能讓關案後真正的新資料被吞掉。（示範線的資料不會自己變長，這裡用
+    換版本的新 epoch 讀到較長的資料來模擬。）"""
     from frontend import workbench as wb
-    ui, bundle, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAA", n_rows=18))
-    ui._run("results", bundle, "synthetic", 4)
+    page, holder, store = _page(tmp_path, monkeypatch, _timeline("NAAA", n_rows=18))
+    page.run()
     [it] = store.list()
     store.close(it["id"], note="已處置", by="乙")
-    holder["tl"] = _timeline("NAAAAAA", n_rows=30)
-    ui._run("results", bundle, "synthetic", 4)
+    page.new_model(_timeline("NAAAAAA", n_rows=30))
+    page.run()
     [after] = store.list()
     assert after["status"] == "closed" and after["after_close"]["count"] == 3
     assert "由 乙 關案，但關案之後的資料仍有 3 段異常" in str(wb.event_list({"incidents": [after]}, {}, status="all"))
@@ -604,8 +618,8 @@ def test_page_quality_episode_is_its_own_incident(tmp_path, monkeypatch):
         p.update(y_quality_raw=p["raw_alarm"], y_quality_persisted=p["persisted_alarm"], y_map_health=None,
                  yhat_drift_z=3.0)
     tl["has_y_mapping"] = True
-    ui, bundle, _, store = _page(tmp_path, monkeypatch, tl)
-    ui._run("results", bundle, "synthetic", 4)
+    page, _, store = _page(tmp_path, monkeypatch, tl)
+    page.run()
     kinds = sorted(it["kind"] for it in store.list())
     assert kinds == ["process", "quality"]
     q = next(it for it in store.list() if it["kind"] == "quality")
@@ -633,9 +647,10 @@ def test_event_card_red_frame_only_for_new_data_after_close(tmp_path):
 
 def test_real_timeline_page_opens_traceable_incident_and_replay_is_byte_identical(tmp_path, monkeypatch):
     """I4＋I13（真實資料、不換假時間線）WHY：score_timeline 要真的帶出段起點時間與資料產品、window_detail 要帶出
-    偏高偏低，否則待辦的這些欄位在產品上永遠是空的；同一模型重看同一份資料，事件檔一個位元組都不變。"""
+    偏高偏低，否則待辦的這些欄位在產品上永遠是空的；同一模型重看同一份資料，事件檔一個位元組都不變。
+    期望值改變（P1-M3）：開案者由異常證據頁改為自動監控；頁面（不論從精靈或產線頁進入）一個位元組都不寫。"""
     from frontend import demo_app as ui
-    from health_index.deploy import demo
+    from health_index.deploy import demo, monitor
     models, ws = tmp_path / "models", tmp_path / "ws"
     models.mkdir()
     ws.mkdir()
@@ -650,6 +665,9 @@ def test_real_timeline_page_opens_traceable_incident_and_replay_is_byte_identica
     bundle = {"bundle_path": str(models / r["model"]["path"]), "dataset": "synthetic", "process_id": p["id"],
               "display_name": "合成線", "model_id": r["model"]["id"]}
     ui._run("results", bundle, "synthetic", 60)
+    ui._run("results", {k: v for k, v in bundle.items() if k != "model_id"}, "synthetic", 60)
+    assert not (models / "incidents.json").exists()  # 頁面不開案
+    assert monitor.run_once(str(models), str(ws), now=_NOW).exit_code == 0
     items = IncidentStore(ui._INCIDENTS).list()
     assert items, "合成資料有已知偏移，應該開出待辦"
     it = items[0]
@@ -667,14 +685,10 @@ def test_real_timeline_page_opens_traceable_incident_and_replay_is_byte_identica
     assert it["direction"] and it["direction"]["text"] and it["top_contributors"]
     assert it["stop_gap"]["minutes"] == 30 and it["stop_gap"]["policy_version"] is not None
     raw = (models / "incidents.json").read_bytes()
-    ui._run("results", bundle, "synthetic", 60)
-    assert (models / "incidents.json").read_bytes() == raw
-    # WHY（驗證者 probe2）：產線頁「查看結果」（_open_model）給的 bundle 沒有 model_id；同一個模型從另一個入口看，
-    # 不得被當成換了模型（多一筆證據、多一條「併入新證據」歷程、事件檔被改寫、每個期間重算下鑽）。
+    assert monitor.run_once(str(models), str(ws), now="2026-10-08T09:30:00+08:00").exit_code == 0
     ui._run("results", {k: v for k, v in bundle.items() if k != "model_id"}, "synthetic", 60)
     assert (models / "incidents.json").read_bytes() == raw
     assert all(len(x["evidence"]) == 1 for x in IncidentStore(ui._INCIDENTS).list())
-
 
 
 def test_direction_ignores_missing_values_and_never_shows_nan():

@@ -133,20 +133,38 @@ def test_ui_unknown_and_pending_status_are_not_green():
                            "spe_mean": None, "gsi_mean": None}])
 
 
-def test_old_severe_incident_does_not_hide_new_milder_evidence(tmp_path, monkeypatch):
+def test_old_severe_incident_does_not_hide_new_milder_evidence(tmp_path):
+    """WHY：已關的嚴重舊案不能把之後另一段較輕的持續異常吞掉（舊做法用證據編號判斷「看過沒」）。
+    期望值改變（P1-M3）：原本經 demo.ingest_incidents（舊 open_incident／unseen_windows 開案路徑，已移除，正式待辦
+    只由自動監控開）測；改用自動監控同一套「每窗分數 → 期間 → upsert_episode」（demo.incident_plans）。
+    第二段被正常窗隔開＝另一件；同樣的資料再看一次，不再多開。"""
     from health_index.deploy import demo
-    a = dict(start=0, end=4, health_index=.1, confidence=.8, persisted_alarm=True, evidence_id="a")
-    b = dict(start=8, end=12, health_index=.3, confidence=.8, persisted_alarm=True, evidence_id="b")
-    timeline = {"product": "A", "model_version": "v1", "all_points": [a]}
-    monkeypatch.setattr(demo, "score_timeline", lambda *args, **kwargs: timeline)
-    monkeypatch.setattr(demo, "window_detail", lambda *args, **kwargs: {"rbc_ranking": []})
+
+    def pt(i, raw, persisted, h):
+        return dict(start=i * 4, end=i * 4 + 4, start_ts=None, end_ts=None, status="ok", new_segment=False,
+                    raw_alarm=raw, persisted_alarm=persisted, health_index=h, confidence=.8, evidence_id=f"e{i}")
+    a = [pt(0, True, False, .1), pt(1, True, True, .1), pt(2, False, False, .9)]
+    b = [pt(3, True, False, .3), pt(4, True, True, .3)]
     path = str(tmp_path / "events.json")
-    first = demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)
-    IncidentStore(path).close(first["incident_id"], note="resolved", by="engineer")
-    timeline["all_points"] = [a, b]
-    second = demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)
-    assert second["incident_id"] != first["incident_id"]
-    assert not demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)["opened"]
+    store = IncidentStore(path)
+    line = {"id": "A", "created_at": "2026-01-01T00:00:00+08:00", "display_name": "A"}
+
+    def upsert(points):
+        out = []
+        for plan in demo.incident_plans(points, key="static|e1", evidence={"model_version": "v1"},
+                                        detail=lambda w: {"top_cause": "T", "top_contributors": [],
+                                                          "n_layers_consistent": 0, "direction": None},
+                                        until_ts=None, until_row=points[-1]["end"], kinds=("process",)):
+            plan.pop("kind")
+            out.append(store.upsert_episode(line=line, kind="process", source_mode="static", **plan))
+        return out
+    [(first, _)] = upsert(a)
+    store.close(first["id"], note="resolved", by="engineer")
+    outcomes = upsert(a + b)
+    # 第一段只是證據的「已讀到的資料範圍」變長（併入、不重開、沒有紅框）；第二段另開一件
+    assert [o for _, o in outcomes] == ["merged", "created"] and outcomes[1][0]["id"] != first["id"]
+    assert outcomes[0][0]["status"] == "closed" and outcomes[0][0]["after_close"]["count"] == 0
+    assert [o for _, o in upsert(a + b)] == ["unchanged", "unchanged"]
 
 
 def test_empty_start_does_not_bind_a_source_before_any_window_is_scored():
@@ -158,6 +176,9 @@ def test_empty_start_does_not_bind_a_source_before_any_window_is_scored():
 
 
 def test_ui_rereading_alarm_retains_summary_without_reopening(tmp_path, monkeypatch):
+    """WHY：重新整理異常證據頁時，最嚴重窗的摘要與主因要一樣看得到。
+    期望值改變（P1-M3，lifecycle §6.3.1-5）：原本頁面看一次就開一件、關案後重看不重開；批次 3 起頁面一律不開案
+    （待辦只由自動監控開），所以重看兩次事件檔都不存在。"""
     from frontend import demo_app
     p = dict(start=0, end=4, health_index=.2, confidence=.8, persisted_alarm=True,
              raw_alarm=True, status="alarm", evidence_id="a", spe_mean=1., gsi_mean=.5, region="other")
@@ -167,12 +188,10 @@ def test_ui_rereading_alarm_retains_summary_without_reopening(tmp_path, monkeypa
     monkeypatch.setattr(demo_app, "_INCIDENTS", str(tmp_path / "events.json"))
     bundle = {"bundle_path": "unused"}
     first = demo_app._run("results", bundle, "A", 4)[0]
-    store = IncidentStore(demo_app._INCIDENTS)
-    store.close(store.list()[0]["id"], note="resolved", by="engineer")
     again = demo_app._run("results", bundle, "A", 4)[0]
     assert "最嚴重" in str(first) and "最嚴重" in str(again)
     assert "temperature" in str(again)
-    assert len(store.list()) == 1 and store.list()[0]["status"] == "closed"
+    assert not (tmp_path / "events.json").exists()
 
 
 def test_ui_unavailable_has_no_green_quality_or_status(tmp_path, monkeypatch):
@@ -229,18 +248,19 @@ def test_pending_replay_opens_no_incidents(tmp_path, monkeypatch):
 
 
 def test_unknown_or_activated_bundle_keeps_existing_event_behavior(tmp_path, monkeypatch):
-    """T6-7b WHY（相容紅隊 M3）：擋事件的判定只能對到「registry 中 pending_activation 為 True 的紀錄」。若擴大成
-    「找不到紀錄就不開事件」，舊的、沒帶 model_id 的回播與已啟用的版本都會悄悄失去事件。對不到紀錄、或同一版本
-    啟用之後，要照常開事件。"""
-    from health_index.deploy import demo
+    """T6-7b WHY（相容紅隊 M3）：擋事件的判定只能對到「registry 中 pending_activation 為 True 的紀錄」，已啟用的版本
+    要照常開事件。期望值改變（P1-M3）：開案改由自動監控（頁面一律不開案）；自動監控只用現役模型——待啟用時不開、
+    同一版本啟用之後照常開。頁面對不到紀錄的舊回播，畫面照常顯示、不加「尚未啟用」。"""
+    from health_index.deploy import demo, monitor
     ui, reg, bundle = _pending_line(tmp_path, monkeypatch)
-    unknown = {**bundle, "model_id": None, "bundle_path": str(tmp_path / "models" / "someone_else.joblib")}
-    ui._run("results", unknown, "A", 4)
-    assert len(IncidentStore(ui._INCIDENTS).list()) == 1
-    IncidentStore(ui._INCIDENTS).close(IncidentStore(ui._INCIDENTS).list()[0]["id"], note="ok", by="engineer")
     data = tmp_path / "ws"; data.mkdir()
+    unknown = {**bundle, "model_id": None, "bundle_path": str(tmp_path / "models" / "someone_else.joblib")}
+    status_unknown = str(ui._run("results", unknown, "A", 4)[0])
+    assert "尚未啟用" not in status_unknown and not (tmp_path / "models" / "incidents.json").exists()
+    assert monitor.run_once(ui._MODELS_DIR, str(data), now="2026-10-07T10:30:00+08:00").exit_code == 0
+    assert IncidentStore(ui._INCIDENTS).list() == []  # 只有待啟用版本：自動監控不評分、不開案
     demo.activate_model_for_process(reg, ui._MODELS_DIR, str(data), bundle["model_id"], by="王工", at="2026-10-07T11:00:00+08:00")
-    monkeypatch.setattr(ui, "_INCIDENTS", str(tmp_path / "models" / "incidents_after.json"))
     status = str(ui._run("results", bundle, "A", 4)[0])
     assert "尚未啟用" not in status and "最嚴重" in status
+    assert monitor.run_once(ui._MODELS_DIR, str(data), now="2026-10-07T11:30:00+08:00").exit_code == 0
     assert len(IncidentStore(ui._INCIDENTS).list()) == 1  # 已啟用的同一版本：照常開事件

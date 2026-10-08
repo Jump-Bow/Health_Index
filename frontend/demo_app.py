@@ -633,6 +633,8 @@ def _results_view():
         ]),
         _LEGEND,
         dcc.Loading(html.Div(id="run-status", style={"margin": "8px 0", "fontSize": "18px", "fontWeight": 500})),
+        html.Div([_btn("立即檢查這條線", "monitor-check"), html.Div(id="monitor-check-result", role="status")],
+                 className="pg-actions"),
         html.Details([html.Summary("判讀顯示與門檻試算（選用）"),
             dcc.RadioItems(id="role-sel", value="operator", inline=True, options=[
                 {"label": " 操作指引", "value": "operator"}, {"label": " 工程師指標", "value": "engineer"}]),
@@ -1732,11 +1734,6 @@ def _bundle_stop_gap(bundle):
     return {"value": eff["value"], "source": "global", "line_name": None, "line": None, "unbound": True}
 
 
-def _policy_version():
-    """待辦記錄開案時用的判斷規則版本（停機門檻可追溯；stopgap §3.3 #6）；沒有工作區 → None。"""
-    return int(policy.read(_DATA_DIR)["version"]) if _DATA_DIR else None
-
-
 def _pending_model(bundle):
     """回播的 bundle 若對到 registry 中 ``pending_activation is True`` 的紀錄，回傳該紀錄；其餘一律 None（相容紅隊 M3：
     沒有 process_id、對不到紀錄、登錄讀不到時維持現行行為，不擴大擋事件的範圍）。"""
@@ -1757,6 +1754,57 @@ def _bundle_model(bundle):
     name = os.path.basename(str(bundle.get("bundle_path") or ""))
     return next((x for x in models if x["id"] == bundle.get("model_id")), None) if bundle.get("model_id") else \
         next((x for x in models if os.path.basename(str(x.get("path") or "")) == name), None)
+
+
+def _monitor_notice(pid):
+    """異常證據頁頂端（監控設計 §9.3、D-24）：這一頁只顯示評分、不開待辦；寫出自動監控上次何時跑過。
+    「立即檢查這條線」按鈕在版面固定位置（``monitor-check``）。讀狀態失敗不影響評分畫面。"""
+    from health_index.deploy import monitor
+    try:
+        s = monitor.status(_MODELS_DIR, _DATA_DIR)
+    except Exception as exc:  # noqa: BLE001 —— 只是說明文字
+        return wb.notice("待辦由自動監控開立", f"這一頁只顯示評分結果，不會開待辦。自動監控狀態讀不到：{exc}", "unknown")
+    run = s.get("last_run") or s.get("last_check")
+    if run is None:
+        last = "自動監控還沒有執行過：沒人開網頁時不會評分、也不會開待辦，請依手冊設定排程"
+    else:
+        last = f"上次 {wb.shown_time(run.get('finished_at') or run.get('started_at'))}"
+    hint = "；可按下方「立即檢查這條線」馬上跑一次（只處理這條線）" if pid else ""
+    note = None
+    if pid:  # 改過停機門檻：時間線依目前門檻重算，之前的待辦依當時門檻（lifecycle §6.3.1-4）
+        try:
+            ref = policy.line_ref(AssetStore(_REGISTRY).get_process(pid))
+            body = s["lines"].get(monitor.line_key(ref)) if ref and ref.get("created_at") else None
+            note = wb.epoch_threshold_note(body)
+        except (KeyError, ValueError, OSError):
+            note = None
+    return wb.notice("待辦由自動監控開立", f"這一頁只顯示評分結果，不會開待辦。待辦由自動監控開立（{last}）{hint}。"
+                     + (note or ""), "info" if run is not None else "unknown")
+
+
+@app.callback(Output("monitor-check-result", "children"), Input("monitor-check", "n_clicks"),
+              State("bundle-store", "data"), prevent_initial_call=True, running=wb.busy_controls("monitor_check"))
+def _monitor_check_now(n_clicks, bundle):
+    """「立即檢查這條線」（§9.3）：在網頁裡跑一次自動監控、只處理這條線；拿不到 monitor.lock → 明講、不等。"""
+    if not n_clicks:
+        return no_update
+    pid = (bundle or {}).get("process_id")
+    if not pid:
+        return wb.notice("這個模型沒有綁定產線", "自動監控只評登錄裡的產線；請從首頁或監控設定進入這條線。", "unknown")
+    from health_index.deploy import monitor
+    try:
+        rep = monitor.run_once(_MODELS_DIR, _DATA_DIR, only=pid, interactive=True)
+    except Exception as exc:  # noqa: BLE001
+        return wb.notice("這次檢查沒有完成", str(exc), "warning")
+    if rep.status == "busy":
+        return wb.notice("自動監控正在執行", "排程或監控視窗正在跑這一輪，請稍後再看結果（不會重複開案）。", "unknown")
+    if rep.fatal:
+        title = "自動監控意外中止" if rep.fatal.get("code") == monitor.UNEXPECTED else "自動監控無法開始"
+        return wb.notice(title, rep.fatal.get("message") or "", "warning")
+    line = next(iter(rep.lines.values()), {})
+    if line.get("failed"):
+        return wb.notice("這條線檢查失敗", line.get("message") or "", "warning")
+    return wb.notice("已檢查這條線", (line.get("message") or "完成") + "。結果已寫入待辦清單。")
 
 
 # ---------- 結果（進入 results 屏時評分）----------
@@ -1791,42 +1839,22 @@ def _run(screen, bundle, name, window):
     evidence = tl.get("all_points", pts)
     if _workspace_head(bundle):
         return _workspace_result(bundle)
-    # P0-3：上次的使用版本在目前工作區找不到 → 不顯示舊模型 v1 的結果；事件資料不見或損壞 → 照常評分但不開事件。
+    # P0-3：上次的使用版本在目前工作區找不到 → 不顯示舊模型 v1 的結果；事件資料不見或損壞 → 照常評分（說明照列）。
     st = storage.inspect(_storage_ctx())
     if pid in st.lines:
         return wb.notice("這條線的使用版本找不到", st.lines[pid], "unknown"), go.Figure(), go.Figure(), []
     events_blocked = st.blocks("open_incident", pid)
-    pending_rec = _pending_model(bundle)  # 3c：回播待啟用版本只看表現，不建立事件
-    # P1-2（監控設計批次 2；本批仍由頁面觸發）：一段持續異常＝一件待辦。由分數推出持續異常期間（episodes），
-    # 逐期間 upsert_episode（線身分＋種類＋資料時間重疊去重）：重新整理、換模型重看都併入原案，不重開。
-    # 主因下鑽只對還沒存過的最嚴重窗做（已存證據直接沿用）；寫入在 legacy_write_guard 內（與套用互斥）。
-    inc_store = None if events_blocked or pending_rec else IncidentStore(_INCIDENTS)
+    pending_rec = _pending_model(bundle)  # 3c：回播待啟用版本只看表現
+    # P1-M3（監控設計 D-24、lifecycle §6.3.1-5：事件只有一個寫入者）：這一頁只顯示評分結果，**不開待辦**；
+    # 待辦一律由自動監控開立（沒人開網頁也會開）。頁面提供「立即檢查這條線」（在網頁裡跑一次自動監控、只處理這條線）。
     all_alarmed = [p for p in evidence if p["persisted_alarm"]]
-    tag_map = demo.tag_map_for(_MODELS_DIR, name)  # 事件肇因也顯 DCS 位號（紅隊現場工程師）
+    tag_map = demo.tag_map_for(_MODELS_DIR, name)  # 肇因也顯 DCS 位號（紅隊現場工程師）
 
     def _detail(p):
         return demo.incident_detail(bundle["bundle_path"], name, p["start"], p["end"], tag_map=tag_map)
-    plans = []
-    if inc_store is not None:
-        # 證據 key 用登錄裡的模型 id：精靈的 bundle 有 model_id、產線頁「查看結果」的沒有（改比檔名查得）；同一個模型
-        # 從哪個入口看都是同一筆證據（否則被當成換模型：多一筆證據與歷程、事件檔被改寫、每個期間重算下鑽）。
-        model_key = (_bundle_model(bundle) or {}).get("id") or bundle.get("model_id") or tl.get("model_version")
-        plans = demo.timeline_incident_plans(tl, dataset=name, model_key=model_key,
-                                             detail=_detail, known=demo.known_incident_evidence(inc_store.list(product=pid)))
-    tops = {(pl["episode"]["worst"]["start"], pl["episode"]["worst"]["end"]): pl["top_cause"]
-            for pl in plans if pl["kind"] == "process"}
-    line = sg.get("line") or {"id": str(pid), "created_at": None, "display_name": bundle.get("display_name") or name}
-    stop_gap = {"minutes": sg["value"], "source": sg["source"], "policy_version": _policy_version()}
-    alive = (lambda: _registered_process_active(bundle)) if bundle.get("process_id") else None
-    from health_index.deploy.replay_workspace import ReplayWorkspace
-    with ReplayWorkspace(_DATA_DIR).legacy_write_guard(_REGISTRY, pid) as may_write:
-        if may_write and inc_store is not None:
-            for plan in plans:  # 鎖內重讀登錄（line_alive）：刪除中的線不開新案
-                if inc_store.upsert_episode(line=line, display_name=line.get("display_name") or name,
-                                            source_mode="static", stop_gap=stop_gap, line_alive=alive,
-                                            **plan)[1] == "line_deleted":
-                    break
-    if not may_write:
+    worst = min(all_alarmed, key=lambda p: p["health_index"]) if all_alarmed else None
+    worst_top = _detail(worst)["top_cause"] if worst is not None else None  # 下鑽較慢：算完再確認使用版本
+    if _workspace_head(bundle):  # 計算期間這條線剛被切到工作區版本：顯示新版本，不顯示舊模型的結果
         return _workspace_result(bundle)
     xs = [p.get("ts") or p["start"] for p in pts]  # wall-clock（對齊 DCS/historian）；ymap 也用
     fig = _timeline_fig(pts, 0.6)
@@ -1865,9 +1893,8 @@ def _run(screen, bundle, name, window):
             if tl.get("subsampled") else "")
     # 粗→細中層：最嚴重窗摘要（① 健康指標總覽 → ② 為什麼超標 → ③ 點窗看製程參數）
     worst_line = html.Span()
-    if all_alarmed:
-        w = min(all_alarmed, key=lambda p: p["health_index"])
-        worst_top = tops.get((w["start"], w["end"])) or _detail(w)["top_cause"]
+    if worst is not None:
+        w = worst
         worst_line = html.Div(f"② 最嚴重：窗 [{w['start']}:{w['end']}]　主因 {worst_top}　健康 {wb.hi3(w['health_index'])}"
                               f"　可信 {w['confidence']}（點下方時間線該紅點看完整肇因與製程參數）",
                               style={"color": _BAD, "fontSize": "13px", "fontWeight": 400, "marginTop": "4px"})
@@ -1902,6 +1929,7 @@ def _run(screen, bundle, name, window):
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
         wb.notice(f"這是尚未啟用的版本 v{pending_rec['version']}：只回播歷史資料，不建立事件。",
                   "啟用為現役之前，首頁與待辦不使用這個版本。", "warning") if pending_rec else None,
+        _monitor_notice(bundle.get("process_id")),  # P1-M3：放在 msg 之後，不改 children[1] 的位置
         *wb.timeline_notes(tl),  # P0-9：三處共用的告警口徑說明（放在 msg 之後，不改 children[1] 的位置）
         # P1-0 §4.4：停機門檻不大於取樣間隔時，一鍵到這條線的設定處（沒綁產線時不知道是哪條線，不放）
         wb.stop_gap_button(pid, "results")
@@ -2366,13 +2394,35 @@ def _events_for_line(clicks, clear, _nav=0):
 def _event_evidence(clicks):
     if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get("value"):
         return no_update
+    return _event_evidence_view(ctx.triggered_id["id"])
+
+
+def _worst_evidence(it):
+    """這件待辦目前的最嚴重窗是哪一筆證據給的（卡片的資料時間與下鑽窗跟著它；P1-M3，批次 2 留下的 (a)）。"""
+    w = list(it.get("window") or [])
+    hits = [e for e in it.get("evidence") or []
+            if [(e.get("worst") or {}).get("start"), (e.get("worst") or {}).get("end")] == w]
+    return hits[-1] if hits else None
+
+
+def _event_evidence_view(incident_id):
     try:
-        it = next(i for i in IncidentStore(_INCIDENTS).list() if i["id"] == ctx.triggered_id["id"])
+        it = next(i for i in IncidentStore(_INCIDENTS).list() if i["id"] == incident_id)
+        ev = _worst_evidence(it)
+        if ev is not None and ev.get("source_mode") == "workspace":
+            # 資料管理報告的列號是段內列號：拿登錄資料集重算會指到別的資料，只指路、不重算
+            return wb.notice(f"{it['id']} · 異常證據",
+                             f"這件待辦依資料管理的驗證報告「{ev.get('report_title') or ev.get('report_id')}」開立"
+                             f"（{it.get('title_prefix') or '離線回播'}）。最嚴重時段（資料時間 "
+                             f"{wb.incident_time(it, it.get('detected_at'))}）的逐窗證據請到「資料管理 → 驗證與使用版本」"
+                             "查看該份報告；這裡不拿登錄資料重算，以免對到別的資料。")
         store = AssetStore(_REGISTRY)
         p = store.get_process(it["product"])
         models = store.list_models(it["product"], include_deleted=True)
+        m = next((m for m in models if m["id"] == ev.get("model_key")), None) if ev is not None else None
         version = it.get("model_version")
-        m = next((m for m in models if m["created_at"] == version), None) if version else store.current_model(it["product"])
+        if m is None:
+            m = next((m for m in models if m["created_at"] == version), None) if version else store.current_model(it["product"])
         if m is None:
             raise ValueError("找不到事件對應的模型版本，請先查看模型歷史。")
         d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), p["dataset"], *it["window"],
@@ -2381,8 +2431,10 @@ def _event_evidence(clicks):
             return wb.notice("此窗目前無法判讀", str(d.get("reasons") or d.get("verdict")), "unknown")
         causes = d.get("rbc_ranking", [])[:8]
         return html.Section([html.H3(f"{it['id']} · 異常證據"),
-            wb.notice("核對當時的製程與量測", f"{p['display_name']} · 資料窗 {it['window']} · 模型 v{m['version']}"
-                      + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version else "。使用事件對應模型重算。")),
+            wb.notice("核對當時的製程與量測", f"{p['display_name']} · 資料窗 {it['window']}（資料時間 "
+                      f"{wb.incident_time(it, it.get('detected_at'))}）· 模型 v{m['version']}"
+                      + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version and ev is None
+                         else "。使用這件待辦最嚴重時段對應的模型重算。")),
             html.P(f"原事件：{it.get('top_cause') or '待查'}", className="pg-help"),
             wb.quality_evidence(d.get("soft_sensor") or {}) if it.get("kind") == "quality" else html.Div(),
             html.Table([html.Thead(html.Tr([html.Th("優先核對的製程參數"), html.Th("偏移貢獻")]))] +

@@ -94,8 +94,9 @@ def test_registry_is_extensible_for_step3_settings():
     assert "連續" in spec.help and "掉筆" in spec.help
     # 期望值改變（第三步 3a）：原斷言「只有停機門檻」是第二步當時的範圍；使用者裁決第三步加入四項，
     # 仍要求「只有這五項」，多出未經裁決的規則或漏掉任何一項都應該紅。
+    # 期望值改變（P1-M3，監控設計 §9.6）：加入「自動監控間隔」（決定首頁何時提醒停擺與每輪預算，不影響判斷）。
     assert set(policy.SETTINGS) == {"stop_gap_minutes", "fwer_min_cal_windows", "fwer_max_seconds_per_window",
-                                    "acceptance_min_windows", "acceptance_alarm_count"}
+                                    "acceptance_min_windows", "acceptance_alarm_count", "monitor_interval_minutes"}
 
 
 def test_settings_page_panel_explains_each_rule_and_requires_name_and_reason(tmp_path):
@@ -169,9 +170,10 @@ def test_step3_settings_defaults_ranges_scope(tmp_path):
     s = policy.SETTINGS
     assert (s["fwer_min_cal_windows"].default, s["fwer_max_seconds_per_window"].default,
             s["acceptance_min_windows"].default, s["acceptance_alarm_count"].default) == (8, 2.0, 0, 2)
+    # 期望值改變（P1-M3）：新增「自動監控間隔」，即時生效（live）；它不影響判斷，見 policy.OPS_KEYS。
     assert {k: v.scope for k, v in s.items()} == {
         "stop_gap_minutes": "live", "fwer_min_cal_windows": "model", "fwer_max_seconds_per_window": "model",
-        "acceptance_min_windows": "decision", "acceptance_alarm_count": "decision"}
+        "acceptance_min_windows": "decision", "acceptance_alarm_count": "decision", "monitor_interval_minutes": "live"}
     for bad, match in (("3", "介於"), ("1.5", "整數")):
         with pytest.raises(ValueError, match=match):
             policy.update(tmp_path, "acceptance_alarm_count", bad, by="a", reason="r")

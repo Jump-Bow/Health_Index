@@ -93,7 +93,17 @@ SETTINGS: dict[str, Setting] = {
         help='幾段連續超標才算一次誤報。2＝持續告警（連續 2 段超標，會變成待辦，與首頁燈號相同）；'
              '1＝單次超標（任何一段超標就算，較嚴）。只影響驗收報告與啟用關卡；首頁燈號一律用持續告警。'
              '加強檢查門檻是用持續告警標定的；改成 1 時，誤報會比標定時高（模擬資料上約多 6 個百分點）。'),
+    # P1-1（監控設計 §9.6，批次 3）：不影響任何告警判斷，只決定首頁何時說「自動監控可能已停擺」與每輪的時間預算
+    'monitor_interval_minutes': Setting(
+        key='monitor_interval_minutes', label='自動監控間隔', unit='分鐘', default=5, minimum=1, maximum=1440,
+        integer=True, scope='live',
+        help='自動監控每輪之間隔多久。這個值要和 Windows 工作排程器（或監控視窗）的設定一致——系統讀不到工作排程器。'
+             '首頁超過 3 倍這個時間沒有完成一輪，就顯示「自動監控可能已停擺」（3 倍為暫定）；每輪最多用這個時間的一半'
+             '評分，其餘的線下一輪優先處理。不影響任何告警判斷。'),
 }
+# 只影響自動監控的排程與首頁提醒、不影響任何評分結果的設定：模型快照照記，但不列入「建模當時 vs 目前」的差異
+# （diff 的 live 說明是寫給停機門檻的，套到這裡會變成錯的話）。
+OPS_KEYS = ('monitor_interval_minutes',)
 
 
 class PolicyUnreadable(ValueError):
@@ -376,7 +386,7 @@ def diff(snapshot: dict | None, current_state: dict | None, *, line: Any = _REQU
     snap_line = (snapshot or {}).get('line')
     out = []
     for key, spec in SETTINGS.items():
-        if key not in then_values or key not in now_values:
+        if key not in then_values or key not in now_values or key in OPS_KEYS:
             continue
         then = then_values[key]
         extra: dict = {}

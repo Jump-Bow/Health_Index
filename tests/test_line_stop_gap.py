@@ -217,7 +217,10 @@ def test_t9_structural_guards_against_silent_global_value():
     with pytest.raises(TypeError):
         policy.diff({}, {})
     assert not hasattr(data_workspace.DataWorkspace, "stop_gap_minutes")
-    for fn in (demo.score_timeline, demo._score_current, data_workspace.score_snapshot, demo.ingest_incidents):
+    # 期望值改變（P1-M3）：demo.ingest_incidents 已移除（舊開案路徑；正式待辦只由自動監控開，批次 2 留下的 (d)），
+    # 從清單拿掉；自動監控本身取門檻的方式由 test_monitor_static 的 T26 與 S1 掃描把關。
+    assert not hasattr(demo, "ingest_incidents")
+    for fn in (demo.score_timeline, demo._score_current, data_workspace.score_snapshot):
         param = inspect.signature(fn).parameters["stop_gap_minutes"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is inspect.Parameter.empty, fn.__name__
     with pytest.raises(TypeError):

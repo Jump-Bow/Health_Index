@@ -16,6 +16,15 @@
 
 epoch（換模型、改停機門檻）邊界不結束期間、也不另算重置：依主代理裁定，新設定會從游標往前 k−1 窗重算連續計數
 （與首頁 ``_current_window`` 同算法），輸入分數的 ``persisted_alarm`` 已反映這件事，本函式只看資料本身。
+
+品質（quality）種類的「窗內沒有實際 Y」（P1-M3 釐清，批次 2 留下的 (e)）：X→Y 殘差超界只能用實際量測的 Y 確認；
+窗內沒有足夠 Y 可算殘差（``y_map_health`` 為 None）、預測品質 Ŷ 水準也沒有偏時，這一窗**不知道**殘差是否已恢復——
+進行中的品質期間若曾有殘差超界（``y_flagged``）的證據，這一窗比照無法判讀：期間不結束、``interrupted_windows += 1``、
+計數重置（與 ``score_timeline`` 的品質持續計數一致：非超標就歸零）。期間只有 Ŷ 水準偏移的證據時，Ŷ 回到正常就是
+解除（Ŷ 每窗都評得出來）。避免 Y 抽樣稀疏時一段品質異常被拆成很多件、卡片寫「已解除」其實只是沒有量測。
+
+時間：輸入沒有時差的資料時間（示範資料）依既有規則視為本機時區再換 UTC 比較；期間另記 ``naive_time=True``，畫面
+顯示時換回原本的寫法並標「資料未標時區」（P0 收尾 shown_time 規則：不猜時區、不標成台灣時間；批次 2 留下的 (b)）。
 """
 
 from __future__ import annotations
@@ -49,6 +58,32 @@ def to_utc(value) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.astimezone()
     return dt.astimezone(timezone.utc)
+
+
+def is_naive(value) -> bool:
+    """這個時間值本身沒有時差（示範資料、舊案的 detected_at）；None、讀不懂 → False。"""
+    if value is None:
+        return False
+    if isinstance(value, datetime):
+        return value.tzinfo is None
+    s = str(value).strip()
+    if s in _MISSING:
+        return False
+    try:
+        return datetime.fromisoformat(s).tzinfo is None
+    except ValueError:
+        import pandas as pd
+        try:
+            ts = pd.Timestamp(s)
+        except (TypeError, ValueError):
+            return False
+        return not pd.isna(ts) and ts.tzinfo is None
+
+
+def local_text(value) -> str | None:
+    """UTC 存檔時間 → 本機時區、不帶時差的寫法（``naive_time`` 的期間顯示用：還原成原始資料的寫法）。"""
+    dt = to_utc(value)
+    return None if dt is None else dt.astimezone().replace(tzinfo=None).isoformat()
 
 
 def utc_text(value) -> str | None:
@@ -124,6 +159,7 @@ def incident_episodes(points: list[dict], kind: str = "process") -> list[dict]:
     if kind not in _FIELDS:
         raise ValueError(f"未知的待辦種類：{kind}")
     raw_key, per_key = _FIELDS[kind]
+    naive = bool(points) and (is_naive(points[0].get("start_ts")) or is_naive(points[0].get("end_ts")))
     out: list[dict] = []
     cur: dict | None = None
     pending: list[dict] = []  # 最近一次計數重置之後的連續超標窗
@@ -138,6 +174,8 @@ def incident_episodes(points: list[dict], kind: str = "process") -> list[dict]:
     def add(p: dict) -> None:
         assert cur is not None
         cur["last_seen_ts"], cur["last_seen_row"] = utc_text(p.get("end_ts")), p.get("end")
+        if kind == "quality" and p.get("y_flagged"):
+            cur["y_evidence"] = True
         cur["n_alarm_windows"] += 1
         cur["alarms"].append({"end_ts": utc_text(p.get("end_ts")), "end": p.get("end")})
         eid = evidence_id_of(p, kind)
@@ -155,7 +193,7 @@ def incident_episodes(points: list[dict], kind: str = "process") -> list[dict]:
             pending = []
             if status == "not_applicable":
                 continue
-        if status == "unavailable":
+        if status == "unavailable" or (kind == "quality" and not p.get(raw_key) and _quality_unknown(p, cur)):
             if cur is not None:
                 cur["interrupted_windows"] += 1
             pending = []
@@ -172,6 +210,10 @@ def incident_episodes(points: list[dict], kind: str = "process") -> list[dict]:
                        "end_reason": None, "signal": "active", "interrupted_windows": 0, "n_alarm_windows": 0,
                        "segment_start_ts": utc_text(first.get("segment_start_ts")),
                        "data_product": first.get("data_product"), "worst": first, "alarms": [], "evidence_ids": []}
+                if naive:
+                    cur["naive_time"] = True
+                if kind == "quality":
+                    cur["y_evidence"] = False
                 out.append(cur)
                 for q in pending:
                     add(q)
@@ -181,6 +223,11 @@ def incident_episodes(points: list[dict], kind: str = "process") -> list[dict]:
                 cur = None
             pending = []
     return out
+
+
+def _quality_unknown(p: dict, cur: dict | None) -> bool:
+    """品質窗沒有實際 Y 可算殘差、而進行中的期間有殘差超界的證據 → 這一窗不知道是否已恢復（見模組說明）。"""
+    return cur is not None and bool(cur.get("y_evidence")) and p.get("y_map_health") is None
 
 
 def direction_text(direction: dict | None) -> str | None:

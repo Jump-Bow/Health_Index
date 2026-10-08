@@ -25,7 +25,7 @@ from .acceptance import acceptance_from_dataset
 from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
-from .episodes import data_until, direction_of, incident_episodes, timeline_points
+from .episodes import direction_of, incident_episodes
 from .events import IncidentStore, closed_by_text, history_lines, severity_of
 from . import activation
 from . import policy as _policy
@@ -952,40 +952,6 @@ def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list
     return out
 
 
-def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: int | None = None,
-                     stop_gap_minutes: float, stop_gap_source: str | None = None, **build_kwargs) -> dict:
-    """增量5：把評分發現的 persisted-alarm 開成**事件**（同裝置防重複）。回傳 {opened, incident_id, stop_gap_minutes,
-    stop_gap_source}（評分用的停機門檻與來源，可追溯；P1-0）。
-
-    取最嚴重（health 最低）的持續告警窗開案；top_cause 取該窗 RBC 首位（一次 window_detail）。供事件閉環。
-    window：None→模型自己的窗長（2026-10 P0-9：不再寫死 60）；時間線已排除其他產品，事件不會錨在產品 B。
-    stop_gap_minutes：這條線的停機門檻（**必填**，呼叫端從 registry 製程 ``policy.line_ref`` → ``policy.resolve``）。
-    註：排程（P1-1）依設計 §8.1／addendum ④ 不經本函式開案。
-    """
-    stop = _require_stop_gap(stop_gap_minutes)
-    tl = score_timeline(bundle_path, name, window=window, stop_gap_minutes=stop, stop_gap_source=stop_gap_source,
-                        **build_kwargs)
-    used = {"stop_gap_minutes": stop, "stop_gap_source": stop_gap_source}
-    store = IncidentStore(store_path)
-    alarmed = store.unseen_windows(tl["product"], [p for p in tl["all_points"] if p["persisted_alarm"]])
-    if not alarmed:
-        return {"opened": False, "incident_id": None, **used}
-    worst = min(alarmed, key=lambda p: p["health_index"])
-    n_bad = 0
-    try:
-        d = window_detail(bundle_path, name, worst["start"], worst["end"], compute_fwer=False, **build_kwargs)
-        top = d["rbc_ranking"][0][0] if d.get("rbc_ranking") else "(見窗下鑽)"
-        n_bad = sum(1 for k in ("L1", "L2", "L4") if d.get("layers", {}).get(k, {}).get("unhealthy"))  # A19 層一致數
-    except Exception:
-        top = "(見窗下鑽)"
-    inc = store.open_incident(product=tl["product"], window=[worst["start"], worst["end"]],
-                              health=worst["health_index"], confidence=worst["confidence"],
-                              top_cause=top, detected_at=worst.get("ts"), n_layers_consistent=n_bad,
-                              model_version=tl["model_version"], evidence_id=worst["evidence_id"])
-    store.record_evidence(inc.id, [p["evidence_id"] for p in alarmed])
-    return {"opened": True, "incident_id": inc.id, **used}
-
-
 QUALITY_CAUSE_RESIDUAL = "品質飄移：X→Y 殘差超界（X 正常、實際 Y 偏，隱性）"
 QUALITY_CAUSE_LEVEL = "品質飄移：預測品質 Ŷ 水準偏移（純預測外推、窗內無實際 Y）"
 _NO_DETAIL = "(見窗下鑽)"
@@ -1006,46 +972,32 @@ def incident_detail(bundle_path: str, name: str, start: int, end: int, *, tag_ma
             "direction": d.get("direction")}
 
 
-def known_incident_evidence(items: list[dict]) -> dict:
-    """已存待辦裡的證據，鍵＝(證據 key, 最嚴重窗起, 迄)；同一模型重看同一段資料時沿用主因、不再下鑽。"""
-    out = {}
-    for it in items:
-        for e in it.get("evidence") or []:
-            w = e.get("worst") or {}
-            out[(e.get("key"), w.get("start"), w.get("end"))] = e
-    return out
-
-
-def timeline_incident_plans(tl: dict, *, dataset: str, model_key: str, detail, known: dict | None = None) -> list[dict]:
-    """P1-2（監控設計 §6.6 static、§7.1–§7.3）：``score_timeline`` 的結果 → 每個持續異常期間一組
-    ``IncidentStore.upsert_episode`` 參數（不含線身分、時間、停機門檻等呼叫端欄位）。
+def incident_plans(points: list[dict], *, key: str, evidence: dict, detail, until_ts: str | None,
+                   until_row: int | None, kinds=("process", "quality")) -> list[dict]:
+    """P1-2／P1-1（監控設計 §6.6、§7.1–§7.3）：每窗分數（``episodes.timeline_points`` 的格式）→ 每個持續異常期間
+    一組 ``IncidentStore.upsert_episode`` 參數（不含線身分、時間、停機門檻等呼叫端欄位）。
 
     製程（process）依 ``persisted_alarm``；品質（quality）依 ``y_quality_raw``／``y_quality_persisted``，嚴重度沿用
     ``quality_incident_decision``。期間規則見 ``episodes.incident_episodes``。主因等欄位由 ``detail(最嚴重窗)`` 取得
-    （``incident_detail``）；``known``（``known_incident_evidence``）裡已有同一證據 key、同一最嚴重窗 → 直接沿用。
-    證據 key＝``static|模型|資料集``：同一模型重看同一份資料更新同一筆證據，換模型則新增一筆。證據帶
-    ``data_until_ts／row``＝這次**實際讀到**的資料的最後一列（``tl`` 的 ``data_until_ts／row``，含尾端湊不滿一窗的列；
-    舊結果沒有這兩欄 → 退回最後一窗的結束）：關案後換模型（含換窗長）重評同一段歷史不會被當成新證據。"""
-    known = known or {}
-    key = f"static|{model_key}|{dataset}"
-    points = timeline_points(tl)
-    until_ts, until_row = data_until(points + [{"end": tl.get("data_until_row"), "end_ts": tl.get("data_until_ts")}])
+    （回傳 ``{top_cause, top_contributors, n_layers_consistent, direction}``；製程種類才呼叫）。
+    ``evidence``＝這次證據的共同欄位（``key`` 由呼叫端給：自動監控用 ``模式|epoch``，同一段資料每個 epoch 各一筆）；
+    每筆證據一律帶 ``data_until_ts／row``＝這次**實際讀到**的資料範圍的最後時間／列號（含尾端湊不滿一窗、不評分的
+    列；主代理裁定：after_close 的基準，缺了會退回舊基準、出假紅框）。
+    P1-M3（批次 3）：取代只給異常證據頁用的 ``timeline_incident_plans``（頁面不再開案，D-24）。"""
     plans = []
-    for kind in ("process", "quality"):
+    for kind in kinds:
         for ep in incident_episodes(points, kind):
             w = ep["worst"]
-            ev = {"key": key, "source_mode": "static", "model_key": str(model_key),
-                  "model_version": tl.get("model_version"), "dataset": dataset,
-                  "stop_gap_minutes": tl.get("stop_gap_minutes"), "start_ts": ep["start_ts"],
-                  "last_seen_ts": ep["last_seen_ts"], "n_alarm_windows": ep["n_alarm_windows"],
+            ev = {**evidence, "key": key, "start_ts": ep["start_ts"], "last_seen_ts": ep["last_seen_ts"],
+                  "n_alarm_windows": ep["n_alarm_windows"],
                   "worst": {"start": w["start"], "end": w["end"], "ts": w.get("start_ts")},
                   "data_until_ts": until_ts, "data_until_row": until_row}
             if kind == "process":
-                hit = known.get((key, w["start"], w["end"]))
-                d = ({k: hit.get(k) for k in ("top_cause", "top_contributors", "n_layers_consistent", "direction")}
-                     if hit is not None and hit.get("top_cause") is not None else detail(w))
-                health, conf = float(w["health_index"]), float(w["confidence"])
-                sev = severity_of(health, conf, int(d["n_layers_consistent"] or 0))
+                d = detail(w)  # 可另帶 confidence／severity（例：資料管理報告的點沒有可信度，由下鑽算出；讀不到則封頂）
+                health = float(w["health_index"])
+                conf = float(d["confidence"] if d.get("confidence") is not None else (w.get("confidence") or 0.0))
+                sev = d.get("severity") or severity_of(health, conf, int(d["n_layers_consistent"] or 0))
+                d = {k: d.get(k) for k in ("top_cause", "top_contributors", "n_layers_consistent", "direction")}
             else:
                 qd = quality_incident_decision(w)
                 health, conf, sev = float(qd["health"]), float(qd["confidence"]), qd["severity"]
@@ -1053,7 +1005,7 @@ def timeline_incident_plans(tl: dict, *, dataset: str, model_key: str, detail, k
                      "top_contributors": [], "n_layers_consistent": 0, "direction": None}
             ev.update(d, health=round(health, 4), confidence=round(conf, 4), severity=sev)
             plans.append(dict(kind=kind, episode=ep, evidence=ev, severity=sev, health=health, confidence=conf,
-                              data_product=ep.get("data_product"), model_version=tl.get("model_version"), **d))
+                              data_product=ep.get("data_product"), model_version=evidence.get("model_version"), **d))
     return plans
 
 
@@ -1481,16 +1433,25 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
         workspace = None
         processes = store.list_processes()  # 預設不含已軟刪除（完全隱藏）
     active: dict | None = None
+    backfill_open = 0
     if inc_store is not None:
         try:
             active = {}
             for i in inc_store.list():
                 if i["status"] in ("open", "ack"):
                     active[i["product"]] = active.get(i["product"], 0) + 1
+                    backfill_open += bool(i.get("backfill"))
         except ValueError as exc:
             if workspace is None:
                 raise
             active, incidents_error = None, str(exc)
+    monitor_state = None
+    if workspace_dir is not None:  # P1-M3（§9.1）：首頁「自動監控」列與每條線的監控小字；讀不到不影響燈號
+        from . import monitor as _monitor
+        try:
+            monitor_state = _monitor.status(models_dir, workspace_dir)
+        except Exception as exc:  # noqa: BLE001
+            monitor_state = {"state": "unknown", "tone": "unknown", "text": f"自動監控狀態讀不到：{exc}", "lines": {}}
     for p in processes:
         a = {"process_id": p["id"], "display_name": p["display_name"], "dataset": p["dataset"],
              "area": p["area"], "current_model_id": p["current_model_id"], "version": None,
@@ -1533,6 +1494,10 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                 a.update(status="data_unavailable", workspace_error=str(exc))
         if inc_store is not None:
             a["active_incidents"] = None if active is None else active.get(p["id"], 0)
+        if monitor_state is not None and p.get("created_at"):
+            a["monitor_line"] = (monitor_state.get("lines") or {}).get(_monitor.line_key(_policy.line_ref(p)))
+        elif monitor_state is not None:  # 缺建立時間的線不能安全記錄進度：自動監控略過它，首頁要明講（不默默略過）
+            a["monitor_line"] = {"last": {"ok": False, "message": _monitor.NO_CREATED_AT}}
         assets.append(a)
     n_alarm = sum(1 for a in assets if a["status"] == "alarm")
     n_monitored = sum(1 for a in assets if a["status"] in ("healthy", "alarm"))
@@ -1553,7 +1518,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
            "policy_error": policy_error}
     if st is not None and ctx is not None:
         from . import storage
-        out.update(storage=st, incidents_error=incidents_error)
+        out.update(storage=st, incidents_error=incidents_error, monitor=monitor_state, backfill_open=backfill_open)
         try:
             storage.remember(ctx, st)
         except OSError:

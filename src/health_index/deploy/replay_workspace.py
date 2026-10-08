@@ -324,6 +324,15 @@ class ReplayWorkspace(CandidateWorkspace):
 
         使用版本無法判斷（分岔、登錄讀不到、紀錄讀不到）時給 False：不寫舊版事件。
         """
+        with self.head_write_guard(registry, pid) as head:
+            yield head is None
+
+    @contextmanager
+    def head_write_guard(self, registry, pid):
+        """與套用（``commit_change``）互斥的寫入區段：持有 ``BEGIN IMMEDIATE`` 期間回傳這條線目前的使用版本列
+        （None＝沒有工作區版本；False＝無法判斷：分岔、登錄或紀錄讀不到）。P1-M3：自動監控依工作區報告開待辦時，
+        只有使用版本仍是它評分的那一份才寫（剛被回退或換版本 → 本輪不寫，下一輪用新版本）。區段內不得用另一個連線
+        寫 catalog.sqlite3（會被自己擋住）。"""
         try:
             known = _created_at(registry, pid)
         except ValueError as exc:
@@ -337,7 +346,7 @@ class ReplayWorkspace(CandidateWorkspace):
                 head = resolve_head(self._rows(con, pid), self.binding, pid, created_at, released_heads(con))
             except ValueError:
                 head = False
-            yield head is None
+            yield head
 
     def validation(self, identity):
         return self._record('validation', identity)
@@ -455,7 +464,7 @@ class ReplayWorkspace(CandidateWorkspace):
                     '工程可讀取與可運算，不代表製程效能驗收。僅支援工作區連續 X 離線回播。',
                     '無 ground truth：誤報率、召回率、早於 SPC 及正常／異常回歸辨識尚待真實資料驗證。',
                     '訓練重疊只作回歸檢查；未發現重疊也不保證獨立。舊模型訓練來源未知。',
-                    'Y 品質、即時接流、SMTP 與現場控制不在本次啟用範圍；不新增正式告警。'])
+                    'Y 品質、即時接流、SMTP 與現場控制不在本次啟用範圍；套用後自動監控依此報告開正式待辦（標「離線回播・效能未驗證」）。'])
             return self._publish('validation', report, request_id)
         except Exception as exc:
             self._failed(request_id, exc); raise

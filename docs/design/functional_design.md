@@ -125,9 +125,22 @@ CP→GSI／MMD→KS／Sinkhorn→1D-Wasserstein／FastMCD 失敗→sample cov+�
 ## 10. 確定性與可解釋
 超參全在 `config.py`；含 RNG 者鎖 seed＋記錄 B；UI 主訊息＝嚴重度帶＋RBC 肇因，數學量（MMD/p-value/Sinkhorn）當 tooltip。RBC 標「定位非因果、多方向殘留 smearing」。
 
+## 11. 待辦（事件）生命週期與自動監控（2026-10，P1-1～P1-3）
+- **一段持續異常＝一件待辦**（`episodes.incident_episodes` → `IncidentStore.upsert_episode`）：去重鍵＝線身分（代號＋建立
+  時間）＋種類（製程／品質）＋資料時間重疊；換模型重看、同一段資料重播都併入原案（證據多一筆，嚴重度只升不降），不重開。
+  被正常段隔開的異常各自一件；換產品或停機結束期間（不代表已解除）；無法判讀的窗不結束期間（只重置計數）。品質種類的
+  「窗內沒有實際 Y」：期間有殘差超界證據時比照無法判讀（不結束、不算解除），只有 Ŷ 水準偏移時 Ŷ 回正常即解除。
+- **開案者只有自動監控**（`deploy/monitor.py`）：沒人開網頁也會開；異常證據頁只顯示評分，提供「立即檢查這條線」。
+  資料管理套用的線依封存報告開案（標「離線回播・效能未驗證」）。第一次接手補評的舊資料照開，每件標「補評歷史資料」。
+  換模型或改停機門檻＝新 epoch：已判過的資料只併入、不回溯開新案（lifecycle §6.3.1）。
+- **人的動作**：認領、關案（記關案人）、重開（必填姓名與理由），歷程逐筆保留；多人多程式同時寫有檔案鎖與 `status_rev`
+  檢查。訊號解除不自動關案；已關的案只有關案之後才出現的新資料仍超標，才紅框提醒重開。
+- 資料時間沒有時差的資料（示範資料）在卡片上照原寫法標「資料未標時區」，不換算成台灣時間。
+
 ## 公式依據
 L1–L4 公式以 `docs/research/avm_metrics_definitions.md` 為準（GSI=D²/p、T²/SPE、RBC=Alcala&Qin 2009、MMD=Gretton 2012、Sinkhorn=Genevay 2019、CP=Angelopoulos&Bates 2021）。
 
 ## 變更紀錄
 - v0.2：L4 重設計（KS first-pass/1D-Wasserstein/標準化/block-permutation）、融合單一決策點+FWER、凍結模型原則、可信度雙路(GSI/ICAD/CP)、降級階梯、config 單一超參治理、RBC caveat 上 UI。
 - v0.3（2026-07-03）：對齊 2026-07 產品重定向（多產線儀表板／G1-G3／batch-AVM 9 步精靈），修正 stale 事實（pyTEP/PRONTO/RI/CV+ 等）。
+- v0.4（2026-10-08）：新增 §11 待辦生命週期與自動監控（P1-1～P1-3；監控設計批次 1–3）。

@@ -1,7 +1,7 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 from dash import dcc, html, Output
 from health_index.deploy import policy
-from health_index.deploy.events import IncidentStore, closed_by_text, history_lines
+from health_index.deploy.events import SEVERITY_ZH, IncidentStore, closed_by_text, history_lines
 
 BLUE = "#2457a7"
 RED = "#b42332"
@@ -57,6 +57,26 @@ def shown_time(value, *, seconds=False):
     return t.tz_convert("Asia/Taipei").strftime(fmt) + "（台灣時間）"
 
 
+def incident_time(item, value, *, seconds=False):
+    """待辦上的資料時間（P1-M3，批次 2 留下的 (b)）：期間是沒有時差的資料（``naive_time``）時，存檔的 UTC 換回原本
+    的寫法、標「資料未標時區」——與首頁一致，不得標成台灣時間（P0 收尾 shown_time 規則：不猜）。"""
+    from health_index.deploy.episodes import is_naive, local_text
+    if value is None or str(value).strip() == "":
+        return None
+    if (item.get("episode") or {}).get("naive_time") and not is_naive(value):
+        value = local_text(value)
+    return shown_time(value, seconds=seconds)
+
+
+def _duration_text(seconds):
+    s = float(seconds or 0)
+    if s >= 86400:
+        return f"{s / 86400:.1f} 天"
+    if s >= 3600:
+        return f"{s / 3600:.1f} 小時"
+    return f"{max(1, round(s / 60))} 分鐘"
+
+
 def hi3(value):
     """健康度一律取 3 位小數（P0 收尾：明細頁曾顯示 0.453816016835226）；沒有值回「—」。"""
     try:
@@ -83,7 +103,7 @@ def channel_status(result):
     return "未觸發", "healthy", "目前可判讀範圍內未觸發告警"
 
 
-BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change')
+BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check')
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
 
@@ -412,6 +432,7 @@ def policy_panel(state, *, error=None, saved=None, lines=None):
     scope_note = html.P("加強檢查的兩項設定只影響之後建立的模型；已建立的模型保留建立當時的值，畫面會標示。"
                         "驗收最少時段數與誤報計法在每次「啟用」與資料管理驗證時，都用目前的值判斷。"
                         "停機門檻立即影響線上（每條線用自己的設定，沒設的用全系統預設），但不會重算已建模型的驗收數字。"
+                        "自動監控間隔不影響任何判斷，只決定首頁何時提醒「可能已停擺」與每輪的時間預算；要和工作排程器一致。"
                         "已保存的報告不會改變。", className="pg-help")
     return html.Div(head + rows + [scope_note, history, html.Small(f"設定檔：{state['path']}", className="pg-help")],
                     className="pg-policy")
@@ -1052,9 +1073,62 @@ def version_cells(a):
     return [html.Small(label)]
 
 
+def monitor_row(state, *, backfill_open=0):
+    """首頁頂端「自動監控」列（監控設計 §9.1）：從未執行、正常、執行中（太久）、上次中斷、可能停擺、無法開始；
+    資料夾不同另起一行黃字。Q-M2：第一次接手補評的待辦還沒處理完時，附一行摘要提示（不逐件洗版）。"""
+    if not state:
+        return None
+    tone = {"ok": "info", "warning": "warning", "alarm": "alarm", "unknown": "unknown"}.get(state.get("tone"), "unknown")
+    title = {"never": "自動監控還沒有執行過", "ok": "自動監控", "running": "自動監控正在執行",
+             "long_running": "自動監控執行太久", "interrupted": "自動監控上次中斷", "stalled": "自動監控可能已停擺",
+             "failed": "自動監控上一次無法開始"}.get(state.get("state"), "自動監控")
+    parts = [notice(title, state.get("text") or "", tone)]
+    if state.get("warning"):
+        parts.append(notice("自動監控的資料夾和本畫面不同", state["warning"], "warning"))
+    if backfill_open:
+        parts.append(notice("補評歷史資料", f"自動監控第一次接手時補評了之前沒人看過的資料，還有 {backfill_open} 件"
+                            "這樣開出的待辦未關案（卡片標「補評歷史資料」，發現時資料已經過了一段時間）。", "unknown"))
+    return html.Div(parts, className="pg-monitor-row")
+
+
+def epoch_threshold_note(body):
+    """這條線最近一次因停機門檻改變而重新評分時，時間線上要寫明（lifecycle §6.3.1-4）：「此前的待辦依當時門檻判定，
+    本圖依目前門檻重算」。沒有監控紀錄、或最近一次換 epoch 不是改門檻 → None。"""
+    epoch = (body or {}).get("epoch") or {}
+    if not any(ch.get("item") == "stop_gap_minutes" for ch in epoch.get("changes") or []):
+        return None
+    return f"{epoch.get('note') or '本線停機門檻已改變'}。此前的待辦依當時門檻判定，本圖依目前門檻重算。"
+
+
+def monitor_line_notes(body):
+    """首頁每條線燈號旁的小字（§9.1、B 原稿 §7.2）：本輪失敗（紅）、被無法判讀打斷（橘）、換模型／改門檻（藍）、
+    其他提醒（橘）。沒有監控紀錄 → 空。"""
+    if not body:
+        return []
+    out = []
+    last = body.get("last") or {}
+    if last and not last.get("ok", True):
+        out.append(html.Small(f"自動監控：{last.get('message')}", style={"color": RED, "display": "block"}))
+    if body.get("deferred"):
+        out.append(html.Small(body["deferred"].get("message"), style={"color": AMBER, "display": "block"}))
+    n = int(body.get("interrupted_alarms") or 0)
+    if n:
+        out.append(html.Small(f"有 {n} 段超標被無法判讀的時段打斷，連續計數歸零，可能其實持續存在（請查看儀表資料）。",
+                              style={"color": AMBER, "display": "block"}))
+    note = (body.get("epoch") or {}).get("note")
+    if note:
+        out.append(html.Small(note, style={"color": BLUE, "display": "block"}))
+    for text in body.get("notices") or []:
+        out.append(html.Small(text, style={"color": AMBER, "display": "block"}))
+    return out
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
+    row = monitor_row(data.get("monitor"), backfill_open=data.get("backfill_open") or 0)
+    if row is not None:
+        head.append(row)
     if data.get("policy_error"):  # 判斷規則設定檔損壞：明講，相關的線不評分（不改用預設值）
         head.append(notice("判斷規則設定檔無法讀取", data["policy_error"], "warning"))
     if not all_assets and storage_blocked(data):  # 資料不見或損壞：不顯示空狀態與新增引導（P0-3）
@@ -1106,7 +1180,7 @@ def overview(data, search="", status="all", *, summary=True):
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
                            html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None,
                            html.Small(f"停機門檻 {stop_gap_label(a['stop_gap_minutes'], 'line')}")
-                           if a.get("stop_gap_source") == "line" else None]),
+                           if a.get("stop_gap_source") == "line" else None, *monitor_line_notes(a.get("monitor_line"))]),
                  html.Div(actions, className="pg-actions")]
         rows.append(html.Tr([html.Td(c, **{"data-label": label}) for c, label in zip(cells,
                             ["產線／製程", "狀態", "健康度", "建議下一步", "動作"])]))
@@ -1180,22 +1254,34 @@ def episode_notes(item):
     - 已關案、且**關案之後**的資料仍有超標（after_close.count > 0）→ 紅框提醒考慮重開（重看同一段歷史不會出現）。"""
     from health_index.deploy.episodes import direction_text
     out = []
+    if item.get("backfill"):  # 使用者裁決 Q-M2：第一次接手補評的舊資料照開，每件標示
+        late = item.get("late_detection_s")
+        out.append(html.P("補評歷史資料：這件是自動監控第一次接手這條線、補評之前沒人看過的資料時發現的"
+                          + (f"（發現時資料已經過了 {_duration_text(late)}）" if late else "") + "，不是剛發生的。",
+                          className="pg-help", style={"color": AMBER}))
+    for ev in reversed(item.get("evidence") or []):  # D4（stopgap §8.1-4）：依報告當時的門檻，與這條線目前的設定不同
+        if ev.get("source_mode") == "workspace":
+            a, b = ev.get("report_stop_gap_minutes"), ev.get("line_stop_gap_minutes")
+            if a is not None and b is not None and float(a) != float(b):
+                out.append(html.P(f"此待辦依驗證報告（停機門檻 {float(a):g} 分鐘）；這條線目前設定 {float(b):g} 分鐘。"
+                                  "要用目前設定，請到資料管理重新驗證。", className="pg-help", style={"color": AMBER}))
+            break
     text = (item.get("direction") or {}).get("text") or direction_text(item.get("direction"))
     if text:
         out.append(html.P(f"偏高偏低：{text}", className="pg-help"))
     ep = item.get("episode") or {}
     if ep.get("start_ts"):
-        until = shown_time(ep.get("last_seen_ts")) or "未記錄"
-        span = f"異常期間（資料時間）：{shown_time(ep['start_ts'])} 起，最後一次超標 {until}"
+        until = incident_time(item, ep.get("last_seen_ts")) or "未記錄"
+        span = f"異常期間（資料時間）：{incident_time(item, ep['start_ts'])} 起，最後一次超標 {until}"
         if ep.get("end_reason") == "segment_end":
             span += "；之後換產品或停機，這段資料到此為止（不代表已解除）"
         out.append(html.P(span, className="pg-help"))
     if item.get("status") != "closed" and item.get("signal") == "cleared":
-        out.append(html.P(f"異常已解除（資料時間 {shown_time(ep.get('cleared_ts')) or '未記錄'}），請確認後結案。",
+        out.append(html.P(f"異常已解除（資料時間 {incident_time(item, ep.get('cleared_ts')) or '未記錄'}），請確認後結案。",
                           className="pg-help", style={"color": AMBER}))
     after = item.get("after_close") or {}
     if item.get("status") == "closed" and int(after.get("count") or 0) > 0:
-        last = shown_time(after.get("last_ts"))
+        last = incident_time(item, after.get("last_ts"))
         out.append(html.Div(
             f"這件已於 {shown_time(item.get('closed_at')) or '未記錄'} 由 {closed_by_text(item)} 關案，但關案之後的資料仍有 "
             f"{after['count']} 段異常" + (f"（最後 {last}）" if last else "") + "。若問題沒有解決，請填理由後按「重開此待辦」。",
@@ -1229,20 +1315,22 @@ def event_list(overview, names, status="active", product=None, query=""):
             f"負責人：尚未認領（前次認領：{item['ack_by']}）" if item.get("ack_by") else "負責人：尚未認領")
         closer = f"　·　關案人：{closed_by_text(item)}" if state == "closed" else ""
         reopened = f"　·　已重開 {item['reopen_count']} 次" if item.get("reopen_count") else ""
-        hist = history_lines(item, when=shown_time)
+        hist = history_lines(item, when=shown_time, data_when=lambda v, it=item: incident_time(it, v))
         history = (html.Details([html.Summary(f"處理歷程（{len(hist)} 筆）"), html.Ul([html.Li(x) for x in hist])],
                                 className="pg-help") if hist else
                    html.P("處理歷程：這是本版之前開立的舊紀錄，沒有逐筆歷程；以上欄位為當時的紀錄。", className="pg-help"))
         cards.append(html.Article([
             dcc.Store(id={"type": "rev-inc", "id": iid}, data=int(item.get("status_rev", 0) or 0)),  # 畫面看到的版本
             html.Div([html.Div([html.Strong(names.get(item["product"], item["product"])),
-                                 html.Small(f"　{iid} · {'品質量測偏移' if item.get('kind') == 'quality' else '製程參數異常'}")]),
+                                 html.Small(f"　{iid} · {'品質量測偏移' if item.get('kind') == 'quality' else '製程參數異常'}"
+                                            + (f" · {item['title_prefix']}" if item.get("title_prefix") else "")
+                                            + (" · 補評歷史資料" if item.get("backfill") else ""))]),
                       html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}[state],
                                 className="pg-status pending" if state != "closed" else "pg-status")], className="pg-event-head"),
             html.H4(item.get("top_cause") or "待確認偏移參數", style={"marginTop": "12px"}),
             *episode_notes(item),
-            html.Div(f"嚴重度：{ {'critical': '高', 'warning': '中', 'info': '提示'}.get(item['severity'], item['severity'])}"
-                     f"　·　{who}{closer}{reopened}　·　資料時間：{item['detected_at']}"
+            html.Div(f"嚴重度：{SEVERITY_ZH.get(item['severity'], item['severity'])}"
+                     f"　·　{who}{closer}{reopened}　·　資料時間：{incident_time(item, item['detected_at']) or item['detected_at']}"
                      f"　·　開案：{item.get('opened_at') or '未記錄'}", className="pg-event-meta"),
             html.P("下一步：對照異常時間的製程參數、量測與操作紀錄，確認後留下處置結果。" if state != "closed"
                    else f"處置紀錄：{item.get('close_note') or '未記錄'}", className="pg-help"),
@@ -1252,5 +1340,6 @@ def event_list(overview, names, status="active", product=None, query=""):
     head = notice("按優先序處理待辦", f"目前符合條件 {len(items)} 件。先填姓名／工號，再認領；關案必須附處置紀錄；"
                   "已關案的若問題沒有解決，可填理由後按「重開此待辦」。")
     if not cards:
-        cards = [notice("目前沒有符合條件的事件", "可切換篩選查看歷史。請從「製程監控」選定製程並查看異常證據，完成回播後才會記錄持續告警待辦。", "unknown")]
+        cards = [notice("目前沒有符合條件的事件", "可切換篩選查看歷史。持續告警待辦由自動監控開立（沒人開網頁也會開）；"
+                        "自動監控有沒有在跑，請看「製程監控」頂端的「自動監控」列。", "unknown")]
     return html.Div([head, *cards])

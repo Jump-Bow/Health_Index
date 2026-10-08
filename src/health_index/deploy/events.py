@@ -40,7 +40,8 @@ _ACTION_ZH = {"system_open": "開案", "ack": "認領", "close": "關案", "reop
               "system_merge": "併入新證據", "severity_up": "更新嚴重度與主因"}
 _HUMAN_ACTIONS = ("ack", "close", "reopen")
 _SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
-_EPISODE_WORK_FIELDS = ("worst", "alarms", "evidence_ids")  # incident_episodes 的工作欄位，不存進待辦
+SEVERITY_ZH = {"critical": "高", "warning": "中", "info": "提示"}  # 待辦卡片與歷程共用
+_EPISODE_WORK_FIELDS = ("worst", "alarms", "evidence_ids", "y_evidence")  # incident_episodes 的工作欄位，不存進待辦
 REASON_ZH = {"real": "完成處置", "false_alarm": "確認誤報", "ignore": "已知情境，註記忽略", "process_deleted": "產線已刪除"}
 
 
@@ -90,6 +91,7 @@ class Incident:
     related: list[str] = field(default_factory=list)
     title_prefix: str | None = None
     stop_gap: dict | None = None        # {minutes, source, policy_version}：開案時用的停機門檻（可追溯）
+    backfill: bool = False              # 自動監控第一次接手時補評歷史資料開出的案（使用者裁決 Q-M2：照開、每件標示）
 
 
 def severity_of(health: float, confidence: float, n_layers_consistent: int = 0) -> str:
@@ -166,16 +168,46 @@ def closed_by_text(item: dict) -> str | None:
     return None
 
 
-def history_lines(item: dict, *, when: Callable[[str], str | None] | None = None) -> list[str]:
-    """處理歷程白話（舊→新）：「時間　誰　動作（原因）：說明」。``when`` 可換成畫面的時間格式。"""
+def _system_detail(h: dict, data_when: Callable[[str], str | None]) -> str:
+    """系統歷程的白話細節（P1-M3，批次 2 留下的 (c)）：嚴重度從哪一級到哪一級、主因從什麼換成什麼、用哪個模型、
+    哪段資料時間；併入新證據寫資料時間範圍與關案後仍異常的段數。舊紀錄缺欄位時只寫有的部分。"""
+    parts = []
+    model = h.get("model_label") or h.get("model_version")
+    if h.get("action") == "severity_up":
+        a, b = str(h.get("from_severity") or ""), str(h.get("to_severity") or "")
+        if a or b:
+            parts.append(f"嚴重度 {SEVERITY_ZH.get(a, a or '未記錄')} → {SEVERITY_ZH.get(b, b or '未記錄')}")
+        if h.get("from_cause") != h.get("to_cause") and (h.get("from_cause") or h.get("to_cause")):
+            parts.append(f"主因 {h.get('from_cause') or '未記錄'} → {h.get('to_cause') or '未記錄'}")
+        if h.get("window_ts"):
+            parts.append(f"最嚴重時段（資料時間）{data_when(h['window_ts']) or h['window_ts']}")
+    elif h.get("action") == "system_merge":
+        lo, hi = h.get("data_from"), h.get("data_to")
+        if lo or hi:
+            parts.append(f"資料時間 {(data_when(str(lo)) if lo else None) or '未記錄'} 至 "
+                         f"{(data_when(str(hi)) if hi else None) or '未記錄'}")
+        if h.get("after_close_count"):
+            parts.append(f"關案後的資料仍有 {h['after_close_count']} 段異常")
+    if model and h.get("action") in ("severity_up", "system_merge", "system_open"):
+        parts.append(f"模型 {model}")
+    return "，".join(parts)
+
+
+def history_lines(item: dict, *, when: Callable[[str], str | None] | None = None,
+                  data_when: Callable[[str], str | None] | None = None) -> list[str]:
+    """處理歷程白話（舊→新）：「時間　誰　動作（原因）：細節；說明」。``when`` 可換成畫面的時間格式；``data_when``
+    是資料時間（沒有時差的資料要標「資料未標時區」，見 workbench）的格式，預設同 ``when``。"""
     out = []
+    data_when = data_when or when or (lambda v: v)
     for h in item.get("history") or []:
         at = str(h.get("at") or "")
         verb = _ACTION_ZH.get(h.get("action"), str(h.get("action")))
         reason = REASON_ZH.get(h.get("reason"), h.get("reason")) if h.get("action") == "close" else None
         text = f"{(when(at) if when else at) or at}　{h.get('by') or '未記錄'}　{verb}"
         text += f"（{reason}）" if reason else ""
-        text += f"：{h['note']}" if h.get("note") else ""
+        detail = _system_detail(h, data_when) if h.get("by") == SYSTEM_ACTOR else ""
+        notes = "；".join(x for x in (detail, h.get("note")) if x)
+        text += f"：{notes}" if notes else ""
         out.append(text)
     return out
 
@@ -251,6 +283,8 @@ def _union_episode(old: dict, new: dict) -> dict:
                                             "end_reason", "signal")})
     for k in ("n_alarm_windows", "interrupted_windows"):
         out[k] = max(int(old.get(k) or 0), int(new.get(k) or 0))
+    if old.get("naive_time") or new.get("naive_time"):  # 沒有時差的資料：畫面照原寫法標「資料未標時區」
+        out["naive_time"] = True
     return out
 
 
@@ -491,9 +525,15 @@ class IncidentStore:
         n_layers_consistent: int, data_product: str | None, source_mode: str, model_version,
         now: str | None = None, display_name: str | None = None, title_prefix: str | None = None,
         stop_gap: dict | None = None, line_alive: Callable[[], bool] | None = None,
+        create: bool = True, note: str | None = None, backfill: bool = False, open_note: str | None = None,
     ) -> tuple[dict, str]:
         """一段持續異常＝一件待辦（P1-2，監控設計 §7.2）；冪等，可重複呼叫。回傳 ``(待辦, 結果)``，結果為
-        ``created``／``merged``／``unchanged``／``line_deleted``。
+        ``created``／``merged``／``unchanged``／``line_deleted``／``skipped``。
+
+        P1-M3（自動監控）：``create=False``＝只併入、不開新案——換門檻或換模型後重新評分**已判過的資料**時用
+        （lifecycle §6.3.1-4「改門檻前已判過的窗維持原判、不回溯開案」、§9.2「暖機資料不重開歷史案件」）；
+        沒有可併入的案 → ``skipped``、不寫。``note``＝寫進這次系統歷程的白話說明（例如「本線停機門檻由 30 改為
+        120 分鐘」）；``backfill``＝開出的新案標「補評歷史資料」（使用者裁決 Q-M2）。
 
         - 鎖內先呼叫 ``line_alive()``（重讀登錄、這條線存在且未刪除）；False → ``line_deleted``、不寫。刪除流程先標刪除、
           後強制關案，所以檢查通過之後才被標刪除的案，會被刪除流程關掉（不留未結孤兒案）。
@@ -518,12 +558,15 @@ class IncidentStore:
         worst = episode.get("worst") or {}
         worst_ts = worst.get("start_ts", worst.get("ts"))
         when = _iso(now)
+        label = evidence.get("model_label")
         with file_lock(self.path):
             if line_alive is not None and not line_alive():
                 return {}, "line_deleted"
             items = self._load()
             cands = [it for it in items if it.get("kind", "process") == kind
                      and _same_line_or_legacy(it, ident) and _overlaps(it, span)]
+            if not cands and not create:
+                return {}, "skipped"
             if not cands:
                 confirmed, opened = _safe_utc(episode.get("confirmed_ts")), _safe_utc(when)
                 inc = Incident(
@@ -534,12 +577,13 @@ class IncidentStore:
                     model_version=model_version, evidence_id=evidence_id_of(worst, kind),
                     evidence_ids=sorted(set(episode.get("evidence_ids") or [])),
                     history=[{"at": when, "by": SYSTEM_ACTOR, "action": "system_open", "from": None, "to": OPEN,
-                              "note": None, "reason": None, "status_rev": 0}],
+                              "note": open_note if open_note is not None else note, "reason": None, "status_rev": 0,
+                              **({"model_label": label} if label else {})}],
                     line=ident, source_mode=source_mode, data_product=data_product, episode=stored,
                     signal=stored.get("signal"), direction=direction, top_contributors=list(top_contributors or []),
                     late_detection_s=(round((opened - confirmed).total_seconds(), 1)
                                       if confirmed is not None and opened is not None else None),
-                    evidence=[dict(evidence)], title_prefix=title_prefix, stop_gap=stop_gap,
+                    evidence=[dict(evidence)], title_prefix=title_prefix, stop_gap=stop_gap, backfill=bool(backfill),
                 )
                 items.append(asdict(inc))
                 self._save(items)
@@ -570,7 +614,8 @@ class IncidentStore:
                 ac = rec.get("after_close") or {}
                 _system_entry(rec, "system_merge", when, evidence_key=evidence.get("key"), model_version=model_version,
                               data_from=stored.get("start_ts"), data_to=stored.get("last_seen_ts"),
-                              after_close_count=ac.get("count") if rec.get("status") == CLOSED else None)
+                              after_close_count=ac.get("count") if rec.get("status") == CLOSED else None,
+                              **({"note": note} if note else {}), **({"model_label": label} if label else {}))
             if rec.get("status") != CLOSED and _more_severe(severity, health, rec.get("severity"), rec.get("health")):
                 prev = {"from_severity": rec.get("severity"), "from_health": rec.get("health"),
                         "from_cause": rec.get("top_cause")}
@@ -583,7 +628,7 @@ class IncidentStore:
                     rec["detected_at"] = str(worst_ts)
                 _system_entry(rec, "severity_up", when, **prev, to_severity=str(severity),
                               to_health=round(float(health), 4), to_cause=str(top_cause), model_version=model_version,
-                              window_ts=_iso_or_none(_safe_utc(worst_ts)))
+                              window_ts=_iso_or_none(_safe_utc(worst_ts)), **({"model_label": label} if label else {}))
             if json.dumps(rec, sort_keys=True, ensure_ascii=False, default=str) == before:
                 return rec, "unchanged"
             self._save(items)

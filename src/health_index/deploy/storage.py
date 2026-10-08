@@ -12,7 +12,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -51,6 +52,30 @@ class StorageBlocked(ValueError):
 
 class StorageToolError(ValueError):
     """工具拒絕執行（例如程式似乎仍在執行、資料在備份期間變動）。"""
+
+
+MONITOR_LOCK = 'monitor'  # 與 monitor.LOCK_NAME 相同（DATA_DIR/monitor.lock；storage 不 import monitor，避免循環）
+MONITOR_BUSY = '自動監控正在執行，請先停用工作排程或關掉監控視窗，再執行這個工具。'
+
+
+@contextmanager
+def monitor_idle(data_dir: Any) -> Iterator[None]:
+    """備份／匯入／確認放棄追蹤期間持有自動監控的單一實例鎖（P1-M3，監控設計 §8.3）：監控正在跑 → StorageToolError；
+    工具執行中監控起不來（exit 3，下一輪再跑）。從沒跑過監控（沒有鎖檔）時不建鎖檔。"""
+    path = os.path.join(str(data_dir), MONITOR_LOCK)
+    if not os.path.exists(path + '.lock'):
+        yield
+        return
+    from .filelock import LockBusy, file_lock
+    lock = file_lock(path, blocking=False)
+    try:
+        lock.__enter__()
+    except LockBusy:
+        raise StorageToolError(MONITOR_BUSY) from None
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 # ---------------- 位置 ----------------
@@ -714,7 +739,13 @@ def _place(tmp: Path, final: Path) -> None:
 
 
 def backup(ctx: StorageContext, out_dir: Any, *, port: int = DEFAULT_PORT) -> Path:
-    """停機備份成一個 zip（內含每個檔的 SHA256 清單）。工具無法確認程式已停止（NOT VERIFIED），停機由操作者負責。"""
+    """停機備份成一個 zip（內含每個檔的 SHA256 清單）。工具無法確認程式已停止（NOT VERIFIED），停機由操作者負責。
+    自動監控正在執行時拒絕（P1-M3）；備份期間持有監控的鎖。"""
+    with monitor_idle(ctx.data_dir):
+        return _backup(ctx, out_dir, port=port)
+
+
+def _backup(ctx: StorageContext, out_dir: Any, *, port: int) -> Path:
     if _port_open(port):
         raise StorageToolError(f'127.0.0.1:{port} 有程式在監聽，程式似乎仍在執行，請先關閉再備份。'
                                '（工具無法確認程式已停止，停機由操作者負責。）')
@@ -803,7 +834,15 @@ def _copy_new(source: Path, dest: Path) -> None:
 
 
 def import_legacy(ctx: StorageContext, source: Any, *, dry_run: bool = False) -> tuple[int, list[str]]:
-    """把舊位置的模型資料複製到目前 MODELS_DIR；先完整規劃再動手，不覆寫、不刪除、可重入。"""
+    """把舊位置的模型資料複製到目前 MODELS_DIR；先完整規劃再動手，不覆寫、不刪除、可重入。自動監控正在執行時拒絕。"""
+    try:
+        with monitor_idle(ctx.data_dir):
+            return _import_legacy(ctx, source, dry_run=dry_run)
+    except StorageToolError as exc:
+        return 1, [f'[問題] {exc}']
+
+
+def _import_legacy(ctx: StorageContext, source: Any, *, dry_run: bool) -> tuple[int, list[str]]:
     src, target = Path(source), Path(ctx.models_dir)
     if not src.is_dir():
         return 1, [f'[問題] 來源資料夾不存在：{src}']
@@ -876,8 +915,18 @@ def acknowledge(ctx: StorageContext, *, ignore_legacy: bool = False, release_hea
 
     目前 MODELS_DIR 與 DATA_DIR manifest 記錄的上次模型資料夾不同時（多半是環境變數指錯），``--yes`` 會停止，
     以免把正式工作區的使用版本全部當成孤兒釋放；確定要以目前資料夾為準須另加 ``models_dir_changed``。
-    （本版登錄沒有 registry_id，只能比對資料夾路徑。）
+    （本版登錄沒有 registry_id，只能比對資料夾路徑。）自動監控正在執行時拒絕（P1-M3）。
     """
+    try:
+        with monitor_idle(ctx.data_dir):
+            return _acknowledge(ctx, ignore_legacy=ignore_legacy, release_heads=release_heads, yes=yes,
+                                models_dir_changed=models_dir_changed)
+    except StorageToolError as exc:
+        return 1, [f'[問題] {exc}']
+
+
+def _acknowledge(ctx: StorageContext, *, ignore_legacy: bool, release_heads: Iterable[str], yes: bool,
+                 models_dir_changed: bool) -> tuple[int, list[str]]:
     st = inspect(ctx)
     if {'registry_corrupt', 'incidents_corrupt'} & set(st.codes):
         return 1, ['[問題] 資料檔損壞時不能確認放棄追蹤；請先從備份還原損壞的檔案（可先執行 verify）。']

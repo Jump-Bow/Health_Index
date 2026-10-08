@@ -45,16 +45,36 @@ def test_timeline_to_csv_has_header():
     assert "ts,start,end,region,health_index" in csv and "golden" in csv
 
 
+def _open_from_timeline(bundle_path, name, store_path, **kw):
+    """自動監控 static 模式同一條路（P1-M3）：score_timeline → 每窗分數 → 持續異常期間 → upsert_episode。
+    （原 demo.ingest_incidents 用舊 open_incident／unseen_windows 開案，已移除；正式待辦只由自動監控開。）"""
+    from health_index.deploy.episodes import timeline_points
+    tl = demo.score_timeline(bundle_path, name, stop_gap_minutes=30, **kw)
+    store = IncidentStore(store_path)
+    line = {"id": tl["product"], "created_at": None, "display_name": tl["product"]}
+    out = []
+    for plan in demo.incident_plans(timeline_points(tl), key="static|test", evidence={"model_version": tl["model_version"]},
+                                    detail=lambda w: demo.incident_detail(bundle_path, name, w["start"], w["end"], **kw),
+                                    until_ts=tl["data_until_ts"], until_row=tl["data_until_row"], kinds=("process",)):
+        plan.pop("kind")
+        out.append(store.upsert_episode(line=line, kind="process", source_mode="static", **plan))
+    return out
+
+
 def test_ingest_incidents_and_event_overview(tmp_path):
-    """增量5：評分→persisted alarm 開成事件（防重複）；event_overview 給清單+stats(MTTR)+ROI。"""
+    """增量5：評分→持續告警開成事件（防重複）；event_overview 給清單+stats(MTTR)+ROI。
+    期望值改變（P1-M3）：原本「同裝置同時只有一件 active」是舊開案路徑的規則；P1-2 起一段持續異常＝一件（被正常段
+    隔開的異常各自一件），防重複改成「再掃同一份資料不多開、檔案不變」。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     store = str(tmp_path / "inc.json")
-    r = demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
-    assert r["opened"] is True and r["incident_id"]
-    demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)  # 再掃
+    first = _open_from_timeline(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2)
+    assert first and all(o == "created" for _, o in first)
+    raw = (tmp_path / "inc.json").read_bytes()
+    again = _open_from_timeline(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2)  # 再掃
+    assert all(o == "unchanged" for _, o in again) and (tmp_path / "inc.json").read_bytes() == raw
     ov = demo.event_overview(store)
-    assert ov["stats"]["active"] == 1            # 同裝置防重複，仍只 1 件 active
-    assert len(ov["incidents"]) == 1 and "roi" in ov and "stats" in ov
+    assert ov["stats"]["active"] == len(first)
+    assert len(ov["incidents"]) == len(first) and "roi" in ov and "stats" in ov
 
 
 def test_estimate_roi_is_assumption_driven():
@@ -75,15 +95,15 @@ def test_estimate_roi_is_assumption_driven():
 
 @pytest.mark.parametrize("name, window", [("synthetic", 30), ("tep", 60)])
 def test_ingest_incident_anchor_is_model_product_and_uses_model_window(tmp_path, name, window):
-    """WHY（P0-8／P0-9）：事件若錨在產品 B 的時段，工程師會查錯時段；寫死 window=60 會蓋掉模型自己的窗長。"""
+    """WHY（P0-8／P0-9）：事件若錨在產品 B 的時段，工程師會查錯時段；寫死 window=60 會蓋掉模型自己的窗長。
+    期望值改變（P1-M3）：改走自動監控同一條開案路徑（見 _open_from_timeline），每一件的最嚴重窗都要合格。"""
     kw = dict(seed=5, drift_strength=1.2) if name == "synthetic" else {}
     m = demo.build_and_save_model(name, models_dir=str(tmp_path), created_at="t", window=window, **kw)
     store = str(tmp_path / "inc.json")
-    r = demo.ingest_incidents(m["bundle_path"], name, store, stop_gap_minutes=30, **kw)
-    assert r["opened"] is True
+    assert _open_from_timeline(m["bundle_path"], name, store, **kw)
     from health_index.adapters import registry
     ds, _ = registry.build(name, **kw)
-    inc = demo.event_overview(store)["incidents"][0]
-    s, e = inc["window"]
-    assert e - s == window
-    assert set(ds.frame["grade_label"].iloc[s:e]) == {"A"}
+    for inc in demo.event_overview(store)["incidents"]:
+        s, e = inc["window"]
+        assert e - s == window
+        assert set(ds.frame["grade_label"].iloc[s:e]) == {"A"}

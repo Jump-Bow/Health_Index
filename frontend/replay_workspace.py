@@ -122,6 +122,11 @@ def preview_view(plan):
     else:
         parts.append(wb.notice(f'套用後首頁標示「{OFFLINE_UNVERIFIED}」',
             f'套用後，首頁會標示「{OFFLINE_UNVERIFIED}」。這不是監控設定裡的「現役模型」，也沒有通過上線驗收（誤報率與偵測力都未知）。'))
+    # P1-M3（監控設計 §6.6，使用者裁決 D6）：套用的線也開正式待辦——依報告開，新資料不即時評分
+    parts.append(wb.notice('套用後的待辦',
+        '這條線目前若有自動監控在評分，套用之後，自動監控會改成依這份檢查報告開待辦（標「'
+        + (BASELINE_REPLAY if baseline else OFFLINE_UNVERIFIED) + '」），新資料不再即時評分（直到回退或另建模型啟用）。'
+        '同一段資料重播或換模型重看，不會重複開案。'))
     return html.Div(parts)
 
 
@@ -172,7 +177,8 @@ def layout():
         ], className='dm-section'),
         html.Section([
             html.H2('⑤ 選擇首頁使用版本／回退'),
-            wb.notice('使用範圍：工作區離線回播', '不接管現場製程，不新增正式告警。首頁、產線趨勢與下載會使用同一份已保存結果。現場效能待驗證。'),
+            wb.notice('使用範圍：工作區離線回播', '不接管現場製程。首頁、產線趨勢與下載會使用同一份已保存結果；自動監控依這份結果'
+                      '開正式待辦（標「離線回播・效能未驗證」）。現場效能待驗證。'),
             field('監控製程', dcc.Dropdown(id='rv-process', placeholder='選報告後帶入；也可選產線查看版本紀錄')),
             html.Div(id='rv-current'),
             field('這份驗證報告要使用的模型', dcc.RadioItems(id='rv-role', options=[], value='reference', className='cw-action-choice')),
