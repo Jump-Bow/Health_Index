@@ -208,11 +208,36 @@ def status_summary(data):
                     for label, n, tone in counts], className="pg-metrics")
 
 
-def alarm_rule_note(window=None, k=2, *, home=False, stop_gap_minutes=None):
-    """告警口徑的白話說明（2026-10 P0-9）：首頁、產線明細、異常證據三處共用同一段文字，不各寫一套。"""
+SOURCE_ZH = {"line": "本線設定", "global": "全系統預設"}  # 停機門檻的來源（P1-0）
+# 停機門檻不大於取樣間隔（無法評分，但不是資料源問題）時的狀態文字與下一步（P1-0 收尾：首頁、產線卡片共用）
+STOP_GAP_STATUS = "停機門檻需設定"
+STOP_GAP_NEXT_STEP = "設定這條線的停機門檻（原因見下方）"
+
+
+def stop_gap_label(value, source):
+    """「240 分鐘（本線設定）」；來源未知（舊結果）時只寫數值。"""
+    where = SOURCE_ZH.get(source)
+    return f"{value:g} 分鐘（{where}）" if where else f"{value:g} 分鐘"
+
+
+def alarm_rule_note(window=None, k=2, *, home=False, stop_gap_minutes=None, stop_gap_source=None, n_line=0,
+                    unbound=False):
+    """告警口徑的白話說明（2026-10 P0-9）：首頁、產線明細、異常證據三處共用同一段文字，不各寫一套。
+
+    P1-0：停機門檻每條線可分開設定。產線明細／異常證據寫這條線用的值與來源（本線設定／全系統預設；沒有綁產線時
+    寫「未綁產線，用全系統預設」）；首頁寫全系統預設，另有 n_line 條線有本線設定時明講「見各線明細」。"""
     per = f"每段 {window} 筆，依模型設定" if window else "每段筆數依各模型設定"
-    stop = (f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上）" if stop_gap_minutes
-            else "或停機（資料中斷達停機門檻，見監控設定的判斷規則設定）")
+    if not stop_gap_minutes:
+        stop = "或停機（資料中斷達停機門檻，見監控設定的判斷規則設定）"
+    elif home and n_line:
+        stop = (f"或停機（資料中斷達該線的停機門檻：全系統預設 {stop_gap_minutes:g} 分鐘；"
+                f"{n_line} 條線另有設定，見各線明細）")
+    elif unbound:
+        stop = f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上；未綁產線，用全系統預設）"
+    elif SOURCE_ZH.get(stop_gap_source):
+        stop = f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上；{SOURCE_ZH[stop_gap_source]}）"
+    else:
+        stop = f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上）"
     text = (f"「需要確認」＝同一產品、連續 {k} 段（{per}）都超出正常範圍，也就是會變成待辦的持續告警；"
             f"只超標一段標「待確認」，還不算告警。換產品，{stop}就重新計算，不會把前一段的次數帶過來；"
             "其他產品的時段不評分。首頁、產線明細、異常證據用的是同一套規則。")
@@ -225,7 +250,8 @@ def alarm_rule_note(window=None, k=2, *, home=False, stop_gap_minutes=None):
 def timeline_notes(tl, *, disclosures=False):
     """時間線的口徑說明＋模型適用產品（＋未評分、掉筆、短回歸段揭露）。新欄位一律 .get，相容舊結果。"""
     from health_index.deploy.demo import timeline_disclosures
-    notes = [alarm_rule_note(tl.get("window"), tl.get("persistence_k") or 2, stop_gap_minutes=tl.get("stop_gap_minutes"))]
+    notes = [alarm_rule_note(tl.get("window"), tl.get("persistence_k") or 2, stop_gap_minutes=tl.get("stop_gap_minutes"),
+                             stop_gap_source=tl.get("stop_gap_source"), unbound=bool(tl.get("stop_gap_unbound")))]
     if "model_grades" in tl:
         grades = tl.get("model_grades")
         notes.append(html.P("此模型適用產品：" + "、".join(map(str, grades)) if grades else
@@ -237,24 +263,116 @@ def timeline_notes(tl, *, disclosures=False):
     return notes
 
 
-def segment_rule_note(result):
-    """資料管理報告的分段規則（2026-10 使用者裁決 3）：舊報告封存不變，註明當時規則；新報告寫出停機門檻。"""
+def segment_rule_note(result, *, line_name=None):
+    """資料管理報告的分段規則（2026-10 使用者裁決 3）：舊報告封存不變，註明當時規則；新報告寫出停機門檻。
+
+    P1-0：寫出這個門檻是哪條線的設定（line_name＝報告所屬模型的產線）與來源；建立於分線設定之前的報告
+    （沒有 stop_gap_source）寫「當時為全系統設定，還沒有分線設定」（事實，不是推測）。"""
     settings = (result or {}).get("settings") or {}
     if settings.get("segment_rule") != "stop_gap_v1":
         return html.P("分段規則：此報告建立於規則調整前（2026-10），當時資料時間只要差一筆就切段。已保存的報告不會改變；"
                       "重新檢查會改用目前的停機門檻（監控設定 → 判斷規則設定）。", className="pg-help")
-    return html.P(f"分段規則：換產品、模式或生產段，或資料中斷達 {settings['stop_gap_minutes']:g} 分鐘以上（停機）才切段，"
+    src = settings.get("stop_gap_source")
+    if src in SOURCE_ZH:
+        whose = f"依「{line_name}」的設定：" if line_name else ""
+        why = f"停機，{whose}{SOURCE_ZH[src]}"
+    else:
+        why = "停機；當時為全系統設定，還沒有分線設定"
+    return html.P(f"分段規則：換產品、模式或生產段，或資料中斷達 {settings['stop_gap_minutes']:g} 分鐘以上（{why}）才切段，"
                   f"連續告警次數重新計算。本次停機 {result.get('stop_gaps', 0)} 處；"
                   f"短於門檻的掉筆 {result.get('short_gaps', 0)} 處未切段。", className="pg-help")
 
 
-def policy_panel(state, *, error=None, saved=None):
+LINE_FEEDBACK_KEY = "stop_gap_minutes@line"  # 各產線子區塊「已儲存」的位置（policy-saved 的 key）
+
+
+def _audit_value(v, unit):
+    return "全系統預設" if v is None else f"{v:g} {unit}"
+
+
+def _audit_line(a):
+    """修改紀錄一行（P1-0：分線修改寫「停機門檻〔CCPP 電廠〕：全系統預設 → 240 分鐘」，不顯示 None）。"""
+    spec = policy.SETTINGS.get(a.get("key"))
+    label, unit = (spec.label, spec.unit) if spec else (a.get("key"), "")
+    line = a.get("line")
+    if line:
+        where = f"〔{line.get('display_name') or line.get('id')}〕"
+        old, new = _audit_value(a.get("old"), unit), _audit_value(a.get("new"), unit)
+    else:  # P1-0 收尾：全系統項目也帶單位（與分線項目一致；不把 8 段讀成 8 分鐘）
+        where = "〔全系統預設〕" if a.get("key") in policy.LINE_KEYS else ""
+        old, new = (f"{v:g} {unit}" if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+                    for v in (a.get("old"), a.get("new")))
+    extra = ""
+    if a.get("replaced_stale"):
+        rs = a["replaced_stale"]
+        extra = f"（取代了已不存在的舊線（建立於 {rs.get('created_at')}）的設定 {rs.get('value')} {unit}）"
+    return f"{a['at']} · {a['by']} · {label}{where}：{old} → {new}{extra} · 理由：{a['reason']}"
+
+
+def _line_rule_block(state, lines, saved):
+    """「各產線的停機門檻」子區塊（P1-0 §4.1）。lines＝``demo_app._policy_panel`` 準備的資料：
+    {options, focus, focus_info, overview, n_default, registry_error}。"""
+    key = "stop_gap_minutes"
+    g = state["values"][key]["value"]
+    parts = [html.Strong("各產線的停機門檻")]
+    if lines.get("registry_error"):
+        parts.append(notice("製程登錄無法讀取",
+                            "暫時不能列出或修改各產線的設定；全系統預設仍可修改。" + str(lines["registry_error"]), "warning"))
+        return html.Div(parts, id="policy-stopgap-lines", className="pg-policy-lines")
+    view = lines.get("overview") or {}
+    in_use = view.get("in_use") or []
+    if in_use:
+        rows = []
+        for item in in_use:
+            v = item["values"][key]
+            rows.append(html.Tr([html.Td(item.get("display_name") or item["id"]),
+                                 html.Td(f"{v['value']:g} 分鐘（本線設定）"),
+                                 html.Td(f"{v.get('updated_by')}，{shown_time(v.get('updated_at')) or v.get('updated_at')}，"
+                                         f"理由：{v.get('reason')}")]))
+        parts.append(html.Table([html.Thead(html.Tr([html.Th(x) for x in ("產線", "目前使用", "上次修改")])),
+                                 html.Tbody(rows)], className="pg-asset-table"))
+    # P1-0 收尾：「其他」只在上面確實列出另設門檻的線時才成立；沒有任何線另設時寫「共 N 條」（不讓人以為還有別的線）
+    parts.append(html.Small(f"{'其他' if in_use else '共'} {lines.get('n_default', 0)} 條產線用全系統預設（目前 {g:g} 分鐘）。"))
+    parts.append(html.Div([
+        dcc.Dropdown(id={"type": "policy-line-select", "key": key}, options=lines.get("options") or [],
+                     value=lines.get("focus"), placeholder="選擇產線（含還沒建模的線）", clearable=True,
+                     style={"width": "260px"}),
+        dcc.Input(id={"type": "policy-line-value", "key": key}, type="number", value=None,
+                  min=policy.SETTINGS[key].minimum, max=policy.SETTINGS[key].maximum, placeholder="停機門檻（分鐘）",
+                  style={"width": "140px"}),  # 不預填建議值（避免直接按儲存；設計 §4.1）
+        dcc.Input(id={"type": "policy-line-actor", "key": key}, type="text", placeholder="修改人姓名／工號"),
+        dcc.Input(id={"type": "policy-line-reason", "key": key}, type="text", placeholder="修改理由（必填）",
+                  style={"width": "240px"}),
+        button("儲存這條線的設定", {"type": "policy-line-save", "key": key}, primary=True),
+        button("這條線改回用全系統預設", {"type": "policy-line-reset", "key": key})], className="pg-toolbar"))
+    parts.append(html.Div(lines.get("focus_info"), id={"type": "policy-line-current", "key": key}, className="pg-help"))
+    parts.append(html.Div(notice("已儲存", saved["text"]) if (saved or {}).get("key") == LINE_FEEDBACK_KEY else None,
+                          id={"type": "policy-line-feedback", "key": key}, role="status"))
+    stale = view.get("stale") or []
+    if stale:
+        srows = [html.Tr([html.Td(f"{it.get('display_name') or it['id']}（{it['id']}，{shown_time(it['created_at']) or it['created_at']}）"),
+                          html.Td(f"{it['values'][key]['value']:g} 分鐘" if key in it["values"] else "—"),
+                          html.Td(it["why"]),
+                          html.Td(button("清除", {"type": "policy-line-clear", "pid": it["id"]}))]) for it in stale]
+        parts.append(html.Div([html.Strong("沒有產線在使用的設定"),
+                               html.Small("清除需填姓名與理由（用上方表單的修改人與理由欄）。"),
+                               html.Table([html.Thead(html.Tr([html.Th(x) for x in
+                                                               ("產線（代號、建立時間）", "設定", "為什麼沒在用", "")])),
+                                           html.Tbody(srows)], className="pg-asset-table")]))
+    for it in view.get("ambiguous") or []:
+        parts.append(html.Small(f"{it['id']}：{it['why']}", style={"color": AMBER}))
+    return html.Div(parts, id="policy-stopgap-lines", className="pg-policy-lines")
+
+
+def policy_panel(state, *, error=None, saved=None, lines=None):
     """「判斷規則設定」區塊（監控設定頁）：每條規則的白話說明、預設值、目前值與修改紀錄；修改需填姓名與理由。
 
-    saved＝剛儲存成功的 {key, text}：重畫時把「已儲存」放回那一項的按鈕下方（P0 收尾）。"""
+    saved＝剛儲存成功的 {key, text}：重畫時把「已儲存」放回那一項的按鈕下方（P0 收尾）。
+    lines（P1-0）＝各產線停機門檻子區塊的資料（見 ``_line_rule_block``）；None＝不顯示子區塊（例如單元測試的舊呼叫）。"""
     head = [html.H3("判斷規則設定"),
             html.P("這些數值會直接改變告警判斷。修改後，首頁、產線明細、異常證據與之後的資料管理檢查都會改用新值；"
-                   "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。",
+                   "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。"
+                   "停機門檻可以每條產線分開設定；其他規則全系統共用。",
                    className="pg-help")]
     if error:
         return html.Div(head + [notice("判斷規則設定檔無法讀取", error, "warning")], className="pg-policy")
@@ -265,27 +383,31 @@ def policy_panel(state, *, error=None, saved=None):
                 else "尚未修改（使用預設值）")
         label = item["label"]  # 標題已有括號（加強檢查門檻（比較樣本段數））時把單位併進去，不疊兩組括號
         title = f"{label[:-1]}，單位：{unit}）" if label.endswith("）") else f"{label}（{unit}）"
+        per_line = key in policy.LINE_KEYS
         rows.append(html.Div([
             html.Strong(title), html.P(item["help"], className="pg-help"),
-            html.Div(f"預設 {item['default']:g} {unit}；目前 {item['value']:g} {unit}"), html.Small(last),
+            html.Div(f"預設 {item['default']:g} {unit}；目前 {item['value']:g} {unit}" + ("（全系統預設）" if per_line else "")),
+            html.Small(last),
             html.Div([dcc.Input(id={"type": "policy-value", "key": key}, type="number", value=item["value"],
                                 min=item["minimum"], max=item["maximum"], debounce=True, style={"width": "120px"}),
                       dcc.Input(id={"type": "policy-actor", "key": key}, type="text", placeholder="修改人姓名／工號"),
                       dcc.Input(id={"type": "policy-reason", "key": key}, type="text", placeholder="修改理由（必填）",
                                 style={"width": "280px"}),
-                      button("儲存", {"type": "policy-save", "key": key}, primary=True)], className="pg-toolbar"),
+                      button("儲存全系統預設" if per_line else "儲存", {"type": "policy-save", "key": key}, primary=True)],
+                     className="pg-toolbar"),
             # P0 收尾：儲存結果貼在這一項的按鈕下方（原本在整個區塊最後，按了看不到）
             html.Div(notice("已儲存", saved["text"]) if (saved or {}).get("key") == key else None,
                      id={"type": "policy-item-feedback", "key": key}, role="status"),
+            _line_rule_block(state, lines, saved) if per_line and lines is not None else None,
         ], className="pg-policy-item"))
     audit = state.get("audit") or []
     history = html.Details([html.Summary(f"修改紀錄（{len(audit)} 筆）"), html.Ul([
-        html.Li(f"{a['at']} · {a['by']} · {policy.SETTINGS[a['key']].label if a['key'] in policy.SETTINGS else a['key']}："
-                f"{a['old']} → {a['new']} · 理由：{a['reason']}") for a in reversed(audit[-20:])])],
+        html.Li(_audit_line(a)) for a in reversed(audit[-20:])])],
         className="pg-optional-tools") if audit else html.Small("尚無修改紀錄。")
     scope_note = html.P("加強檢查的兩項設定只影響之後建立的模型；已建立的模型保留建立當時的值，畫面會標示。"
                         "驗收最少時段數與誤報計法在每次「啟用」與資料管理驗證時，都用目前的值判斷。"
-                        "停機門檻立即影響線上，但不會重算已建模型的驗收數字。已保存的報告不會改變。", className="pg-help")
+                        "停機門檻立即影響線上（每條線用自己的設定，沒設的用全系統預設），但不會重算已建模型的驗收數字。"
+                        "已保存的報告不會改變。", className="pg-help")
     return html.Div(head + rows + [scope_note, history, html.Small(f"設定檔：{state['path']}", className="pg-help")],
                     className="pg-policy")
 
@@ -310,8 +432,11 @@ def acceptance_criteria_text(criteria):
 
 def _acceptance_basis_note(acc, alarm_count):
     w, k = acc.get("window"), acc.get("persistence_k") or 2
-    gap = ((acc.get("policy") or {}).get("values") or {}).get("stop_gap_minutes")
-    stop = f"停機 {gap:g} 分鐘以上" if gap else "停機（達停機門檻）"
+    snap = acc.get("policy") or {}
+    gap = (snap.get("values") or {}).get("stop_gap_minutes")
+    src = (snap.get("sources") or {}).get("stop_gap_minutes")  # P1-0：本線設定／全系統預設；舊快照沒有＝當時只有全系統值
+    where = SOURCE_ZH.get(src) or "全系統設定"
+    stop = f"停機 {gap:g} 分鐘以上（{where}）" if gap else "停機（達停機門檻）"
     if int(alarm_count) == 1:
         return (f"依目前設定，計法＝單次超標：任何一段（每段 {w} 筆）超標就算一次（較嚴）；"
                 f"換產品或{stop}的時段不評分。")
@@ -742,9 +867,17 @@ def policy_diff_notes(diffs):
             name = d["label"].split("（")[0]
             out.append(html.Div(f"此模型建立時的{name}是 {then:g} {unit}（目前 {now:g} {unit}）。"
                                 "舊模型不會自動改變；要套用新設定，請重新建模。", style={"fontSize": "12px", "color": AMBER}))
+        elif d.get("kind") == "line_mismatch":  # P1-0 addendum ①：不自行挑一邊比
+            other = d.get("snapshot_line") or {}
+            out.append(html.Div(f"建模快照屬於另一條線（{other.get('display_name') or other.get('id')}，"
+                                f"建立於 {other.get('created_at')}），無法和這條線目前的停機門檻比較；"
+                                "要一致，請為這條線重新建模。", style={"fontSize": "12px", "color": AMBER}))
         elif d["scope"] == "live":
-            out.append(html.Div(f"驗收時停機門檻是 {then:g} 分鐘，線上目前用 {now:g} 分鐘；驗收的持續告警數可能和線上不同。"
-                                "要一致，請重新建模。", style={"fontSize": "12px", "color": AMBER}))
+            when = SOURCE_ZH.get(d.get("then_source")) or "當時為全系統設定"
+            now_where = f"（{SOURCE_ZH[d['now_source']]}）" if d.get("now_source") in SOURCE_ZH else ""
+            out.append(html.Div(f"驗收時停機門檻是 {then:g} 分鐘（{when}），線上目前用 {now:g} 分鐘{now_where}；"
+                                "驗收的持續告警數可能和線上不同。要一致，請重新建模。",
+                                style={"fontSize": "12px", "color": AMBER}))
         elif d["key"] == "acceptance_alarm_count":
             out.append(html.Small(f"建模當時：{basis_label(then)}", style={"color": GRAY}))
         else:
@@ -768,7 +901,64 @@ def save_policy(data_dir, key, value, actor, reason, version):
     """畫面「儲存」：一律走 policy.update（必填姓名與理由、稽核、原子寫入、擋同時修改）。不合法時拋 ValueError。"""
     state = policy.update(data_dir, key, value, by=actor, reason=reason, expected_version=version)
     item = state["values"][key]
+    if key in policy.LINE_KEYS:  # P1-0 收尾：可分線設定的規則要寫明改的是全系統預設，不會被讀成某一條線
+        return (f"已儲存：{item['label']}的全系統預設改為 {item['value']:g} {item['unit']}（修改人 {item['updated_by']}）。"
+                "沒有另外設定的產線都改用這個值；另有本線設定的產線不變。")
     return f"已儲存：{item['label']}改為 {item['value']:g} {item['unit']}（修改人 {item['updated_by']}）。"
+
+
+def stop_gap_button_source(where):
+    """「設定這條線的停機門檻」按鈕的 id source：一律以 stopgap 開頭（_open_settings 據此預選這條線），後面接位置。
+    demo_app 把所有畫面同時掛在頁面上（只用 display:none 隱藏），同一條線在首頁、清單、明細、證據、資料管理、
+    候選建議的按鈕若共用同一個 id，Dash 會讓按鈕失效（P1-0 程式審查實測），所以每個位置要不同。"""
+    return f"stopgap-{where}"
+
+
+def stop_gap_button(pid, where, *, primary=False):
+    """一鍵到這條線的停機門檻設定處（P1-0 §4.4）；where＝按鈕所在位置（home／detail／results／data／candidate）。"""
+    return button("設定這條線的停機門檻", {"type": "ui-config", "pid": pid, "source": stop_gap_button_source(where)},
+                  primary=primary)
+
+
+def stop_gap_fix_button(exc, where):
+    """錯誤是「停機門檻不大於取樣間隔」且知道是哪條線時，在訊息下方放一顆按鈕直接到那條線的設定處（P1-0 §3.5）。"""
+    from health_index.deploy.sources import StopGapConflict
+    if isinstance(exc, StopGapConflict) and exc.pid:
+        return stop_gap_button(exc.pid, where)
+    return None
+
+
+def save_line_policy(registry_path, data_dir, pid, value, actor, reason, version, *, bound=False):
+    """畫面「儲存這條線的設定」／「這條線改回用全系統預設」（value=None）：一律走 ``demo.set_line_policy``
+    （登錄查得到、未刪除、有建立時間才寫；必填姓名與理由、稽核、擋同時修改）。不合法時拋 ValueError。
+
+    bound＝這條線已在資料管理套用工作區版本：首頁顯示的是當時驗證報告的結果，成功訊息本身要講明（設計 §4.1）。"""
+    from health_index.deploy import demo
+    if version is None:
+        raise ValueError("畫面還沒載入判斷規則設定的版本，請重新整理後再試。")
+    state = demo.set_line_policy(registry_path, data_dir, pid, "stop_gap_minutes", value, by=actor, reason=reason,
+                                 expected_version=int(version))
+    last = state["audit"][-1]
+    name = (last.get("line") or {}).get("display_name") or pid
+    if value is None:
+        now = policy.effective(state, "stop_gap_minutes", None)["value"]
+        text = (f"已儲存：「{name}」改回用全系統預設（目前 {now:g} 分鐘）"
+                f"（修改人 {last['by']}）。")
+    else:
+        text = f"已儲存：「{name}」的停機門檻改為 {last['new']:g} 分鐘（修改人 {last['by']}）。"
+    text += "只影響這條線，其他產線不變。已保存的報告不變；重新檢查時才用新值。"
+    if bound:
+        text += "這條線目前在首頁顯示的是當時驗證報告的結果（當時的停機門檻）；要到資料管理重新驗證，首頁才會改用新值。"
+    return text
+
+
+def clear_line_policy(data_dir, line, actor, reason, version):
+    """清除「沒有產線在使用的設定」（殘留紀錄）：line＝殘留紀錄自己的身分；同樣要姓名、理由與版本。"""
+    if version is None:
+        raise ValueError("畫面還沒載入判斷規則設定的版本，請重新整理後再試。")
+    policy.update_line(data_dir, "stop_gap_minutes", line, None, by=actor, reason=reason, expected_version=int(version))
+    return (f"已清除：{line.get('display_name') or line['id']}（{line['id']}，建立於 {line['created_at']}）的停機門檻設定"
+            "（這筆設定原本就沒有產線在使用）。")
 
 
 def _pending_next_step(pv):
@@ -886,30 +1076,40 @@ def overview(data, search="", status="all", *, summary=True):
             primary = button("查看版本與驗收紀錄", {"type": "ui-history", "pid": pid, "source": "home"}, primary=True)
         elif state == "placeholder":
             primary = button("完成監控設定", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
+        elif a.get("stop_gap_conflict"):  # P1-0 收尾複驗：要做的事是改這條線的門檻，主按鈕就是它，不再推去查資料
+            primary = stop_gap_button(pid, "home", primary=True)
         else:
             primary = button("檢查資料與模型", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         actions = [primary]
+        if a.get("stop_gap_conflict") and state != "data_unavailable":  # P1-0：從「無法評分」一步到這條線的停機門檻設定處
+            actions.append(stop_gap_button(pid, "home"))
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
-        status_cell = html.Span(f"○ 待啟用（v{pv['version']}）" if pv else labels.get(state, "未知"),
+        conflict = state == "data_unavailable" and a.get("stop_gap_conflict")  # P1-0 收尾：不說成資料源問題
+        status_cell = html.Span(f"○ 待啟用（v{pv['version']}）" if pv else
+                                STOP_GAP_STATUS if conflict else labels.get(state, "未知"),
                                 className=f"pg-status {state}")
         if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
         cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
                  status_cell,
                  hi3(a["health"]) if a.get("health") is not None else "尚無有效分數",
-                 html.Div([_pending_next_step(pv) if pv else next_steps.get(state, "確認資料"), *version_cells(a),
+                 html.Div([_pending_next_step(pv) if pv else STOP_GAP_NEXT_STEP if conflict
+                           else next_steps.get(state, "確認資料"), *version_cells(a),
                            html.Small(f"資料末窗 {shown_time(a.get('evidence_time')) or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
-                           html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None]),
+                           html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None,
+                           html.Small(f"停機門檻 {stop_gap_label(a['stop_gap_minutes'], 'line')}")
+                           if a.get("stop_gap_source") == "line" else None]),
                  html.Div(actions, className="pg-actions")]
         rows.append(html.Tr([html.Td(c, **{"data-label": label}) for c, label in zip(cells,
                             ["產線／製程", "狀態", "健康度", "建議下一步", "動作"])]))
     body = html.Table([html.Thead(html.Tr([html.Th(s) for s in ["產線／製程", "狀態", "健康度", "建議下一步", "動作"]])),
                        html.Tbody(rows)], className="pg-asset-table") if rows else notice("沒有符合條件的製程", "清除搜尋或切回「全部製程」。")
     return html.Div(head + [html.Div([html.H3("製程狀態"), html.Small("異常優先顯示 · 健康度越接近 1 越健康")], className="pg-section-head"),
-                     alarm_rule_note(home=True, stop_gap_minutes=data.get("stop_gap_minutes")),
+                     alarm_rule_note(home=True, stop_gap_minutes=data.get("stop_gap_minutes"),
+                                     n_line=data.get("n_line_stop_gap") or 0),
                      html.Div(body, className="pg-table-wrap")])
 
 
@@ -950,9 +1150,15 @@ def settings_list(items, search="", selected=None):
             actions[0] = button('驗證／更換／回退', {'type': 'ui-validation', 'pid': pid}, primary=True)
         else:
             actions.insert(1, button('換資料／驗證版本', {'type': 'ui-validation', 'pid': pid}))
+        gap = p.get("stop_gap")  # P1-0：這條線用的停機門檻（設定檔讀不到時不顯示，判斷規則區塊已明講）
+        gap_note = (html.Small([f"停機門檻 {stop_gap_label(gap['value'], gap['source'])} ",
+                                html.Button("改", id={"type": "ui-config", "pid": pid, "source": stop_gap_button_source("list")}, n_clicks=0,
+                                            className="pg-button", style={"fontSize": "12px", "padding": "1px 8px"})])
+                    if gap else None)
         rows.append(html.Tr([html.Td([html.Strong(p["display_name"]), html.Small(f"{p.get('area') or '未分區'} · {p['dataset']}")]),
                             html.Td([html.Strong(version), html.Small(state),
-                                     html.Small(pending_note, style={"color": AMBER}) if pending_note else None]),
+                                     html.Small(pending_note, style={"color": AMBER}) if pending_note else None,
+                                     gap_note]),
                             html.Td(html.Div(actions, className="pg-actions"))]))
     active = html.Div(html.Table([html.Thead(html.Tr([html.Th("監控對象"), html.Th("基準狀態"), html.Th("設定與維護")])),
                      html.Tbody(rows)], className="pg-asset-table pg-settings-table"), className="pg-table-wrap") if rows else (

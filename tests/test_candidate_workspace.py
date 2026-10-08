@@ -227,8 +227,11 @@ def test_suggestion_names_stop_gap_conflict_instead_of_no_long_segment(case):
     w, _, imported, _ = case
     inputs = imported()
     policy.update(w.root, 'stop_gap_minutes', 1, by='engineer', reason='測試：門檻調得比取樣間隔還短')
-    with pytest.raises(ValueError, match=r'停機門檻（1 分鐘）不大於這份資料的取樣間隔（1 分鐘）'):
+    # 期望值改變（P1-0）：訊息改成指名這條線與來源（「Line」目前用全系統預設的停機門檻 1 分鐘…）並附建議值，
+    # 引導改「這條線」；「原因要講對：門檻不大於取樣間隔，不是資料太短」的斷言保留。
+    with pytest.raises(ValueError, match=r'「Line」目前用全系統預設的停機門檻 1 分鐘，不大於這份資料的取樣間隔（1 分鐘）') as err:
         w.suggest(inputs['report_id'], inputs['snapshot_id'])
+    assert '沒有足夠長' not in str(err.value)
 
 
 def _autocorrelated_case(tmp_path, *, rows=700, train_end=479, compare_start=500):

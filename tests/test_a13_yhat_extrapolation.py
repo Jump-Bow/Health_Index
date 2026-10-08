@@ -38,7 +38,7 @@ def test_yhat_drift_marked_unreliable_when_extrapolating(tmp_path):
     registry.register(name, _b, overwrite=True)
     try:
         r = build_and_save_model(name, golden=(0, 300), models_dir=str(tmp_path), created_at="t")
-        tl = score_timeline(r["bundle_path"], name, window=60)
+        tl = score_timeline(r["bundle_path"], name, window=60, stop_gap_minutes=30)
         drift_pts = [p for p in tl["points"] if p["start"] >= 300]
         golden_pts = [p for p in tl["points"] if p["end"] <= 300]
         assert drift_pts and golden_pts
@@ -54,7 +54,7 @@ def test_yhat_drift_marked_unreliable_when_extrapolating(tmp_path):
 def test_no_unreliable_flag_when_no_y_mapping(tmp_path):
     """無軟量測 Y（無 y_health）→ 不涉 Ŷ-drift → n_quality_unreliable=0（不過度標註）。"""
     r = build_and_save_model("synthetic", golden=(0, 300), models_dir=str(tmp_path), created_at="t", seed=5)
-    tl = score_timeline(r["bundle_path"], "synthetic", window=60, seed=5)
+    tl = score_timeline(r["bundle_path"], "synthetic", window=60, seed=5, stop_gap_minutes=30)
     # synthetic 稀疏 Y——若無 y_mapping 則 unreliable 恆 0
     if not tl["has_y_mapping"]:
         assert tl["n_quality_unreliable"] == 0

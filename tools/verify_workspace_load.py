@@ -29,12 +29,16 @@ import pandas as pd
 
 from health_index.adapters import registry as adapters
 from health_index.config import DEFAULT
-from health_index.deploy import demo
+from health_index.deploy import demo, policy
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.bundle import build_bundle, save
 from health_index.deploy.data_workspace import normalize_frame, score_snapshot
 from health_index.deploy.replay_workspace import ReplayWorkspace
 from health_index.health import HealthIndex
+
+
+# 停機門檻是必填參數（P1-0）：這支壓測工具沒有工作區、也不屬於任何產線 → 明確用全系統出廠預設值。
+STOP_GAP = policy.resolve(None, 'stop_gap_minutes', None)['value']
 
 
 def _hash(value):
@@ -135,7 +139,7 @@ def seed_fleet(root, processes, changes, repeats):
     model, fit_seconds = _timed(lambda: build_bundle('A', HealthIndex(config).fit(values[:120]), columns,
         golden=values[:120], created_at='synthetic-load-fixture', window=20, compute_fwer=False))
     model_path = models / 'shared-reference.joblib'; save(model, str(model_path))
-    legacy, legacy_seconds = _timed(lambda: demo.score_timeline(str(model_path), 'synthetic'))
+    legacy, legacy_seconds = _timed(lambda: demo.score_timeline(str(model_path), 'synthetic', stop_gap_minutes=STOP_GAP))
     raw = pd.DataFrame(values, columns=columns)
     raw['time'] = pd.date_range('2026-09-01', periods=len(raw), freq='min', tz='UTC')
     spec = dict(timestamp='time', features=columns, timezone='UTC', machine='SHARED_SYNTHETIC',
@@ -267,7 +271,8 @@ def scoring(root):
             compute_fwer=True, columns=3, golden_rows=len(golden), fit_and_bundle_seconds=fit_seconds,
             input_sha256=hashlib.sha256(values.tobytes()).hexdigest(), measurements=[])
         for rows in sizes:
-            result, elapsed = _timed(lambda: score_snapshot(bundle, data.iloc[:rows], mapping, declaration))
+            result, elapsed = _timed(lambda: score_snapshot(bundle, data.iloc[:rows], mapping, declaration,
+                                                            stop_gap_minutes=STOP_GAP))
             assert result['excluded_rows'] == 0
             assert result['unavailable_windows'] == 0 and result['valid_windows'] == rows // config.drift_window
             assert all('fwer_unavailable' not in point['reasons'] for point in result['points'])
@@ -279,7 +284,8 @@ def scoring(root):
             _write(root, 'scoring-progress.json', [*results, profile])
             print(json.dumps(dict(event='scoring', profile=name, **measurement)), flush=True)
         # A repeat of the medium batch checks that warm scoring is deterministic.
-        repeated, elapsed = _timed(lambda: score_snapshot(bundle, data.iloc[:3000], mapping, declaration))
+        repeated, elapsed = _timed(lambda: score_snapshot(bundle, data.iloc[:3000], mapping, declaration,
+                                                          stop_gap_minutes=STOP_GAP))
         medium = next(item for item in profile['measurements'] if item['rows'] == 3000)
         assert _hash(repeated) == medium['result_sha256']
         profile['repeat_3000_rows'] = dict(seconds=elapsed, result_identical=True, rows_per_second=3000 / elapsed)

@@ -37,7 +37,7 @@ def broken_xy():
 def test_hidden_quality_drift_raises_quality_alarm(broken_xy, tmp_path):
     """X→Y 斷裂（X 正常、Y 偏）→ 殘差超界 → 品質維度告警；golden 不誤報。"""
     m = demo.build_and_save_model(broken_xy, models_dir=str(tmp_path), created_at="t")
-    tl = demo.score_timeline(m["bundle_path"], broken_xy, window=60)
+    tl = demo.score_timeline(m["bundle_path"], broken_xy, window=60, stop_gap_minutes=30)
     assert tl["has_y_mapping"] and tl["n_quality_alarms"] >= 1   # 隱性品質飄移被抓
     golden = [p for p in tl["points"] if p["region"] == "golden"]
     after = [p for p in tl["points"] if p["region"] != "golden"]
@@ -49,7 +49,7 @@ def test_hidden_quality_drift_raises_quality_alarm(broken_xy, tmp_path):
 def test_sparse_y_honest_none_not_fake_green(tmp_path):
     """Y 稀疏時，未能驗證 X→Y 關係必須是未知，不能與已判讀且未超界的 False 混淆。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
-    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2)
+    tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
     assert tl["has_y_mapping"]
     insufficient = [p for p in tl["points"] if (not p["y_observed"]) or p["y_map_health"] is None]
     assert insufficient and all(p["y_flagged"] is None for p in insufficient)
@@ -77,7 +77,7 @@ def test_no_y_no_quality_dimension(tmp_path):
     registry.register(name, _b, overwrite=True)
     try:
         m = demo.build_and_save_model(name, models_dir=str(tmp_path), created_at="t")
-        tl = demo.score_timeline(m["bundle_path"], name, window=60)
+        tl = demo.score_timeline(m["bundle_path"], name, window=60, stop_gap_minutes=30)
         assert tl["has_y_mapping"] is False and tl["n_quality_alarms"] == 0
         assert "yhat_mean" not in tl["points"][0]
     finally:

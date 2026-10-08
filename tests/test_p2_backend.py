@@ -49,9 +49,9 @@ def test_ingest_incidents_and_event_overview(tmp_path):
     """增量5：評分→persisted alarm 開成事件（防重複）；event_overview 給清單+stats(MTTR)+ROI。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     store = str(tmp_path / "inc.json")
-    r = demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2)
+    r = demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
     assert r["opened"] is True and r["incident_id"]
-    demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2)  # 再掃
+    demo.ingest_incidents(m["bundle_path"], "synthetic", store, window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)  # 再掃
     ov = demo.event_overview(store)
     assert ov["stats"]["active"] == 1            # 同裝置防重複，仍只 1 件 active
     assert len(ov["incidents"]) == 1 and "roi" in ov and "stats" in ov
@@ -79,7 +79,7 @@ def test_ingest_incident_anchor_is_model_product_and_uses_model_window(tmp_path,
     kw = dict(seed=5, drift_strength=1.2) if name == "synthetic" else {}
     m = demo.build_and_save_model(name, models_dir=str(tmp_path), created_at="t", window=window, **kw)
     store = str(tmp_path / "inc.json")
-    r = demo.ingest_incidents(m["bundle_path"], name, store, **kw)
+    r = demo.ingest_incidents(m["bundle_path"], name, store, stop_gap_minutes=30, **kw)
     assert r["opened"] is True
     from health_index.adapters import registry
     ds, _ = registry.build(name, **kw)

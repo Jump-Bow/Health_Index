@@ -19,8 +19,9 @@ from ..health import HealthIndex
 from . import fwer_rule as _fwer_rule
 from . import policy as _policy
 from .bundle import build_bundle, load
-from .data_workspace import DataWorkspace, ISO_CLOCK, _digest, _json, _now, score_snapshot, invalid_points, rows_text
-from .sources import segment_starts, stop_gap_conflict, stop_gap_conflict_message
+from .data_workspace import (DataWorkspace, ISO_CLOCK, _digest, _json, _line_of, _now, score_snapshot, invalid_points,
+                             rows_text)
+from .sources import StopGapConflict, segment_starts, stop_gap_conflict, stop_gap_conflict_message
 
 
 def _time(value):
@@ -93,7 +94,7 @@ def settings_diff(results, *, message):
     相同時回 ``{}``。其他設定（窗長、步長、持續 k、取樣、格線起算時間、停機門檻…）不同時，窗無法逐一配對、
     合併結果是錯的 → ValueError。``window_source`` 只是來源標記（舊模型沒有明確窗長），不比較。
     """
-    ignore = {'window_source', 'compute_fwer'}
+    ignore = {'window_source', 'compute_fwer', 'stop_gap_source'}  # P1-0：來源不同、數值相同不算差異（只比數值）
     items = list(results.items())
     diff = {}
     for _, result in items[1:]:
@@ -225,9 +226,15 @@ class CandidateWorkspace(DataWorkspace):
         report, _, frame, model = self.context(report_id, snapshot_id)
         d = report['declaration']; cadence = d['sample_seconds']
         w = getattr(model, 'window', None) or model.config.drift_window
-        stop_gap = self.stop_gap_minutes()
+        ref = report['model']
+        stop = self.stop_gap_for(_line_of(ref))  # P1-0：原模型所屬那條線的停機門檻
+        stop_gap = stop['value']
         if stop_gap_conflict(frame, stop_gap_minutes=stop_gap, sample_seconds=cadence) is not None:
-            raise ValueError(stop_gap_conflict_message(cadence, stop_gap))  # 不是資料太短，是門檻不大於取樣間隔
+            # 不是資料太短，是門檻不大於取樣間隔；帶線與建議值，畫面放「設定這條線的停機門檻」按鈕
+            raise StopGapConflict(stop_gap_conflict_message(cadence, stop_gap, source=stop['source'],
+                                                            line_name=ref.get('display_name')),
+                                  sample_seconds=cadence, stop_gap_minutes=stop_gap, source=stop['source'],
+                                  line_name=ref.get('display_name'), pid=ref.get('process_id'))
         breaks = pd.Series(segment_starts(frame, stop_gap_minutes=stop_gap, sample_seconds=cadence),
                            index=frame.index).gt(0)
         minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
@@ -281,7 +288,7 @@ class CandidateWorkspace(DataWorkspace):
             settings=report['result']['settings'], training=_descriptor(training), comparison=_descriptor(comparison),
             # 3b：候選依自己的訓練段長度套 D1；預覽先給被動提示（資料前後相依時會不會開）。settings 仍是原模型的設定。
             fwer_forecast=_fwer_rule.forecast(len(training), w, half=False, min_cal_windows=_fwer_rule.settings_from_policy(
-                _policy.snapshot(self.root))['min_cal_windows']),
+                _policy.snapshot(self.root, line=_line_of(report['model'])))['min_cal_windows']),
             comparison_complete_windows=len(coverage), gap_seconds=(comparison.timestamp.iloc[0] - training.timestamp.iloc[-1]).total_seconds(),
             limitations='人工確認穩態與合格依據；時間間隔不保證獨立。舊模型訓練來源未知，結果僅供描述比較。')
         return self._publish('plan', plan)
@@ -305,7 +312,8 @@ class CandidateWorkspace(DataWorkspace):
             training = _range(selected, plan['training']['start'], plan['training']['end'])
             if _descriptor(training) != plan['training']: raise ValueError('訓練列與預覽不符。')
             x = training[[d['feature_map'][c] for c in reference.x_columns]].to_numpy(dtype=float)
-            snap = _policy.snapshot(self.root)  # 設定檔損壞 → PolicyUnreadable，擋下（不改用預設值硬建）
+            # 設定檔損壞 → PolicyUnreadable，擋下（不改用預設值硬建）；P1-0：快照記原模型所屬那條線的實際值與來源
+            snap = _policy.snapshot(self.root, line=_line_of(plan['reference']))
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter('always')
                 health = HealthIndex(reference.config).fit(x)
@@ -351,11 +359,14 @@ class CandidateWorkspace(DataWorkspace):
             if _descriptor(block) != plan['comparison']: raise ValueError('比較列與預覽不符。')
             reference = self._model(plan['reference']); model = self._model(candidate['artifact'])
             results, calibration = {}, {}
-            stop_gap = self.stop_gap_minutes()  # 兩個模型用同一個停機門檻（判斷規則設定）
+            ref = plan['reference']
+            stop = self.stop_gap_for(_line_of(ref))  # 兩個模型用同一個停機門檻（原模型所屬那條線的值；P1-0）
             for name, bundle in [('reference', reference), ('candidate', model)]:
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
-                    results[name] = score_snapshot(bundle, block, rec['mapping'], d, stop_gap_minutes=stop_gap)
+                    results[name] = score_snapshot(bundle, block, rec['mapping'], d, stop_gap_minutes=stop['value'],
+                                                   stop_gap_source=stop['source'], line_name=ref.get('display_name'),
+                                                   pid=ref.get('process_id'))
                 messages = [str(w.message) for w in caught]
                 if name == 'candidate': messages += candidate['calibration']['warnings']
                 calibration[name] = _calibration(bundle, messages)

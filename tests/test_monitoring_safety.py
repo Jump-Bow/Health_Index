@@ -141,12 +141,12 @@ def test_old_severe_incident_does_not_hide_new_milder_evidence(tmp_path, monkeyp
     monkeypatch.setattr(demo, "score_timeline", lambda *args, **kwargs: timeline)
     monkeypatch.setattr(demo, "window_detail", lambda *args, **kwargs: {"rbc_ranking": []})
     path = str(tmp_path / "events.json")
-    first = demo.ingest_incidents("unused", "A", path)
+    first = demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)
     IncidentStore(path).close(first["incident_id"], note="resolved", by="engineer")
     timeline["all_points"] = [a, b]
-    second = demo.ingest_incidents("unused", "A", path)
+    second = demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)
     assert second["incident_id"] != first["incident_id"]
-    assert not demo.ingest_incidents("unused", "A", path)["opened"]
+    assert not demo.ingest_incidents("unused", "A", path, stop_gap_minutes=30)["opened"]
 
 
 def test_empty_start_does_not_bind_a_source_before_any_window_is_scored():

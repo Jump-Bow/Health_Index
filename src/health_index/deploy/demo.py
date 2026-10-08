@@ -31,7 +31,7 @@ from . import policy as _policy
 from .roi import estimate_roi
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k, run_replay
 from .sources import (SEG_SHORT_GAP, SEG_STOP, FrameSource, segment_ids, segment_starts, stop_gap_conflict,
-                      stop_gap_conflict_message)
+                      stop_gap_conflict_message, suggest_stop_gap_minutes)
 
 
 # demo 精靈只呈現 **CSTR 相關**資料集（TEP 含 CSTR 反應器 + 品質 Y），減少非專業使用者的稽核干擾（依使用者指示）。
@@ -430,8 +430,60 @@ _EXCLUDED_ORDER = ("different_product", "product_change", "time_gap", "stop_gap_
 
 
 def default_stop_gap_minutes() -> float:
-    """停機門檻的預設值（判斷規則設定沒有工作區時用；畫面呼叫端一律傳設定頁存的值）。"""
-    return _policy.SETTINGS["stop_gap_minutes"].default
+    """停機門檻的全系統出廠預設值（不讀設定檔）。只供沒有工作區的舊單元測試路徑參考；正式程式碼評某一條線一律經
+    ``policy.resolve``／``policy.effective`` 取該線的值（P1-0；T9 靜態檢查限制呼叫處）。"""
+    return _policy.resolve(None, "stop_gap_minutes", None)["value"]
+
+
+def _require_stop_gap(value) -> float:
+    """必填的停機門檻（P1-0 addendum ③）：傳 None 直接拋 TypeError，不再默默用預設 30 分鐘。"""
+    if value is None:
+        raise TypeError("stop_gap_minutes 必須明確給這條線的停機門檻（policy.resolve），不接受 None")
+    return float(value)
+
+
+def line_stop_gap(registry_path: str, data_dir, pid: str) -> dict:
+    """畫面只有 pid 時（異常證據、CSV、設定頁聚焦）取這條線的停機門檻（P1-0 §3.3）。
+
+    ``AssetStore(registry).get_process(pid)`` → ``policy.resolve``；回傳 ``{value, source, line_name, line}``。
+    找不到這條線 → ValueError（不猜成全系統值）；登錄或設定檔損壞 → 原樣拋出。"""
+    try:
+        p = AssetStore(registry_path).get_process(pid)
+    except KeyError:
+        raise ValueError(f"製程登錄裡找不到這條線（{pid}），無法判斷它的停機門檻；這次不評分。") from None
+    line = _policy.line_ref(p)
+    eff = _policy.resolve(data_dir, "stop_gap_minutes", line)
+    return {"value": eff["value"], "source": eff["source"], "line_name": p.get("display_name"), "line": line}
+
+
+def set_line_policy(registry_path: str, data_dir, pid: str, key: str, value, *, by: str, reason: str,
+                    expected_version: int) -> dict:
+    """畫面儲存某條線的設定（P1-0 §2.6）：登錄查得到、未刪除、有建立時間才寫；value=None＝改回全系統預設。
+
+    登錄讀不到 → RegistryUnreadable 原樣拋出（不猜）；找不到或已刪除 → ValueError。回傳 ``policy.update_line`` 的結果。"""
+    try:
+        p = AssetStore(registry_path).get_process(pid)
+    except KeyError:
+        raise ValueError(f"製程登錄裡找不到這條線（{pid}），未修改。") from None
+    if p.get("deleted"):
+        raise ValueError(f"「{p.get('display_name')}」已刪除，不能修改它的設定（還原後才能修改）。")
+    return _policy.update_line(data_dir, key, _policy.line_ref(p), value, by=by, reason=reason,
+                               expected_version=expected_version)
+
+
+def stop_gap_precheck(dataset: str, eff: dict, *, line_name: str | None, pid: str | None) -> dict | None:
+    """精靈用（P1-0 §3.4）：這份資料在這個停機門檻下會不會「門檻不大於取樣間隔」。只讀資料，不寫檔。
+
+    eff＝``policy.effective``／``resolve`` 的結果（全新線＝全系統預設）。衝突回
+    ``{sample_seconds, suggest, message, stop_gap_minutes, source, pid, line_name}``（完整版訊息），否則 None。"""
+    ds, _gt = registry.build(dataset)
+    gap = float(eff["value"])
+    cadence = stop_gap_conflict(ds.frame, stop_gap_minutes=gap)
+    if cadence is None:
+        return None
+    return {"sample_seconds": cadence, "suggest": suggest_stop_gap_minutes(cadence), "stop_gap_minutes": gap,
+            "source": eff.get("source"), "pid": pid, "line_name": line_name,
+            "message": stop_gap_conflict_message(cadence, gap, source=eff.get("source"), line_name=line_name)}
 
 
 def _timeline_scope(bundle, frame, window: int, stop_gap_minutes: float) -> dict:
@@ -472,7 +524,9 @@ def score_timeline(
     compute_fwer: bool | None = None,
     persistence_k: int | None = None,
     max_windows: int | None = None,
-    stop_gap_minutes: float | None = None,
+    stop_gap_minutes: float,
+    stop_gap_source: str | None = None,
+    line_name: str | None = None,
     **build_kwargs,
 ) -> dict:
     """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（含已知 drift 標記供對照）。
@@ -481,16 +535,18 @@ def score_timeline(
     max_windows：圖表最多顯示窗數（None→高維 40、其餘 150）。全部完整窗仍會計算，
     all_points 保留完整結果，points 僅供畫圖；此為離線完整回放，長資料的計算時間隨窗數增加。
     需限制單次工作量時使用 poll_once(max_windows_per_poll=...) 接續，不能跳窗冒充連續監控。
-    stop_gap_minutes：停機門檻（判斷規則設定）；None→預設值。2026-10 P0-8：換產品、停機（缺口 ≥ 門檻）分段，
-    非模型產品與跨段的窗不評分（列在 excluded_windows，依原因計數），回到 A 的第一窗不繼承前段計數。
+    stop_gap_minutes：這條線的停機門檻（**必填**，``policy.resolve`` 取得；P1-0 起不接受 None、不再默默用預設值）。
+    2026-10 P0-8：換產品、停機（缺口 ≥ 門檻）分段，非模型產品與跨段的窗不評分（列在 excluded_windows，依原因計數），
+    回到 A 的第一窗不繼承前段計數。stop_gap_source（'line'／'global'）與 line_name 只用於說明與追溯，不影響計算。
 
     Returns:
         {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows, excluded_windows,
-        n_excluded_by_reason, n_short_gaps, unconfirmed_segments, model_grades, stop_gap_minutes, warnings, ...}。
+        n_excluded_by_reason, n_short_gaps, unconfirmed_segments, model_grades, stop_gap_minutes, stop_gap_source,
+        warnings, ...}。
     """
+    stop_gap = _require_stop_gap(stop_gap_minutes)
     bundle = load(bundle_path)  # verify=True：指紋不符即拒載
     window = window if window is not None else (getattr(bundle, "window", None) or 60)  # A20：單一真相
-    stop_gap = default_stop_gap_minutes() if stop_gap_minutes is None else float(stop_gap_minutes)
     ds, gt = registry.build(name, **build_kwargs)
     src = FrameSource(ds.frame, list(bundle.x_columns), y_value=Y_VALUE if Y_VALUE in ds.frame else None,
                       y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
@@ -625,7 +681,9 @@ def score_timeline(
     warns = []
     conflict_info = None
     if conflict is not None:
-        conflict_info = {"sample_seconds": conflict, "message": stop_gap_conflict_message(conflict, stop_gap)}
+        conflict_info = {"sample_seconds": conflict, "suggest": suggest_stop_gap_minutes(conflict),
+                         "message": stop_gap_conflict_message(conflict, stop_gap, source=stop_gap_source,
+                                                              line_name=line_name)}
         warns.append(conflict_info["message"])
     if by_reason["time_gap"] > GAP_WARN_FRAC * max(1, len(all_points)):
         warns.append(f"有 {by_reason['time_gap']} 段因資料中斷（停機）未評分，比例偏高，請檢查資料連續性或停機門檻設定")
@@ -656,7 +714,7 @@ def score_timeline(
         "persistence_spans_gaps": False,
         "persistence_note": None,
         # 2026-10 P0-8：換產品、停機分段（停機門檻＝評分當下的判斷規則設定，記下供追溯）
-        "stop_gap_minutes": stop_gap, "segment_rule": "stop_gap_v1",
+        "stop_gap_minutes": stop_gap, "stop_gap_source": stop_gap_source, "segment_rule": "stop_gap_v1",
         "persistence_k": resolve_persistence_k(bundle, persistence_k),
         "excluded_windows": excluded, "n_excluded_windows": len(excluded), "n_excluded_by_reason": by_reason,
         "n_short_gaps": int((codes == SEG_SHORT_GAP).sum()), "time_gaps_checked": TIMESTAMP in ds.frame.columns,
@@ -880,17 +938,23 @@ def monitoring_overview(models_dir: str = "models", *, window: int = 60) -> list
 
 
 def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: int | None = None,
-                     stop_gap_minutes: float | None = None, **build_kwargs) -> dict:
-    """增量5：把評分發現的 persisted-alarm 開成**事件**（同裝置防重複）。回傳 {opened, incident_id}。
+                     stop_gap_minutes: float, stop_gap_source: str | None = None, **build_kwargs) -> dict:
+    """增量5：把評分發現的 persisted-alarm 開成**事件**（同裝置防重複）。回傳 {opened, incident_id, stop_gap_minutes,
+    stop_gap_source}（評分用的停機門檻與來源，可追溯；P1-0）。
 
     取最嚴重（health 最低）的持續告警窗開案；top_cause 取該窗 RBC 首位（一次 window_detail）。供事件閉環。
     window：None→模型自己的窗長（2026-10 P0-9：不再寫死 60）；時間線已排除其他產品，事件不會錨在產品 B。
+    stop_gap_minutes：這條線的停機門檻（**必填**，呼叫端從 registry 製程 ``policy.line_ref`` → ``policy.resolve``）。
+    註：排程（P1-1）依設計 §8.1／addendum ④ 不經本函式開案。
     """
-    tl = score_timeline(bundle_path, name, window=window, stop_gap_minutes=stop_gap_minutes, **build_kwargs)
+    stop = _require_stop_gap(stop_gap_minutes)
+    tl = score_timeline(bundle_path, name, window=window, stop_gap_minutes=stop, stop_gap_source=stop_gap_source,
+                        **build_kwargs)
+    used = {"stop_gap_minutes": stop, "stop_gap_source": stop_gap_source}
     store = IncidentStore(store_path)
     alarmed = store.unseen_windows(tl["product"], [p for p in tl["all_points"] if p["persisted_alarm"]])
     if not alarmed:
-        return {"opened": False, "incident_id": None}
+        return {"opened": False, "incident_id": None, **used}
     worst = min(alarmed, key=lambda p: p["health_index"])
     n_bad = 0
     try:
@@ -904,7 +968,7 @@ def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: in
                               top_cause=top, detected_at=worst.get("ts"), n_layers_consistent=n_bad,
                               model_version=tl["model_version"], evidence_id=worst["evidence_id"])
     store.record_evidence(inc.id, [p["evidence_id"] for p in alarmed])
-    return {"opened": True, "incident_id": inc.id}
+    return {"opened": True, "incident_id": inc.id, **used}
 
 
 def quality_incident_decision(qw: dict, *, y_trend_z_max: float | None = None) -> dict:
@@ -996,23 +1060,29 @@ def incidents_to_csv(incidents: list[dict]) -> str:
     return buf.getvalue()
 
 
-def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None) -> str:
+def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None,
+                    stop_gap_source: str | None = None) -> str:
     """健康時間線 → CSV 字串（匯出窗級指標，P1）。
 
     stop_gap_minutes：評分當下使用的停機門檻（判斷規則設定）；給了就逐列加 stop_gap_minutes 欄，事後可追溯（2026-10）。
+    stop_gap_source：給了就逐列加 stop_gap_source 欄（line＝本線設定、global＝全系統預設；P1-0）。
     """
     import csv
     import io
 
     cols = ["ts", "start", "end", "region", "health_index", "confidence", "spe_mean", "t2_mean", "gsi_mean",
             "raw_alarm", "persisted_alarm", "status", "reasons", "model_version", "evaluated_at", "evidence_id"]
+    extra: dict = {}
     if stop_gap_minutes is not None:
-        cols.append("stop_gap_minutes")
+        extra["stop_gap_minutes"] = stop_gap_minutes
+    if stop_gap_source is not None:
+        extra["stop_gap_source"] = stop_gap_source
+    cols += list(extra)
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     for p in points:
-        w.writerow(p if stop_gap_minutes is None else {**p, "stop_gap_minutes": stop_gap_minutes})
+        w.writerow({**p, **extra})
     return buf.getvalue()
 
 
@@ -1082,9 +1152,14 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     回傳 {saved, pending, acceptance, model, build, activation: {allowed, blockers, data_limited_note}}。
     """
     if policy is None:
-        policy = _policy.snapshot(None, at=at)
+        policy = _policy.snapshot(None, at=at, line=None)
     store = AssetStore(registry_path)
     p = store.get_process(process_id)
+    snap_line = policy.get("line")
+    if snap_line is not None and (snap_line.get("id") != p["id"]
+                                  or (snap_line.get("created_at") or None) != (p.get("created_at") or None)):
+        # P1-0 §3.2：快照取的是另一條線（或同代號的舊線）的停機門檻，用它建模會讓驗收與這條線的上線口徑不同
+        raise ValueError("建模用的設定快照屬於另一條線（或同代號的舊線），未建模。")
     dataset = p["dataset"]
     garg = golden_arg_from_spec(dataset, golden)  # spec → build 引數（連續/勾選 mask/自動）
     version = int(p["next_version"])  # peek：build_and_save_model 不動 registry，record_build 會給同號（下方 assert）
@@ -1208,24 +1283,29 @@ def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
     return s
 
 
-def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | None = None,
-                   stop_gap_minutes: float | None = None) -> tuple:
+def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | None = None, *,
+                   stop_gap_minutes: float, stop_gap_source: str | None = None, line_name: str | None = None,
+                   pid: str | None = None) -> tuple:
     """評現役模型的首頁燈。回傳 (health, alarm, status)；資料源/檔不可得→(None,None,'data_unavailable')。
 
     2026-10 P0-9：與時間線、產線明細、異常證據同一套定義——「最後一個可評分窗是否為持續告警」（連續 k 段超標），
     不再是「最後 w 列單次超標」。有傳 ``extra``（dict）時填入 pending（最後一窗單次超標、尚未持續）、
     evidence_time（該窗結束的資料時間）、window_start／window_end；停機門檻不大於資料取樣間隔而無法判斷時，
-    填入 unavailable_reason（白話原因，首頁顯示）。
+    填入 unavailable_reason（白話原因的短版，首頁窄欄顯示）與 stop_gap_conflict＝{sample_seconds, suggest}（首頁據此放
+    「設定這條線的停機門檻」按鈕；P1-0）。stop_gap_minutes＝這條線的停機門檻（**必填**；None 在進入 try 之前就拋
+    TypeError，不會被吞成「資料不可得」）。
     """
+    stop = _require_stop_gap(stop_gap_minutes)
     try:
         b = load(os.path.join(models_dir, model_rec["path"]))
         w = getattr(b, "window", None) or window  # A20：燈用該模型 bundle.window（單一真相），無則退回傳入
         ds, _gt = registry.build(model_rec["dataset"])
-        stop = default_stop_gap_minutes() if stop_gap_minutes is None else stop_gap_minutes
         conflict = stop_gap_conflict(ds.frame, stop_gap_minutes=stop)
         if conflict is not None:  # 每一筆都會被判成停機：無法判斷，但原因要講對（不是停機）
             if extra is not None:
-                extra["unavailable_reason"] = stop_gap_conflict_message(conflict, stop)
+                extra["unavailable_reason"] = stop_gap_conflict_message(conflict, stop, source=stop_gap_source,
+                                                                        line_name=line_name, short=True)
+                extra["stop_gap_conflict"] = {"sample_seconds": conflict, "suggest": suggest_stop_gap_minutes(conflict)}
             raise ValueError("stop gap threshold not above sampling interval")
         s = _current_window(b, ds.frame, w, stop)
         if s.status == "unavailable" or s.health_index is None:
@@ -1278,17 +1358,20 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     assets = []
     st = ctx = None
     incidents_error = None
-    stop_gap: float | None = default_stop_gap_minutes()
     policy_error = None
     criteria: dict | None = activation.criteria_from_values({})  # 沒有工作區（單元測試的舊路徑）：預設值
+    # P1-0：判斷規則只讀一次；每條線再用 policy.effective 取自己的停機門檻（沒有工作區＝全部用出廠預設）
+    pstate: dict | None = {"values": {}, "lines": {}}
     if workspace_dir is not None:  # 判斷規則設定（停機門檻）；損壞時明講，不改用預設值
         try:
-            stop_gap = _policy.value(workspace_dir, "stop_gap_minutes")
-            criteria = activation.criteria_from_values(_policy.read(workspace_dir)["values"])
+            pstate = _policy.read(workspace_dir)
+            criteria = activation.criteria_from_values(pstate["values"])
         except _policy.PolicyUnreadable as exc:
             policy_error = str(exc)
-            stop_gap = None  # 讀不到設定時畫面不得顯示預設 30 分鐘（說明改寫成「見判斷規則設定」）
+            pstate = None  # 讀不到設定時畫面不得顯示預設 30 分鐘（說明改寫成「見判斷規則設定」）
             criteria = None  # 待啟用版本只給版本號，不猜能不能啟用
+    stop_gap: float | None = (_policy.effective(pstate, "stop_gap_minutes", None)["value"]
+                              if pstate is not None else None)  # 全系統預設（首頁說明用）
     if workspace_dir is not None:
         from . import storage
         from .assets import RegistryUnreadable
@@ -1337,11 +1420,16 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                         a.update(status="data_unavailable", workspace_error=policy_error, policy_error=policy_error)
                     else:
                         extra: dict = {}
-                        a["health"], a["alarm"], a["status"] = _score_current(models_dir, cur, window, extra=extra,
-                                                                              stop_gap_minutes=stop_gap)
+                        eff = _policy.effective(pstate or {}, "stop_gap_minutes", _policy.line_ref(p))
+                        a.update(stop_gap_minutes=eff["value"], stop_gap_source=eff["source"])
+                        a["health"], a["alarm"], a["status"] = _score_current(
+                            models_dir, cur, window, extra=extra, stop_gap_minutes=eff["value"],
+                            stop_gap_source=eff["source"], line_name=p["display_name"], pid=p["id"])
                         a.update(pending=bool(extra.get("pending", False)), evidence_time=extra.get("evidence_time"))
                         if extra.get("unavailable_reason"):
                             a["unavailable_reason"] = extra["unavailable_reason"]
+                        if extra.get("stop_gap_conflict"):
+                            a["stop_gap_conflict"] = extra["stop_gap_conflict"]
                 else:
                     try:  # 只是附加資訊：最小或舊格式的登錄紀錄（缺欄位）照舊顯示 placeholder，不讓整條線變成不可得
                         a.update(_pending_version(store.list_models(p["id"]), criteria))
@@ -1364,9 +1452,13 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
         groups.setdefault(a["area"] or "未分區", []).append(a)
     areas = [{"area": k, "assets": v, "n_alarm": sum(1 for x in v if x["status"] == "alarm")}
              for k, v in groups.items()]
+    # P1-0：頂層 stop_gap_minutes＝全系統預設；n_line_stop_gap＝顯示中、另有本線設定的線數（首頁說明用）
+    n_line = 0 if pstate is None else sum(
+        1 for p in processes if _policy.effective(pstate, "stop_gap_minutes", _policy.line_ref(p))["source"] == "line")
     out = {"plant_status": plant_status, "n_assets": len(assets), "n_monitored": n_monitored,
            "n_alarm": n_alarm, "n_placeholder": n_placeholder, "configured": any(a["area"] for a in assets),
-           "areas": areas, "assets": assets, "stop_gap_minutes": stop_gap, "policy_error": policy_error}
+           "areas": areas, "assets": assets, "stop_gap_minutes": stop_gap, "n_line_stop_gap": n_line,
+           "policy_error": policy_error}
     if st is not None and ctx is not None:
         from . import storage
         out.update(storage=st, incidents_error=incidents_error)

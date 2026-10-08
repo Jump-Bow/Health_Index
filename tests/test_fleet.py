@@ -151,7 +151,7 @@ def test_line_detail_uses_model_window_and_matches_home(tmp_path):
     d = flt.line_detail_data(reg, md, inc, p["id"], window=60)
     rt = d["realtime"]
     assert rt["window"] == 30
-    tl = demo.score_timeline(d["asset"]["bundle_path"], "synthetic", window=None)
+    tl = demo.score_timeline(d["asset"]["bundle_path"], "synthetic", window=None, stop_gap_minutes=30)
     assert rt["n_alarms"] == tl["n_alarms"]
     assert d["asset"]["alarm"] == tl["all_points"][-1]["persisted_alarm"]
     assert "同一套規則" in str(flt._realtime_view(rt))

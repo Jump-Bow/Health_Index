@@ -379,7 +379,7 @@ def test_home_shows_pending_not_unbuilt_after_blocked_build(tmp_path):
     policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="試行")
     p = demo.create_process(reg, display_name="待啟用線", dataset="synthetic", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT,
-                                     policy=policy.snapshot(data, at=_AT))
+                                     policy=policy.snapshot(data, at=_AT, line=policy.line_ref(p)))  # P1-0：快照指明線
     assert r["activation"]["allowed"] is False
     ov = demo.assets_overview(reg, md, window=60, workspace_dir=str(data))
     a = ov["assets"][0]
@@ -445,7 +445,7 @@ def test_activation_uses_current_settings(tmp_path):
     data.mkdir()
     p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT,
-                                     policy=policy.snapshot(data, at=_AT))
+                                     policy=policy.snapshot(data, at=_AT, line=policy.line_ref(p)))  # P1-0：快照指明線
     assert r["activation"]["allowed"] is True
     policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="試行")
     with pytest.raises(ActivationBlocked) as exc:

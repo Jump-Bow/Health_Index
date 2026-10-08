@@ -64,10 +64,12 @@ def test_line_selection_opens_that_line_without_retraining(monkeypatch):
 
 
 def test_setup_context_is_scoped_and_global_navigation_clears_scope(monkeypatch):
+    # 期望值改變（P1-0）：多了第 4 個輸出 policy-line-focus（「設定這條線的停機門檻」要預選的線）。
+    # 一般的「完成監控設定」與全域導覽都不得帶入（None），只有 source 以 'stopgap' 開頭（stopgap-<位置>）才帶；範圍與清除的意思不變。
     trigger(monkeypatch, {'type': 'ui-config', 'pid': 'P2', 'source': 'home'})
-    assert ui._open_settings(0, 0, [1], 0) == ('settings', 'P2', '')
+    assert ui._open_settings(0, 0, [1], 0) == ('settings', 'P2', '', None)
     trigger(monkeypatch, 'nav-settings')
-    assert ui._open_settings(1, 0, [1], 0) == ('settings', None, '')
+    assert ui._open_settings(1, 0, [1], 0) == ('settings', None, '', None)
 
 
 def test_global_events_do_not_keep_an_old_line_or_search(monkeypatch):

@@ -204,6 +204,8 @@ def _settings_view():
         dcc.Loading(html.Div(id="settings-metrics")),
         # 2026-10：判斷規則設定（停機門檻等人員可修改的數值；存在 DATA_DIR/policy.json，修改留紀錄）
         dcc.Store(id="policy-version"), dcc.Store(id="policy-refresh", data=0),
+        # P1-0：從「設定這條線的停機門檻」按鈕進來時要預選的產線；policy-scroll 只是捲動 callback 的輸出
+        dcc.Store(id="policy-line-focus"), dcc.Store(id="policy-scroll"),
         dcc.Store(id="policy-saved"),  # P0 收尾：剛儲存成功的 {at, key, text}；重畫時把「已儲存」放回那一項的按鈕下方
         html.Section([html.Div(id="policy-panel")], className="pg-policy-section"),
     ]
@@ -299,8 +301,15 @@ def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None):
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(_DATA_DIR)
         criteria, err = _current_criteria()
+        try:  # P1-0：每列附這條線用的停機門檻；設定檔讀不到時不顯示（判斷規則區塊已明講錯誤）
+            pstate = policy.read(_DATA_DIR)
+        except policy.PolicyUnreadable:
+            pstate = None
         for p, _model in items:
             p['workspace_binding'] = workspace.asset(_REGISTRY, p['id'])
+            if pstate is not None and not p.get('deleted'):
+                eff = policy.effective(pstate, 'stop_gap_minutes', policy.line_ref(p))
+                p['stop_gap'] = {'value': eff['value'], 'source': eff['source']}
             # 2026-10 第三步 3c：另有待啟用版本時，「基準狀態」加一行（依目前設定判斷；設定讀不到時只給版本號）
             try:  # 附加資訊：缺欄位的舊登錄紀錄照舊顯示，不讓整頁載入失敗
                 p.update(demo._pending_version(store.list_models(p['id']), None if err else criteria))
@@ -311,9 +320,44 @@ def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None):
         return html.Div(notices) if notices else wb.notice("無法載入製程設定", str(exc), "unknown")
 
 
+def _line_focus_info(state, p):
+    """所選產線目前用的停機門檻（與來源）；這條線目前衝突時才附建議值（只是建議，不預填）。"""
+    if p is None:
+        return None
+    eff = policy.effective(state, "stop_gap_minutes", policy.line_ref(p))
+    parts = [f"「{p['display_name']}」目前 {wb.stop_gap_label(eff['value'], eff['source'])}。"]
+    try:
+        conflict = demo.stop_gap_precheck(p["dataset"], eff, line_name=p["display_name"], pid=p["id"])
+    except Exception:  # 資料讀不到：只是附加建議，不影響設定
+        conflict = None
+    if conflict:
+        parts.append(f"這條線目前無法評分（停機門檻不大於取樣間隔 {conflict['sample_seconds'] / 60:g} 分鐘）。"
+                     f"建議 {conflict['suggest']} 分鐘（取樣間隔的 4 倍，只是建議，不會自動套用）。")
+    return " ".join(parts)
+
+
+def _policy_lines(state, focus):
+    """「各產線的停機門檻」子區塊要的資料（P1-0 §4.1）；登錄讀不到時只回 registry_error（不把現役線誤列為殘留）。"""
+    from health_index.deploy.assets import RegistryUnreadable
+    try:
+        procs = AssetStore(_REGISTRY).list_processes(include_deleted=True)
+    except (RegistryUnreadable, OSError) as exc:
+        return {"registry_error": str(exc)}
+    active = [p for p in procs if not p.get("deleted")]
+    options = [{"label": p["display_name"] + ("" if p.get("created_at") else "（登錄缺建立時間，不能分開設定）"),
+                "value": p["id"], "disabled": not p.get("created_at")} for p in active]
+    n_default = sum(1 for p in active
+                    if policy.effective(state, "stop_gap_minutes", policy.line_ref(p))["source"] == "global")
+    target = next((p for p in active if p["id"] == focus), None) if focus else None
+    return {"options": options, "focus": target["id"] if target else None, "n_default": n_default,
+            "overview": policy.line_overview(state, procs), "focus_info": _line_focus_info(state, target)}
+
+
 @app.callback(Output("policy-panel", "children"), Output("policy-version", "data"),
-              Input("screen", "data"), Input("policy-refresh", "data"), State("policy-saved", "data"))
-def _policy_panel(screen, _refresh=0, saved=None):
+              Input("screen", "data"), Input("policy-refresh", "data"), Input("policy-line-focus", "data"),
+              State("policy-saved", "data"), Input("registry-refresh", "data"))
+def _policy_panel(screen, _refresh=0, focus=None, saved=None, _registry_refresh=0):
+    """P1-0 收尾：「各產線的停機門檻」取自製程登錄，新增／刪除／還原產線（registry-refresh）後也要重畫。"""
     if screen != "settings":
         return no_update, no_update
     try:
@@ -326,7 +370,99 @@ def _policy_panel(screen, _refresh=0, saved=None):
     except Exception:  # 不在 callback 內（直接呼叫）：視為一般重畫
         by_save = False
     fresh = saved if by_save and _refresh_ts(_refresh) == _refresh_ts((saved or {}).get("at")) else None
-    return wb.policy_panel(state, saved=fresh), state["version"]
+    return wb.policy_panel(state, saved=fresh, lines=_policy_lines(state, focus)), state["version"]
+
+
+@app.callback(Output({"type": "policy-line-current", "key": ALL}, "children"),
+              Input({"type": "policy-line-select", "key": ALL}, "value"), prevent_initial_call=True)
+def _policy_line_info(pids):
+    """改選產線時，顯示那條線目前用的停機門檻（與衝突時的建議值）。"""
+    out = []
+    for pid in pids or []:
+        try:
+            state = policy.read(_DATA_DIR)
+            p = AssetStore(_REGISTRY).get_process(pid) if pid else None
+            out.append(_line_focus_info(state, p))
+        except Exception as exc:  # 設定檔或登錄讀不到：明講，不猜
+            out.append(f"無法讀取這條線目前的設定：{exc}")
+    return out
+
+
+@app.callback(Output("policy-saved", "data", allow_duplicate=True),
+              Output({"type": "policy-line-feedback", "key": ALL}, "children"),
+              Input({"type": "policy-line-save", "key": ALL}, "n_clicks"),
+              Input({"type": "policy-line-reset", "key": ALL}, "n_clicks"),
+              State({"type": "policy-line-select", "key": ALL}, "value"),
+              State({"type": "policy-line-value", "key": ALL}, "value"),
+              State({"type": "policy-line-actor", "key": ALL}, "value"),
+              State({"type": "policy-line-reason", "key": ALL}, "value"), State("policy-version", "data"),
+              prevent_initial_call=True)
+def _policy_line_save(_saves, _resets, pids, values, actors, reasons, version, triggered=None):
+    """儲存／改回某一條線的停機門檻（P1-0）：一律帶畫面載入時的版本號（不是 None），必填姓名與理由。"""
+    t = triggered or ctx.triggered_id
+    if triggered is None and (not isinstance(t, dict) or not ctx.triggered[0].get("value")):
+        return no_update, [no_update] * len(pids or [])
+    n = len(pids or [])
+    feedback: list = [""] * n
+    pid = (pids or [None])[0]
+    if not pid:
+        feedback[:1] = [wb.notice("未儲存", "請先選擇產線。", "warning")]
+        return no_update, feedback
+    value = None if t.get("type") == "policy-line-reset" else (values or [None])[0]
+    if value is None and t.get("type") == "policy-line-save":
+        feedback[:1] = [wb.notice("未儲存", "請填這條線的停機門檻（分鐘）；要改回全系統預設請按「這條線改回用全系統預設」。",
+                                  "warning")]
+        return no_update, feedback
+    head = _workspace_head({"process_id": pid})
+    try:
+        text = wb.save_line_policy(_REGISTRY, _DATA_DIR, pid, value, (actors or [None])[0], (reasons or [None])[0],
+                                   version, bound=bool(head) and "unresolved" not in head)
+    except ValueError as exc:
+        feedback[:1] = [wb.notice("未儲存", str(exc), "warning")]
+        return no_update, feedback
+    feedback[:1] = [wb.notice("已儲存", text)]
+    return {"at": _dt.datetime.now().timestamp(), "key": wb.LINE_FEEDBACK_KEY, "text": text}, feedback
+
+
+@app.callback(Output("policy-saved", "data", allow_duplicate=True),
+              Output({"type": "policy-line-feedback", "key": ALL}, "children", allow_duplicate=True),
+              Input({"type": "policy-line-clear", "pid": ALL}, "n_clicks"),
+              State({"type": "policy-line-actor", "key": ALL}, "value"),
+              State({"type": "policy-line-reason", "key": ALL}, "value"), State("policy-version", "data"),
+              prevent_initial_call=True)
+def _policy_line_clear(_clicks, actors, reasons, version, triggered=None):
+    """清除「沒有產線在使用的設定」：用殘留紀錄自己的身分（代號＋建立時間），同樣要姓名、理由與版本。"""
+    t = triggered or ctx.triggered_id
+    n = len(actors or [])
+    if triggered is None and (not isinstance(t, dict) or not ctx.triggered[0].get("value")):
+        return no_update, [no_update] * n
+    feedback: list = [""] * n
+    try:
+        entry = policy.read(_DATA_DIR)["lines"].get(t["pid"])
+        if entry is None:
+            raise ValueError("這筆設定已不存在，請重新整理。")
+        line = {"id": t["pid"], "created_at": entry["created_at"], "display_name": entry.get("display_name")}
+        text = wb.clear_line_policy(_DATA_DIR, line, (actors or [None])[0], (reasons or [None])[0], version)
+    except ValueError as exc:
+        feedback[:1] = [wb.notice("未清除", str(exc), "warning")]
+        return no_update, feedback
+    feedback[:1] = [wb.notice("已儲存", text)]
+    return {"at": _dt.datetime.now().timestamp(), "key": wb.LINE_FEEDBACK_KEY, "text": text}, feedback
+
+
+# P1-0 收尾：只在 policy-line-focus 被設定（按「設定這條線的停機門檻」／清單的「改」）時捲一次；之後面板因儲存或
+# 登錄更新而重畫時不再捲動（原本 focus 有值就每次重畫都捲回來）。focus 與面板同一輪更新時，Dash 會等面板重畫完才
+# 執行這裡（面板是本 callback 的輸入），triggered 同時含兩者，所以捲動時子區塊已在畫面上。
+app.clientside_callback("""function(children, focus) {
+    var cc = window.dash_clientside.callback_context || {};
+    var byFocus = (cc.triggered || []).some(function(t) { return t && t.prop_id === 'policy-line-focus.data'; });
+    if (children && focus && byFocus) requestAnimationFrame(function() {
+        var el = document.getElementById('policy-stopgap-lines');
+        if (el) el.scrollIntoView({block: 'start'});
+    });
+    return window.dash_clientside.no_update;
+}""", Output("policy-scroll", "data"), Input("policy-panel", "children"), Input("policy-line-focus", "data"),
+    prevent_initial_call=True)
 
 
 @app.callback(Output("policy-saved", "data"), Output({"type": "policy-item-feedback", "key": ALL}, "children"),
@@ -394,6 +530,15 @@ def _wizard_view():
                 dcc.Dropdown(id="dataset", clearable=False, value="tep_tp", style={"width": "380px"},
                              options=[{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]),
                 html.Div(id="overview", style={"marginTop": "10px", "fontSize": "14px", "color": "#51607a"}),
+                # P1-0（使用者裁決 Q2 (a)）：停機門檻不大於這份資料的取樣間隔時，才出現「這條線的停機門檻」欄位；
+                # 按「建立模型」時先寫入這條線的設定（留修改紀錄）再建模。沒有衝突時不出現、不使用。
+                html.Div(id="wiz-stopgap-box", style={"display": "none"}, children=[
+                    html.Div(id="wiz-stopgap-text", style={"fontSize": "13px", "color": "#946200", "margin": "8px 0 4px"}),
+                    html.Div([dcc.Input(id="wiz-sg-value", type="number", min=1, max=10080, debounce=True,
+                                        placeholder="這條線的停機門檻（分鐘）", style={"width": "190px"}),
+                              dcc.Input(id="wiz-sg-actor", type="text", placeholder="修改人姓名／工號（必填）"),
+                              dcc.Input(id="wiz-sg-reason", type="text", placeholder="理由（必填，例如依哪份停機紀錄）",
+                                        style={"width": "260px"})], className="pg-toolbar")]),
                 html.Div("監控的製程參數（預設全選；可只勾要監控的，例如 10 取 7；至少 2 個）：",
                          style={"fontWeight": 500, "marginTop": "12px", "marginBottom": "4px", "fontSize": "14px"}),
                 dcc.Checklist(id="feature-sel", options=[], value=[], style={"fontSize": "13px"},
@@ -652,14 +797,20 @@ def _open_line(clicks):
 
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("settings-focus", "data"),
-              Output("settings-search", "value"), Input("nav-settings", "n_clicks"), Input("home-setup", "n_clicks"),
+              Output("settings-search", "value"), Output("policy-line-focus", "data"),
+              Input("nav-settings", "n_clicks"), Input("home-setup", "n_clicks"),
               Input({"type": "ui-config", "pid": ALL, "source": ALL}, "n_clicks"), Input("settings-clear", "n_clicks"),
               prevent_initial_call=True)
-def _open_settings(_nav, _home, clicks, _clear):
-    t = ctx.triggered_id
-    if not ctx.triggered or not ctx.triggered[0].get("value"):
-        return (no_update,) * 3
-    return "settings", (t.get("pid") or None) if isinstance(t, dict) else None, ""
+def _open_settings(_nav, _home, clicks, _clear, triggered=None):
+    """P1-0：source 以 'stopgap' 開頭（「設定這條線的停機門檻」按鈕、清單的「改」；每個位置後綴不同，見
+    wb.stop_gap_button_source）另把 policy-line-focus 設成這條線，判斷規則區塊預選它並捲動到「各產線的停機門檻」。
+    triggered 供單元測試直接呼叫。"""
+    t = triggered or ctx.triggered_id
+    if triggered is None and (not ctx.triggered or not ctx.triggered[0].get("value")):
+        return (no_update,) * 4
+    pid = (t.get("pid") or None) if isinstance(t, dict) else None
+    focus = pid if isinstance(t, dict) and str(t.get("source") or "").startswith("stopgap") else None
+    return "settings", pid, "", focus
 
 
 def _registered_process_active(context):
@@ -801,6 +952,14 @@ def _reset_wiz_created(_wp):
     return None
 
 
+@app.callback(Output("wiz-sg-value", "value"), Output("wiz-sg-actor", "value"), Output("wiz-sg-reason", "value"),
+              Input("wiz-proc", "data"), prevent_initial_call=True)
+def _reset_wiz_stopgap(_wp):
+    """P1-0 收尾：每次進精靈，第①關「這條線的停機門檻」、修改人、理由一律清空——它們會寫進某一條線的稽核紀錄，
+    沿用上一次的值會把上一條線的姓名與理由寫到另一條線（輸入框也不預填，同設計 §4.1）。"""
+    return None, "", ""
+
+
 @app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"), Output("scr-results", "style"),
               Output("scr-events", "style"), Output("scr-history", "style"), Output("scr-segview", "style"),
               Output("scr-fleet", "style"), Output("scr-batchwiz", "style"),
@@ -936,30 +1095,123 @@ def _fwer_length_hint(n_sel, window, *, half=True):
                     style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"})
 
 
-def _fit_plan_hint(name, spec, window, features, *, picked_batches=False):
-    """第②關「建模方式」一行（3e；與建模同一個 plan_fit，不擬合）。回 (html 或 None, 是否前後各半)。
-    picked_batches：選法是「勾選批次」（只有這時才附「勾選的正常批次越多…」）。"""
+def _wizard_line(wp, created):
+    """精靈的目標線（P1-0 §3.3 #11）：為既有製程建模＝那條線；同一次精靈重建＝剛建立的線；全新線＝None。
+    一律回完整的 registry 紀錄（含建立時間），不用 wiz-created 那種只有 process_id 的 dict 組身分。"""
+    wp = wp or {}
+    if wp.get("mode") == "build" and wp.get("process_id"):
+        try:
+            return AssetStore(_REGISTRY).get_process(wp["process_id"])
+        except (KeyError, OSError, ValueError):
+            return None
+    return _created_process(created)
+
+
+def _wizard_gap(name, wp, created):
+    """精靈這次建模要用的停機門檻與衝突檢查（P1-0 §3.4）：回 (目標線紀錄或 None, line_ref, 有效值, 衝突或 None)。
+    設定檔損壞 → PolicyUnreadable 原樣拋出（呼叫端明講，不改用預設值）。"""
+    p = _wizard_line(wp, created)
+    line = policy.line_ref(p)
+    eff = policy.resolve(_DATA_DIR, "stop_gap_minutes", line)
+    conflict = demo.stop_gap_precheck(name, eff, line_name=p["display_name"] if p else None,
+                                      pid=p["id"] if p else None) if name else None
+    return p, line, eff, conflict
+
+
+def _wizard_gap_text(conflict, p):
+    """精靈的衝突說明（使用者裁決 Q2 (a)：同一頁直接填這條線的停機門檻；不說成「段外太短」）。"""
+    every, suggest = conflict["sample_seconds"] / 60, conflict["suggest"]
+    if p is None:
+        return (f"全系統預設的停機門檻（{conflict['stop_gap_minutes']:g} 分鐘）不大於這份資料的取樣間隔（{every:g} 分鐘）："
+                "用這份資料建模，每一筆都會被當成停機、無法驗收（並不是真的停機）。"
+                f"請在第①關下方填「這條線的停機門檻」（建議 {suggest} 分鐘，取樣間隔的 4 倍；只是建議，系統不會自動套用，"
+                "請依現場停機紀錄決定）以及修改人、理由。按「建立模型」時會先建立產線、寫入這條線的設定（留修改紀錄），"
+                "再建模；只影響這條線。也可以改全系統預設，但會影響所有沒有另外設定的產線。")
+    return (conflict["message"] + "也可以直接在第①關下方填「這條線的停機門檻」以及修改人、理由；按「建立模型」時會先寫入"
+            "這條線的設定（與判斷規則設定頁同樣留修改紀錄），再建模。")
+
+
+def _wizard_pending_value(conflict, raw):
+    """第①關填的「這條線的停機門檻」：沒填回 None；不合法或仍不大於取樣間隔 → ValueError（訊息給人看）。"""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    value = policy.check_value("stop_gap_minutes", raw)
+    if value * 60.0 <= conflict["sample_seconds"]:
+        raise ValueError(f"這條線的停機門檻 {value:g} 分鐘仍不大於這份資料的取樣間隔（{conflict['sample_seconds'] / 60:g} 分鐘），"
+                         f"一樣會每一筆都被當成停機；建議 {conflict['suggest']} 分鐘（只是建議）。")
+    return value
+
+
+def _with_pending_gap(snap, value):
+    """預告／試算用：把快照的停機門檻換成第①關填的值（還沒寫入設定檔；建模時才寫）。"""
+    return {**snap, "values": {**snap["values"], "stop_gap_minutes": value},
+            "sources": {**(snap.get("sources") or {}), "stop_gap_minutes": "line"}}
+
+
+def _wizard_conflict_note(conflict, p):
+    return html.Div("停機門檻衝突：" + _wizard_gap_text(conflict, p) + "建模方式與加強檢查要等停機門檻填好才能預告。",
+                    style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"})
+
+
+def _fit_plan_hint(name, spec, window, features, *, picked_batches=False, wp=None, created=None, pending=None):
+    """第②關「建模方式」一行（3e；與建模同一個 plan_fit，不擬合）。回 (html 或 None, 是否前後各半；停機門檻衝突未填時為 None)。
+    picked_batches：選法是「勾選批次」（只有這時才附「勾選的正常批次越多…」）。
+
+    P1-0：用精靈目標線的停機門檻（wp／created；全新線＝全系統預設）。門檻不大於取樣間隔時先講這件事（紅隊實測：不檢查
+    會被說成「段外太短」），第①關有填這條線的停機門檻就依它預告。"""
+    note = None
     try:
-        snap = policy.snapshot(_DATA_DIR)
+        p, line, _eff, conflict = _wizard_gap(name, wp, created)
+        snap = policy.snapshot(_DATA_DIR, line=line)
+        if conflict:
+            value = _wizard_pending_value(conflict, pending)
+            if value is None:  # 建模方式未定：回 None，讓第②關不再接著推論加強檢查開不開（P1-0 收尾複驗：兩句互相矛盾）
+                return _wizard_conflict_note(conflict, p), None
+            snap = _with_pending_gap(snap, value)
+            note = html.Div(f"以下依第①關填的這條線停機門檻 {value:g} 分鐘預告（按「建立模型」時才寫入設定）。",
+                            style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"})
         plan = demo.fit_plan_preview(name, spec, int(window or 60), features, policy=snap)
     except Exception as exc:  # 選段無效或設定檔讀不到：明講預告不了，建模時會再判斷一次（Rule 12）
         return html.Div(f"建模方式：目前無法預告（{exc}）；建模時會依同一套規則判斷。",
                         style={"fontSize": "12px", "color": "#946200", "marginTop": "4px"}), True
-    return wb.fit_plan_preview_text(plan, picked_batches=picked_batches), plan["mode"] == "half"
+    text = wb.fit_plan_preview_text(plan, picked_batches=picked_batches)
+    return (html.Div([note, text]) if note is not None else text), plan["mode"] == "half"
+
+
+@app.callback(Output("wiz-stopgap-box", "style"), Output("wiz-stopgap-text", "children"),
+              Input("dataset", "value"), Input("wiz-proc", "data"), Input("wiz-created", "data"),
+              Input("policy-refresh", "data"), prevent_initial_call=True)
+def _wiz_stopgap_box(name, wp, created, _refresh=0):
+    """第①關：停機門檻不大於這份資料的取樣間隔時，才顯示「這條線的停機門檻」欄位（使用者裁決 Q2 (a)）。"""
+    hidden = {"display": "none"}
+    try:
+        p, _line, _eff, conflict = _wizard_gap(name, wp, created)
+    except Exception:  # 設定檔讀不到等：建模時會明講並擋下，這裡不猜
+        return hidden, None
+    if not conflict:
+        return hidden, None
+    return {"display": "block", "border": "1px solid #f0d58a", "borderRadius": "8px", "padding": "8px 12px",
+            "background": "#fffaf0", "margin": "10px 0"}, _wizard_gap_text(conflict, p)
 
 
 @app.callback(Output("golden-preview", "figure"), Output("golden-readout", "children"), Output("golden-spec", "data"),
               Input("golden-mode", "value"), Input("golden-range", "value"), Input("golden-segs", "value"),
               Input("auto-runs", "data"), Input("preview-store", "data"), Input("window", "value"),
               Input("feature-sel", "value"), State("feature-sel", "options"),
-              prevent_initial_call=True)
-def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_opts=None):
+              Input("wiz-proc", "data"), Input("wiz-created", "data"), Input("wiz-sg-value", "value"),
+              Input("policy-refresh", "data"), prevent_initial_call=True)
+def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_opts=None, wp=None, created=None,
+                    sg_value=None, _policy_refresh=0):
     """依選法重繪預覽 + 算選取摘要 + 產生 build 用 golden 規格（連續/勾選/自動：穩定優先或長度優先）。
     讀數後附「建模方式」一行（3e：整段建模、段外驗收／前後各半與原因；與建模同一個 plan_fit）與加強檢查的被動提示
     （長度不足時；需要的長度依建模方式）。
 
     P0 收尾（最終驗收：第③關把每段筆數改成 200 後，這裡仍寫「整段建模、段外 4 段」，實際建模卻是前後各半）：
-    每段筆數與參數勾選改成 Input，一改就依新的值重算預告，不再停在舊的判斷。"""
+    每段筆數與參數勾選改成 Input，一改就依新的值重算預告，不再停在舊的判斷。
+
+    P1-0 收尾（行為驗證者：同一頁改判斷規則後，第①關已出現／隱藏衝突欄位，這裡卻還是舊的說法）：觸發條件涵蓋第①關
+    衝突欄位（_wiz_stopgap_box）的全部觸發條件——判斷規則（policy-refresh）、精靈目標線（wiz-proc／wiz-created）——
+    再加第①關填的這條線的門檻，兩關不會互相矛盾。"""
     if not pv:
         return no_update, no_update, no_update
     seg_by = {s["id"]: s for s in pv["segments"]}
@@ -1003,10 +1255,18 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
             plan_spec = _np.zeros(int(pv["n_rows"]), dtype=bool)
             for a, b in runs:
                 plan_spec[int(a):int(b)] = True
-        plan_line, half = _fit_plan_hint(pv["name"], plan_spec, window, features, picked_batches=mode == "segments")
+        plan_line, half = _fit_plan_hint(pv["name"], plan_spec, window, features, picked_batches=mode == "segments",
+                                         wp=wp, created=created, pending=sg_value)
+    length_hint = _fwer_length_hint(n_sel, window, half=half) if half is not None else None
     extra = [x for x in (html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
-                         plan_line, _fwer_length_hint(n_sel, window, half=half)) if x is not None]
-    return _golden_fig(pv, runs), (html.Div([readout, *extra]) if extra else readout), spec
+                         plan_line, length_hint) if x is not None]
+    # P1-0 收尾複驗：同一次精靈「建立模型」後 wiz-created 改變，只是這條線剛建好（寫入的就是第①關的值），選段沒變；
+    # 若照樣輸出 golden-spec，會連帶觸發 _fwer_try 把試算清掉並誤稱「設定已改變」。這種觸發只重算說明，不重送選段。
+    try:
+        by_created = ctx.triggered_id == "wiz-created"
+    except Exception:  # 直接呼叫（測試）沒有 callback context
+        by_created = False
+    return _golden_fig(pv, runs), (html.Div([readout, *extra]) if extra else readout), (no_update if by_created else spec)
 
 
 @app.callback(Output("auto-runs", "data"), Output("golden-mode", "value"),
@@ -1026,18 +1286,30 @@ def _auto_golden(_n, name, mode="auto"):
               Input("btn-fwer-preview", "n_clicks"), Input("dataset", "value"), Input("golden-spec", "data"),
               Input("window", "value"), Input("feature-sel", "value"), State("feature-sel", "options"),
               State("fwer-preview-result", "children"),
-              prevent_initial_call=True, running=wb.busy_controls("fwer_preview"))
-def _fwer_try(_n, name, gspec, window, feats, feat_opts, prev=None):
+              Input("wiz-proc", "data"), State("wiz-created", "data"), Input("wiz-sg-value", "value"),
+              Input("policy-refresh", "data"), prevent_initial_call=True, running=wb.busy_controls("fwer_preview"))
+def _fwer_try(_n, name, gspec, window, feats, feat_opts, prev=None, wp=None, created=None, sg_value=None,
+              _policy_refresh=0):
     """第②關「試算加強檢查會不會開」（設計 §5.3）：與建模相同的選段、切分、擬合與 D1 判定（demo.fwer_preview）。
     選段、窗長或參數一改，舊的試算結果就清掉（避免拿舊結果當依據）；P0 收尾：清掉時明講「請重新試算」，
-    讓使用者分得出「還沒試算」與「舊結果已作廢」（之前沒有結果時維持空白）。"""
+    讓使用者分得出「還沒試算」與「舊結果已作廢」（之前沒有結果時維持空白）。
+
+    P1-0 收尾：判斷規則、第①關填的這條線的門檻、或換一次精靈（wiz-proc）也會讓舊試算作廢。wiz-created 維持 State：
+    同一次精靈建模後，這條線寫入的值就是試算時用的第①關的值，結果仍成立。"""
     if ctx.triggered_id != "btn-fwer-preview":
-        return (html.Small("資料源、選段、每段筆數或參數已改變，之前的試算結果已清除；需要時請重新按「試算加強檢查會不會開」。",
+        return (html.Small("資料源、選段、每段筆數、參數或停機門檻（判斷規則、第①關填的這條線的值）已改變，"
+                           "之前的試算結果已清除；需要時請重新按「試算加強檢查會不會開」。",
                            style={"color": "#637080"}) if prev else "")
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats
-    try:
-        snap = policy.snapshot(_DATA_DIR)
+    try:  # P1-0：用精靈目標線的停機門檻；門檻不大於取樣間隔時先講這件事，不試算（否則會被說成段外不足）
+        p, line, _eff, conflict = _wizard_gap(name, wp, created)
+        snap = policy.snapshot(_DATA_DIR, line=line)
+        if conflict:
+            value = _wizard_pending_value(conflict, sg_value)
+            if value is None:
+                return _wizard_conflict_note(conflict, p)
+            snap = _with_pending_gap(snap, value)
         rule = demo.fwer_preview(name, gspec or "auto", int(window or 60), features, policy=snap)
     except Exception as exc:
         return html.Span(f"試算無法完成：{exc}", style={"color": _BAD})
@@ -1070,15 +1342,16 @@ def _current_criteria(acc=None):
         return activation.criteria_from_values(snap), str(exc)
 
 
-def _policy_diff_notes(acc):
-    """模型保存的設定快照 vs 目前的判斷規則（設計 §8.6）；設定檔讀不到時不顯示差異。"""
+def _policy_diff_notes(acc, line=None):
+    """模型保存的設定快照 vs 目前的判斷規則（設計 §8.6）；設定檔讀不到時不顯示差異。
+    line＝模型目前所屬的線（P1-0 addendum ①：停機門檻用這條線的值比較）。"""
     try:
-        return wb.policy_diff_notes(policy.diff((acc or {}).get("policy"), policy.read(_DATA_DIR)))
+        return wb.policy_diff_notes(policy.diff((acc or {}).get("policy"), policy.read(_DATA_DIR), line=line))
     except policy.PolicyUnreadable:
         return []
 
 
-def _build_scorecard(acc, blocked=False):
+def _build_scorecard(acc, blocked=False, line=None):
     """白話成效卡：回答「這個模型好不好」（稽核指出缺的『有效』定義）。回 list[html]。
 
     2026-10 第三步 3a：新口徑（schema 2）用 ``wb.acceptance_card``（段外／段內、可判定時段、上限、依目前設定）；
@@ -1091,7 +1364,7 @@ def _build_scorecard(acc, blocked=False):
         card = [wb.acceptance_card(acc, criteria),
                 wb.fwer_note(acc.get("fwer_rule"), acc=acc, alarm_count=criteria.get("alarm_count", 2), blocked=blocked,
                              window=acc.get("window"), policy_snapshot=acc.get("policy")),
-                *_policy_diff_notes(acc)]
+                *_policy_diff_notes(acc, line)]
         if err:
             card.insert(0, wb.notice("判斷規則設定檔無法讀取，以下依建模當時的設定顯示", err, "warning"))
         return card
@@ -1118,15 +1391,22 @@ def _build_scorecard(acc, blocked=False):
               State("dataset", "value"), State("golden-spec", "data"), State("golden-range", "value"),
               State("window", "value"), State("feature-sel", "value"), State("feature-sel", "options"),
               State("wiz-created", "data"),
+              State("wiz-sg-value", "value"), State("wiz-sg-actor", "value"), State("wiz-sg-reason", "value"),
               prevent_initial_call=True, running=wb.busy_controls("build"))
-def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, created=None):
+def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, created=None, sg_value=None, sg_actor=None,
+           sg_reason=None):
     """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。
 
     2026-10 第三步 3c（D2）：建模一律存成待啟用版本，不再直接成為現役；能不能啟用由下方啟用區依目前設定判斷
     （``_wizard_activation``），這裡只回傳 wizard-pending。驗收跑不起來或模型檔已存在時仍不存檔，寫真正原因。
 
     P0 收尾（最終驗收：同一個精靈重建多開一條同名產線 tep_tp-2）：全新製程只在這次精靈第一次建模時建立，記在
-    wiz-created；之後回頭改設定再建，沿用那條製程新增版本。那條已被刪除時才另建；換了資料源則擋下（請回首頁新增）。"""
+    wiz-created；之後回頭改設定再建，沿用那條製程新增版本。那條已被刪除時才另建；換了資料源則擋下（請回首頁新增）。
+
+    P1-0（設計 §3.4、使用者裁決 Q2 (a)）：建模前先用目標線的停機門檻（全新線＝全系統預設）檢查「門檻不大於取樣間隔」。
+    衝突且第①關沒填這條線的停機門檻（含修改人、理由）→ 在建立產線之前擋下、講對原因；有填 → 建立產線（全新線）後
+    先寫入這條線的設定（policy.update_line，稽核同判斷規則設定頁），再取這條線的快照建模。"""
+    gap_note = None
     wp = wp or {"mode": "new"}
     created = created or None
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1139,29 +1419,59 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     try:
         storage.require_writable(_storage_ctx(), 'registry_write')  # P0-3：資料不見或損壞時不建製程、不建模
         # 2026-10 第三步：建模當下的判斷規則快照隨驗收紀錄保存；設定檔損壞時擋下（不用預設值硬建、不建製程）
-        snap = policy.snapshot(_DATA_DIR, at=at)
+        pstate = policy.read(_DATA_DIR)
+        reuse = None
         if wp.get("mode") == "build" and wp.get("process_id"):
             pid, dataset = wp["process_id"], wp["dataset"]
             if _workspace_head(wp):
                 raise ValueError('此製程已有工作區使用版本，請從「資料管理 → 建立候選／驗證與使用版本」更換。')
+            target = AssetStore(_REGISTRY).get_process(pid)
         else:  # 全新製程：選資料源即隱式建製程（item3 快路，不強制先建 placeholder）
             dataset = name
             reuse = _created_process(created)
             if reuse and reuse["dataset"] != dataset:
                 raise ValueError(f"這次精靈已建立製程「{reuse['display_name']}」（資料源 {reuse['dataset']}），"
                                  "不能改用另一個資料源再建；要建立另一條產線，請回首頁按「新增製程」。")
-            if reuse:  # 同一次精靈重建：沿用剛建立的製程，新增版本（不另開同名產線）
-                pid = reuse["id"]
-            else:
-                disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
-                pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at,
-                                          reserved=storage.reserved_ids(_storage_ctx()))["id"]
-                _remember()
-                created = {"process_id": pid, "dataset": dataset, "display_name": disp}
+            target = reuse
+        # P1-0：停機門檻衝突在建立產線之前檢查（不留空線、不把原因說成段外太短）
+        eff = policy.effective(pstate, "stop_gap_minutes", policy.line_ref(target))
+        conflict = demo.stop_gap_precheck(dataset, eff, line_name=target["display_name"] if target else None,
+                                          pid=target["id"] if target else None)
+        pending = None
+        if conflict:
+            nothing = "這次沒有建立產線，也沒有建模。" if target is None else "這次沒有建模。"
+            pending = _wizard_pending_value(conflict, sg_value)
+            if pending is None:
+                raise ValueError(_wizard_gap_text(conflict, target) + nothing)
+            if not str(sg_actor or "").strip() or not str(sg_reason or "").strip():
+                raise ValueError("請在第①關填寫修改人姓名與理由（寫入這條線的停機門檻要留修改紀錄）。" + nothing)
+        if target is not None:
+            pid = target["id"]
+        else:
+            disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
+            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at,
+                                      reserved=storage.reserved_ids(_storage_ctx()))["id"]
+            _remember()
+            created = {"process_id": pid, "dataset": dataset, "display_name": disp}
+        if pending is not None:
+            try:
+                state = demo.set_line_policy(_REGISTRY, _DATA_DIR, pid, "stop_gap_minutes", pending, by=sg_actor,
+                                             reason=sg_reason, expected_version=pstate["version"])
+            except ValueError as exc:
+                head = (f"已建立產線「{created['display_name']}」，但" if target is None else "")
+                raise ValueError(f"{head}這條線的停機門檻沒有寫入：{exc}。這次沒有建模；可到「監控設定 → 判斷規則設定 → "
+                                 "各產線的停機門檻」設定後，再從製程清單按「建立監控基準」。") from None
+            gap_note = (f"已寫入「{state['audit'][-1]['line']['display_name']}」的停機門檻 {pending:g} 分鐘"
+                        f"（本線設定，修改人 {state['audit'][-1]['by']}；只影響這條線）。")
+        snap = policy.snapshot(_DATA_DIR, at=at, line=policy.line_ref(AssetStore(_REGISTRY).get_process(pid)))
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
                                          window=int(window or 60), at=at, features=features, policy=snap)
     except Exception as e:
-        return None, html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD}), no_update, None, created or no_update
+        failed = html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD})
+        if gap_note:  # P1-0：這條線的停機門檻已寫入（有稽核）——照實列出，不讓人以為什麼都沒改
+            failed = html.Div([failed, html.Div(gap_note + "設定已生效；修正建模問題後再按一次「建立模型」即可。",
+                                                style={"fontSize": "13px", "color": "#51607a"})])
+        return None, failed, no_update, None, created or no_update
     if r.get("saved"):
         _remember()
     acc = r.get("acceptance") or {}
@@ -1171,12 +1481,14 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     if not r.get("saved"):  # 驗收跑不起來（acceptance_unavailable）：寫真正原因，不存檔
         why = r.get("block_message") or {"reason": acc.get("error") or "驗收無法完成。", "remedy": ""}
         return None, html.Div([
+            html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
             html.Div("⛔ 這次沒有存檔：" + why["reason"], style={"color": _BAD, "fontWeight": 500}),
             html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
             *(_build_scorecard(acc, blocked=True) if acc.get("available") else []),
         ]), no_update, None, created or no_update
     m, mod = r["build"], r["model"]
-    disp_name = AssetStore(_REGISTRY).get_process(pid)["display_name"]
+    proc = AssetStore(_REGISTRY).get_process(pid)
+    disp_name = proc["display_name"]
     bundle = {"bundle_path": os.path.join(_MODELS_DIR, mod["path"]), "dataset": dataset,
               "process_id": pid, "display_name": disp_name, "model_id": mod["id"]}
     # 3c（D2）：一律只存成待啟用版本；能不能啟用、原因與補救在下方啟用區依目前設定即時判斷（不在這張卡寫死）
@@ -1192,8 +1504,9 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                  style={"fontSize": "12px", "color": "#888", "marginTop": "4px"})])
     msg = html.Div([
         head,
+        html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
-        *_build_scorecard(acc, blocked=act_blocked),
+        *_build_scorecard(acc, blocked=act_blocked, line=policy.line_ref(proc)),
         tech,
         html.Div("按「下一關」可回播歷史資料看這個版本的表現（待啟用版本回播不建立事件）。",
                  style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
@@ -1407,6 +1720,17 @@ def _timeline_fig(pts, threshold):
     return fig
 
 
+def _bundle_stop_gap(bundle):
+    """異常證據與 CSV 用的停機門檻（P1-0 §3.3 #9–#10）：bundle 有 process_id → 這條線的值（登錄找不到 → ValueError，
+    不猜成全系統值）；沒有 process_id（直接呼叫或舊狀態）→ 全系統預設並標「未綁產線」（維持既有行為；不拿資料集名稱
+    當產線代號去查）。設定檔損壞 → PolicyUnreadable。"""
+    pid = (bundle or {}).get("process_id")
+    if pid:
+        return {**demo.line_stop_gap(_REGISTRY, _DATA_DIR, pid), "unbound": False}
+    eff = policy.resolve(_DATA_DIR, "stop_gap_minutes", None)
+    return {"value": eff["value"], "source": "global", "line_name": None, "line": None, "unbound": True}
+
+
 def _pending_model(bundle):
     """回播的 bundle 若對到 registry 中 ``pending_activation is True`` 的紀錄，回傳該紀錄；其餘一律 None（相容紅隊 M3：
     沒有 process_id、對不到紀錄、登錄讀不到時維持現行行為，不擴大擋事件的範圍）。"""
@@ -1439,15 +1763,18 @@ def _run(screen, bundle, name, window):
         return wb.notice("此製程已移除或無法讀取", "請回監控設定確認製程。這次不會回播或建立告警。", "unknown"), go.Figure(), go.Figure(), []
     name = bundle.get("dataset") or name      # 製程綁定的資料源（解耦後評分用 dataset，非 process_id）
     pid = bundle.get("process_id") or name    # incident 綁 process_id（解孤兒事件對齊）
-    try:  # 2026-10：停機門檻取判斷規則設定；設定檔損壞時明講、不評分（不改用預設值）
-        stop_gap = policy.value(_DATA_DIR, "stop_gap_minutes")
+    try:  # P1-0：停機門檻取這條線的設定；設定檔或登錄損壞時明講、不評分（不改用預設值）
+        sg = _bundle_stop_gap(bundle)
     except policy.PolicyUnreadable as exc:
         return wb.notice("判斷規則設定檔無法讀取", str(exc), "warning"), go.Figure(), go.Figure(), []
+    except ValueError as exc:
+        return wb.notice("無法判斷這條線的停機門檻", str(exc), "unknown"), go.Figure(), go.Figure(), []
     try:
         tl = demo.score_timeline(bundle["bundle_path"], name, window=None,  # A20：用 bundle.window 單一真相（非精靈輸入）
-                                 stop_gap_minutes=stop_gap)
+                                 stop_gap_minutes=sg["value"], stop_gap_source=sg["source"], line_name=sg["line_name"])
     except Exception as e:
         return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), []
+    tl["stop_gap_unbound"] = sg["unbound"]
     pts = tl["points"]
     evidence = tl.get("all_points", pts)
     if _workspace_head(bundle):
@@ -1579,6 +1906,9 @@ def _run(screen, bundle, name, window):
         wb.notice(f"這是尚未啟用的版本 v{pending_rec['version']}：只回播歷史資料，不建立事件。",
                   "啟用為現役之前，首頁與待辦不使用這個版本。", "warning") if pending_rec else None,
         *wb.timeline_notes(tl),  # P0-9：三處共用的告警口徑說明（放在 msg 之後，不改 children[1] 的位置）
+        # P1-0 §4.4：停機門檻不大於取樣間隔時，一鍵到這條線的設定處（沒綁產線時不知道是哪條線，不放）
+        wb.stop_gap_button(pid, "results")
+        if tl.get("stop_gap_conflict") and not sg["unbound"] else None,
         worst_line,
         q_line,
         wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
@@ -1759,15 +2089,21 @@ def _dl_timeline(_n, bundle, displayed=None):
         return {'content': csv_report({**report, 'results': {role: result}}), 'filename': f"{binding['id']}_timeline.csv"}, ""
     name = bundle.get("dataset")
     fname = bundle.get("process_id") or name
-    try:  # 2026-10：與異常證據同一個停機門檻（判斷規則設定）；設定檔損壞時明講、不匯出（不改用預設值）
-        stop_gap = policy.value(_DATA_DIR, "stop_gap_minutes")
+    try:  # 與異常證據同一個停機門檻（這條線的設定；P1-0）；設定檔或登錄損壞時明講、不匯出（不改用預設值）
+        sg = _bundle_stop_gap(bundle)
     except policy.PolicyUnreadable as exc:
         return no_update, wb.notice("判斷規則設定檔無法讀取，未匯出時間線", str(exc), "warning")
-    tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=stop_gap)
-    used = tl.get("stop_gap_minutes", stop_gap)  # 評分當下實際用的門檻，逐列寫進 CSV（可追溯）
-    return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used),
+    except ValueError as exc:
+        return no_update, wb.notice("無法判斷這條線的停機門檻，未匯出時間線", str(exc), "unknown")
+    tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=sg["value"],
+                             stop_gap_source=sg["source"], line_name=sg["line_name"])
+    used = tl.get("stop_gap_minutes", sg["value"])  # 評分當下實際用的門檻與來源，逐列寫進 CSV（可追溯）
+    label = f"{used:g} 分鐘（未綁產線，用全系統預設）" if sg["unbound"] else wb.stop_gap_label(used, sg["source"])
+    return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used,
+                                             stop_gap_source=sg["source"]),
              "filename": f"{fname}_timeline.csv"},
-            f"已匯出時間線：停機門檻 {used:g} 分鐘（依匯出當下的判斷規則設定重新計算；若畫面開啟後有人改過設定，請重新整理畫面再比對）；CSV 每列的 stop_gap_minutes 欄記錄此值。")
+            f"已匯出時間線：停機門檻 {label}（依匯出當下的設定重新計算；若畫面開啟後有人改過設定，請重新整理畫面再比對）。"
+            "CSV 每列的 stop_gap_minutes、stop_gap_source 欄記錄此值與來源（line＝本線設定、global＝全系統預設）。")
 
 
 # ---------- 新建製程 / 製程刪除 / 歷史頁（增量7）----------
@@ -1869,7 +2205,7 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
                               html.Td(m["created_at"][:19]), html.Td(m.get("created_by", "")), html.Td(act)]))
     shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
         (m for m in reversed(h["models"]) if not m["deleted"]), None)
-    diff_notes = _policy_diff_notes(shown.get("acceptance")) if shown else []
+    diff_notes = _policy_diff_notes(shown.get("acceptance"), policy.line_ref(p)) if shown else []
     if diff_notes:
         diff_notes = [html.Div(f"v{shown['version']} 與目前的判斷規則設定不同：", style={"fontSize": "12px", "marginTop": "8px"}),
                       *diff_notes]

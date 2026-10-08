@@ -29,7 +29,8 @@ from ..interface import RESERVED as INTERFACE_RESERVED
 from . import policy as _policy
 from .bundle import load
 from .runner import RunnerState, poll_once
-from .sources import SEG_SHORT_GAP, SEG_STOP, FrameSource, segment_starts, stop_gap_conflict, stop_gap_conflict_message
+from .sources import (SEG_SHORT_GAP, SEG_STOP, FrameSource, StopGapConflict, segment_starts, stop_gap_conflict,
+                      stop_gap_conflict_message)
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 100000
@@ -601,15 +602,26 @@ def read_model_catalog(registry_path, models_dir):
         raise ValueError(f'模型名冊 registry 無法讀取：{exc}；原檔未更動。') from exc
 
 
-def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes=None):
+def _line_of(entry):
+    """模型名冊／報告的 model 項目 → 所屬線的 line_ref（id＋建立時間＋名稱；P1-0）。"""
+    identity = entry.get('process_identity') or {}
+    return _policy.line_ref(dict(id=identity.get('id', entry.get('process_id')), created_at=identity.get('created_at'),
+                                 display_name=entry.get('display_name')))
+
+
+def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, stop_gap_source=None, line_name=None,
+                   pid=None):
     """Keep production boundaries before selecting a product; no fit and no Y inference.
 
     分段規則（2026-10 使用者裁決 3：與時間線、排程同一套，``sources.segment_starts``）：產品／模式／campaign 改變，
-    或資料時間缺口 ≥ 停機門檻（``stop_gap_minutes``，判斷規則設定；None→預設 30 分鐘）才分段、連續計數歸零；
-    短於門檻的掉筆不切段，只計數（``short_gaps``）。評分當下的門檻記在 ``settings`` 裡供追溯。
-    門檻不大於宣告的取樣間隔時（例如每小時一筆、門檻 30 分鐘），每一筆都會被當成停機：直接拋 ValueError 講明原因。
-    已封存的舊報告不變（當時是「差一筆就切段」），重新檢查才用新規則。
+    或資料時間缺口 ≥ 停機門檻（``stop_gap_minutes``，**必填**＝所選模型所屬那條線的值，``DataWorkspace.stop_gap_for``；
+    P1-0 起不接受 None）才分段、連續計數歸零；短於門檻的掉筆不切段，只計數（``short_gaps``）。評分當下的門檻與來源
+    （``stop_gap_source``：line／global）記在 ``settings`` 裡供追溯。
+    門檻不大於宣告的取樣間隔時（例如每小時一筆、門檻 30 分鐘），每一筆都會被當成停機：直接拋 ``StopGapConflict``
+    （ValueError 的子類；帶 pid、線名、建議值）講明原因。已封存的舊報告不變（當時是「差一筆就切段」），重新檢查才用新規則。
     """
+    if stop_gap_minutes is None:
+        raise TypeError('stop_gap_minutes 必須明確給這條線的停機門檻（DataWorkspace.stop_gap_for），不接受 None')
     if declaration.get('confirmed') is not True or not str(declaration.get('actor') or '').strip() or not str(declaration.get('note') or '').strip():
         raise ValueError('請填姓名與依據，明確核對舊模型的對象、參數、單位及取樣設定。')
     cadence = _positive(declaration.get('sample_seconds'), '模型取樣間隔')
@@ -644,14 +656,18 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes=None
     selected = frame[frame.machine_id == machine].copy()
     if selected.empty or product not in selected.grade_label.values:
         raise ValueError('資料沒有指定的機台／產品。')
-    stop_gap = _policy.SETTINGS['stop_gap_minutes'].default if stop_gap_minutes is None else stop_gap_minutes
+    stop_gap = stop_gap_minutes
     if stop_gap_conflict(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence) is not None:
         # 每一筆都會被判成停機、一窗都評不了；原因是門檻設定，不是停機——直接講明，不產生「停機 N 處」的空報告
-        raise ValueError(stop_gap_conflict_message(cadence, stop_gap))
+        raise StopGapConflict(stop_gap_conflict_message(cadence, stop_gap, source=stop_gap_source, line_name=line_name),
+                              sample_seconds=cadence, stop_gap_minutes=stop_gap, source=stop_gap_source,
+                              line_name=line_name, pid=pid)
     settings = dict(window=int(w), step=int(w), persistence_k=int(bundle.config.drift_persistence_k),
                     compute_fwer=bool(getattr(bundle, 'compute_fwer', True)), sample_seconds=cadence,
                     anchor=anchor.isoformat(), window_source='bundle' if getattr(bundle, 'window', None) else 'legacy_config',
                     stop_gap_minutes=stop_gap, segment_rule='stop_gap_v1')
+    if stop_gap_source is not None:  # P1-0：本線設定／全系統預設（舊報告沒有此鍵＝當時只有全系統值）
+        settings['stop_gap_source'] = stop_gap_source
     codes = pd.Series(segment_starts(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence), index=selected.index)
     breaks = codes.gt(0)
     points, segments = [], []
@@ -914,9 +930,11 @@ class DataWorkspace:
         rec = self._get('reports', report_id)
         return json.loads(self._bytes(rec))
 
-    def stop_gap_minutes(self):
-        """判斷規則設定的停機門檻（DATA_DIR/policy.json；損壞時拋 PolicyUnreadable，不改用預設值）。"""
-        return _policy.value(self.root, 'stop_gap_minutes')
+    def stop_gap_for(self, line):
+        """這條線的停機門檻（P1-0）：``policy.resolve(DATA_DIR, 'stop_gap_minutes', line)`` →
+        ``{value, source, line, …}``。line＝registry 製程紀錄、process_identity 或 line_ref（缺建立時間→全系統預設）。
+        損壞時拋 PolicyUnreadable，不改用預設值。"""
+        return _policy.resolve(self.root, 'stop_gap_minutes', _policy.line_ref(line))
 
     def jobs(self):
         with self._connect() as con:
@@ -953,7 +971,18 @@ class DataWorkspace:
                         (request_id, input_digest, 'running', _now(), _now(), None, None, _json(inputs)))
         try:
             bundle = load(str(self.root / path))
-            result = score_snapshot(bundle, frame, rec['mapping'], declaration, stop_gap_minutes=self.stop_gap_minutes())
+            # P1-0 §3.4：資料還沒綁線 → 用所選模型所屬那條線的停機門檻（之後建候選、驗證、套用的目標都是那條線）
+            line = _line_of(entry)
+            stop = self.stop_gap_for(line)
+            try:
+                result = score_snapshot(bundle, frame, rec['mapping'], declaration, stop_gap_minutes=stop['value'],
+                                        stop_gap_source=stop['source'], line_name=entry['display_name'],
+                                        pid=entry['process_id'])
+            except StopGapConflict as exc:  # 連帶影響要講：改這條線的門檻也會改它在首頁等處的判斷
+                raise StopGapConflict(
+                    str(exc) + '改這條線的停機門檻，也會改變這條線在首頁、產線明細、異常證據的判斷（若它還沒套用工作區版本）。',
+                    sample_seconds=exc.sample_seconds, stop_gap_minutes=exc.stop_gap_minutes, source=exc.source,
+                    line_name=exc.line_name, pid=exc.pid) from None
             report = dict(id=uuid4().hex, created_at=_now(), schema_version=1, title=rec['title'], request_id=request_id,
                           snapshot=rec, model=dict(id=model_id, bundle_id=getattr(bundle, 'model_id', None),
                               version=entry['version'], process_id=entry['process_id'], display_name=entry['display_name'],

@@ -254,7 +254,8 @@ def report_view(report, role=None):
             + ('（已排除，不算進比較）' if report.get('checks') is not None else '') + f"；未配對 {summary['unmatched_windows']} 窗。"),
             wb.notice('製程效能：待資料驗證', '誤報率、漏報／召回、早於 SPC 告警及正常回歸辨識均未知，不能由告警數較少認定較好。', 'unknown'),
             html.P(_independence_note(report['independence']), className='pg-help')]
-    rule = [wb.segment_rule_note(next(iter(results.values())))] if report.get('snapshot_id') and results else []
+    line_name = ((report.get('artifacts') or {}).get('reference') or {}).get('display_name')
+    rule = [wb.segment_rule_note(next(iter(results.values())), line_name=line_name)] if report.get('snapshot_id') and results else []
     # 3b：兩版加強檢查設定不同 → 最上方醒目黃框；各模型的加強檢查說明（舊報告沒有這些欄位時不顯示）
     diff = wb.fwer_settings_diff_notice(report.get('settings_diff'))
     calibration = report.get('calibration') or {}

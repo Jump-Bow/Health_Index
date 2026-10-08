@@ -11,13 +11,20 @@ import pytest
 from health_index.deploy import policy
 
 
+# 期望值改變（P1-0，停機門檻每條線分開設定）：policy.value 不再給停機門檻（要指明是哪條線，結構上杜絕「某處還在讀
+# 全系統值」），本檔改用 policy.resolve(…, line=None)["value"]＝全系統預設。要守的意思不變：讀到的是設定檔的值、
+# 壞檔要明講。
+def _global_gap(data_dir):
+    return policy.resolve(data_dir, "stop_gap_minutes", None)["value"]
+
+
 def test_absent_file_means_documented_defaults_and_creates_nothing(tmp_path):
     """WHY：第一次啟動沒有設定檔是正常狀態，用預設值；但讀取不得建檔（唯讀檢查不改使用者資料）。"""
     state = policy.read(tmp_path)
     item = state["values"]["stop_gap_minutes"]
     assert item["value"] == 30 and item["default"] == 30 and item["is_default"] is True
     assert item["updated_by"] is None and state["version"] == 0 and state["exists"] is False
-    assert policy.value(tmp_path, "stop_gap_minutes") == 30
+    assert _global_gap(tmp_path) == 30
     assert not list(tmp_path.iterdir())
 
 
@@ -60,7 +67,7 @@ def test_unknown_key_and_concurrent_edit_are_refused(tmp_path):
     policy.update(tmp_path, "stop_gap_minutes", "40", by="甲", reason="r1", expected_version=0)
     with pytest.raises(ValueError, match="已被"):
         policy.update(tmp_path, "stop_gap_minutes", "50", by="乙", reason="r2", expected_version=0)
-    assert policy.value(tmp_path, "stop_gap_minutes") == 40
+    assert _global_gap(tmp_path) == 40
 
 
 @pytest.mark.parametrize("content", ["{broken", "[]", json.dumps({"schema_version": 1, "values": {"stop_gap_minutes": {"value": -5}}}),
@@ -73,7 +80,7 @@ def test_corrupt_policy_is_loud_never_defaults_and_never_overwritten(tmp_path, c
         policy.read(tmp_path)
     assert str(path) in str(err.value) and "不會" in str(err.value)
     with pytest.raises(policy.PolicyUnreadable):
-        policy.value(tmp_path, "stop_gap_minutes")
+        _global_gap(tmp_path)
     with pytest.raises(policy.PolicyUnreadable):
         policy.update(tmp_path, "stop_gap_minutes", "45", by="a", reason="r")
     assert path.read_text(encoding="utf-8") == content
@@ -111,7 +118,7 @@ def test_save_policy_helper_routes_through_audited_update(tmp_path):
     """WHY：畫面上的儲存必須走同一個有稽核的 update，不得另寫檔。"""
     from frontend import workbench as wb
     msg = wb.save_policy(tmp_path, "stop_gap_minutes", 40, "李主任", "改為 40 分鐘", 0)
-    assert "已儲存" in msg and policy.value(tmp_path, "stop_gap_minutes") == 40
+    assert "已儲存" in msg and _global_gap(tmp_path) == 40
     with pytest.raises(ValueError, match="姓名"):
         wb.save_policy(tmp_path, "stop_gap_minutes", 41, " ", "r", 1)
 
@@ -123,10 +130,10 @@ def test_settings_page_hosts_policy_block_and_save_callback(tmp_path, monkeypatc
     monkeypatch.setattr(demo_app, "_DATA_DIR", str(tmp_path))
     refresh, feedback = demo_app._policy_save([1], [45], ["王工程師"], ["清洗 40 分鐘"], 0,
                                               triggered={"type": "policy-save", "key": "stop_gap_minutes"})
-    assert "已儲存" in str(feedback) and policy.value(tmp_path, "stop_gap_minutes") == 45
+    assert "已儲存" in str(feedback) and _global_gap(tmp_path) == 45
     refresh, feedback = demo_app._policy_save([1], [50], [""], ["r"], 1,
                                               triggered={"type": "policy-save", "key": "stop_gap_minutes"})
-    assert "姓名" in str(feedback) and policy.value(tmp_path, "stop_gap_minutes") == 45
+    assert "姓名" in str(feedback) and _global_gap(tmp_path) == 45
 
 
 def test_corrupt_policy_stops_scoring_on_home_and_results_instead_of_defaulting(tmp_path, monkeypatch):
@@ -177,7 +184,7 @@ def test_step3_settings_defaults_ranges_scope(tmp_path):
     assert state["audit"][-1]["key"] == "acceptance_alarm_count" and state["audit"][-1]["by"] == "王工程師"
     assert policy.update(tmp_path, "fwer_max_seconds_per_window", "0.5", by="a", reason="r")[
         "values"]["fwer_max_seconds_per_window"]["value"] == 0.5
-    snap = policy.snapshot(tmp_path, at="2026-10-06T11:00:00+08:00")
+    snap = policy.snapshot(tmp_path, at="2026-10-06T11:00:00+08:00", line=None)  # P1-0：必須指明線（這裡沒有線）
     assert snap["version"] == 2 and snap["taken_at"] == "2026-10-06T11:00:00+08:00"
     assert snap["values"]["acceptance_alarm_count"] == 1 and set(snap["values"]) == set(s)
     text = str(wb.policy_panel(policy.read(tmp_path)))

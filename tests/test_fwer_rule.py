@@ -247,7 +247,7 @@ def test_cap_lowered_label_only_when_default_would_have_enabled(tmp_path):
     data = tmp_path / "workspace"
     policy.update(data, "fwer_max_seconds_per_window", 0.5, by="王工程師", reason="測試：排程太慢",
                   at="2026-10-01T08:00:00+00:00")
-    snap = policy.snapshot(data, at=_AT)
+    snap = policy.snapshot(data, at=_AT, line=None)  # P1-0：快照必須指明線（這裡沒有線）
     change = snap["changes"]["fwer_max_seconds_per_window"]
     assert change["by"] == "王工程師" and change["at"] == "2026-10-01T08:00:00+00:00"
     assert "stop_gap_minutes" not in snap["changes"]  # 只記改過的項目
@@ -272,7 +272,7 @@ def test_cap_lowered_label_only_when_default_would_have_enabled(tmp_path):
     assert not orange(slow) and "計算上限被調低" not in str(slow)
     # 上限等於預設：沒有調低
     same = wb.fwer_note({**base, "seconds_per_window": 3.0, "seconds_samples": [3.0], "max_seconds": 2.0},
-                        window=60, policy_snapshot=policy.snapshot(tmp_path / "fresh", at=_AT))
+                        window=60, policy_snapshot=policy.snapshot(tmp_path / "fresh", at=_AT, line=None))
     assert not orange(same) and "計算上限被調低" not in str(same)
     assert wb.fwer_cap_lowered({**base, "seconds_per_window": 3.0}, snap) is None
     assert wb.fwer_cap_lowered({**base, "seconds_per_window": 2.0}, snap) is not None  # 剛好等於預設＝預設下會開
@@ -339,12 +339,12 @@ def test_settings_diff_by_scope(tmp_path):
     reg, md, inc = str(tmp_path / "registry.json"), str(tmp_path), str(tmp_path / "inc.json")
     p = demo.create_process(reg, display_name="A", dataset="synthetic", at=_AT)
     r = demo.build_model_for_process(reg, md, p["id"], golden=(0, 300), window=60, at=_AT,
-                                     policy=policy.snapshot(data, at=_AT))
+                                     policy=policy.snapshot(data, at=_AT, line=policy.line_ref(p)))  # P1-0：快照指明線
     assert r["saved"] is True and r["acceptance"]["fwer_rule"]["threshold_m"] == 8
     policy.update(data, "fwer_min_cal_windows", 7, by="王工程師", reason="測試")
     policy.update(data, "stop_gap_minutes", 45, by="王工程師", reason="測試")
     policy.update(data, "acceptance_min_windows", 30, by="王工程師", reason="測試")
-    diffs = {d["key"]: d for d in policy.diff(r["acceptance"]["policy"], policy.read(data))}
+    diffs = {d["key"]: d for d in policy.diff(r["acceptance"]["policy"], policy.read(data), line=policy.line_ref(p))}
     assert set(diffs) == {"fwer_min_cal_windows", "stop_gap_minutes", "acceptance_min_windows"}
     assert (diffs["fwer_min_cal_windows"]["then"], diffs["fwer_min_cal_windows"]["now"]) == (8, 7)
     assert diffs["stop_gap_minutes"]["scope"] == "live" and diffs["acceptance_min_windows"]["scope"] == "decision"
@@ -360,7 +360,7 @@ def _lowered_rule_and_snapshot(tmp_path):
     data = tmp_path / "workspace"
     policy.update(data, "fwer_max_seconds_per_window", 0.5, by="王工程師", reason="測試：排程太慢",
                   at="2026-10-01T08:00:00+00:00")
-    snap = policy.snapshot(data, at=_AT)
+    snap = policy.snapshot(data, at=_AT, line=None)
     rule = dict(rule_version=fwer_rule.RULE_VERSION, path="iid", enabled=False, reason_code="iid_slow", block_len=1,
                 n_fit=600, n_cal=200, m=None, threshold_m=8, seconds_per_window=0.6, seconds_samples=[0.6, 0.6, 0.6],
                 max_seconds=0.5, calibrated_basis="persistent", machine={}, warnings=[])

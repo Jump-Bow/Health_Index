@@ -153,7 +153,7 @@ def declaration():
 def test_product_switch_cannot_be_filtered_out_to_make_a_window():
     f = frame(7); f['product'] = ['A'] * 3 + ['B'] + ['A'] * 3
     normalized, _ = normalize_frame(f, mapping())
-    result = score_snapshot(fake_bundle(), normalized, mapping(), declaration())
+    result = score_snapshot(fake_bundle(), normalized, mapping(), declaration(), stop_gap_minutes=30)
     assert result['points'] == []
     assert result['status'] == 'unavailable'
     assert result['excluded_rows'] == 7
@@ -169,7 +169,7 @@ def test_persistence_never_bridges_a_production_boundary(boundary):
     if boundary == 'mode':
         f['state'] = ['steady'] * 4 + ['maintenance'] * 4 + ['steady'] * 4; spec['mode_column'] = 'state'
     normalized, _ = normalize_frame(f, spec)
-    result = score_snapshot(fake_bundle(), normalized, spec, declaration())
+    result = score_snapshot(fake_bundle(), normalized, spec, declaration(), stop_gap_minutes=30)
     assert result['points'][1]['consecutive'] == 1
     assert not result['points'][1]['persisted_alarm']
 
@@ -178,7 +178,7 @@ def test_missing_values_are_unknown_and_do_not_refit_or_fill():
     f = frame(); f.loc[4, 'pressure'] = np.nan
     data, summary = normalize_frame(f, mapping())
     assert summary['invalid_x']['pressure'] == 1
-    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration(), stop_gap_minutes=30)
     assert result['points'][1]['raw_alarm'] is None
     assert result['points'][2]['consecutive'] == 1
     assert result['capabilities']['quality_y'] == 'not_evaluated'
@@ -188,7 +188,7 @@ def test_missing_values_are_unknown_and_do_not_refit_or_fill():
 def test_fixed_anchor_makes_partial_file_report_partial_windows():
     f = frame(9).iloc[1:].reset_index(drop=True)
     data, _ = normalize_frame(f, mapping())
-    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration(), stop_gap_minutes=30)
     assert len(result['points']) == 1
     assert result['points'][0]['timestamp'] == '2025-12-31T16:04:00+00:00'
     assert result['excluded_rows'] == 4
@@ -198,13 +198,13 @@ def test_operator_contract_confirmation_is_required_for_legacy_model():
     data, _ = normalize_frame(frame(), mapping())
     review = declaration(); review['confirmed'] = False
     with pytest.raises(ValueError, match='核對'):
-        score_snapshot(fake_bundle(), data, mapping(), review)
+        score_snapshot(fake_bundle(), data, mapping(), review, stop_gap_minutes=30)
     review = declaration(); review['sample_seconds'] = 300
     with pytest.raises(ValueError, match='取樣'):
-        score_snapshot(fake_bundle(), data, mapping(), review)
+        score_snapshot(fake_bundle(), data, mapping(), review, stop_gap_minutes=30)
     review = declaration(); review['model_units']['p'] = 'kPa'
     with pytest.raises(ValueError, match='單位'):
-        score_snapshot(fake_bundle(), data, mapping(), review)
+        score_snapshot(fake_bundle(), data, mapping(), review, stop_gap_minutes=30)
 
 
 def test_corruption_does_not_become_an_empty_catalog_or_valid_snapshot(tmp_path):
@@ -267,7 +267,7 @@ def test_unified_stop_rule_short_dropout_no_longer_splits():
     只計數揭露；評分當下的停機門檻記在 settings 裡（可追溯）。"""
     f = frame(13).drop(index=5).reset_index(drop=True)  # 00:05 那一筆掉了
     data, _ = normalize_frame(f, mapping())
-    result = score_snapshot(fake_bundle(), data, mapping(), declaration())
+    result = score_snapshot(fake_bundle(), data, mapping(), declaration(), stop_gap_minutes=30)
     assert len(result['segments']) == 1 and result['segments'][0]['short_gaps'] == 1
     assert result['short_gaps'] == 1 and result['stop_gaps'] == 0
     assert [p['consecutive'] for p in result['points']] == [1, 2, 3]
@@ -309,7 +309,7 @@ def test_hourly_data_with_default_stop_gap_fails_loud_with_the_real_reason():
     spec = {**mapping(), 'sample_seconds': 3600}; d = {**declaration(), 'sample_seconds': 3600}
     data, _ = normalize_frame(f, spec)
     with pytest.raises(ValueError, match=r'停機門檻（30 分鐘）不大於這份資料的取樣間隔（60 分鐘）'):
-        score_snapshot(fake_bundle(), data, spec, d)
+        score_snapshot(fake_bundle(), data, spec, d, stop_gap_minutes=30)
     ok = score_snapshot(fake_bundle(), data, spec, d, stop_gap_minutes=90)
     assert ok['valid_windows'] == 6 and ok['stop_gaps'] == 0
 

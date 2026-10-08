@@ -400,7 +400,7 @@ class ReplayWorkspace(CandidateWorkspace):
         try:
             artifacts, old_declaration, candidate = self.source(inputs.get('source'))
             reference_artifact = artifacts['reference']
-            identity, _ = self._process(registry_path, reference_artifact['process_id'])
+            identity, proc = self._process(registry_path, reference_artifact['process_id'])
             origin = reference_artifact.get('process_identity')
             if origin and origin.get('created_at') and not _same(origin, identity):
                 raise ValueError('來源模型的製程身分與目前登錄不同，請重新檢查原模型。')
@@ -413,7 +413,8 @@ class ReplayWorkspace(CandidateWorkspace):
             selected = frame[frame.machine_id == d['machine']]
             block = _range(selected, inputs.get('start'), inputs.get('end'))
             results, calibration = {}, {}
-            stop_gap = self.stop_gap_minutes()  # 判斷規則設定的停機門檻；兩個模型同一個值
+            # 原模型所屬那條線的停機門檻（P1-0）；兩個模型同一個值
+            stop = self.stop_gap_for(dict(identity, display_name=proc.get('display_name')))
             min_windows = _policy.value(self.root, 'acceptance_min_windows')  # 啟用當下判斷；損壞 → 擋下
             models = {role: self._model(artifact) for role, artifact in artifacts.items()}
             window = int(getattr(models['reference'], 'window', None) or models['reference'].config.drift_window)
@@ -426,7 +427,10 @@ class ReplayWorkspace(CandidateWorkspace):
                 model = models[role]
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
-                    results[role] = score_snapshot(model, block, rec['mapping'], d, stop_gap_minutes=stop_gap)
+                    results[role] = score_snapshot(model, block, rec['mapping'], d, stop_gap_minutes=stop['value'],
+                                                   stop_gap_source=stop['source'],
+                                                   line_name=proc.get('display_name'),
+                                                   pid=identity['id'])
                 calibration[role] = _calibration(model, [str(m.message) for m in caught])
                 if role == 'candidate':
                     calibration[role]['warnings'] = list(dict.fromkeys(
@@ -469,7 +473,7 @@ class ReplayWorkspace(CandidateWorkspace):
     def _capture_legacy(self, registry, models_dir, pid):
         """Only preparation scores once. Activation and rollback read sealed evidence."""
         from . import demo
-        _, p = self._process(registry, pid)
+        identity, p = self._process(registry, pid)
         models = read_model_catalog(registry, models_dir)
         model = next((m for m in models if m['id'] == p.get('current_model_id') and m['process_id'] == pid), None)
         if model is None:
@@ -481,7 +485,9 @@ class ReplayWorkspace(CandidateWorkspace):
         content = Path(model['artifact_path']).read_bytes()
         path, digest = self._seal(content, '.joblib')
         bundle = self._model(dict(path=path, sha256=digest))
-        tl = demo.score_timeline(str(self.root / path), p['dataset'], stop_gap_minutes=self.stop_gap_minutes())
+        stop = self.stop_gap_for(dict(identity, display_name=p.get('display_name')))  # 這條線的停機門檻（P1-0）
+        tl = demo.score_timeline(str(self.root / path), p['dataset'], stop_gap_minutes=stop['value'],
+                                 stop_gap_source=stop['source'], line_name=p.get('display_name'))
         points = []
         for i, point in enumerate(tl.get('all_points', tl.get('points', []))):
             # 2026-10 P0-8：保留時間線的段號（換產品／停機處斷開）；舊時間線沒有段號時才用 0
@@ -495,7 +501,8 @@ class ReplayWorkspace(CandidateWorkspace):
         artifact.update(path=path, sha256=digest, x_columns=list(bundle.x_columns))
         record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=p['dataset'] + ' · 首次切換前快照',
             snapshot_id='', source_dataset=p['dataset'], process_id=pid, artifacts=dict(reference=artifact),
-            results=dict(reference=dict(points=points, settings=dict(window=tl['window'], stop_gap_minutes=tl.get('stop_gap_minutes')),
+            results=dict(reference=dict(points=points, settings=dict(window=tl['window'], stop_gap_minutes=tl.get('stop_gap_minutes'),
+                                                                     stop_gap_source=stop['source']),
                 persisted_alarm_windows=sum(bool(s['persisted_alarm']) for s in points))),
             scope='offline_replay', performance=dict(status='unknown'),
             limitations=['封存首次切換前的模型與完整評分結果；原資料為內建 adapter，未保存原始 X 曲線。',

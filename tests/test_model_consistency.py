@@ -17,7 +17,7 @@ def built(tmp_path):
 def test_y_reference_is_frozen_at_training_and_replay_labels_cannot_change_it(built, monkeypatch):
     bundle = load(built["bundle_path"])
     assert bundle.y_reference is not None
-    first = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000)
+    first = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000, stop_gap_minutes=30)
     original = demo.registry.build
     def changed(*args, **kwargs):
         ds, gt = original(*args, **kwargs)
@@ -25,14 +25,14 @@ def test_y_reference_is_frozen_at_training_and_replay_labels_cannot_change_it(bu
         gt.golden_mask[-300:] = True
         return ds, gt
     monkeypatch.setattr(demo.registry, "build", changed)
-    second = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000)
+    second = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000, stop_gap_minutes=30)
     assert first["golden_yhat_mean"] == second["golden_yhat_mean"]
     assert [p["yhat_drift_z"] for p in first["points"]] == [p["yhat_drift_z"] for p in second["points"]]
 
 
 def test_plot_limit_does_not_skip_scoring_or_change_alarm_count(built):
-    full = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000)
-    small = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=3)
+    full = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=1000, stop_gap_minutes=30)
+    small = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, max_windows=3, stop_gap_minutes=30)
     assert len(small["points"]) <= 3
     assert small["n_alarms"] == full["n_alarms"]
     assert small["coverage_frac"] == full["coverage_frac"]
@@ -48,7 +48,7 @@ def test_timeline_and_detail_do_not_see_delayed_y(built, monkeypatch):
         ds.frame["y_available_at"] = ds.frame["timestamp"] + __import__("pandas").Timedelta(days=10)
         return ds, gt
     monkeypatch.setattr(demo.registry, "build", delayed)
-    tl = demo.score_timeline(built["bundle_path"], "synthetic", seed=5)
+    tl = demo.score_timeline(built["bundle_path"], "synthetic", seed=5, stop_gap_minutes=30)
     assert all(p.get("y_actual_mean") is None for p in tl["points"])
     detail = demo.window_detail(built["bundle_path"], "synthetic", 0, 60, compute_fwer=False, seed=5)
     assert detail["soft_sensor"]["n_y_obs"] == 0

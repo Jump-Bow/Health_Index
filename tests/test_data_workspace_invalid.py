@@ -24,13 +24,13 @@ def test_declared_sentinel_window_is_unknown_not_healthy(tmp_path):
     bundle, _ = fx3_model(tmp_path)
     raw = fx3_frame()
     data, _ = normalize_frame(raw, spec())
-    before = score_snapshot(bundle, data, spec(), declaration())
+    before = score_snapshot(bundle, data, spec(), declaration(), stop_gap_minutes=30)
     assert before['points'][11]['raw_alarm'] is not None and before['points'][13]['raw_alarm'] is not None
     assert 'invalid_inputs' not in before and 'invalid_inputs' not in before['points'][11]
 
     data, summary = normalize_frame(raw, declared())
     assert summary['invalid_x'] == {'FEED': 0, 'TEMP': 1, 'PRES': 5}
-    after = score_snapshot(bundle, data, declared(), declaration())
+    after = score_snapshot(bundle, data, declared(), declaration(), stop_gap_minutes=30)
     p11, p13 = after['points'][11], after['points'][13]
     assert p11['status'] == 'unavailable' and p11['raw_alarm'] is None and p11['reasons'] == ['nonfinite_input']
     assert p11['invalid_inputs'] == {'PRES': dict(source='PRES', rows=5, source_rows=[232, 233, 234, 235, 236], last_row=236)}
@@ -235,7 +235,7 @@ def test_intermittent_unavailable_breaking_persistence_is_disclosed(tmp_path):
     for start in range(100, 300, 40):
         v[start + 5, 2] = -9999  # 每隔一段夾一筆斷線碼
     data, _ = normalize_frame(fx3_frame(v), declared())
-    result = score_snapshot(bundle, data, declared(), declaration())
+    result = score_snapshot(bundle, data, declared(), declaration(), stop_gap_minutes=30)
     assert result['interrupted_by_unavailable'] > 0
     clean, _ = normalize_frame(fx3_frame(fx3_clean()), declared())
-    assert 'interrupted_by_unavailable' not in score_snapshot(bundle, clean, declared(), declaration())
+    assert 'interrupted_by_unavailable' not in score_snapshot(bundle, clean, declared(), declaration(), stop_gap_minutes=30)

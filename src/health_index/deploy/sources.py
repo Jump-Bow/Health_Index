@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 import hashlib
+import math
 
 import numpy as np
 import pandas as pd
@@ -198,11 +199,55 @@ def stop_gap_conflict(frame: pd.DataFrame, *, stop_gap_minutes: float,
     return cadence if cadence is not None and cadence >= gap * 60.0 else None
 
 
-def stop_gap_conflict_message(sample_seconds: float, stop_gap_minutes: float) -> str:
-    """「停機門檻不大於取樣間隔」的白話說明（時間線、首頁、資料管理共用同一句）。"""
-    return (f"停機門檻（{float(stop_gap_minutes):g} 分鐘）不大於這份資料的取樣間隔（{float(sample_seconds) / 60:g} 分鐘），"
-            "每一筆都會被當成停機、無法評分（並不是真的停機）；請到「監控設定 → 判斷規則設定」把停機門檻調到大於取樣間隔。"
-            "注意：停機門檻是全系統同一個值，會影響所有產線。")
+def suggest_stop_gap_minutes(sample_seconds: float) -> int:
+    """停機門檻的建議值（P1-0，使用者裁決 Q3）：取樣間隔的 4 倍（分鐘、無條件進位），封頂 10080。
+
+    理由：與 ``segment_starts`` 的「掉一兩筆都不切段」一致——4 倍時，缺 1–2 筆（中斷 2–3 倍間隔）不切段，
+    連續缺 3 筆（中斷 4 倍間隔）才算停機。**暫定**，沒有現場停機紀錄佐證；畫面一律寫「只是建議、不自動套用」。"""
+    return int(min(10080, math.ceil(4.0 * float(sample_seconds) / 60.0 - 1e-9)))
+
+
+class StopGapConflict(ValueError):
+    """停機門檻不大於取樣間隔（P1-0 設計 §3.5）。``str(e)``＝白話訊息；另帶 pid、line_name、source、
+    sample_seconds、suggest、stop_gap_minutes，畫面據此在訊息下方放「設定這條線的停機門檻」按鈕。
+    繼承 ValueError，既有 ``except ValueError`` 的呼叫端照舊運作。"""
+
+    def __init__(self, message: str, *, sample_seconds: float, stop_gap_minutes: float, source: str | None = None,
+                 line_name: str | None = None, pid: str | None = None):
+        super().__init__(message)
+        self.sample_seconds, self.stop_gap_minutes = float(sample_seconds), float(stop_gap_minutes)
+        self.source, self.line_name, self.pid = source, line_name, pid
+        self.suggest = suggest_stop_gap_minutes(sample_seconds)
+
+
+_SOURCE_ZH = {"line": "本線設定", "global": "全系統預設"}
+
+
+def stop_gap_conflict_message(sample_seconds: float, stop_gap_minutes: float, *, source: str | None = None,
+                              line_name: str | None = None, short: bool = False) -> str:
+    """「停機門檻不大於取樣間隔」的白話說明（時間線、首頁、資料管理、候選建議共用；P1-0 §4.4）。
+
+    source＝'line'（本線設定）／'global'（全系統預設）／None（呼叫端沒有線的資訊）；line_name＝產線名稱。
+    short=True＝首頁「建議下一步」窄欄的短版。建議值見 ``suggest_stop_gap_minutes``，只建議、不自動套用。"""
+    gap, every = float(stop_gap_minutes), float(sample_seconds) / 60
+    suggest = suggest_stop_gap_minutes(sample_seconds)
+    name = f"「{line_name}」" if line_name else "這條線"
+    where = _SOURCE_ZH.get(str(source))
+    if short:
+        return (f"{name}停機門檻 {gap:g} 分鐘（{where or '目前設定'}）不大於取樣間隔 {every:g} 分鐘，無法評分（不是停機）。"
+                f"請改這條線的停機門檻，建議 {suggest} 分鐘（只建議、不自動套用）。")
+    if source == "line":
+        head = (f"{name}的停機門檻（本線設定 {gap:g} 分鐘）不大於這份資料的取樣間隔（{every:g} 分鐘），"
+                "每一筆都會被當成停機、無法評分（並不是真的停機）。請把這條線的停機門檻調大")
+    elif source == "global":
+        head = (f"{name}目前用全系統預設的停機門檻 {gap:g} 分鐘，不大於這份資料的取樣間隔（{every:g} 分鐘）："
+                "每一筆都會被當成停機、無法評分（並不是真的停機）。請為這條線另外設定停機門檻")
+    else:
+        head = (f"停機門檻（{gap:g} 分鐘）不大於這份資料的取樣間隔（{every:g} 分鐘），"
+                "每一筆都會被當成停機、無法評分（並不是真的停機）。請到「監控設定 → 判斷規則設定 → 各產線的停機門檻」"
+                "為這條線設定停機門檻")
+    return (head + f"，建議 {suggest} 分鐘（取樣間隔的 4 倍）。這只是建議，系統不會自動套用，請依現場停機紀錄決定。"
+            "只會改這條線，其他產線不受影響。")
 
 
 def segment_ids(frame: pd.DataFrame, *, stop_gap_minutes: float, sample_seconds: float | None = None,

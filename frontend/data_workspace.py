@@ -446,7 +446,7 @@ def report_view(report):
             ('持續觸發窗', result['persisted_alarm_windows']), ('未納入列數', result['excluded_rows']))], className='pg-metrics'),
         wb.notice('品質未判定', '這份報告只檢查 X；Y、Ŷ、G1／G2／G3 尚未評估。零觸發不代表產品合格。', 'unknown'),
         *invalid_view(result, zone), interrupted_notice(result),
-        wb.segment_rule_note(result),
+        wb.segment_rule_note(result, line_name=model.get('display_name')),
         dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
         html.Details([html.Summary('核對紀錄與分段原因'),
             html.P(f"核對人：{d['actor']}；依據：{d['note']}"),
@@ -710,8 +710,9 @@ def register(app, *, data_dir, registry_path, models_dir):
                           confirmed='confirmed' in (confirmed or []), expected_model_sha256=info['sha256'])
             report = store().evaluate(snapshot_id, registry_path, models_dir, model_id, review, request_id=uuid4().hex)
             return wb.notice('檢查完成並已保存報告', '下方報告固定使用本次資料及模型。首頁、現役模型與正式告警均未改動。'), report['id'], uuid4().hex, report_choices(store().reports())
-        except Exception as exc:
-            return wb.notice('檢查未完成', str(exc), 'warning'), no_update, uuid4().hex, no_update
+        except Exception as exc:  # P1-0：停機門檻衝突時附「設定這條線的停機門檻」按鈕
+            return (html.Div([wb.notice('檢查未完成', str(exc), 'warning'), wb.stop_gap_fix_button(exc, 'data')]), no_update,
+                    uuid4().hex, no_update)
 
     @app.callback(Output('dm-report-body', 'children'), Input('dm-report', 'value'))
     def display_report(report_id):

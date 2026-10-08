@@ -19,15 +19,15 @@ def test_window_stored_in_bundle_and_returned(tmp_path):
 def test_score_timeline_defaults_to_bundle_window(tmp_path):
     """score_timeline window=None → 讀 bundle.window（單一真相），非硬編 60；顯式傳值則覆寫。"""
     r = build_and_save_model("synthetic", golden=(0, 300), models_dir=str(tmp_path), created_at="t", seed=5, window=120)
-    assert score_timeline(r["bundle_path"], "synthetic", window=None, seed=5)["window"] == 120  # 讀 bundle
-    assert score_timeline(r["bundle_path"], "synthetic", window=40, seed=5)["window"] == 40      # 顯式覆寫
+    assert score_timeline(r["bundle_path"], "synthetic", window=None, seed=5, stop_gap_minutes=30)["window"] == 120  # 讀 bundle
+    assert score_timeline(r["bundle_path"], "synthetic", window=40, seed=5, stop_gap_minutes=30)["window"] == 40      # 顯式覆寫
 
 
 def test_bundle_without_window_falls_back(tmp_path):
     """未傳 window（模擬舊 bundle）→ bundle.window None → score_timeline window=None → getattr fallback 60。"""
     r = build_and_save_model("synthetic", golden=(0, 300), models_dir=str(tmp_path), created_at="t", seed=5)
     assert load(r["bundle_path"]).window is None
-    assert score_timeline(r["bundle_path"], "synthetic", window=None, seed=5)["window"] == 60
+    assert score_timeline(r["bundle_path"], "synthetic", window=None, seed=5, stop_gap_minutes=30)["window"] == 60
 
 
 def test_verify_unaffected_by_window(tmp_path):

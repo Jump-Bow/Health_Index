@@ -476,12 +476,15 @@ def remember(ctx: StorageContext, st: StorageState) -> None:
 
 
 def reserved_ids(ctx: StorageContext) -> set[str]:
-    """新增產線時要避開的代號：事件出現過的製程、工作區所有使用版本列（含已釋放）、資料夾內模型檔名。
+    """新增產線時要避開的代號：事件出現過的製程、工作區所有使用版本列（含已釋放）、資料夾內模型檔名、
+    判斷規則設定檔裡有各線設定的代號（P1-0：新線不會拿到帶殘留設定的代號）。
 
-    事件檔讀不到時拋錯（新增產線失敗並說明原因），不猜。
+    事件檔或判斷規則設定檔讀不到時拋錯（新增產線失敗並說明原因），不猜。
     """
+    from . import policy
     from .events import IncidentStore
     ids = {str(it.get('product')) for it in IncidentStore(ctx.incidents_path)._load() if isinstance(it, dict)}
+    ids |= set(policy.read(ctx.data_dir)['lines'])
     ws = _ReadOnlyWorkspace(ctx.data_dir)
     try:
         rows, _ = ws.heads()

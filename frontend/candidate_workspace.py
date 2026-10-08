@@ -272,8 +272,8 @@ def register(app, *, data_dir):
             p = store().suggest(report_id, snapshot_id)
             return *[p[k] for k in ['train_start', 'train_end', 'compare_start', 'compare_end']], wb.notice('已帶入建議，尚未確認合格', '請按預覽，看曲線並核對生產與品檢紀錄。輸入欄的時間是 UTC（結尾 +00:00，'
                                                                         '比台灣時間少 8 小時），下方有換算成台灣時間的對照。')
-        except Exception as exc:
-            return '', '', '', '', wb.notice('無法帶入建議', str(exc), 'warning')
+        except Exception as exc:  # P1-0：停機門檻衝突時附「設定這條線的停機門檻」按鈕
+            return '', '', '', '', html.Div([wb.notice('無法帶入建議', str(exc), 'warning'), wb.stop_gap_fix_button(exc, 'candidate')])
 
     @app.callback(Output('cw-time-readout', 'children'), *[Input(i, 'value') for i in range_ids])
     def time_hint(start, end, cstart, cend):

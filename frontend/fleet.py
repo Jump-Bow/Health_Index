@@ -59,16 +59,22 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     alarms = history["incidents"]
     if asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
         # 2026-10 P0-9：用模型自己的窗長（window=None→bundle.window），與首頁、異常證據同一套定義；
-        # 傳入的 window 只當沒有 bundle.window 的舊模型退路（交給 fleet_overview）。停機門檻取判斷規則設定。
+        # 傳入的 window 只當沒有 bundle.window 的舊模型退路（交給 fleet_overview）。
+        # P1-0：停機門檻用這條線的值（首頁 asset 已用 policy.effective 取好），不再拿 overview 的全系統值。
+        gap, src = asset.get("stop_gap_minutes"), asset.get("stop_gap_source")
+        if gap is None:  # 呼叫端自己組的 overview（舊呼叫）：依這條線的登錄紀錄重新取，不猜成全系統值
+            from health_index.deploy import policy
+            eff = policy.resolve(workspace_dir, "stop_gap_minutes", policy.line_ref(history.get("process")))
+            gap, src = eff["value"], eff["source"]
         tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=None, max_windows=max_windows,
-                                 stop_gap_minutes=ov.get("stop_gap_minutes"))
+                                 stop_gap_minutes=gap, stop_gap_source=src, line_name=asset.get("display_name"))
         realtime = {"points": tl["points"], "n_alarms": tl["n_alarms"], "window": tl["window"],
                     "has_y_mapping": tl["has_y_mapping"], "product": tl["product"],
                     "n_quality_alarms": tl.get("n_quality_alarms", 0),
                     "current_health": asset["health"], "current_status": asset["status"],
                     "pending": asset.get("pending", False), "evidence_time": asset.get("evidence_time")}
         for key in ("n_excluded_windows", "n_excluded_by_reason", "n_short_gaps", "unconfirmed_segments", "model_grades",
-                    "thin_training_grades", "warnings", "stop_gap_minutes", "persistence_k"):
+                    "thin_training_grades", "warnings", "stop_gap_minutes", "stop_gap_source", "persistence_k"):
             if key in tl:
                 realtime[key] = tl[key]
     else:
@@ -76,6 +82,8 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
                   asset.get("unavailable_reason") or _pending_text(asset)
                   or _UNAVAIL.get(asset["status"], "（無現役模型）"))
         realtime = {"unavailable": reason}
+        if asset is not None and asset.get("stop_gap_conflict"):  # P1-0：一鍵到這條線的停機門檻設定處
+            realtime["stop_gap_fix"] = process_id
     return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history}
 
 
@@ -121,8 +129,13 @@ def _line_card(a: dict, selected: bool) -> html.Div:
     pv = a.get("pending_version") if a["status"] == "placeholder" else None
     if pv:  # 3c：建模被擋後不再顯示「待建模」（使用者會以為建模失敗而一再重建）
         txt = f"○ 待啟用（v{pv['version']}）"
+    conflict = a["status"] == "data_unavailable" and a.get("stop_gap_conflict")
+    if conflict:  # P1-0 收尾：停機門檻不大於取樣間隔不是資料源問題，不能把人引去查資料來源
+        from frontend import workbench as wb
+        txt = f"○ {wb.STOP_GAP_STATUS}"
     hp = (f"健康度 {_hi3(a['health'])}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
-          else (_pending_text(a) or "尚未建立監控模型") if a["status"] == "placeholder" else "（資料源不可得）")
+          else (_pending_text(a) or "尚未建立監控模型") if a["status"] == "placeholder"
+          else "（停機門檻需設定，無法評分）" if conflict else "（資料源不可得）")
     ai = a.get("active_incidents", 0)
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
     return html.Div([
@@ -149,6 +162,13 @@ def line_cards(overview: dict, selected_pid: str | None = None) -> list:
     pcol = {"alarm": _BAD, "healthy": _OK, "empty": "#637080", "data_unavailable": "#637080"}[overview["plant_status"]]
     ptxt = {"alarm": "有產線需確認", "healthy": "已監控產線未觸發告警", "empty": "尚無監控中產線",
             "data_unavailable": "部分產線資料無法判斷，請檢查資料來源"}[overview["plant_status"]]
+    if overview["plant_status"] == "data_unavailable":  # P1-0 收尾：停機門檻衝突要講它自己的原因
+        unavailable = [a for a in assets if a["status"] == "data_unavailable"]
+        n_gap = sum(1 for a in unavailable if a.get("stop_gap_conflict"))
+        if n_gap and n_gap == len(unavailable):
+            ptxt = f"部分產線無法判斷：{n_gap} 條停機門檻需設定（停機門檻不大於取樣間隔）"
+        elif n_gap:
+            ptxt = f"部分產線資料無法判斷，請檢查資料來源；其中 {n_gap} 條是停機門檻需設定"
     banner = html.Div(f"全廠：{ptxt}　·　{overview['n_monitored']} 監控中／{overview['n_alarm']} 告警／"
                       f"{overview['n_placeholder']} 待建模／待啟用",
                       className="pg-flash" if overview["plant_status"] == "alarm" else "",
@@ -177,7 +197,11 @@ def _section(title: str, body) -> html.Div:
 
 def _realtime_view(rt: dict) -> html.Div:
     if "unavailable" in rt:
-        return html.Div(f"（歷史記錄無法判讀：{rt['unavailable']}）",
+        fix = None
+        if rt.get("stop_gap_fix"):  # P1-0：停機門檻不大於取樣間隔 → 一鍵到這條線的設定處
+            from frontend import workbench as wb
+            fix = wb.stop_gap_button(rt["stop_gap_fix"], "detail")
+        return html.Div([f"（歷史記錄無法判讀：{rt['unavailable']}）", fix],
                         style={"color": "#51607a", "background": "#f6f7f9", "padding": "10px 14px", "borderRadius": "8px"})
     _t, col = _STATUS.get(rt["current_status"], _STATUS["unknown"])
     head = html.Div(f"資料末窗：{_t}　健康度 {_hi3(rt['current_health'])}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
@@ -252,7 +276,8 @@ def _model_info_view(history: dict) -> html.Div:
                                   policy_snapshot=acc.get("policy")))
         if history.get("policy_state") is not None:
             from health_index.deploy import policy
-            lines.extend(wb.policy_diff_notes(policy.diff(acc.get("policy"), history["policy_state"])))
+            lines.extend(wb.policy_diff_notes(policy.diff(acc.get("policy"), history["policy_state"],
+                                                          line=policy.line_ref(history.get("process")))))
     lines.append(html.Div(f"服役期事件 {len(history.get('incidents', []))} 件　·　稽核 log "
                           f"{len(history.get('audit', []))} 筆", style={"fontSize": "12px", "color": "#94a3b8",
                                                                         "marginTop": "4px"}))
