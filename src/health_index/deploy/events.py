@@ -5,19 +5,37 @@
 
 防重複卡榫（類比昂貴 API 防重）：同一 product 同時最多一個 **open/ack** 事件——偵測器持續告警時
 ``open_incident`` 回既有未結事件、不重複開案，直到關閉才會再開新案（一次告警事件＝一段 episode）。
+
+P1-3（2026-10，監控設計批次 1）：
+- **並發**：每個公開方法的整段讀改寫都在 ``filelock.file_lock(self.path)`` 內（可重入；讀也鎖，Windows 上另一個
+  程式開著檔時 ``os.replace`` 會失敗）。``_load``／``_save``／``_update``／``_next_id`` 是內部函式，假設已持鎖。
+  純讀而檔案不存在時不拿鎖（不建資料夾、不建鎖檔；storage 的檢查是純讀）。
+- **人的動作**：open→ack（認領；ack→ack 換人認領）、open／ack→closed（關案，記 ``closed_by``，**不再改 ack_by**）、
+  closed→open（重開，必填姓名與理由；清掉關案欄位，舊值留在歷程）。每次人的動作 ``status_rev`` +1、``history`` 加一筆；
+  帶 ``expected_status_rev`` 與目前不符 → ``IncidentChanged``（不寫）。``None`` 只給系統動作（刪除產線強制關案）。
+  系統更新（併證據）不改 ``status_rev``，不會擋住人的操作。
+- **新欄位全部有預設值**：3470448 以前的舊 incidents.json 照讀、不遷移；第一次寫入時整檔重寫，沒動到的舊案原樣保留。
+  舊 ``close()`` 會把關案人寫進 ``ack_by``，舊案關案人一律顯示 ``LEGACY_CLOSER_NOTE``。
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
+from .filelock import file_lock
 from .runner import atomic_json_write
 
 OPEN, ACK, CLOSED = "open", "ack", "closed"
 _ACTIVE = (OPEN, ACK)
+SYSTEM_ACTOR = "系統"
+LEGACY_CLOSER_NOTE = "（舊紀錄未記錄關案人；當時的負責人可能就是關案人）"
+_ACTION_ZH = {"system_open": "開案", "ack": "認領", "close": "關案", "reopen": "重開"}
+REASON_ZH = {"real": "完成處置", "false_alarm": "確認誤報", "ignore": "已知情境，註記忽略", "process_deleted": "產線已刪除"}
 
 
 @dataclass
@@ -45,6 +63,25 @@ class Incident:
     model_version: str | None = None
     evidence_id: str | None = None
     evidence_ids: list[str] = field(default_factory=list)
+    # ---- P1-3／監控設計 §7.6（B 原稿 §3.3）：以下全部有預設值，舊案缺欄照讀 ----
+    status_rev: int = 0                 # 只有人的動作（認領／關案／重開）才 +1；系統併證據不動
+    closed_by: str | None = None        # 關案人（舊案沒有：顯示 LEGACY_CLOSER_NOTE）
+    reopen_count: int = 0
+    history: list[dict] = field(default_factory=list)  # {at, by, action, from, to, note, reason, status_rev, ...}
+    closed_last_seen_ts: str | None = None  # 關案當下期間的最後超標資料時間（批次 2 的 after_close 只算晚於它的證據）
+    line: dict | None = None            # 線身分 {id, created_at, display_name}（批次 2 起寫入）
+    source_mode: str | None = None      # stream | static | workspace
+    data_product: str | None = None
+    episode: dict | None = None         # {start_ts, confirmed_ts, last_seen_ts, cleared_ts, end_reason, ...}
+    signal: str | None = None           # active | cleared | ended（訊號生命週期，不等於人的處理狀態）
+    direction: dict | None = None
+    top_contributors: list = field(default_factory=list)
+    late_detection_s: float | None = None
+    evidence: list[dict] = field(default_factory=list)
+    after_close: dict = field(default_factory=lambda: {"count": 0, "last_ts": None})
+    related: list[str] = field(default_factory=list)
+    title_prefix: str | None = None
+    stop_gap: dict | None = None        # {minutes, source, policy_version}：開案時用的停機門檻（可追溯）
 
 
 def severity_of(health: float, confidence: float, n_layers_consistent: int = 0) -> str:
@@ -80,27 +117,116 @@ def _parse_aware(s: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
+def _actor(by) -> str:
+    name = str(by or "").strip()
+    if not name:
+        raise ValueError("請先填寫姓名／工號，再操作待辦。")
+    return name
+
+
+def _short_time(at) -> str:
+    """歷程時間的短寫法（月/日 時:分）；讀不懂就原樣。"""
+    try:
+        return datetime.fromisoformat(str(at)).strftime("%m/%d %H:%M")
+    except (TypeError, ValueError):
+        return str(at)
+
+
+def _tz_label(at) -> str:
+    """黃框訊息的時區標示（與處理歷程面板一致，不讓兩處看起來差 8 小時）：+08:00 寫「台灣時間」，其他寫 UTC±hh:mm。"""
+    try:
+        off = datetime.fromisoformat(str(at)).utcoffset()
+    except (TypeError, ValueError):
+        return "時區未記錄"
+    if off is None:
+        return "時區未記錄"
+    minutes = int(off.total_seconds() // 60)
+    if minutes == 480:
+        return "台灣時間"
+    sign = "+" if minutes >= 0 else "-"
+    return f"UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def closed_by_text(item: dict) -> str | None:
+    """畫面與匯出用的關案人：有 ``closed_by`` 就用它；舊紀錄（已關案卻沒記關案人）→ ``LEGACY_CLOSER_NOTE``；未關案 → None。
+
+    舊 ``close()`` 會把關案人寫進 ``ack_by``，所以不能把 ack_by 當成關案人（也不能當成認領人）蒙混過去。"""
+    if item.get("closed_by"):
+        return str(item["closed_by"])
+    if item.get("status") == CLOSED or item.get("closed_at"):
+        return LEGACY_CLOSER_NOTE
+    return None
+
+
+def history_lines(item: dict, *, when: Callable[[str], str | None] | None = None) -> list[str]:
+    """處理歷程白話（舊→新）：「時間　誰　動作（原因）：說明」。``when`` 可換成畫面的時間格式。"""
+    out = []
+    for h in item.get("history") or []:
+        at = str(h.get("at") or "")
+        verb = _ACTION_ZH.get(h.get("action"), str(h.get("action")))
+        reason = REASON_ZH.get(h.get("reason"), h.get("reason")) if h.get("action") == "close" else None
+        text = f"{(when(at) if when else at) or at}　{h.get('by') or '未記錄'}　{verb}"
+        text += f"（{reason}）" if reason else ""
+        text += f"：{h['note']}" if h.get("note") else ""
+        out.append(text)
+    return out
+
+
 class IncidentsUnreadable(ValueError):
-    """事件檔存在但讀不出來（損壞）。2026-10 P0-3：明講並拒絕寫入，不覆寫舊紀錄。"""
+    """事件檔存在但讀不出來（損壞）。2026-10 P0-3：明講並拒絕寫入，不覆寫舊紀錄。``detail``＝讀檔錯誤本身（給 storage 用）。"""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail or message
+
+
+class IncidentChanged(ValueError):
+    """畫面上看到的版本（``status_rev``）已被別人改過：不寫，訊息說明是誰、何時、做了什麼（P1-3：不互相蓋掉）。"""
+
+
+def _changed_text(rec: dict) -> str:
+    last = next((h for h in reversed(rec.get("history") or [])
+                 if h.get("action") in _ACTION_ZH and h.get("action") != "system_open"), None)
+    if last is None:
+        return "這件待辦剛被別人更新（你看到的是舊畫面）。畫面已更新，請確認後再操作。"
+    return (f"這件待辦剛被 {last.get('by') or '未記錄'} 於 {_short_time(last.get('at'))}（{_tz_label(last.get('at'))}）"
+            f"{_ACTION_ZH[last['action']]}（你看到的是舊畫面）。畫面已更新，請確認後再操作。")
 
 
 class IncidentStore:
-    """JSON 檔事件庫（append/更新）；重啟安全、可稽核。"""
+    """JSON 檔事件庫（append/更新）；重啟安全、可稽核；多程式／多執行緒同時寫不會互相蓋掉（P1-3 檔案鎖）。"""
 
     def __init__(self, path: str):
         self.path = path
 
-    def _load(self) -> list[dict]:
+    # ---------------- 鎖與內部讀寫（內部函式假設已持鎖） ----------------
+
+    @contextmanager
+    def _read_lock(self) -> Iterator[None]:
+        """純讀：檔案不存在就不拿鎖（不建資料夾、不建鎖檔）；存在就拿同一把鎖（可重入）。"""
+        if not os.path.exists(self.path):
+            yield
+            return
+        with file_lock(self.path):
+            yield
+
+    def _read(self) -> list[dict] | None:
         try:
             with open(self.path, encoding="utf-8") as f:
                 items = json.load(f)
         except FileNotFoundError:
-            return []
+            return None
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（{exc}）") from exc
+            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（{exc}）",
+                                      str(exc)) from exc
         if not isinstance(items, list):
-            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（內容不是清單）")
+            raise IncidentsUnreadable(f"事件紀錄檔無法讀取（可能損壞），未做任何更動：{self.path}（內容不是清單）",
+                                      "內容不是清單")
         return items
+
+    def _load(self) -> list[dict]:
+        items = self._read()
+        return [] if items is None else items
 
     def _save(self, items: list[dict]) -> None:
         atomic_json_write(items, self.path)
@@ -108,6 +234,36 @@ class IncidentStore:
     def _next_id(self, items: list[dict]) -> str:
         nums = [int(it["id"].split("-")[-1]) for it in items if str(it.get("id", "")).startswith("INC-")]
         return f"INC-{(max(nums) + 1) if nums else 1:04d}"
+
+    @staticmethod
+    def _find(items: list[dict], incident_id: str) -> dict:
+        rec = next((it for it in items if it.get("id") == incident_id), None)
+        if rec is None:
+            raise KeyError(f"找不到事件 {incident_id}")
+        return rec
+
+    @staticmethod
+    def _check_rev(rec: dict, expected_status_rev: int | None) -> None:
+        if expected_status_rev is not None and int(rec.get("status_rev", 0) or 0) != int(expected_status_rev):
+            raise IncidentChanged(_changed_text(rec))
+
+    @staticmethod
+    def _human(rec: dict, *, action: str, by: str, at: str, to: str, note: str | None = None,
+               reason: str | None = None, extra: dict | None = None) -> None:
+        """人的動作（含系統代為關案）：status_rev +1、歷程加一筆、狀態改成 ``to``。"""
+        rev = int(rec.get("status_rev", 0) or 0) + 1
+        entry = {"at": at, "by": by, "action": action, "from": rec.get("status", OPEN), "to": to,
+                 "note": note, "reason": reason, "status_rev": rev, **(extra or {})}
+        rec["status_rev"] = rev
+        rec["history"] = [*(rec.get("history") or []), entry]
+        rec["status"] = to
+
+    # ---------------- 讀 ----------------
+
+    def snapshot(self) -> list[dict] | None:
+        """加鎖讀全部（給 ``storage.inspect`` 等檢查用）；檔案不存在回 None（與空清單不同），損壞拋 ``IncidentsUnreadable``。"""
+        with self._read_lock():
+            return self._read()
 
     def unseen_windows(self, product: str, windows: list[dict], *, kind: str = "process") -> list[dict]:
         seen = set()
@@ -119,13 +275,16 @@ class IncidentStore:
         key = "quality_evidence_id" if kind == "quality" else "evidence_id"
         return [window for window in windows if window.get(key, window.get("evidence_id")) not in seen]
 
+    # ---------------- 系統寫入（不改 status_rev） ----------------
+
     def record_evidence(self, incident_id: str, evidence_ids: list[str]) -> None:
-        items = self._load()
-        for item in items:
-            if item["id"] == incident_id:
-                item["evidence_ids"] = sorted(set(item.get("evidence_ids", [])) | set(evidence_ids))
-                self._save(items)
-                return
+        with file_lock(self.path):
+            items = self._load()
+            for item in items:
+                if item["id"] == incident_id:
+                    item["evidence_ids"] = sorted(set(item.get("evidence_ids", [])) | set(evidence_ids))
+                    self._save(items)
+                    return
         raise KeyError(incident_id)
 
     def open_incident(
@@ -138,34 +297,39 @@ class IncidentStore:
 
         detected_at＝資料時間（最嚴重窗時間戳）；opened_at＝真實開立牆鐘（None→當下），MTTR 用後者算處置歷時。
         kind 分流（增量8）：製程異常(process)與品質飄移(quality)各自一條 episode，不互相壓制——同一製程
-        可同時有一個製程事件與一個品質事件。
+        可同時有一個製程事件與一個品質事件。開新案時歷程記一筆 ``system_open``（系統動作，不改 status_rev）。
         """
-        items = self._load()
-        if evidence_id is not None:
+        with file_lock(self.path):
+            items = self._load()
+            if evidence_id is not None:
+                for it in items:
+                    if (it["product"] == product and it.get("kind", "process") == kind
+                            and (it.get("evidence_id") == evidence_id or evidence_id in it.get("evidence_ids", []))):
+                        return Incident(**it)
             for it in items:
-                if (it["product"] == product and it.get("kind", "process") == kind
-                        and (it.get("evidence_id") == evidence_id or evidence_id in it.get("evidence_ids", []))):
-                    return Incident(**it)
-        for it in items:
-            if it["product"] == product and it.get("kind", "process") == kind and it["status"] in _ACTIVE:
-                if evidence_id is not None:
-                    it.setdefault("evidence_ids", []).append(evidence_id)
-                    self._save(items)
-                return Incident(**{**{"kind": "process"}, **it})  # 既有未結 episode，沿用（舊檔無 kind→process）
-        inc = Incident(
-            id=self._next_id(items), product=str(product), detected_at=_iso(detected_at),
-            window=[int(window[0]), int(window[1])], health=round(float(health), 4),
-            confidence=round(float(confidence), 4), top_cause=str(top_cause),
-            severity=severity or severity_of(health, confidence, n_layers_consistent), kind=str(kind),
-            opened_at=_iso(opened_at), n_layers_consistent=int(n_layers_consistent),
-            model_version=model_version, evidence_id=evidence_id,
-            evidence_ids=[evidence_id] if evidence_id else [],
-        )
-        items.append(asdict(inc))
-        self._save(items)
-        return inc
+                if it["product"] == product and it.get("kind", "process") == kind and it["status"] in _ACTIVE:
+                    if evidence_id is not None:
+                        it.setdefault("evidence_ids", []).append(evidence_id)
+                        self._save(items)
+                    return Incident(**{**{"kind": "process"}, **it})  # 既有未結 episode，沿用（舊檔無 kind→process）
+            opened = _iso(opened_at)
+            inc = Incident(
+                id=self._next_id(items), product=str(product), detected_at=_iso(detected_at),
+                window=[int(window[0]), int(window[1])], health=round(float(health), 4),
+                confidence=round(float(confidence), 4), top_cause=str(top_cause),
+                severity=severity or severity_of(health, confidence, n_layers_consistent), kind=str(kind),
+                opened_at=opened, n_layers_consistent=int(n_layers_consistent),
+                model_version=model_version, evidence_id=evidence_id,
+                evidence_ids=[evidence_id] if evidence_id else [],
+                history=[{"at": opened, "by": SYSTEM_ACTOR, "action": "system_open", "from": None, "to": OPEN,
+                          "note": None, "reason": None, "status_rev": 0}],
+            )
+            items.append(asdict(inc))
+            self._save(items)
+            return inc
 
     def _update(self, incident_id: str, **changes) -> Incident:
+        """內部：假設已持鎖（不自己取鎖）。"""
         items = self._load()
         for it in items:
             if it["id"] == incident_id:
@@ -174,29 +338,85 @@ class IncidentStore:
                 return Incident(**it)
         raise KeyError(f"找不到事件 {incident_id}")
 
-    def ack(self, incident_id: str, *, by: str, at: str | None = None) -> Incident:
-        """現場工程師認領（接手處理中）。"""
-        return self._update(incident_id, status=ACK, ack_by=str(by), ack_at=_iso(at))
+    # ---------------- 人的動作（status_rev +1、記歷程） ----------------
 
-    def close(self, incident_id: str, *, note: str, by: str, at: str | None = None, reason: str = "real") -> Incident:
+    def ack(self, incident_id: str, *, by: str, at: str | None = None,
+            expected_status_rev: int | None = None) -> Incident:
+        """現場工程師認領（open→ack；ack→ack＝換人認領，舊認領人留在歷程）。已關案不能認領（請先重開）。"""
+        who = _actor(by)
+        with file_lock(self.path):
+            items = self._load()
+            rec = self._find(items, incident_id)
+            self._check_rev(rec, expected_status_rev)
+            if rec["status"] == CLOSED:
+                raise ValueError("這件待辦已關案，不能認領；若問題沒有解決，請先填理由按「重開」。")
+            when = _iso(at)
+            prev = rec.get("ack_by")
+            self._human(rec, action="ack", by=who, at=when, to=ACK,
+                        extra={"previous_ack_by": prev} if prev and prev != who else None)
+            rec["ack_by"], rec["ack_at"] = who, when
+            self._save(items)
+            return Incident(**rec)
+
+    def close(self, incident_id: str, *, note: str, by: str, at: str | None = None, reason: str = "real",
+              expected_status_rev: int | None = None) -> Incident:
         """關閉並留處置記錄；MTTR＝closed_at − opened_at（真實處置歷時）。reason∈{real,false_alarm,ignore}（誤報不計 MTTR/ROI）。
 
         以 ``_parse_aware`` 統一 naive/aware 再相減（修紅隊 blocker：真實資料 naive ts vs aware now 相減 TypeError）；
-        opened_at 缺（舊檔）則退回 detected_at。
+        opened_at 缺（舊檔）則退回 detected_at。P1-3：記 ``closed_by``、``closed_last_seen_ts``，**不再改 ack_by**；
+        重開後再關，MTTR 依最後一次關案重算（每次關案都留在歷程）。已關案不能再關一次（會蓋掉關案人）。
         """
-        items = self._load()
-        rec = next((it for it in items if it["id"] == incident_id), None)
-        if rec is None:
-            raise KeyError(f"找不到事件 {incident_id}")
-        closed_at = _iso(at)
-        base = rec.get("opened_at") or rec["detected_at"]  # 真實開立時刻；舊檔退回資料時間
-        mttr = (_parse_aware(closed_at) - _parse_aware(base)).total_seconds()
-        return self._update(incident_id, status=CLOSED, closed_at=closed_at, close_note=str(note),
-                            close_reason=str(reason), ack_by=rec.get("ack_by") or str(by), mttr_sec=round(float(mttr), 1))
+        who = _actor(by)
+        with file_lock(self.path):
+            items = self._load()
+            rec = self._find(items, incident_id)
+            self._check_rev(rec, expected_status_rev)
+            if rec["status"] == CLOSED:
+                raise ValueError(f"這件待辦已關案（關案人：{closed_by_text(rec)}），不能再關一次。")
+            closed_at = _iso(at)
+            base = rec.get("opened_at") or rec["detected_at"]  # 真實開立時刻；舊檔退回資料時間
+            mttr = (_parse_aware(closed_at) - _parse_aware(base)).total_seconds()
+            self._human(rec, action="close", by=who, at=closed_at, to=CLOSED, note=str(note), reason=str(reason))
+            rec.update(closed_at=closed_at, close_note=str(note), close_reason=str(reason), closed_by=who,
+                       mttr_sec=round(float(mttr), 1),
+                       closed_last_seen_ts=(rec.get("episode") or {}).get("last_seen_ts"))
+            self._save(items)
+            return Incident(**rec)
+
+    def reopen(self, incident_id: str, *, by: str, reason: str, at: str | None = None,
+               expected_status_rev: int | None = None) -> Incident:
+        """重開已關案的待辦（closed→open）：必填姓名與理由；清掉關案欄位（舊值記在這筆歷程的 ``previous``）。
+
+        除設計列的 closed_at、mttr_sec、closed_last_seen_ts 外，也清 closed_by、close_note、close_reason 與 after_close：
+        重開後的案不是「已關」，留著會被統計成誤報（stats 依 close_reason 計）、關案後紅框也不該再出現。
+        """
+        who = _actor(by)
+        why = str(reason or "").strip()
+        if not why:
+            raise ValueError("請填寫重開理由（例如：關案之後又出現異常）。")
+        with file_lock(self.path):
+            items = self._load()
+            rec = self._find(items, incident_id)
+            self._check_rev(rec, expected_status_rev)
+            if rec["status"] != CLOSED:
+                raise ValueError("這件待辦還未關案，不需要重開。")
+            when = _iso(at)
+            cleared = ("closed_at", "closed_by", "close_note", "close_reason", "mttr_sec", "closed_last_seen_ts",
+                       "after_close")
+            previous = {k: rec.get(k) for k in cleared}
+            self._human(rec, action="reopen", by=who, at=when, to=OPEN, note=why, extra={"previous": previous})
+            rec.update(closed_at=None, closed_by=None, close_note=None, close_reason=None, mttr_sec=None,
+                       closed_last_seen_ts=None, after_close={"count": 0, "last_ts": None},
+                       reopen_count=int(rec.get("reopen_count", 0) or 0) + 1)
+            self._save(items)
+            return Incident(**rec)
+
+    # ---------------- 讀（放在最後：方法名 list 會遮蔽之後的 list[...] 型別註記） ----------------
 
     def list(self, *, status: str | None = None, product: str | None = None) -> list[dict]:
         """列出事件（可依 status/product 過濾），偵測時間新→舊。"""
-        items = self._load()
+        with self._read_lock():
+            items = self._load()
         if status:
             items = [it for it in items if it["status"] == status]
         if product:
@@ -205,7 +425,8 @@ class IncidentStore:
 
     def stats(self) -> dict:
         """處長 KPI：各狀態計數 + 平均 MTTR（秒/小時，僅 closed）。"""
-        items = self._load()
+        with self._read_lock():
+            items = self._load()
         closed = [it for it in items if it["status"] == CLOSED and it.get("mttr_sec") is not None]
         # MTTR 只計真實處置（誤報是「快速駁回」，計入會低估真實修復時間 → 排除，紅隊現場工程師）
         mttrs = [it["mttr_sec"] for it in closed if it.get("close_reason") != "false_alarm"]

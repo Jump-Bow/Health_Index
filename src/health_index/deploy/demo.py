@@ -25,7 +25,7 @@ from .acceptance import acceptance_from_dataset
 from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
-from .events import IncidentStore
+from .events import IncidentStore, closed_by_text, history_lines
 from . import activation
 from . import policy as _policy
 from .roi import estimate_roi
@@ -1046,18 +1046,24 @@ def plant_hierarchy(models_dir: str = "models", *, incidents_path: str | None = 
 
 
 def incidents_to_csv(incidents: list[dict]) -> str:
-    """事件清單 → CSV 字串（工程師/處長匯出、稽核留痕，P1）。"""
+    """事件清單 → CSV 字串（工程師/處長匯出、稽核留痕，P1）。
+
+    P1-3：既有欄位順序不變，後面加 closed_by（關案人；舊紀錄寫「舊紀錄未記錄關案人…」）、reopen_count、
+    status_rev、history（處理歷程，同一格內每筆以「｜」分隔）；開頭加 BOM，Excel 直接開啟中文不亂碼。
+    """
     import csv
     import io
 
     cols = ["id", "product", "kind", "detected_at", "opened_at", "severity", "status", "health", "confidence",
-            "top_cause", "ack_by", "ack_at", "closed_at", "mttr_sec", "close_reason", "close_note"]
+            "top_cause", "ack_by", "ack_at", "closed_at", "mttr_sec", "close_reason", "close_note",
+            "closed_by", "reopen_count", "status_rev", "history"]
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     for it in incidents:
-        w.writerow(it)
-    return buf.getvalue()
+        w.writerow({**it, "closed_by": closed_by_text(it), "reopen_count": it.get("reopen_count", 0),
+                    "status_rev": it.get("status_rev", 0), "history": "｜".join(history_lines(it))})
+    return "\ufeff" + buf.getvalue()
 
 
 def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None,

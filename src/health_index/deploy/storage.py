@@ -42,7 +42,7 @@ DEFAULT_PORT = 8051
 _WRITES = ('registry_write', 'commit_binding', 'open_incident')
 # 這些狀態代表「資料不見、被換掉或損壞」：此時 remember 不得把 manifest 改成目前實況（否則下一次刷新警告就消失）。
 _NO_REMEMBER = {'registry_corrupt', 'registry_missing', 'registry_replaced', 'incidents_corrupt',
-                'incidents_missing', 'manifest_corrupt'}
+                'incidents_missing', 'incidents_busy', 'manifest_corrupt'}
 
 
 class StorageBlocked(ValueError):
@@ -166,10 +166,17 @@ def _read_registry(path: Any) -> tuple[str, dict | None, str]:
 
 
 def _read_incidents(path: Any) -> tuple[str, list | None, str]:
-    state, data, detail = _read_json(path)
-    if state == 'ok' and not isinstance(data, list):
-        return 'corrupt', None, '內容不是清單'
-    return state, data, detail
+    """經 ``IncidentStore.snapshot()`` 加鎖讀（P1-3：不拿鎖直接讀，Windows 上會讓正在寫入的程式 os.replace 失敗）；
+    檔案不存在時不拿鎖、不建任何檔。鎖被別的程式佔住到逾時 → ``'busy'``（P1-M1 驗證：原本整段畫面變空白、沒有訊息）。"""
+    from .events import IncidentStore, IncidentsUnreadable
+    from .filelock import LockBusy
+    try:
+        items = IncidentStore(str(path)).snapshot()
+    except IncidentsUnreadable as exc:
+        return 'corrupt', None, exc.detail
+    except LockBusy as exc:
+        return 'busy', None, str(exc)
+    return ('absent', None, '') if items is None else ('ok', items, '')
 
 
 def _incident_stats(items: list) -> tuple[int, int]:
@@ -275,7 +282,9 @@ def _l2(rev: int, data_dir: str) -> str:
 
 
 def inspect(ctx: StorageContext) -> StorageState:
-    """判定目前資料狀態（純讀：不建 Workspace、不建資料夾、不寫 manifest；SQLite 以 mode=ro 開啟）。"""
+    """判定目前資料狀態（不改任何資料檔：不建 Workspace、不建資料夾、不寫 manifest；SQLite 以 mode=ro 開啟）。
+
+    P1-3 起：事件檔存在時會加鎖讀，旁邊可能建立 ``incidents.json.lock``（沒有資料；備份與匯入會跳過）。"""
     st = StorageState()
     issues = st.issues
     reg_state, reg, reg_detail = _read_registry(ctx.registry_path)
@@ -351,6 +360,10 @@ def inspect(ctx: StorageContext) -> StorageState:
         if inc_state == 'corrupt':
             issues.append(Issue('incidents_corrupt', 'block', '事件紀錄檔損壞，未結事件無法確認；系統不會開新事件。產線狀態照常顯示。',
                                 f'{ctx.incidents_path} 無法讀取（{inc_detail}），系統沒有更動它。請從備份還原。', ('open_incident',)))
+        elif inc_state == 'busy':  # 暫時讀不到：不當成「不見了」，也不在這一輪開新事件；重新整理即可
+            issues.append(Issue('incidents_busy', 'warn', '另一個程式正在寫入待辦紀錄，這次沒讀到；請稍後重新整理。產線狀態照常顯示。',
+                                f'{ctx.incidents_path} 的鎖被佔用到逾時（{inc_detail}）。若一直如此，請確認是否有程式卡住'
+                                '（例如自動監控），關掉後再重新整理。', ('open_incident',)))
         else:
             rec = last.get('incidents') or {}
             count, max_id = int(rec.get('count', 0) or 0), int(rec.get('max_id', 0) or 0)
@@ -483,7 +496,7 @@ def reserved_ids(ctx: StorageContext) -> set[str]:
     """
     from . import policy
     from .events import IncidentStore
-    ids = {str(it.get('product')) for it in IncidentStore(ctx.incidents_path)._load() if isinstance(it, dict)}
+    ids = {str(it.get('product')) for it in IncidentStore(ctx.incidents_path).snapshot() or [] if isinstance(it, dict)}
     ids |= set(policy.read(ctx.data_dir)['lines'])
     ws = _ReadOnlyWorkspace(ctx.data_dir)
     try:
@@ -535,6 +548,8 @@ def _verify_dirs(models_dir: Path, data_dir: Path, registry_path: Path, incident
     state, incs, detail = _read_incidents(incidents_path)
     if state == 'corrupt':
         lines.append(f'[問題] {incidents_path} 無法讀取（{detail}）')
+    elif state == 'busy':
+        lines.append(f'[提醒] {incidents_path} 正被另一個程式寫入，這次沒讀到（{detail}）；請稍後再執行一次')
     elif state == 'ok':
         lines.append(f'[正常] 事件紀錄可讀：{len(incs or [])} 件')
     batch = models_dir / 'batch_analyses'
@@ -676,8 +691,8 @@ def _collect(folder: Path, exclude: list[Path], skip_names: Iterable[str] = ()) 
     skip = set(skip_names)
     if not folder.is_dir():
         return []
-    return sorted(p for p in folder.rglob('*') if p.is_file() and not p.name.endswith('.tmp')
-                  and p.name not in skip and not any(_inside(p, e) for e in exclude))
+    return sorted(p for p in folder.rglob('*') if p.is_file() and not p.name.endswith(('.tmp', '.lock'))
+                  and p.name not in skip and not any(_inside(p, e) for e in exclude))  # .lock 只是檔案鎖（P1-3），不打包
 
 
 def _zip_add(zf: zipfile.ZipFile, src: Any, arcname: str) -> None:
@@ -794,7 +809,7 @@ def import_legacy(ctx: StorageContext, source: Any, *, dry_run: bool = False) ->
         return 1, [f'[問題] 來源資料夾不存在：{src}']
     if _norm(src) == _norm(target):
         return 1, ['[問題] 來源與目標是同一個資料夾，沒有要匯入的東西。']
-    files = sorted(p.relative_to(src) for p in src.rglob('*') if p.is_file() and not p.name.endswith('.tmp')
+    files = sorted(p.relative_to(src) for p in src.rglob('*') if p.is_file() and not p.name.endswith(('.tmp', '.lock'))
                    and not (p.parent == src and p.name in (MANIFEST, IMPORTED)))
     before = {rel: _sha(src / rel) for rel in files}
     lines = [f'[正常] 來源：{_display(src)}（未更動）', f'[正常] 目標：{_display(target)}']

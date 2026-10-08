@@ -1,7 +1,7 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 from dash import dcc, html, Output
 from health_index.deploy import policy
-from health_index.deploy.events import IncidentStore
+from health_index.deploy.events import IncidentStore, closed_by_text, history_lines
 
 BLUE = "#2457a7"
 RED = "#b42332"
@@ -131,18 +131,23 @@ def ordered_incidents(items, status="active"):
                   i["status"] != "open", i.get("detected_at", "")))
 
 
-def act_on_incident(path, incident_id, action, actor, *, note="", reason="real"):
+def act_on_incident(path, incident_id, action, actor, *, note="", reason="real", expected_status_rev=None):
+    """待辦的人為動作（認領／關案／重開）。``expected_status_rev``＝畫面上看到的版本：別人已先改過 → ``IncidentChanged``。"""
     actor = (actor or "").strip()
     if not actor:
-        raise ValueError("請先填寫姓名／工號，再認領或關閉事件。")
+        raise ValueError("請先填寫姓名／工號，再認領、關閉或重開事件。")
     store = IncidentStore(path)
     if action == "ack":
-        return store.ack(incident_id, by=actor)
+        return store.ack(incident_id, by=actor, expected_status_rev=expected_status_rev)
+    if action == "reopen":
+        if not (reason or "").strip():
+            raise ValueError("請填寫重開理由（例如：關案之後又出現異常）。")
+        return store.reopen(incident_id, by=actor, reason=reason.strip(), expected_status_rev=expected_status_rev)
     if action != "close":
         raise ValueError("未知的事件動作")
     if not (note or "").strip():
         raise ValueError("請填寫本案處置紀錄，說明確認結果與採取的動作。")
-    return store.close(incident_id, by=actor, note=note.strip(), reason=reason)
+    return store.close(incident_id, by=actor, note=note.strip(), reason=reason, expected_status_rev=expected_status_rev)
 
 
 def legacy_next(step, bundle, features):
@@ -1185,20 +1190,35 @@ def event_list(overview, names, status="active", product=None, query=""):
                                      options=[{"label": "完成處置", "value": "real"}, {"label": "確認誤報", "value": "false_alarm"},
                                               {"label": "已知情境，註記忽略", "value": "ignore"}], style={"width": "180px"}),
                         button("記錄並關案", {"type": "close-inc", "id": iid}, primary=state == "ack")]
+        else:  # P1-3：關錯了可以重開（必填姓名與理由）
+            actions += [dcc.Input(id={"type": "reopen-reason", "id": iid}, placeholder="重開理由（例如：關案之後又出現異常）",
+                                  type="text", style={"width": "280px"}),
+                        button("重開此待辦", {"type": "reopen-inc", "id": iid})]
+        who = f"負責人：{item.get('ack_by') or '尚未認領'}" if state != "open" else (
+            f"負責人：尚未認領（前次認領：{item['ack_by']}）" if item.get("ack_by") else "負責人：尚未認領")
+        closer = f"　·　關案人：{closed_by_text(item)}" if state == "closed" else ""
+        reopened = f"　·　已重開 {item['reopen_count']} 次" if item.get("reopen_count") else ""
+        hist = history_lines(item, when=shown_time)
+        history = (html.Details([html.Summary(f"處理歷程（{len(hist)} 筆）"), html.Ul([html.Li(x) for x in hist])],
+                                className="pg-help") if hist else
+                   html.P("處理歷程：這是本版之前開立的舊紀錄，沒有逐筆歷程；以上欄位為當時的紀錄。", className="pg-help"))
         cards.append(html.Article([
+            dcc.Store(id={"type": "rev-inc", "id": iid}, data=int(item.get("status_rev", 0) or 0)),  # 畫面看到的版本
             html.Div([html.Div([html.Strong(names.get(item["product"], item["product"])),
                                  html.Small(f"　{iid} · {'品質量測偏移' if item.get('kind') == 'quality' else '製程參數異常'}")]),
                       html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}[state],
                                 className="pg-status pending" if state != "closed" else "pg-status")], className="pg-event-head"),
             html.H4(item.get("top_cause") or "待確認偏移參數", style={"marginTop": "12px"}),
             html.Div(f"嚴重度：{ {'critical': '高', 'warning': '中', 'info': '提示'}.get(item['severity'], item['severity'])}"
-                     f"　·　負責人：{item.get('ack_by') or '尚未認領'}　·　資料時間：{item['detected_at']}"
+                     f"　·　{who}{closer}{reopened}　·　資料時間：{item['detected_at']}"
                      f"　·　開案：{item.get('opened_at') or '未記錄'}", className="pg-event-meta"),
             html.P("下一步：對照異常時間的製程參數、量測與操作紀錄，確認後留下處置結果。" if state != "closed"
                    else f"處置紀錄：{item.get('close_note') or '未記錄'}", className="pg-help"),
             html.Div(actions, className="pg-actions"),
+            history,
         ], className=f"pg-event {item['severity']}"))
-    head = notice("按優先序處理待辦", f"目前符合條件 {len(items)} 件。先填姓名／工號，再認領；關案必須附處置紀錄。")
+    head = notice("按優先序處理待辦", f"目前符合條件 {len(items)} 件。先填姓名／工號，再認領；關案必須附處置紀錄；"
+                  "已關案的若問題沒有解決，可填理由後按「重開此待辦」。")
     if not cards:
         cards = [notice("目前沒有符合條件的事件", "可切換篩選查看歷史。請從「製程監控」選定製程並查看異常證據，完成回播後才會記錄持續告警待辦。", "unknown")]
     return html.Div([head, *cards])

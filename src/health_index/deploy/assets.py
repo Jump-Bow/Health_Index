@@ -67,6 +67,12 @@ class ActivationBlocked(ValueError):
         super().__init__("不能啟用為現役（依目前設定判斷），原因：" + "；".join(b["reason"].rstrip("。") for b in blockers) + "。")
 
 
+def _status_of(incident_store, incident_id: str) -> str | None:
+    """事件目前狀態（刪除產線時判斷「是不是剛被別人關掉」用）；找不到回 None。"""
+    rec = next((it for it in incident_store.list() if it.get("id") == incident_id), None)
+    return None if rec is None else rec.get("status")
+
+
 class AssetStore:
     """JSON 檔製程/模型/稽核 registry；原子寫入、可重啟、可稽核（log存取）。"""
 
@@ -241,11 +247,22 @@ class AssetStore:
         self._save(d)
         closed = 0
         if incident_store is not None:  # 孤兒事件：刪製程前強制關閉，否則虛報 open/MTTR/ROI（紅隊一致）
-            for it in incident_store.list(product=process_id):
-                if it["status"] in ("open", "ack"):
-                    incident_store.close(it["id"], note=f"製程已軟刪除（{reason}）", by=by,
-                                         at=at, reason="process_deleted")
-                    closed += 1
+            # P1-M1 驗證：先列再逐件關，中間若有人剛好關了其中一件，close 會拒絕「已關案不能再關」，刪除就停在一半
+            # （產線已標刪、稽核沒寫、後面的未結案沒關）。整段包在事件檔鎖內（可重入），並略過已被別人關掉的案。
+            from contextlib import nullcontext
+            from .filelock import file_lock
+            path = getattr(incident_store, "path", None)
+            with file_lock(path) if path else nullcontext():
+                for it in incident_store.list(product=process_id):
+                    if it["status"] in ("open", "ack"):
+                        try:
+                            incident_store.close(it["id"], note=f"製程已軟刪除（{reason}）", by=by,
+                                                 at=at, reason="process_deleted")
+                        except ValueError:
+                            if _status_of(incident_store, it["id"]) != "closed":
+                                raise
+                            continue  # 已被別人關案：不覆寫關案人
+                        closed += 1
         d = self._load()
         self._audit(d, actor=by, action="delete_process", process_id=process_id,
                     detail=f"reason={reason}；關閉孤兒事件 {closed}", at=at)

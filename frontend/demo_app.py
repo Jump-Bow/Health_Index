@@ -26,7 +26,8 @@ from flask import send_file
 
 from health_index.deploy import catalog, demo, policy, storage
 from health_index.deploy.assets import AssetStore
-from health_index.deploy.events import IncidentStore
+from health_index.deploy.events import IncidentChanged, IncidentStore
+from health_index.deploy.filelock import LockBusy
 
 try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_app.py）兩種啟動方式
     from frontend import batch_wizard as _bw
@@ -668,7 +669,7 @@ def _events_view():
             html.Label("操作者（記入稽核軌跡）：", style={"fontSize": "13px", "color": "#51607a"}),
             dcc.Input(id="event-actor", type="text", placeholder="姓名 / 工號",
                       style={"width": "200px", "marginLeft": "8px"}),
-            html.Span("　處置記錄與原因填在各事件卡上，再按「記錄並關案」。", className="pg-help"),
+            html.Span("　處置記錄與原因填在各事件卡上，再按「記錄並關案」；已關案的可填理由後按「重開此待辦」。", className="pg-help"),
         ]),
         html.Details([html.Summary("效益估算設定（選填）"), html.Div(children=[
             html.Label("每次非計畫停車損失（估算假設）：", style={"fontSize": "13px", "color": "#51607a"}),
@@ -2037,30 +2038,41 @@ def _events_body(screen, refresh, roi_loss, status, product=None, query=None):
 
 @app.callback(Output("events-refresh", "data"), Output("event-feedback", "children"),
               Input({"type": "ack-inc", "id": ALL}, "n_clicks"), Input({"type": "close-inc", "id": ALL}, "n_clicks"),
+              Input({"type": "reopen-inc", "id": ALL}, "n_clicks"),
               State({"type": "note-inc", "id": ALL}, "value"), State({"type": "reason-inc", "id": ALL}, "value"),
+              State({"type": "rev-inc", "id": ALL}, "data"), State({"type": "reopen-reason", "id": ALL}, "value"),
               State("event-actor", "value"), State("events-refresh", "data"), prevent_initial_call=True)
-def _event_action(_a, _c, _notes, _reasons, actor, refresh):
+def _event_action(_a, _c, _r, _notes, _reasons, _revs, _reopen_reasons, actor, refresh):
+    """認領／關案／重開（P1-3）：一律帶畫面上看到的版本號；別人已先改過 → 黃框說明是誰、何時，並重新整理清單。"""
     if not ctx.triggered or not ctx.triggered[0].get("value"):
         return no_update, no_update
     t = ctx.triggered_id
     if not isinstance(t, dict):
         return no_update, no_update
     actor = (actor or "").strip()  # 記入稽核軌跡（取代寫死「工程師」；真 auth 為 P2）
-    store = IncidentStore(_INCIDENTS)
 
-    def _by_id(group_idx, default=""):  # 依事件 id 取本案卡片的值（note/reason group）
+    def _by_id(group_idx, default=None):  # 依事件 id 取本案卡片的值（note/reason/rev/reopen-reason group）
         for st in ctx.states_list[group_idx]:
             if isinstance(st.get("id"), dict) and st["id"].get("id") == t["id"]:
-                return st.get("value") or default
+                return st.get("value") if st.get("value") not in (None, "") else default
         return default
 
+    action = {"ack-inc": "ack", "close-inc": "close", "reopen-inc": "reopen"}.get(t.get("type"))
+    if action is None:
+        return no_update, no_update
+    seen = _by_id(2)
     try:
-        action = "ack" if t["type"] == "ack-inc" else "close"
-        wb.act_on_incident(_INCIDENTS, t["id"], action, actor, note=_by_id(0), reason=_by_id(1, "real"))
+        wb.act_on_incident(_INCIDENTS, t["id"], action, actor, note=_by_id(0, ""),
+                           reason=_by_id(3, "") if action == "reopen" else _by_id(1, "real"),
+                           expected_status_rev=None if seen is None else int(seen))
+    except IncidentChanged as exc:   # 舊畫面：不寫，黃框說明，並重新整理成最新狀態
+        return (refresh or 0) + 1, wb.notice(f"{t['id']} 未更新：別人已先處理", str(exc), "warning")
+    except LockBusy:
+        return no_update, wb.notice("未完成操作", "另一個程式正在寫入待辦，請稍後再按一次。", "warning")
     except Exception as exc:
         return no_update, wb.notice("未完成操作", str(exc), "warning")
-    return (refresh or 0) + 1, wb.notice("已更新事件", f"{t['id']} 已{'認領' if action == 'ack' else '記錄並關案'}。")
-
+    done = {"ack": "認領", "close": "記錄並關案", "reopen": "重開"}[action]
+    return (refresh or 0) + 1, wb.notice("已更新事件", f"{t['id']} 已{done}。")
 
 
 @app.callback(Output("dl-incidents", "data"), Input("btn-export-incidents", "n_clicks"), prevent_initial_call=True)
