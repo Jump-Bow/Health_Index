@@ -25,7 +25,8 @@ from .acceptance import acceptance_from_dataset
 from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
-from .events import IncidentStore, closed_by_text, history_lines
+from .episodes import data_until, direction_of, incident_episodes, timeline_points
+from .events import IncidentStore, closed_by_text, history_lines, severity_of
 from . import activation
 from . import policy as _policy
 from .roi import estimate_roi
@@ -587,6 +588,9 @@ def score_timeline(
         gy_mu, gy_sd = bundle.y_reference
     points = []
     excluded = []
+    # P1-2：每段第一列的時間（待辦記錄異常所在段從何時開始；監控設計 §7.3）
+    seg_ids, seg_first = np.unique(np.asarray(segs), return_index=True)
+    seg_start = dict(zip((int(v) for v in seg_ids), (int(i) for i in seg_first)))
     for s in scores:
         if s.status == "not_applicable":  # 其他產品／跨換線／停機：不評分、不畫點、不進事件，依原因計數
             why = s.reasons[0] if s.reasons else "segment_boundary"
@@ -607,6 +611,8 @@ def score_timeline(
             "consecutive": s.consecutive,
             "region": region(s.start, s.end),
             "segment": int(segs[s.start]),
+            "segment_start_ts": str(ts_col.iloc[seg_start[int(segs[s.start])]]) if ts_col is not None else None,
+            "data_product": str(grade[s.start]) if grade is not None else None,  # 該窗資料的產品（待辦與通知用）
             "subscores": {k: round(v, 3) for k, v in s.subscores.items()},
             "status": s.status, "reasons": s.reasons, "model_version": bundle.created_at,
             "evaluated_at": str(ts_col.iloc[s.end - 1]) if ts_col is not None else None,
@@ -720,6 +726,11 @@ def score_timeline(
         "n_short_gaps": int((codes == SEG_SHORT_GAP).sum()), "time_gaps_checked": TIMESTAMP in ds.frame.columns,
         "model_grades": scope["model_grades"], "thin_training_grades": scope["thin"],
         "unconfirmed_segments": unconfirmed, "warnings": warns, "stop_gap_conflict": conflict_info,
+        # P1-2：這次實際讀到的資料到哪一列（含尾端湊不滿一窗、沒評分的列）；待辦證據的 data_until（關案基準）。
+        # 不用最後一個完整窗的結束：換窗長的模型重評同一份資料，網格不同、會評到這些尾端列，但它們不是新資料。
+        # P1-M2 程式審查：取有效時間的最大值，不取最後一列（最後一列是 NaT 或資料沒依時間排序時會退回窗結束點、換窗長出假紅框）
+        "data_until_ts": (str(ts_col.dropna().max()) if (ts_col is not None and n and ts_col.notna().any()) else None),
+        "data_until_row": int(n),
     }
 
 
@@ -788,7 +799,11 @@ def window_detail(
     fwer = score.fwer
     detail = build_alarm_event(bundle, score, X).engineer_view()  # layers + rbc_ranking + model_version
     tm = tag_map or {}  # 位號對照：RBC 肇因欄名 → 現場 DCS 位號（無 config 則維持欄名）
+    raw_top = detail["rbc_ranking"][0][0] if detail.get("rbc_ranking") else None
     detail["rbc_ranking"] = [[tm.get(v, v), s] for v, s in detail["rbc_ranking"]]
+    # P1-2（監控設計 §7.3）：主因參數本身偏高或偏低（描述，不是另一個告警判斷；待辦與通知用）
+    detail["direction"] = (direction_of(m.mean_, m.std_, X, cols.index(raw_top), variable=tm.get(raw_top, raw_top))
+                           if raw_top in cols else None)
     detail["tag_mapped"] = bool(tm)
     detail["alarm"] = score.raw_alarm
     detail["is_alarm"] = bool(hi.is_alarm(X))
@@ -969,6 +984,77 @@ def ingest_incidents(bundle_path: str, name: str, store_path: str, *, window: in
                               model_version=tl["model_version"], evidence_id=worst["evidence_id"])
     store.record_evidence(inc.id, [p["evidence_id"] for p in alarmed])
     return {"opened": True, "incident_id": inc.id, **used}
+
+
+QUALITY_CAUSE_RESIDUAL = "品質飄移：X→Y 殘差超界（X 正常、實際 Y 偏，隱性）"
+QUALITY_CAUSE_LEVEL = "品質飄移：預測品質 Ŷ 水準偏移（純預測外推、窗內無實際 Y）"
+_NO_DETAIL = "(見窗下鑽)"
+
+
+def incident_detail(bundle_path: str, name: str, start: int, end: int, *, tag_map: dict | None = None,
+                    **build_kwargs) -> dict:
+    """待辦的主因欄位（一次 ``window_detail``，與證據頁同一算法）：``{top_cause, top_contributors（前 5）,
+    n_layers_consistent（L1/L2/L4 同時異常層數，A19）, direction（§7.3）}``。下鑽失敗 → 主因「(見窗下鑽)」（既有行為）。"""
+    try:
+        d = window_detail(bundle_path, name, start, end, tag_map=tag_map, **build_kwargs)
+    except Exception:
+        return {"top_cause": _NO_DETAIL, "top_contributors": [], "n_layers_consistent": 0, "direction": None}
+    rbc = d.get("rbc_ranking") or []
+    return {"top_cause": str(rbc[0][0]) if rbc else _NO_DETAIL,
+            "top_contributors": [[str(v), round(float(s), 4)] for v, s in rbc[:5]],
+            "n_layers_consistent": sum(1 for k in ("L1", "L2", "L4") if d.get("layers", {}).get(k, {}).get("unhealthy")),
+            "direction": d.get("direction")}
+
+
+def known_incident_evidence(items: list[dict]) -> dict:
+    """已存待辦裡的證據，鍵＝(證據 key, 最嚴重窗起, 迄)；同一模型重看同一段資料時沿用主因、不再下鑽。"""
+    out = {}
+    for it in items:
+        for e in it.get("evidence") or []:
+            w = e.get("worst") or {}
+            out[(e.get("key"), w.get("start"), w.get("end"))] = e
+    return out
+
+
+def timeline_incident_plans(tl: dict, *, dataset: str, model_key: str, detail, known: dict | None = None) -> list[dict]:
+    """P1-2（監控設計 §6.6 static、§7.1–§7.3）：``score_timeline`` 的結果 → 每個持續異常期間一組
+    ``IncidentStore.upsert_episode`` 參數（不含線身分、時間、停機門檻等呼叫端欄位）。
+
+    製程（process）依 ``persisted_alarm``；品質（quality）依 ``y_quality_raw``／``y_quality_persisted``，嚴重度沿用
+    ``quality_incident_decision``。期間規則見 ``episodes.incident_episodes``。主因等欄位由 ``detail(最嚴重窗)`` 取得
+    （``incident_detail``）；``known``（``known_incident_evidence``）裡已有同一證據 key、同一最嚴重窗 → 直接沿用。
+    證據 key＝``static|模型|資料集``：同一模型重看同一份資料更新同一筆證據，換模型則新增一筆。證據帶
+    ``data_until_ts／row``＝這次**實際讀到**的資料的最後一列（``tl`` 的 ``data_until_ts／row``，含尾端湊不滿一窗的列；
+    舊結果沒有這兩欄 → 退回最後一窗的結束）：關案後換模型（含換窗長）重評同一段歷史不會被當成新證據。"""
+    known = known or {}
+    key = f"static|{model_key}|{dataset}"
+    points = timeline_points(tl)
+    until_ts, until_row = data_until(points + [{"end": tl.get("data_until_row"), "end_ts": tl.get("data_until_ts")}])
+    plans = []
+    for kind in ("process", "quality"):
+        for ep in incident_episodes(points, kind):
+            w = ep["worst"]
+            ev = {"key": key, "source_mode": "static", "model_key": str(model_key),
+                  "model_version": tl.get("model_version"), "dataset": dataset,
+                  "stop_gap_minutes": tl.get("stop_gap_minutes"), "start_ts": ep["start_ts"],
+                  "last_seen_ts": ep["last_seen_ts"], "n_alarm_windows": ep["n_alarm_windows"],
+                  "worst": {"start": w["start"], "end": w["end"], "ts": w.get("start_ts")},
+                  "data_until_ts": until_ts, "data_until_row": until_row}
+            if kind == "process":
+                hit = known.get((key, w["start"], w["end"]))
+                d = ({k: hit.get(k) for k in ("top_cause", "top_contributors", "n_layers_consistent", "direction")}
+                     if hit is not None and hit.get("top_cause") is not None else detail(w))
+                health, conf = float(w["health_index"]), float(w["confidence"])
+                sev = severity_of(health, conf, int(d["n_layers_consistent"] or 0))
+            else:
+                qd = quality_incident_decision(w)
+                health, conf, sev = float(qd["health"]), float(qd["confidence"]), qd["severity"]
+                d = {"top_cause": QUALITY_CAUSE_RESIDUAL if w.get("y_map_health") is not None else QUALITY_CAUSE_LEVEL,
+                     "top_contributors": [], "n_layers_consistent": 0, "direction": None}
+            ev.update(d, health=round(health, 4), confidence=round(conf, 4), severity=sev)
+            plans.append(dict(kind=kind, episode=ep, evidence=ev, severity=sev, health=health, confidence=conf,
+                              data_product=ep.get("data_product"), model_version=tl.get("model_version"), **d))
+    return plans
 
 
 def quality_incident_decision(qw: dict, *, y_trend_z_max: float | None = None) -> dict:

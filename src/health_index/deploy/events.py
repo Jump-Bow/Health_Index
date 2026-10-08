@@ -27,14 +27,20 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
+from .episodes import evidence_id_of, to_utc
 from .filelock import file_lock
+from .policy import same_line
 from .runner import atomic_json_write
 
 OPEN, ACK, CLOSED = "open", "ack", "closed"
 _ACTIVE = (OPEN, ACK)
 SYSTEM_ACTOR = "系統"
 LEGACY_CLOSER_NOTE = "（舊紀錄未記錄關案人；當時的負責人可能就是關案人）"
-_ACTION_ZH = {"system_open": "開案", "ack": "認領", "close": "關案", "reopen": "重開"}
+_ACTION_ZH = {"system_open": "開案", "ack": "認領", "close": "關案", "reopen": "重開",
+              "system_merge": "併入新證據", "severity_up": "更新嚴重度與主因"}
+_HUMAN_ACTIONS = ("ack", "close", "reopen")
+_SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+_EPISODE_WORK_FIELDS = ("worst", "alarms", "evidence_ids")  # incident_episodes 的工作欄位，不存進待辦
 REASON_ZH = {"real": "完成處置", "false_alarm": "確認誤報", "ignore": "已知情境，註記忽略", "process_deleted": "產線已刪除"}
 
 
@@ -69,6 +75,8 @@ class Incident:
     reopen_count: int = 0
     history: list[dict] = field(default_factory=list)  # {at, by, action, from, to, note, reason, status_rev, ...}
     closed_last_seen_ts: str | None = None  # 關案當下期間的最後超標資料時間（批次 2 的 after_close 只算晚於它的證據）
+    closed_data_until_ts: str | None = None  # 關案當下已評到的資料時間（各證據 data_until_ts 的最大值；after_close 基準）
+    closed_data_until_row: int | None = None  # 同上，沒有時間戳的資料用列號
     line: dict | None = None            # 線身分 {id, created_at, display_name}（批次 2 起寫入）
     source_mode: str | None = None      # stream | static | workspace
     data_product: str | None = None
@@ -172,6 +180,156 @@ def history_lines(item: dict, *, when: Callable[[str], str | None] | None = None
     return out
 
 
+# ---------------- 持續異常期間的比對（P1-2，監控設計 §7.2；upsert_episode 用） ----------------
+
+def _safe_utc(value):
+    """``episodes.to_utc``；存檔裡讀不懂的時間當作沒有（不讓一筆壞舊案擋住其他線開案）。"""
+    try:
+        return to_utc(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _iso_or_none(dt) -> str | None:
+    return None if dt is None else dt.isoformat()
+
+
+def _span(ep: dict | None) -> tuple | None:
+    """期間的資料範圍：有時間戳 → ``("ts", UTC 開始, UTC 最後超標)``；沒有時間戳的資料 → ``("row", 開始列, 最後列)``。"""
+    if not isinstance(ep, dict):
+        return None
+    lo, hi = _safe_utc(ep.get("start_ts")), _safe_utc(ep.get("last_seen_ts"))
+    if lo is not None and hi is not None:
+        return ("ts", lo, hi)
+    if ep.get("start_row") is not None and ep.get("last_seen_row") is not None:
+        return ("row", int(ep["start_row"]), int(ep["last_seen_row"]))
+    return None
+
+
+def _same_line_or_legacy(it: dict, line: dict) -> bool:
+    """同一條線：都有建立時間 → ``policy.same_line``；舊案沒有 ``line`` → 代號相同且開案時間不早於這條線的建立時間
+    （刪掉重建同代號的線不會接到舊線的案）；呼叫端不知道建立時間（未綁產線）→ 只比代號（既有行為）。"""
+    if str(it.get("product")) != str(line.get("id")):
+        return False
+    created = line.get("created_at")
+    if not created:
+        return True
+    it_line = it.get("line")
+    if isinstance(it_line, dict) and it_line.get("created_at"):
+        return same_line(it_line, line)
+    opened, base = _safe_utc(it.get("opened_at") or it.get("detected_at")), _safe_utc(created)
+    return opened is not None and base is not None and opened >= base
+
+
+def _overlaps(it: dict, span: tuple) -> bool:
+    """資料期間有交集；舊案沒有期間 → 它的 ``detected_at``（最嚴重窗的資料時間）落在新期間內（時區先統一，§7.1）；
+    沒有時間戳的資料改看它的窗列號。"""
+    other = _span(it.get("episode"))
+    if other is not None:
+        return other[0] == span[0] and other[1] <= span[2] and span[1] <= other[2]
+    if span[0] == "ts":
+        t = _safe_utc(it.get("detected_at"))
+        return t is not None and span[1] <= t <= span[2]
+    w = it.get("window") or []
+    return len(w) == 2 and span[1] <= int(w[0]) < span[2]
+
+
+def _union_episode(old: dict, new: dict) -> dict:
+    """期間取聯集：較早的開始與確認、較晚的最後超標（含其解除／結束狀態）。範圍型態不同（舊的沒時間）→ 用新的。"""
+    so, sn = _span(old), _span(new)
+    if so is None or sn is None or so[0] != sn[0]:
+        return dict(new)
+    out = dict(old)
+    if sn[1] < so[1]:
+        out.update({k: new.get(k) for k in ("start_ts", "start_row", "segment_start_ts", "data_product")})
+    co = _safe_utc(old.get("confirmed_ts")) if so[0] == "ts" else old.get("confirmed_row")
+    cn = _safe_utc(new.get("confirmed_ts")) if sn[0] == "ts" else new.get("confirmed_row")
+    if cn is not None and (co is None or cn < co):
+        out.update(confirmed_ts=new.get("confirmed_ts"), confirmed_row=new.get("confirmed_row"))
+    if sn[2] >= so[2]:
+        out.update({k: new.get(k) for k in ("last_seen_ts", "last_seen_row", "cleared_ts", "cleared_row",
+                                            "end_reason", "signal")})
+    for k in ("n_alarm_windows", "interrupted_windows"):
+        out[k] = max(int(old.get(k) or 0), int(new.get(k) or 0))
+    return out
+
+
+def _data_until(evidence: list | None) -> tuple[str | None, int | None]:
+    """各證據「已評到的資料時間／列號」（``data_until_ts``／``data_until_row``）的最大值；舊證據沒有 → None。"""
+    times = [t for t in (_safe_utc(e.get("data_until_ts")) for e in evidence or []) if t is not None]
+    rows = [int(e["data_until_row"]) for e in evidence or [] if e.get("data_until_row") is not None]
+    return _iso_or_none(max(times) if times else None), (max(rows) if rows else None)
+
+
+def _after_close(rec: dict, old_ep: dict | None, episode: dict, mode: str, others: tuple = ()) -> bool:
+    """已關案：只有**關案之後才出現的新證據**才算關案後仍異常（§7.2；驗證者反例後修訂）。
+
+    基準＝``closed_last_seen_ts`` 與 ``closed_data_until_ts``（關案當時已評到的資料時間）較晚者：換模型重評同一段
+    已評過的歷史（新模型多判一窗、解除得晚一點）不是新證據，不加紅框；只有資料時間晚於基準的超標窗才計入。
+    落在其他候選件（``others``，這次一起比對到、記在 ``related`` 的案）期間內的超標窗是那一件的證據，也不計入。
+    舊案關案時兩個基準都沒記 → 第一次併入時以這件案原本期間的最後超標時間、**以及這次證據已評到的資料**
+    （``closed_data_until_ts／row``）建立基準，這次不計入；之後換模型重評同一份資料也不計入。``count`` 取
+    「這次證據裡晚於基準的超標窗數」與舊值較大者（同一份資料重看不會重複加總）。回傳是否增加。"""
+    ac = {"count": 0, "last_ts": None, **(rec.get("after_close") or {})}
+    alarms = episode.get("alarms") or []
+    spans = [o for o in others if o is not None and o[0] == mode]
+
+    def elsewhere(v) -> bool:
+        return any(o[1] <= v <= o[2] for o in spans)
+    if mode == "ts":
+        bases = [b for b in (_safe_utc(rec.get("closed_last_seen_ts")), _safe_utc(rec.get("closed_data_until_ts")))
+                 if b is not None]
+        if not bases:
+            rec["closed_last_seen_ts"] = (old_ep or {}).get("last_seen_ts") or episode.get("last_seen_ts")
+            rec["closed_data_until_ts"], rec["closed_data_until_row"] = _data_until(rec.get("evidence"))
+            rec["after_close"] = ac
+            return False
+        base = max(bases)
+        hits = [(t, a["end_ts"]) for a in alarms
+                if (t := _safe_utc(a.get("end_ts"))) is not None and t > base and not elsewhere(t)]
+        later = [text for _, text in hits]
+        latest = max(hits)[1] if hits else None
+    else:  # 沒有時間戳的資料（目前只有測試夾具）：基準記在列號
+        base_rows = [int(b) for b in (ac.get("base_row"), rec.get("closed_data_until_row")) if b is not None]
+        if not base_rows:
+            prev = (old_ep or {}).get("last_seen_row")
+            ac["base_row"] = prev if prev is not None else episode.get("last_seen_row")
+            rec["closed_data_until_ts"], rec["closed_data_until_row"] = _data_until(rec.get("evidence"))
+            rec["after_close"] = ac
+            return False
+        later = [a["end"] for a in alarms if a.get("end") is not None and int(a["end"]) > max(base_rows)
+                 and not elsewhere(int(a["end"]))]
+        latest = None
+    grew = len(later) > int(ac.get("count") or 0)
+    if grew:
+        ac["count"] = len(later)
+    if latest is not None and (ac.get("last_ts") is None
+                               or (_safe_utc(latest) or base) > (_safe_utc(ac["last_ts"]) or base)):
+        ac["last_ts"] = latest
+    rec["after_close"] = ac
+    return grew
+
+
+def _more_severe(severity: str, health: float, old_severity, old_health) -> bool:
+    """嚴重度高者優先、同級時健康度低者優先（嚴重度只升不降）。"""
+    old_h = 1.0 if old_health is None else float(old_health)
+    return (_SEVERITY_RANK.get(severity, 0), -float(health)) > (_SEVERITY_RANK.get(old_severity, 0), -old_h)
+
+
+def _id_order(it: dict) -> int:
+    try:
+        return int(str(it.get("id", "")).split("-")[-1])
+    except ValueError:
+        return 1 << 30
+
+
+def _system_entry(rec: dict, action: str, at: str, **extra) -> None:
+    """系統歷程（不改 status_rev，不擋人的操作）。"""
+    entry = {"at": at, "by": SYSTEM_ACTOR, "action": action, "from": rec.get("status"), "to": rec.get("status"),
+             "note": None, "reason": None, "status_rev": int(rec.get("status_rev", 0) or 0), **extra}
+    rec["history"] = [*(rec.get("history") or []), entry]
+
+
 class IncidentsUnreadable(ValueError):
     """事件檔存在但讀不出來（損壞）。2026-10 P0-3：明講並拒絕寫入，不覆寫舊紀錄。``detail``＝讀檔錯誤本身（給 storage 用）。"""
 
@@ -185,8 +343,7 @@ class IncidentChanged(ValueError):
 
 
 def _changed_text(rec: dict) -> str:
-    last = next((h for h in reversed(rec.get("history") or [])
-                 if h.get("action") in _ACTION_ZH and h.get("action") != "system_open"), None)
+    last = next((h for h in reversed(rec.get("history") or []) if h.get("action") in _HUMAN_ACTIONS), None)
     if last is None:
         return "這件待辦剛被別人更新（你看到的是舊畫面）。畫面已更新，請確認後再操作。"
     return (f"這件待辦剛被 {last.get('by') or '未記錄'} 於 {_short_time(last.get('at'))}（{_tz_label(last.get('at'))}）"
@@ -328,6 +485,110 @@ class IncidentStore:
             self._save(items)
             return inc
 
+    def upsert_episode(
+        self, *, line: dict, kind: str, episode: dict, evidence: dict, severity: str, health: float,
+        confidence: float, top_cause: str, top_contributors: list, direction: dict | None,
+        n_layers_consistent: int, data_product: str | None, source_mode: str, model_version,
+        now: str | None = None, display_name: str | None = None, title_prefix: str | None = None,
+        stop_gap: dict | None = None, line_alive: Callable[[], bool] | None = None,
+    ) -> tuple[dict, str]:
+        """一段持續異常＝一件待辦（P1-2，監控設計 §7.2）；冪等，可重複呼叫。回傳 ``(待辦, 結果)``，結果為
+        ``created``／``merged``／``unchanged``／``line_deleted``。
+
+        - 鎖內先呼叫 ``line_alive()``（重讀登錄、這條線存在且未刪除）；False → ``line_deleted``、不寫。刪除流程先標刪除、
+          後強制關案，所以檢查通過之後才被標刪除的案，會被刪除流程關掉（不留未結孤兒案）。
+        - 去重鍵＝線身分＋種類＋**資料期間有交集**（不含模型）：換模型重看、同一段資料重播都併入原案，不重開。
+          時間先統一成 UTC（§7.1）。多件符合 → 併入最早那件，其餘記在 ``related``（不自動合併人已處理的案）。
+        - 併入：``evidence`` 依 ``key`` 更新或新增；期間取聯集、``signal`` 依新期間。**未關案**：新的最嚴重窗更嚴重
+          → 更新嚴重度、主因等並記 ``severity_up``。**已關案**：不重開、不改嚴重度與主因（記 ``system_merge``），只有
+          資料時間晚於「關案當時已評到的資料時間」（``closed_data_until_ts``；舊案退回 ``closed_last_seen_ts``）、且不在
+          其他候選件期間內的超標窗才計入 ``after_close``（見 ``_after_close``）。系統更新不改 ``status_rev``。
+        - 內容與上次相同 → ``unchanged``，**不寫檔**。訊號解除不自動關案（``signal="cleared"``，由人確認後結案）。
+
+        ``episode``＝``episodes.incident_episodes`` 的一筆；``evidence``＝這次證據（須有 ``key``，內容要確定性、不含
+        牆鐘，否則每次重看都會被當成有變；應帶 ``data_until_ts``／``data_until_row``＝這次已評到的資料，見
+        ``episodes.data_until``）。``stop_gap``＝開案時用的停機門檻 ``{minutes, source, policy_version}``。
+        """
+        span = _span(episode)
+        if span is None:
+            raise ValueError("這段異常沒有資料時間也沒有列號，無法判斷是否為同一件待辦。")
+        ident = {"id": str(line["id"]), "created_at": line.get("created_at") or None,
+                 "display_name": display_name if display_name is not None else line.get("display_name")}
+        stored = {k: v for k, v in episode.items() if k not in _EPISODE_WORK_FIELDS}
+        worst = episode.get("worst") or {}
+        worst_ts = worst.get("start_ts", worst.get("ts"))
+        when = _iso(now)
+        with file_lock(self.path):
+            if line_alive is not None and not line_alive():
+                return {}, "line_deleted"
+            items = self._load()
+            cands = [it for it in items if it.get("kind", "process") == kind
+                     and _same_line_or_legacy(it, ident) and _overlaps(it, span)]
+            if not cands:
+                confirmed, opened = _safe_utc(episode.get("confirmed_ts")), _safe_utc(when)
+                inc = Incident(
+                    id=self._next_id(items), product=str(line["id"]), detected_at=str(worst_ts or when),
+                    window=[int(worst["start"]), int(worst["end"])], health=round(float(health), 4),
+                    confidence=round(float(confidence), 4), top_cause=str(top_cause), severity=str(severity),
+                    kind=str(kind), opened_at=when, n_layers_consistent=int(n_layers_consistent),
+                    model_version=model_version, evidence_id=evidence_id_of(worst, kind),
+                    evidence_ids=sorted(set(episode.get("evidence_ids") or [])),
+                    history=[{"at": when, "by": SYSTEM_ACTOR, "action": "system_open", "from": None, "to": OPEN,
+                              "note": None, "reason": None, "status_rev": 0}],
+                    line=ident, source_mode=source_mode, data_product=data_product, episode=stored,
+                    signal=stored.get("signal"), direction=direction, top_contributors=list(top_contributors or []),
+                    late_detection_s=(round((opened - confirmed).total_seconds(), 1)
+                                      if confirmed is not None and opened is not None else None),
+                    evidence=[dict(evidence)], title_prefix=title_prefix, stop_gap=stop_gap,
+                )
+                items.append(asdict(inc))
+                self._save(items)
+                return asdict(inc), "created"
+            rec = min(cands, key=_id_order)
+            before = json.dumps(rec, sort_keys=True, ensure_ascii=False, default=str)
+            old_ep = rec.get("episode") if isinstance(rec.get("episode"), dict) else None
+            evs = list(rec.get("evidence") or [])
+            idx = next((i for i, e in enumerate(evs) if e.get("key") == evidence.get("key")), None)
+            new_key = idx is None
+            if idx is None:
+                evs.append(dict(evidence))
+            else:
+                evs[idx] = dict(evidence)
+            rec["evidence"] = evs
+            rec["episode"] = _union_episode(old_ep, stored) if old_ep else stored
+            rec["signal"] = rec["episode"].get("signal")
+            rec["evidence_ids"] = sorted(set(rec.get("evidence_ids") or []) | set(episode.get("evidence_ids") or []))
+            others = {str(it["id"]) for it in cands if it is not rec}
+            if others:
+                rec["related"] = sorted(set(rec.get("related") or []) | others)
+            rec["line"] = ident
+            grew = False
+            if rec.get("status") == CLOSED:
+                grew = _after_close(rec, old_ep, episode, span[0],
+                                    tuple(_span(it.get("episode")) for it in cands if it is not rec))
+            if new_key or grew:
+                ac = rec.get("after_close") or {}
+                _system_entry(rec, "system_merge", when, evidence_key=evidence.get("key"), model_version=model_version,
+                              data_from=stored.get("start_ts"), data_to=stored.get("last_seen_ts"),
+                              after_close_count=ac.get("count") if rec.get("status") == CLOSED else None)
+            if rec.get("status") != CLOSED and _more_severe(severity, health, rec.get("severity"), rec.get("health")):
+                prev = {"from_severity": rec.get("severity"), "from_health": rec.get("health"),
+                        "from_cause": rec.get("top_cause")}
+                rec.update(health=round(float(health), 4), confidence=round(float(confidence), 4),
+                           severity=str(severity), top_cause=str(top_cause),
+                           top_contributors=list(top_contributors or []), direction=direction,
+                           n_layers_consistent=int(n_layers_consistent), window=[int(worst["start"]), int(worst["end"])],
+                           model_version=model_version, evidence_id=evidence_id_of(worst, kind) or rec.get("evidence_id"))
+                if worst_ts:
+                    rec["detected_at"] = str(worst_ts)
+                _system_entry(rec, "severity_up", when, **prev, to_severity=str(severity),
+                              to_health=round(float(health), 4), to_cause=str(top_cause), model_version=model_version,
+                              window_ts=_iso_or_none(_safe_utc(worst_ts)))
+            if json.dumps(rec, sort_keys=True, ensure_ascii=False, default=str) == before:
+                return rec, "unchanged"
+            self._save(items)
+            return rec, "merged"
+
     def _update(self, incident_id: str, **changes) -> Incident:
         """內部：假設已持鎖（不自己取鎖）。"""
         items = self._load()
@@ -364,6 +625,7 @@ class IncidentStore:
 
         以 ``_parse_aware`` 統一 naive/aware 再相減（修紅隊 blocker：真實資料 naive ts vs aware now 相減 TypeError）；
         opened_at 缺（舊檔）則退回 detected_at。P1-3：記 ``closed_by``、``closed_last_seen_ts``，**不再改 ack_by**；
+        P1-2：另記 ``closed_data_until_ts／row``＝當時各證據已評到的資料時間（after_close 只算晚於它的新證據）；
         重開後再關，MTTR 依最後一次關案重算（每次關案都留在歷程）。已關案不能再關一次（會蓋掉關案人）。
         """
         who = _actor(by)
@@ -374,12 +636,14 @@ class IncidentStore:
             if rec["status"] == CLOSED:
                 raise ValueError(f"這件待辦已關案（關案人：{closed_by_text(rec)}），不能再關一次。")
             closed_at = _iso(at)
+            until_ts, until_row = _data_until(rec.get("evidence"))
             base = rec.get("opened_at") or rec["detected_at"]  # 真實開立時刻；舊檔退回資料時間
             mttr = (_parse_aware(closed_at) - _parse_aware(base)).total_seconds()
             self._human(rec, action="close", by=who, at=closed_at, to=CLOSED, note=str(note), reason=str(reason))
             rec.update(closed_at=closed_at, close_note=str(note), close_reason=str(reason), closed_by=who,
                        mttr_sec=round(float(mttr), 1),
-                       closed_last_seen_ts=(rec.get("episode") or {}).get("last_seen_ts"))
+                       closed_last_seen_ts=(rec.get("episode") or {}).get("last_seen_ts"),
+                       closed_data_until_ts=until_ts, closed_data_until_row=until_row)
             self._save(items)
             return Incident(**rec)
 
@@ -402,11 +666,12 @@ class IncidentStore:
                 raise ValueError("這件待辦還未關案，不需要重開。")
             when = _iso(at)
             cleared = ("closed_at", "closed_by", "close_note", "close_reason", "mttr_sec", "closed_last_seen_ts",
-                       "after_close")
+                       "closed_data_until_ts", "closed_data_until_row", "after_close")
             previous = {k: rec.get(k) for k in cleared}
             self._human(rec, action="reopen", by=who, at=when, to=OPEN, note=why, extra={"previous": previous})
             rec.update(closed_at=None, closed_by=None, close_note=None, close_reason=None, mttr_sec=None,
-                       closed_last_seen_ts=None, after_close={"count": 0, "last_ts": None},
+                       closed_last_seen_ts=None, closed_data_until_ts=None, closed_data_until_row=None,
+                       after_close={"count": 0, "last_ts": None},
                        reopen_count=int(rec.get("reopen_count", 0) or 0) + 1)
             self._save(items)
             return Incident(**rec)

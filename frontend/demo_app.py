@@ -1732,9 +1732,21 @@ def _bundle_stop_gap(bundle):
     return {"value": eff["value"], "source": "global", "line_name": None, "line": None, "unbound": True}
 
 
+def _policy_version():
+    """待辦記錄開案時用的判斷規則版本（停機門檻可追溯；stopgap §3.3 #6）；沒有工作區 → None。"""
+    return int(policy.read(_DATA_DIR)["version"]) if _DATA_DIR else None
+
+
 def _pending_model(bundle):
     """回播的 bundle 若對到 registry 中 ``pending_activation is True`` 的紀錄，回傳該紀錄；其餘一律 None（相容紅隊 M3：
     沒有 process_id、對不到紀錄、登錄讀不到時維持現行行為，不擴大擋事件的範圍）。"""
+    m = _bundle_model(bundle)
+    return m if m is not None and m.get("pending_activation") is True else None
+
+
+def _bundle_model(bundle):
+    """回播的 bundle 對到的 registry 模型紀錄：有 ``model_id`` 比 id，沒有（產線頁 ``_open_model``）比 bundle 檔名；
+    沒有 process_id、對不到紀錄、登錄讀不到 → None。"""
     pid = (bundle or {}).get("process_id")
     if not pid:
         return None
@@ -1743,9 +1755,8 @@ def _pending_model(bundle):
     except (KeyError, OSError, ValueError):
         return None
     name = os.path.basename(str(bundle.get("bundle_path") or ""))
-    m = next((x for x in models if x["id"] == bundle.get("model_id")), None) if bundle.get("model_id") else \
+    return next((x for x in models if x["id"] == bundle.get("model_id")), None) if bundle.get("model_id") else \
         next((x for x in models if os.path.basename(str(x.get("path") or "")) == name), None)
-    return m if m is not None and m.get("pending_activation") is True else None
 
 
 # ---------- 結果（進入 results 屏時評分）----------
@@ -1786,44 +1797,35 @@ def _run(screen, bundle, name, window):
         return wb.notice("這條線的使用版本找不到", st.lines[pid], "unknown"), go.Figure(), go.Figure(), []
     events_blocked = st.blocks("open_incident", pid)
     pending_rec = _pending_model(bundle)  # 3c：回播待啟用版本只看表現，不建立事件
-    # 增量5：持續告警 → 開事件（同裝置防重複；reuse 已算 pts，不重複評分）。最嚴重窗取 RBC 首位當肇因。
-    worst_top = None
+    # P1-2（監控設計批次 2；本批仍由頁面觸發）：一段持續異常＝一件待辦。由分數推出持續異常期間（episodes），
+    # 逐期間 upsert_episode（線身分＋種類＋資料時間重疊去重）：重新整理、換模型重看都併入原案，不重開。
+    # 主因下鑽只對還沒存過的最嚴重窗做（已存證據直接沿用）；寫入在 legacy_write_guard 內（與套用互斥）。
     inc_store = None if events_blocked or pending_rec else IncidentStore(_INCIDENTS)
     all_alarmed = [p for p in evidence if p["persisted_alarm"]]
-    alarmed = inc_store.unseen_windows(pid, all_alarmed) if inc_store is not None else []
-    if alarmed:
-        worst = min(alarmed, key=lambda p: p["health_index"])
-        n_bad = 0
-        try:
-            dd = demo.window_detail(bundle["bundle_path"], name, worst["start"], worst["end"],
-                                    tag_map=demo.tag_map_for(_MODELS_DIR, name))  # 事件肇因也顯 DCS 位號（紅隊現場工程師）
-            worst_top = dd["rbc_ranking"][0][0] if dd.get("rbc_ranking") else "(見窗下鑽)"
-            n_bad = sum(1 for k in ("L1", "L2", "L4") if dd.get("layers", {}).get(k, {}).get("unhealthy"))  # A19 層一致數
-        except Exception:
-            worst_top = "(見窗下鑽)"
+    tag_map = demo.tag_map_for(_MODELS_DIR, name)  # 事件肇因也顯 DCS 位號（紅隊現場工程師）
+
+    def _detail(p):
+        return demo.incident_detail(bundle["bundle_path"], name, p["start"], p["end"], tag_map=tag_map)
+    plans = []
+    if inc_store is not None:
+        # 證據 key 用登錄裡的模型 id：精靈的 bundle 有 model_id、產線頁「查看結果」的沒有（改比檔名查得）；同一個模型
+        # 從哪個入口看都是同一筆證據（否則被當成換模型：多一筆證據與歷程、事件檔被改寫、每個期間重算下鑽）。
+        model_key = (_bundle_model(bundle) or {}).get("id") or bundle.get("model_id") or tl.get("model_version")
+        plans = demo.timeline_incident_plans(tl, dataset=name, model_key=model_key,
+                                             detail=_detail, known=demo.known_incident_evidence(inc_store.list(product=pid)))
+    tops = {(pl["episode"]["worst"]["start"], pl["episode"]["worst"]["end"]): pl["top_cause"]
+            for pl in plans if pl["kind"] == "process"}
+    line = sg.get("line") or {"id": str(pid), "created_at": None, "display_name": bundle.get("display_name") or name}
+    stop_gap = {"minutes": sg["value"], "source": sg["source"], "policy_version": _policy_version()}
+    alive = (lambda: _registered_process_active(bundle)) if bundle.get("process_id") else None
     from health_index.deploy.replay_workspace import ReplayWorkspace
     with ReplayWorkspace(_DATA_DIR).legacy_write_guard(_REGISTRY, pid) as may_write:
         if may_write and inc_store is not None:
-            # Recheck deduplication inside the same lock that excludes activation.
-            alarmed = inc_store.unseen_windows(pid, all_alarmed)
-            if alarmed:
-                incident = inc_store.open_incident(product=pid, window=[worst["start"], worst["end"]],
-                health=worst["health_index"], confidence=worst["confidence"], top_cause=worst_top,
-                detected_at=worst.get("ts"), n_layers_consistent=n_bad,
-                model_version=tl.get("model_version"), evidence_id=worst.get("evidence_id"))
-                inc_store.record_evidence(incident.id, [p["evidence_id"] for p in alarmed])
-            # Quality event writes share the same exclusion boundary.
-            q_alarmed = inc_store.unseen_windows(pid, [p for p in evidence if p.get("y_quality_persisted")], kind="quality")
-            if q_alarmed:
-                qw = min(q_alarmed, key=lambda p: p["y_map_health"] if p.get("y_map_health") is not None else 1.0)
-                mh = qw.get("y_map_health")
-                qcause = ("品質飄移：X→Y 殘差超界（X 正常、實際 Y 偏，隱性）" if mh is not None
-                      else "品質飄移：預測品質 Ŷ 水準偏移（純預測外推、窗內無實際 Y）")
-                qd = demo.quality_incident_decision(qw)
-                incident = inc_store.open_incident(product=pid, window=[qw["start"], qw["end"]], health=qd["health"],
-                confidence=qd["confidence"], top_cause=qcause, detected_at=qw.get("ts"), kind="quality",
-                severity=qd["severity"], model_version=tl.get("model_version"), evidence_id=qw.get("quality_evidence_id"))
-                inc_store.record_evidence(incident.id, [p["quality_evidence_id"] for p in q_alarmed])
+            for plan in plans:  # 鎖內重讀登錄（line_alive）：刪除中的線不開新案
+                if inc_store.upsert_episode(line=line, display_name=line.get("display_name") or name,
+                                            source_mode="static", stop_gap=stop_gap, line_alive=alive,
+                                            **plan)[1] == "line_deleted":
+                    break
     if not may_write:
         return _workspace_result(bundle)
     xs = [p.get("ts") or p["start"] for p in pts]  # wall-clock（對齊 DCS/historian）；ymap 也用
@@ -1865,13 +1867,7 @@ def _run(screen, bundle, name, window):
     worst_line = html.Span()
     if all_alarmed:
         w = min(all_alarmed, key=lambda p: p["health_index"])
-        if not alarmed or w is not worst:
-            try:
-                dd = demo.window_detail(bundle["bundle_path"], name, w["start"], w["end"],
-                                        tag_map=demo.tag_map_for(_MODELS_DIR, name))
-                worst_top = dd["rbc_ranking"][0][0] if dd.get("rbc_ranking") else "(見窗下鑽)"
-            except Exception:
-                worst_top = "(見窗下鑽)"
+        worst_top = tops.get((w["start"], w["end"])) or _detail(w)["top_cause"]
         worst_line = html.Div(f"② 最嚴重：窗 [{w['start']}:{w['end']}]　主因 {worst_top}　健康 {wb.hi3(w['health_index'])}"
                               f"　可信 {w['confidence']}（點下方時間線該紅點看完整肇因與製程參數）",
                               style={"color": _BAD, "fontSize": "13px", "fontWeight": 400, "marginTop": "4px"})

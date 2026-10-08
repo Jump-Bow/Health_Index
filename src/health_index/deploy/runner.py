@@ -279,7 +279,13 @@ def replay_to_file(bundle: ModelBundle, source: DataSource, path: str, **setting
 
 
 def alarm_episodes(scores: list[dict]) -> list[dict]:
-    """Signal lifecycle is separate from an engineer's ACK/closed incident state."""
+    """Signal lifecycle is separate from an engineer's ACK/closed incident state.
+
+    口徑註明（P1-2，監控設計 §7.1）：本函式遇到無法判讀（unavailable）或不評分（not_applicable）的窗就結束期間
+    （標 ``interrupted``），供 ``replay_to_file`` 的回播紀錄用，行為不改。待辦（開案、併案）用的是
+    ``episodes.incident_episodes``：無法判讀的窗**不結束**期間（一格壞值不把一段持續異常拆成兩件），只有正常窗
+    （解除）或真實的分段（換產品、停機、不適用列）才結束。兩者數字可能不同，比對時請留意。
+    """
     episodes = []
     current = None
     candidate_start = None

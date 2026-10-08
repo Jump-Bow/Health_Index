@@ -1172,6 +1172,37 @@ def settings_list(items, search="", selected=None):
         *removed], open=bool(selected), className="pg-optional-tools") if removed else html.Div()])
 
 
+def episode_notes(item):
+    """待辦卡片的異常期間說明（P1-2，監控設計 §7.2-5、§7.3、§9.4）；舊紀錄沒有這些欄位時回空清單。
+
+    - 偏高偏低（direction）的白話；
+    - 異常期間（資料時間）；訊號已解除但未關案 →「異常已解除，請確認後結案」（不自動關案）；
+    - 已關案、且**關案之後**的資料仍有超標（after_close.count > 0）→ 紅框提醒考慮重開（重看同一段歷史不會出現）。"""
+    from health_index.deploy.episodes import direction_text
+    out = []
+    text = (item.get("direction") or {}).get("text") or direction_text(item.get("direction"))
+    if text:
+        out.append(html.P(f"偏高偏低：{text}", className="pg-help"))
+    ep = item.get("episode") or {}
+    if ep.get("start_ts"):
+        until = shown_time(ep.get("last_seen_ts")) or "未記錄"
+        span = f"異常期間（資料時間）：{shown_time(ep['start_ts'])} 起，最後一次超標 {until}"
+        if ep.get("end_reason") == "segment_end":
+            span += "；之後換產品或停機，這段資料到此為止（不代表已解除）"
+        out.append(html.P(span, className="pg-help"))
+    if item.get("status") != "closed" and item.get("signal") == "cleared":
+        out.append(html.P(f"異常已解除（資料時間 {shown_time(ep.get('cleared_ts')) or '未記錄'}），請確認後結案。",
+                          className="pg-help", style={"color": AMBER}))
+    after = item.get("after_close") or {}
+    if item.get("status") == "closed" and int(after.get("count") or 0) > 0:
+        last = shown_time(after.get("last_ts"))
+        out.append(html.Div(
+            f"這件已於 {shown_time(item.get('closed_at')) or '未記錄'} 由 {closed_by_text(item)} 關案，但關案之後的資料仍有 "
+            f"{after['count']} 段異常" + (f"（最後 {last}）" if last else "") + "。若問題沒有解決，請填理由後按「重開此待辦」。",
+            className="pg-notice warning", role="status", style={"border": f"2px solid {RED}"}))
+    return out
+
+
 def event_list(overview, names, status="active", product=None, query=""):
     items = ordered_incidents(overview["incidents"], status)
     query = (query or "").strip().lower()
@@ -1209,6 +1240,7 @@ def event_list(overview, names, status="active", product=None, query=""):
                       html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}[state],
                                 className="pg-status pending" if state != "closed" else "pg-status")], className="pg-event-head"),
             html.H4(item.get("top_cause") or "待確認偏移參數", style={"marginTop": "12px"}),
+            *episode_notes(item),
             html.Div(f"嚴重度：{ {'critical': '高', 'warning': '中', 'info': '提示'}.get(item['severity'], item['severity'])}"
                      f"　·　{who}{closer}{reopened}　·　資料時間：{item['detected_at']}"
                      f"　·　開案：{item.get('opened_at') or '未記錄'}", className="pg-event-meta"),
