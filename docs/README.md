@@ -12,6 +12,7 @@
 | 了解批次建模的資料與方法 | [batch-AVM 設計](design/batch_avm_design.md)（設計與落地註記並列） |
 | 想用另一批資料、重訓或更換模型 | [資料與模型生命週期](design/data_model_lifecycle.md)（匯入、候選、工程驗證及離線啟用／回退已提供；現場效能待驗收） |
 | 查核引用來源 | [文獻主檔](literature_crossref.md) |
+| 接手 P0／P1／P2 修改計畫（剩下的批次、每批做法、使用者裁決、各項定稿設計） | [交接說明](handoff/README.md) |
 
 ## 分類目錄
 
