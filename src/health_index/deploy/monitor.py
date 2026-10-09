@@ -13,14 +13,21 @@
   「離線回播・效能未驗證」（回退到原登錄版本快照則標「原登錄版本快照・離線回播」）。
 - **收資料**（批次 5，P1-4 檔案部分）：綁了資料來源的線，每輪先向來源收新資料（``ingest.SourceCatalog.ingest_once``，
   一律不在同一輪重試；失敗＝該線本輪失敗、結束碼 1，其他線照常）。沒有現役模型的線**只收資料**：線狀態寫明
-  「不評分、不開待辦」、燈號灰色，不是綠燈也不是「正常」（M24）。有現役模型或套用版本的線照原本的方式評分；用
-  現役模型評這些新資料（stream 模式）在批次 6。
+  「不評分、不開待辦」、燈號灰色，不是綠燈也不是「正常」（M24）。同一個資料來源本輪第一次連不上，其他共用它的線
+  本輪略過；連續失敗 3 次後退避（監控間隔 × 2^(n−3)，上限 60 分鐘；§4.6）。
+- **stream**（批次 6）：綁了資料來源、又有現役模型（或資料管理套用的版本，D2b）的線，用該模型評**收進來的新資料**
+  （資料流列號＝``RunnerState.cursor``；每輪只評新列，與整條資料流從頭回播逐窗相同，M1）。尾段分段一律從資料流
+  真實的上一列（cursor−1，或接續的前一條資料流的最後一列）算起（``tail_segments``）。首頁、產線明細、異常證據三處
+  讀同一份已存分數（C1）。套用版本的線另外照舊依檢查報告開待辦（D6）。
 
 epoch（§6.4）：評分設定（模式、模型、資料、停機門檻、使用版本）任何一項改變＝新 epoch。依主代理裁定與
 lifecycle §6.3.1-4：改門檻／換模型後**已判過的資料維持原判、不回溯開案**——新 epoch 重新評分同一段資料時，持續異常
 只併入既有待辦（新證據、嚴重度只升不降），沒有對應舊待辦的不開新案（線狀態寫明幾段）；第一次接手（first）時
 補評的舊資料照開待辦，每件標「補評歷史資料」（使用者裁決 Q-M2）。static 模式每個 epoch 整段重算，所以「第一窗的
-持續告警判定＝新設定整段重算的結果」自然成立（stream 模式的「從游標往前 k−1 窗重算計數」在批次 6）。
+持續告警判定＝新設定整段重算的結果」自然成立。stream 模式（主代理裁定）：同一條資料流上換模型或改設定 → 新 epoch
+從舊 epoch 的游標接續（已評的不重評），但新設定從游標往前 k−1 窗**重算**連續計數（與首頁 ``demo._current_window``
+同算法）；重算的窗不存、不開案。換成接續的另一條資料流（改資料夾）而模型與設定不變 → 連續計數承接（同一套設定已
+評過那些列）；兩輪之間資料中斷 ≥ 停機門檻 → 依資料本身的段號歸零（P0-8）。epoch 邊界不結束異常期間（D-14）。
 
 並發（§8）：``DATA_DIR/monitor.lock``（非阻塞）保證同一時間只有一個監控；監控表在 ``legacy_write_guard``／
 ``head_write_guard``（持有 catalog 的 ``BEGIN IMMEDIATE``）之外才寫；待辦寫入在事件檔鎖內。``run_once`` 不切換
@@ -51,6 +58,9 @@ from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
+import numpy as np
+import pandas as pd
+
 from . import activation, demo, policy, storage
 from .assets import AssetStore, RegistryUnreadable
 from .data_workspace import interrupted_alarms
@@ -59,6 +69,10 @@ from .events import IncidentStore, severity_of
 from .filelock import LockBusy, file_lock
 from .ingest import SourceCatalog, SourceError, collect_text
 from .replay_workspace import ReplayWorkspace, evidence_label
+from .runner import RunnerState, poll_once, resolve_persistence_k
+from .sources import SEGMENT_KEYS as _SEGMENT_KEYS
+from .sources import segment_ids, stop_gap_conflict, stop_gap_conflict_message, suggest_stop_gap_minutes
+from .workspace_datasets import applicable_mask, stream_dataset_name
 
 LOCK_NAME = storage.MONITOR_LOCK  # file_lock 鎖的是 DATA_DIR/monitor.lock（備份等工具也試拿同一把）
 LOG_FILE = os.path.join("logs", "monitor.log")
@@ -71,11 +85,13 @@ EXIT_OK, EXIT_LINE_FAILED, EXIT_CANNOT_START, EXIT_BUSY = 0, 1, 2, 3
 NO_CREATED_AT = "這條線的登錄紀錄缺少建立時間，無法安全記錄進度，自動監控略過它。"
 NO_MODEL = "這條線還沒有現役模型（或只有待啟用版本），自動監控不評分、也不開待辦。"
 COLLECT_ONLY = "這條線還沒有現役模型（或只有待啟用版本），自動監控只收資料：不評分、也不開待辦。"
-NOT_SCORED_YET = ("這條線綁了即時資料來源，自動監控會收新資料；用現役模型評這些新資料（即時評分）在下一個版本提供，"
-                  "目前燈號與待辦仍依原本的方式（{how}）。")
+NOT_SCORED_YET = "自動監控還沒有評過這條線收進來的新資料（下一輪開始即時評分）。"
 _FATAL_STORAGE = ("registry_corrupt", "registry_missing", "registry_replaced")
 UNEXPECTED = "unexpected"        # 逐線隔離以外的程式錯誤：該輪記為失敗（不留成「執行中」），首頁紅字附紀錄檔
-_MODE_ZH = {"static": "固定資料回播", "workspace": "資料管理套用的版本"}
+_MODE_ZH = {"static": "固定資料回播", "workspace": "資料管理套用的版本", "stream": "即時資料流"}
+BACKOFF_AFTER = 3                # 暫定（§4.6）：連續失敗這麼多次後開始退避
+BACKOFF_CAP_MINUTES = 60         # 暫定（§4.6）：退避的上限
+STREAM_VIEW_DAYS = 30            # 產線明細／異常證據的即時時間線只顯示最近這麼多天的資料時間（Rule 6；與回看範圍相同）
 
 log = logging.getLogger("health_index.monitor")
 
@@ -212,16 +228,28 @@ def _state(con, epoch_id: str) -> tuple[int, dict]:
     return (0, {}) if r is None else (int(r["version"]), json.loads(r["carry"]))
 
 
-def _put_state(con, epoch_id: str, version: int, carry: dict, scores: list[tuple[int, dict]] | None = None) -> int:
-    """一筆交易寫入分數＋狀態；``version`` 必須等於讀到的值（樂觀檢查），不符 → MonitorBusy、什麼都不寫。"""
+def _put_state(con, epoch_id: str, version: int, carry: dict, scores: list[tuple[int, dict]] | None = None,
+               runner: RunnerState | None = None) -> int:
+    """一筆交易寫入分數＋狀態（stream 模式另含 RunnerState）；``version`` 必須等於讀到的值（樂觀檢查），不符 →
+    MonitorBusy、什麼都不寫。``runner=None``＝保留已存的 RunnerState（只更新承接值，例如同步待辦後）。"""
     with con:
         cur, _ = _state(con, epoch_id)
         if cur != version:
             raise MonitorBusy("另一個程式剛更新這條線的監控進度，本輪略過，下一輪再算。")
         for start_row, body in scores or []:
             con.execute("INSERT OR REPLACE INTO monitor_scores VALUES (?,?,?)", (epoch_id, int(start_row), _json(body)))
-        con.execute("INSERT OR REPLACE INTO monitor_state VALUES (?,?,?,?)", (epoch_id, version + 1, "{}", _json(carry)))
+        old = con.execute("SELECT runner FROM monitor_state WHERE epoch_id=?", (epoch_id,)).fetchone()
+        text = runner.to_json() if runner is not None else (old["runner"] if old is not None else "{}")
+        con.execute("INSERT OR REPLACE INTO monitor_state VALUES (?,?,?,?)", (epoch_id, version + 1, text, _json(carry)))
     return version + 1
+
+
+def _runner(con, epoch_id: str) -> RunnerState | None:
+    """這個 epoch 已存的 RunnerState（stream 模式）；沒有 → None。"""
+    r = con.execute("SELECT runner FROM monitor_state WHERE epoch_id=?", (epoch_id,)).fetchone()
+    if r is None or not json.loads(r["runner"] or "{}"):
+        return None
+    return RunnerState.from_json(r["runner"])
 
 
 def _scores(con, epoch_id: str) -> list[dict]:
@@ -234,22 +262,31 @@ def _scores(con, epoch_id: str) -> list[dict]:
 _OPENED_TAIL = "：這段在變更前沒有對應的待辦，用新設定判出持續異常後開立此案"
 
 
-def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = False) -> str | None:
+def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = False,
+                mode: str | None = None) -> str | None:
     """新 epoch 的白話說明（寫進線狀態與之後開出／併入的待辦歷程；stopgap §8.1-3）。
 
     ``opening``＝寫在這個 epoch **新開**的待辦第一筆歷程（P1-M3 主代理修正，程式審查 minor）：新開的案本身就是改設定
-    後才開的，不能寫「不回溯開新案／併入原待辦，不另開」——只說變了什麼，以及為什麼開這件。"""
+    後才開的，不能寫「不回溯開新案／併入原待辦，不另開」——只說變了什麼，以及為什麼開這件。
+    ``mode="stream"``（批次 6）：即時評分不重評已評過的資料，只從之後的新資料起用新設定（主代理裁定：連續計數用新設定
+    從前 k−1 段重算），說法與整段重算的 static 不同。"""
+    live = mode == "stream"
     texts = []
     for ch in changes:
         if ch["item"] == "stop_gap_minutes":
             when = _short(ch.get("updated_at") or at)
             src = {"line": "本線設定", "global": "全系統預設"}.get(str(ch.get("to_source")), "")
+            tail = ("：從之後的新資料起用新門檻（連續超標次數用新門檻從前幾段重算）；之前已評的時段維持原判" if live else
+                    "：已用新門檻重新評分；改門檻前已判過的時段維持原待辦，不回溯開新案")
             texts.append(f"本線停機門檻於 {when} 由 {float(ch['from']):g} 改為 {float(ch['to']):g} 分鐘"
-                         + (f"（{src}）" if src else "")
-                         + ("" if opening else "：已用新門檻重新評分；改門檻前已判過的時段維持原待辦，不回溯開新案"))
+                         + (f"（{src}）" if src else "") + ("" if opening else tail))
         elif ch["item"] == "model":
-            texts.append(f"{_short(at)} 起改用 {ch['to']} 評分（原 {ch['from']}）"
-                         + ("" if opening else "：同一段資料若仍異常，併入原待辦，不另開"))
+            tail = ("：之後的新資料用新版本評分（連續超標次數用新版本從前幾段重算）；同一段異常併入原待辦，不另開" if live else
+                    "：同一段資料若仍異常，併入原待辦，不另開")
+            texts.append(f"{_short(at)} 起改用 {ch['to']} 評分（原 {ch['from']}）" + ("" if opening else tail))
+        elif ch["item"] == "stream":
+            texts.append(f"{_short(at)} 起改收新的資料流（" + ("從指定的時間之後重新開始收" if ch.get("action") == "rebase"
+                                                          else "改了資料來源設定，從已收到的時間之後接續") + "）")
         elif ch["item"] == "binding":
             texts.append(f"{_short(at)} 起改用資料管理的使用版本 r{ch['to']}（原 {ch['from']}）")
         elif ch["item"] == "mode":
@@ -273,8 +310,11 @@ def _changes(old: dict, new: dict) -> list[dict]:
     ow, nw = old.get("workspace") or {}, new.get("workspace") or {}
     if nw and ow.get("binding_id") != nw.get("binding_id"):
         out.append({"item": "binding", "from": f"r{ow['revision']}" if ow else "原登錄版本", "to": nw.get("revision")})
+    if new.get("mode") == "stream" and old.get("mode") == "stream" and old.get("stream_id") != new.get("stream_id"):
+        out.append({"item": "stream", "from": old.get("stream_id"), "to": new.get("stream_id"),
+                    "action": (new.get("binding") or {}).get("action")})
     os_, ns = old.get("settings") or {}, new.get("settings") or {}
-    if new.get("mode") == "static" and old.get("mode") == "static" and \
+    if new.get("mode") == old.get("mode") and new.get("mode") in ("static", "stream") and \
             float(os_.get("stop_gap_minutes", 0)) != float(ns.get("stop_gap_minutes", 0)):
         out.append({"item": "stop_gap_minutes", "from": os_.get("stop_gap_minutes"), "to": ns.get("stop_gap_minutes"),
                     "from_source": os_.get("stop_gap_source"), "to_source": ns.get("stop_gap_source"),
@@ -284,25 +324,36 @@ def _changes(old: dict, new: dict) -> list[dict]:
 
 def _reason(changes: list[dict]) -> str:
     items = {c["item"] for c in changes}
-    for item, reason in (("mode", "mode_changed"), ("binding", "binding_changed"), ("model", "model_changed")):
+    for item, reason in (("mode", "mode_changed"), ("binding", "binding_changed"), ("model", "model_changed"),
+                         ("stream", "stream_changed")):
         if item in items:
             return reason
     return "settings_changed"
 
 
+def _family(epoch: dict | None) -> str:
+    """epoch 的評分系列：即時資料流（stream）一系；固定資料回播（static）與資料管理報告（workspace）一系。
+    套用版本又綁了來源的線（D2b）兩系同時進行：各自比對「上一個同系 epoch」，不會每輪互相換 epoch。"""
+    return "stream" if (epoch or {}).get("mode") == "stream" else "replay"
+
+
 def resolve_epoch(con, key: str, digest: str, body: dict, now: str) -> dict:
     """§6.4：digest 相同 → 沿用目前 epoch；不同或沒有 → 新 epoch（寫一次不改），記變了哪一項與白話說明。
-    epoch 記這條線當時的停機門檻、來源與設定版本（``policy_version`` 只記錄、不進 digest）。"""
+    epoch 記這條線當時的停機門檻、來源與設定版本（``policy_version`` 只記錄、不進 digest）。比對對象＝同一系
+    （``_family``）的上一個 epoch；這一系第一次、但這條線之前用別的方式評過 → 記「評分方式改變」。
+    ``body["start_row"]``＝新 epoch 從資料流哪一列開始（stream；其餘 0）。"""
     epochs = _epochs(con, key)
-    cur = epochs[-1] if epochs else None
+    mine = [e for e in epochs if _family(e) == _family(body)]
+    cur = mine[-1] if mine else None
     if cur is not None and cur.get("settings_digest") == digest:
         return cur
-    changes = _changes(cur, body) if cur is not None else []
-    reason = "first" if cur is None else _reason(changes)
+    base = cur if cur is not None else (epochs[-1] if epochs else None)
+    changes = _changes(base, body) if base is not None else []
+    reason = "first" if base is None else _reason(changes)
     ep = {**body, "id": uuid4().hex, "line_key": key, "settings_digest": digest, "seq": len(epochs) + 1,
-          "started_at": now, "reason": reason, "previous_epoch_id": (cur or {}).get("id"), "changes": changes,
-          "start_row": 0}
-    ep["note"] = _epoch_note(reason, changes, now)
+          "started_at": now, "reason": reason, "previous_epoch_id": (base or {}).get("id"), "changes": changes,
+          "start_row": int(body.get("start_row") or 0)}
+    ep["note"] = _epoch_note(reason, changes, now, mode=body.get("mode"))
     with con:
         con.execute("INSERT INTO monitor_epochs VALUES (?,?,?)", (ep["id"], key, _json(ep)))
     return ep
@@ -325,6 +376,8 @@ class _Ctx:
     con: sqlite3.Connection
     interactive: bool = False
     sources: SourceCatalog | None = None
+    max_windows: int = 120
+    down: dict = field(default_factory=dict)   # 本輪已連不上的資料來源（設定代號 → 原因；§4.6 同來源斷路）
 
 
 def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | None = None,
@@ -332,22 +385,26 @@ def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | Non
              interactive: bool = False) -> RunReport:
     """跑一輪（全部依賴可注入；不 chdir、不 import frontend）。``only``＝只處理這條線（網頁「立即檢查這條線」）。
 
-    ``max_windows_per_line``／``fetch``／``environ`` 給 stream 模式（批次 5–7）；本批的 static 與 workspace 模式不用。
+    ``max_windows_per_line``＝stream 模式每條線每輪最多評幾段（剩下的下一輪接著評，不跳窗；Rule 6）；``fetch``／
+    ``environ`` 給 API 來源（批次 7）。``interactive``＝網頁「立即檢查」：不受收資料失敗的退避限制（人主動要求）。
     ``budget_s``＝本輪時間預算（None＝監控間隔 × 0.5；interactive 不設預算）：超過後其餘的線本輪不處理，下一輪優先。"""
     models_dir, data_dir = str(models_dir), str(data_dir)
+    if isinstance(max_windows_per_line, bool) or not isinstance(max_windows_per_line, int) or max_windows_per_line < 1:
+        raise ValueError("max_windows_per_line 必須是正整數")
     lock = file_lock(_lock_path(data_dir), blocking=False)
     try:
         lock.__enter__()
     except LockBusy:
         return RunReport(None, EXIT_BUSY, "busy", message="另一個自動監控正在執行，這次沒有做任何事（等它跑完即可）。")
     try:
-        return _run_locked(models_dir, data_dir, now=now, only=only, budget_s=budget_s, interactive=interactive)
+        return _run_locked(models_dir, data_dir, now=now, only=only, budget_s=budget_s, interactive=interactive,
+                           max_windows=max_windows_per_line)
     finally:
         lock.__exit__(None, None, None)
 
 
 def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, budget_s: float | None,
-                interactive: bool) -> RunReport:
+                interactive: bool, max_windows: int = 120) -> RunReport:
     t0 = time.monotonic()
     started = _ts(now)
     run_id = uuid4().hex
@@ -367,7 +424,8 @@ def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, b
         report = RunReport(run_id, EXIT_OK, "done", started_at=started)
         try:
             return _run_lines(con, report, run, t0, models_dir=models_dir, data_dir=data_dir, started=started,
-                              run_id=run_id, ws=ws, only=only, budget_s=budget_s, interactive=interactive)
+                              run_id=run_id, ws=ws, only=only, budget_s=budget_s, interactive=interactive,
+                              max_windows=max_windows)
         except Exception as exc:  # noqa: BLE001 —— 逐線隔離以外的錯誤：這一輪記為失敗，不能留成「執行中」（Rule 12）
             log.exception("自動監控本輪意外中止")
             fatal = {"code": UNEXPECTED,
@@ -378,7 +436,7 @@ def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, b
 
 def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str, data_dir: str, started: str,
                run_id: str, ws: ReplayWorkspace, only: str | None, budget_s: float | None,
-               interactive: bool) -> RunReport:
+               interactive: bool, max_windows: int = 120) -> RunReport:
     """已寫入「執行中」紀錄之後的一輪本體（讀登錄與設定 → 逐線處理）；任何未預期的錯誤由呼叫端記為失敗。"""
     registry = os.path.join(models_dir, "registry.json")
     fatal = None
@@ -400,7 +458,7 @@ def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str,
     interval = float(pstate["values"]["monitor_interval_minutes"]["value"])
     budget = budget_s if budget_s is not None else (None if interactive else interval * 60 * 0.5)
     c = _Ctx(models_dir, data_dir, registry, os.path.join(models_dir, "incidents.json"), started, run_id, pstate,
-             st, ws, store, con, interactive, SourceCatalog(data_dir))
+             st, ws, store, con, interactive, SourceCatalog(data_dir), max_windows)
     todo = [p for p in processes if only is None or p["id"] == only]
     if only is not None and not todo:
         report.lines[only] = {"ok": False, "failed": True, "message": f"找不到這條線（{only}），可能已刪除。"}
@@ -492,7 +550,15 @@ def _process_line(c: _Ctx, p: dict) -> dict:
     source = _collect(c, binding) if binding else None
     if head:
         out = _workspace_line(c, p, ref, key, eff, head)
-        return _attach_source(c, key, source, out, how="依資料管理的檢查報告") if source else out
+        if binding is None or source is None:
+            return out
+        # D2b（使用者裁決 Q-M1 (b)、stopgap §8.1-4）：套用的線綁了即時來源 → 用工作區模型評新資料；依檢查報告開的
+        # 待辦（D6）照舊（上面已同步）
+        try:
+            scorer = _workspace_scorer(c, p)
+        except (ValueError, OSError, KeyError) as exc:
+            return _line_error(c, key, ref, "config", f"資料管理套用的版本無法讀取，新資料這輪不評分：{exc}")
+        return _stream_line(c, p, ref, key, eff, binding, source, scorer, report=out)
     model = c.store.current_model(p["id"])
     if model is None:
         if source is not None:
@@ -501,30 +567,97 @@ def _process_line(c: _Ctx, p: dict) -> dict:
                 "last": {"at": c.now, "run_id": c.run_id, "ok": True, "stage": "idle", "message": NO_MODEL}}
         _write_line(c.con, key, body, c.now)
         return {"ok": True, "failed": False, "mode": "idle", "message": NO_MODEL}
-    out = _static_line(c, p, ref, key, eff, model)
-    return _attach_source(c, key, source, out, how="回播建模資料") if source else out
+    if binding is not None and source is not None:  # 批次 6：有現役模型又綁了來源 → 用現役模型評收進來的新資料
+        return _stream_line(c, p, ref, key, eff, binding, source, _model_scorer(c, model))
+    return _static_line(c, p, ref, key, eff, model)
 
 
 # ---------------------------------------------------------------- 收資料（批次 5，P1-4 檔案部分）
 
+def _stream_progress(c: _Ctx, stream_id: str) -> dict:
+    """資料流游標上的收資料進度（連續失敗次數、最後一次成功、最近一次錯誤）；讀不到 → 空 dict（由收資料本身報錯）。"""
+    assert c.sources is not None
+    try:
+        return c.sources.stream_info(stream_id)
+    except (SourceError, sqlite3.Error, OSError):
+        return {}
+
+
+def _next_try(c: _Ctx, info: dict) -> datetime | None:
+    """§4.6 退避：連續失敗 n ≥ 3 次後，下次嘗試＝最近一次失敗 + 監控間隔 × 2^(n−3)（上限 60 分鐘，暫定）；否則 None。"""
+    n = int(info.get("consecutive_failures") or 0)
+    at = _dt((info.get("last_error") or {}).get("at"))
+    if n < BACKOFF_AFTER or at is None:
+        return None
+    interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
+    return at + timedelta(minutes=min(BACKOFF_CAP_MINUTES, interval * 2 ** (n - BACKOFF_AFTER)))
+
+
+def _source_key(c: _Ctx, binding: dict) -> str:
+    """§4.6「同一個資料來源」：檔案來源＝同一個資料夾（不同的設定指到同一個共用資料夾也算），其餘＝同一份設定。"""
+    assert c.sources is not None
+    spec = binding.get("spec") or {}
+    try:
+        folder = (c.sources.spec(spec["id"], spec.get("revision")).get("connection") or {}).get("folder")
+    except (SourceError, KeyError, sqlite3.Error, OSError):
+        folder = None
+    return f"folder:{os.path.normcase(os.path.normpath(str(folder)))}" if folder else f"spec:{spec.get('id') or ''}"
+
+
 def _collect(c: _Ctx, binding: dict) -> dict:
     """向這條線綁定的資料來源收一次新資料（§6.5-1）。自動監控一律不在同一輪重試（下一輪就是重試；§4.6）。
-    回傳寫進線狀態的摘要（抓取細節只在資料流的抓取紀錄，線狀態存它的 ``ingest_run_id`` 參照；§4.2）。"""
+    回傳寫進線狀態的摘要（抓取細節只在資料流的抓取紀錄，線狀態存它的 ``ingest_run_id`` 參照；§4.2）。
+
+    §4.6 斷路與退避：同一個資料來源設定本輪第一次「連不上」之後，其他共用它的線本輪略過（不再各等一次）；連續失敗
+    3 次後依 ``_next_try`` 退避（網頁「立即檢查」不受限）。略過也是這條線本輪收資料失敗（ok=False），不是「沒有新資料」；
+    之前已收、還沒評的資料照評（§6.5-1）。"""
     assert c.sources is not None
-    res = c.sources.ingest_once(binding["stream_id"], now=c.now, registry_path=c.registry, retries=0, timeout_s=30)
+    sid = binding["stream_id"]
+    spec_id = _source_key(c, binding)
+    base = {"stream_id": sid, "binding_id": binding["id"], "binding_revision": binding["revision"],
+            "spec": binding.get("spec"), "machine": binding.get("machine"), "at": c.now}
+    info = _stream_progress(c, sid)
+    nxt = _next_try(c, info)
+    skip = None
+    if spec_id and spec_id in c.down:
+        skip = f"收資料失敗（暫時）：同一個資料來源本輪已連不上，略過（{c.down[spec_id]}）"
+    elif nxt is not None and not c.interactive and (_dt(c.now) or nxt) < nxt:
+        fails = int(info.get("consecutive_failures") or 0)
+        ok_at = info.get("last_success_at")
+        skip = (f"收資料失敗（暫時）：連續失敗 {fails} 次，下次 {_short(nxt.isoformat())} 再試；最後一次成功："
+                f"{_short(ok_at) if ok_at else '從未成功'}")
+    if skip is not None:
+        return {**base, "ok": False, "status": "skipped", "ingest_run_id": None, "new_rows": 0,
+                "watermark": info.get("watermark"), "newest_data_ts": info.get("watermark"), "message": skip,
+                "error": {"code": "skipped", "message": skip, "retryable": True}, "notices": [], "removed_head": None,
+                "truncated": None, "corrections": {}, "late_rows": 0, "suspected_excursion": [], "invalid_text": [],
+                "pending": info.get("pending") or {}, "elapsed_s": 0.0,
+                "consecutive_failures": int(info.get("consecutive_failures") or 0),
+                "last_success_at": info.get("last_success_at"), "next_try_at": nxt.isoformat() if nxt else None}
+    res = c.sources.ingest_once(sid, now=c.now, registry_path=c.registry, retries=0, timeout_s=30)
+    after = _stream_progress(c, sid) if not res.ok else {}
+    fails = int(after.get("consecutive_failures") or 0)
     if res.ok:
         got = collect_text(res.new_rows, res.pending)  # 有檔還在寫或沒讀完時不寫「沒有新資料」（第二輪驗證）
         message = f"收資料：{got}；已收到 {_short(res.watermark_after) if res.watermark_after else '（尚無資料）'}"
     else:
-        message = f"收資料失敗（{'暫時' if (res.error or {}).get('retryable') else '需要處理'}）：{(res.error or {}).get('message')}"
-    return {"ok": res.ok, "status": res.status, "ingest_run_id": res.run_id, "at": c.now,
-            "stream_id": binding["stream_id"], "binding_id": binding["id"], "binding_revision": binding["revision"],
-            "spec": binding.get("spec"), "machine": binding.get("machine"), "new_rows": res.new_rows,
+        err = res.error or {}
+        nth = f"（第 {fails} 次）" if fails else ""
+        what = ("暫時連不上" if err.get("code") == "unavailable" else "暫時失敗" if err.get("retryable") else "需要處理") + nth
+        message = f"收資料失敗：{what}：{err.get('message')}"
+        if err.get("code") == "unavailable" and spec_id:
+            c.down[spec_id] = err.get("message") or "連不上"
+    nxt = _next_try(c, after) if not res.ok else None
+    if nxt is not None:
+        message += f"；連續失敗 {fails} 次，下次 {_short(nxt.isoformat())} 再試"
+    return {**base, "ok": res.ok, "status": res.status, "ingest_run_id": res.run_id, "new_rows": res.new_rows,
             "watermark": res.watermark_after, "newest_data_ts": res.newest_data_ts, "message": message,
             "error": res.error, "notices": list(res.notices), "removed_head": res.removed_head,
             "truncated": res.truncated, "corrections": {k: v for k, v in res.corrections.items() if k != "examples"},
             "late_rows": res.late_rows, "suspected_excursion": list(res.suspected_excursion),
-            "invalid_text": list(res.invalid_text), "pending": res.pending, "elapsed_s": res.elapsed_s}
+            "invalid_text": list(res.invalid_text), "pending": res.pending, "elapsed_s": res.elapsed_s,
+            "consecutive_failures": fails, "last_success_at": after.get("last_success_at") if after else c.now,
+            "next_try_at": nxt.isoformat() if nxt else None}
 
 
 def _collect_only_line(c: _Ctx, ref: dict, key: str, source: dict) -> dict:
@@ -539,29 +672,6 @@ def _collect_only_line(c: _Ctx, ref: dict, key: str, source: dict) -> dict:
     _write_line(c.con, key, body, c.now)
     return {"ok": ok, "failed": not ok, "mode": "stream", "collect_only": True, "new_rows": source["new_rows"],
             "message": message}
-
-
-def _attach_source(c: _Ctx, key: str, source: dict, out: dict, *, how: str) -> dict:
-    """有現役模型或套用版本、又綁了資料來源的線：評分照原本的方式（批次 6 才用現役模型評新資料），線狀態另記收資料
-    的結果；收資料失敗＝這條線本輪失敗（結束碼 1），評分結果照存。"""
-    row = _line_row(c.con, key)
-    if row is None:
-        return out
-    body = dict(row[1])
-    body["source"] = source
-    body["scoring"] = {"state": "not_stream_yet", "text": NOT_SCORED_YET.format(how=how)}
-    last = dict(body.get("last") or {})
-    last["ingest_run_id"] = source["ingest_run_id"]
-    if not source["ok"]:
-        last.update(ok=False, stage="source", message=f"這一輪{source['message']}" + (
-            f"；評分：{last.get('message')}" if last.get("message") else ""))
-    body["last"] = last
-    _write_line(c.con, key, body, c.now)
-    out = dict(out)
-    if not source["ok"]:
-        out.update(ok=False, failed=True, message=last["message"])
-    out["source_ok"] = bool(source["ok"])
-    return out
 
 
 def _line_error(c: _Ctx, key: str, ref: dict, stage: str, message: str) -> dict:
@@ -747,6 +857,547 @@ def _workspace_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, head: dict
                                                                  "report_stop_gap_minutes": report_gap}})
 
 
+# ---------------------------------------------------------------- stream 模式（批次 6；§6.3、§6.5）
+
+@dataclass
+class TailSeg:
+    """``tail_segments`` 的結果（§6.3）。
+
+    - ``seg``：長度 n、給 ``poll_once(segments=…)`` 的段號：c0（＝cursor−1）之前填 −2（poll_once 不會讀到）、不適用的列
+      −1、其餘 ≥ 1。段號只在尾段內有意義（poll_once 只比「這一窗」與「上一列」是否同段）。
+    - ``starts``：每列是否開始一個新段（停機、換產品／機台／模式／生產段、適用與否改變）；c0（上一列）本身記 False。
+    - ``frame``：c0..n−1 的資料（原始列號在 ``row`` 欄，時間在 ``timestamp``，UTC）。
+    - ``carry_start_ts``：c0 那一列所屬段的開始時間（上一輪承接；真正的第一列沒有上一列 → None）。"""
+
+    seg: np.ndarray
+    starts: np.ndarray
+    frame: pd.DataFrame
+    c0: int
+    carry_start_ts: str | None
+
+    def ts(self, row: int) -> str | None:
+        """第 row 列的資料時間（UTC ISO）；不在尾段內 → None。"""
+        i = int(row) - self.c0
+        if i < 0 or i >= len(self.frame):
+            return None
+        return pd.Timestamp(self.frame["timestamp"].iloc[i]).isoformat()
+
+    def segment_start_ts(self, row: int) -> str | None:
+        """第 row 列所屬段的開始時間：尾段內最後一個 ≤ row 的段起點；尾段內沒有 → 沿用承接值。"""
+        hits = np.flatnonzero(self.starts[self.c0:int(row) + 1])
+        return self.ts(self.c0 + int(hits[-1])) if hits.size else self.carry_start_ts
+
+
+def tail_segments(src: Any, *, cursor: int, n: int, stop_gap_minutes: float, sample_seconds: float | None, grades: Any,
+                  steady_only: bool, carry: dict | None) -> TailSeg:
+    """尾段分段（§6.3；Rule 6：只讀 cursor−1 之後的列，O(新列數)，不隨資料流長度變慢）。
+
+    - **上一列**：cursor > 0 → 資料流真實的第 cursor−1 列（不受 epoch 起點限制：換模型、改門檻不會造出假的段起點）；
+      cursor == 0 且 ``carry["last_row"]``（接續前一條資料流，D-7）→ 用它當虛擬上一列；否則沒有上一列（第一列＝段起點）。
+    - 分段規則與時間線、首頁、資料管理同一套：``applicable_mask``（模型適用產品；有 mode 欄時只有穩態適用，D-10）＋
+      ``segment_ids``（換產品等類別、停機缺口 ≥ 停機門檻）。**一律傳綁定契約的取樣間隔**：尾段只有幾列時（例如停機
+      前後各一列），不傳就會用尾段時間差的中位數，把停機長度誤當成取樣間隔（E4）。
+    - 段號只決定「相鄰兩列是否同段」，所以從 cursor−1 算與從頭算，在 cursor 之後的分段完全相同（M1）。"""
+    cursor, n = int(cursor), int(n)
+    c0 = cursor - 1 if cursor > 0 else 0
+    frame = src.frame(c0, n).reset_index(drop=True)
+    last = (carry or {}).get("last_row") if cursor == 0 else None
+    work = frame
+    if last and len(frame):
+        head = pd.DataFrame({"row": [-1], "timestamp": pd.to_datetime([last["timestamp"]], utc=True),
+                             **{k: [last.get(k)] for k in _SEGMENT_KEYS}})
+        work = pd.concat([head, frame[["row", "timestamp", *_SEGMENT_KEYS]]], ignore_index=True)
+    ids: np.ndarray = np.zeros(0, dtype=int)
+    flag: np.ndarray = np.zeros(0, dtype=bool)
+    if len(work):
+        applicable = applicable_mask(work, grades, steady_only=steady_only)
+        ids = segment_ids(work, stop_gap_minutes=stop_gap_minutes, sample_seconds=sample_seconds, applicable=applicable)
+        flag = np.zeros(len(work), dtype=bool)
+        flag[1:] = ids[1:] != ids[:-1]
+    if last and len(frame):
+        ids, flag = ids[1:], flag[1:]
+    elif len(flag):
+        flag[0] = cursor == 0  # 真正的第一列是段起點；c0＝上一列時它是不是段起點看承接值
+    seg: np.ndarray = np.full(n, -2, dtype=int)
+    seg[c0:] = np.where(ids >= 0, ids + 1, -1)
+    starts: np.ndarray = np.zeros(n, dtype=bool)
+    starts[c0:] = flag
+    carry_ts = (carry or {}).get("segment_start_ts") if (cursor > 0 or last) else None
+    return TailSeg(seg, starts, frame, c0, carry_ts)
+
+
+class _View:
+    """資料流的固定長度檢視（``poll_once`` 的 DataSource）：長度固定為本輪開始評分時的列數（評分途中資料流再長大也不影響
+    本輪，``segments`` 的長度永遠對得上）；資料管理套用版本的模型欄名經欄位對應讀資料流的欄（D2b）。"""
+
+    def __init__(self, src: Any, n: int, x_columns: Any):
+        self._src, self._n = src, int(n)
+        self.x_columns = tuple(x_columns)
+        self.source_id = src.source_id
+
+    def __len__(self) -> int:
+        return self._n
+
+    def x_slice(self, start: int, end: int) -> np.ndarray:
+        return self._src.x_slice(int(start), min(int(end), self._n))
+
+    def frame(self, start: int = 0, end: int | None = None) -> pd.DataFrame:
+        return self._src.frame(int(start), self._n if end is None else min(int(end), self._n))
+
+
+def _model_scorer(c: _Ctx, model: dict) -> dict:
+    """現役模型（registry）當評分者。"""
+    return {"kind": "model", "id": model["id"], "version": model.get("version"), "label": f"v{model['version']}",
+            "path": model["path"], "abs": os.path.join(c.models_dir, model["path"]), "record": model,
+            "feature_map": None, "unverified": activation.is_unverified(model), "binding_id": None}
+
+
+def _workspace_scorer(c: _Ctx, p: dict) -> dict:
+    """資料管理套用的版本當評分者（D2b）：該份檢查報告用的模型（候選或原模型）與欄位對應；一律「效能未驗證」。"""
+    view = c.ws.current(c.registry, p["id"])
+    binding, report = view["binding"], view["report"]
+    role = (binding.get("evidence") or {}).get("role") or "reference"
+    artifact = report["artifacts"][role]
+    fmap = (report.get("declaration") or {}).get("feature_map") or None
+    return {"kind": "workspace", "id": binding["id"], "version": binding["revision"],
+            "label": f"工作區 r{binding['revision']}（{'候選模型' if role == 'candidate' else '原模型'}）",
+            "path": artifact["path"], "abs": str(c.ws.root / artifact["path"]), "artifact": artifact, "record": None,
+            "feature_map": dict(fmap) if fmap else None, "unverified": True, "binding_id": binding["id"],
+            "prefix": evidence_label(binding.get("evidence"), report)}
+
+
+def _load_scorer(c: _Ctx, scorer: dict) -> Any:
+    """載入評分模型（指紋重放驗證；讀不到或不符 → 拋出＝這條線錯誤，不退回舊 epoch；§6.4）。"""
+    if scorer["kind"] == "workspace":
+        return c.ws._model(scorer["artifact"])
+    from .bundle import load
+    return load(scorer["abs"])
+
+
+def _scorer_grades(bundle: Any, scorer: dict, window: int) -> list | None:
+    """模型適用的產品（§6.4 grades）：有 ``applicable_products`` 就用；舊登錄模型用 ``_timeline_scope`` 同一規則（訓練列
+    的產品）算一次（只在建新 epoch 時）；算不出來 → None（不排除任何產品，與時間線相同）。"""
+    prods = getattr(bundle, "applicable_products", None)
+    if prods:
+        return sorted(str(x) for x in prods)
+    record = scorer.get("record") or {}
+    if scorer["kind"] != "model" or not getattr(bundle, "training_rows", None) or not record.get("dataset"):
+        return None
+    try:
+        from ..adapters import registry
+        ds, _gt = registry.build(record["dataset"])
+        grades, _thin = demo.model_grades_of(bundle, ds.frame, window)
+    except Exception:  # noqa: BLE001 —— 只是決定適用產品；算不出來就不排除（畫面照常揭露）
+        return None
+    return [str(g) for g in grades] if grades else None  # 資料流的產品欄存成文字：一律用文字比對（存檔前後一致）
+
+
+def _last_row(c: _Ctx, stream_id: str) -> dict | None:
+    assert c.sources is not None
+    try:
+        return c.sources.stream(stream_id, []).last_row_info()
+    except (SourceError, sqlite3.Error, OSError, ValueError):
+        return None
+
+
+def _stream_plan(c: _Ctx, cur: dict | None, binding: dict, window: int, k: int, scoring_key: str) -> dict:
+    """新的 stream epoch 從哪裡開始（§6.4）、承接什麼（§6.3），以及主代理裁定的重算起點。
+
+    - 同一條資料流（換模型、改門檻）：從舊 epoch 的游標接續（已評的不重評）；新設定從游標往前 k−1 窗重算連續計數
+      （與首頁 ``_current_window`` 同算法）——那幾窗只用來算計數，不存、不開案。
+    - 接續的另一條資料流（改資料夾等，D-7）：從新資料流第 0 列開始，上一列＝舊資料流最後一列；模型與設定都沒變時連續計數
+      承接（同一套設定已評過那些列），否則從 0 起算。
+    - 第一次、或 ``rebase``（從指定時間重新開始收）：另起一條資料流鏈，從 0 開始。
+
+    舊 epoch「已評到的位置」＝它的游標與它的起點取較大者：一輪都沒評過的 epoch（第一輪就被停機門檻衝突或契約不符擋下）
+    游標還停在重算起點（起點往前 k−1 窗），拿它當接續點會把已評過、已存過的窗再存一次（第 2 輪驗證者）。
+    承接 ``synced_until_ts``（之前的 epoch 已把哪個資料時間以前結束的期間寫成待辦；``sync_incidents`` 據此不再改寫）。"""
+    sid = binding["stream_id"]
+    continuing = bool(binding.get("continues_from_ts")) and binding.get("action") != "rebase"
+    if cur is None:
+        carry: dict = {}
+        if continuing and binding.get("predecessor_stream_id"):
+            last = _last_row(c, binding["predecessor_stream_id"])
+            if last:
+                carry["last_row"] = last
+        return {"start_row": 0, "state": RunnerState(cursor=0), "carry": carry, "chain_id": uuid4().hex}
+    _v, pcarry = _state(c.con, cur["id"])
+    prun = _runner(c.con, cur["id"]) or RunnerState(cursor=int(cur.get("start_row") or 0))
+    keep = {x: pcarry[x] for x in ("segment_start_ts", "last_row") if pcarry.get(x)}
+    synced = _synced_until(pcarry)
+    if synced:
+        keep["inherited_synced_until_ts"] = synced
+    reached = max(int(prun.cursor), int(cur.get("start_row") or 0))
+    if cur.get("stream_id") == sid:
+        old = reached
+        m = min(max(int(k) - 1, 0), old // int(window))
+        return {"start_row": old, "state": RunnerState(cursor=old - m * int(window)), "carry": keep,
+                "chain_id": cur.get("chain_id") or uuid4().hex}
+    if continuing and binding.get("predecessor_stream_id") == cur.get("stream_id"):
+        carry = {"segment_start_ts": pcarry.get("segment_start_ts")}
+        if synced:
+            carry["inherited_synced_until_ts"] = synced
+        last = _last_row(c, cur["stream_id"])
+        if last:
+            carry["last_row"] = last
+            behind = int(last["row"]) + 1 - reached
+            if behind > 0:
+                carry["unscored_previous_rows"] = behind
+        count = int(prun.consecutive_alarm) if cur.get("scoring_key") == scoring_key else 0
+        return {"start_row": 0, "state": RunnerState(cursor=0, consecutive_alarm=count),
+                "carry": {**carry, "carried_count": count}, "chain_id": cur.get("chain_id") or uuid4().hex}
+    return {"start_row": 0, "state": RunnerState(cursor=0), "carry": {}, "chain_id": uuid4().hex}
+
+
+def _clean_score(s: Any) -> dict:
+    """``asdict(WindowScore)``，把 numpy 的布林與數值換成 JSON 原生型別（否則存檔時會變成字串 "False"——非空字串為真）。
+    健康度取 4 位、子分數取 3 位小數，與時間線（``score_timeline``）的點同一個寫法：待辦比較嚴重度時用的是存下來的值，
+    位數不同會把同一段每輪都當成「更嚴重」而多記一筆歷程。"""
+    body = asdict(s)
+    body["health_index"] = None if s.health_index is None else round(float(s.health_index), 4)
+    body["subscores"] = {k: round(float(v), 3) for k, v in (s.subscores or {}).items()}
+    body["hard_gates"] = {k: bool(v) for k, v in (s.hard_gates or {}).items()}
+    body["fwer"] = {k: float(v) for k, v in s.fwer.items()} if s.fwer else None
+    body["raw_alarm"] = None if s.raw_alarm is None else bool(s.raw_alarm)
+    body["persisted_alarm"] = bool(s.persisted_alarm)
+    body["consecutive"] = int(s.consecutive)
+    return body
+
+
+def _window_body(bundle: Any, s: Any, tail: TailSeg, columns: list[str], *, stream_id: str, epoch: dict, scorer: dict,
+                 tag_map: dict, stop_gap: float) -> dict:
+    """每段分數（§6.7）：``asdict(WindowScore)``＋資料時間、新段旗標、所屬段開始時間、資料的產品；評過分的段另有
+    SPE／T²／GSI 平均與可信度（與時間線同欄位），超標段另有層、RBC 排行前 5、主因偏高偏低（§6.5-5，與證據頁同一算法）；
+    因儀表值無效而無法判讀的段指名參數與原檔位置（M11）。"""
+    from .alarms import build_alarm_event
+    part = tail.frame.iloc[s.start - tail.c0:s.end - tail.c0]
+    start_ts, end_ts = tail.ts(s.start), tail.ts(s.end - 1)
+    body = _clean_score(s)
+    body.update(stream_id=stream_id, epoch_id=epoch["id"], model_label=scorer["label"],
+                model={"kind": scorer["kind"], "path": scorer["path"], "feature_map": scorer.get("feature_map")},
+                stop_gap_minutes=stop_gap, start_ts=start_ts, end_ts=end_ts, ts=start_ts, evaluated_at=end_ts,
+                new_segment=bool(tail.starts[s.start]), segment_start_ts=tail.segment_start_ts(s.start),
+                data_product=str(part["grade_label"].iloc[0]) if len(part) else None, region="live")
+    if s.status == "not_applicable":
+        return body
+    X = part[columns].to_numpy(dtype=float)
+    if s.status == "unavailable":
+        if "nonfinite_input" in (s.reasons or []):
+            bad = {}
+            for j, col in enumerate(columns):
+                rows = np.flatnonzero(~np.isfinite(X[:, j]))
+                if rows.size:
+                    bad[col] = {"rows": int(rows.size), "source_refs": [str(part["source_ref"].iloc[i]) for i in rows[:3]]}
+            body["invalid_inputs"] = bad
+        return body
+    m = bundle.health.mspc_
+    body.update(spe_mean=round(float(m.spe(X).mean()), 4), t2_mean=round(float(m.t2(X).mean()), 4),
+                gsi_mean=round(float(m.gsi(X).mean()), 4), confidence=round(float(bundle.health.confidence(X)), 4))
+    body["evidence_id"] = hashlib.sha256((str(getattr(bundle, "model_id", bundle.created_at)) + stream_dataset_name(stream_id)
+                                          + str(s.start) + str(s.end) + str(start_ts)).encode()
+                                         + np.ascontiguousarray(X).tobytes()).hexdigest()
+    if s.raw_alarm:
+        ev = build_alarm_event(bundle, s, X)
+        cols = list(bundle.x_columns)
+        body["top"] = [[str(tag_map.get(v, v)), round(float(sc), 4)] for v, sc in ev.top_contributors[:5]]
+        body["layers"] = {k: bool(v) for k, v in ev.layer_unhealthy.items()}
+        if ev.top_contributors:
+            raw = ev.top_contributors[0][0]
+            body["direction"] = direction_of(m.mean_, m.std_, X, cols.index(raw), variable=str(tag_map.get(raw, raw)))
+    return body
+
+
+def _stream_detail(w: dict) -> dict:
+    """待辦主因（§7.3）：取這一段已存的 RBC 排行、層與偏高偏低（評分時已用與證據頁同一算法算好，不重算）。"""
+    top = w.get("top") or []
+    layers = w.get("layers") or {}
+    return {"top_cause": str(top[0][0]) if top else "(見窗下鑽)",
+            "top_contributors": [[str(v), float(sc)] for v, sc in top],
+            "n_layers_consistent": sum(1 for k in ("L1", "L2", "L4") if layers.get(k)),
+            "direction": w.get("direction"), "confidence": w.get("confidence")}
+
+
+def _merge_judged(judged: dict | None, bodies: list[dict], stream_id: str) -> dict:
+    """這個 epoch 真的評過分的窗（逐輪累加；與 ``_scored_windows`` 同口徑，相鄰的區間接起來）。"""
+    out = dict(judged or {"from_ts": None, "until_ts": None, "from_row": None, "until_row": None,
+                          "data_key": f"stream|{stream_id}", "windows": []})
+    wins = [dict(x) for x in out.get("windows") or []]
+    for rng in _scored_windows(bodies, rows=True):
+        if wins and wins[-1].get("until_row") == rng["from_row"]:
+            wins[-1].update(until_ts=rng["until_ts"], until_row=rng["until_row"])
+        else:
+            wins.append(rng)
+    out["windows"] = wins
+    if wins:
+        out.update(from_ts=wins[0]["from_ts"], from_row=wins[0]["from_row"], until_ts=wins[-1]["until_ts"],
+                   until_row=wins[-1]["until_row"])
+    return out
+
+
+def _chain_points(con, key: str, chain_id: str | None, *, since: datetime | None = None) -> list[dict]:
+    """同一條資料流鏈（D-7 接續的前後資料流）所有 stream epoch 的已存分數，依資料時間串接（§7.1）。``since``＝只讀
+    結束時間不早於它的段（回看範圍；Rule 6）。"""
+    eps = [e for e in _epochs(con, key) if _family(e) == "stream" and e.get("chain_id") == chain_id]
+    if not eps:
+        return []
+    seq = {e["id"]: int(e.get("seq", 0)) for e in eps}
+    sql = "SELECT body FROM monitor_scores WHERE epoch_id IN (" + ",".join("?" * len(eps)) + ")"
+    args: list = [e["id"] for e in eps]
+    if since is not None:
+        sql += " AND json_extract(body, '$.end_ts') >= ?"
+        args.append(since.astimezone(timezone.utc).isoformat())
+    out = [json.loads(r["body"]) for r in con.execute(sql, args).fetchall()]
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    out.sort(key=lambda x: (_dt(x.get("start_ts")) or floor, seq.get(x.get("epoch_id"), 0), int(x.get("start") or 0)))
+    return out
+
+
+def _stream_since(carry: dict, *, window: int, k: int, every: float | None) -> datetime | None:
+    """同步待辦要讀的分數從哪裡開始（§7.1 回看範圍）：最新資料時間往回 30 天與最早一個未結束期間的開始取較早者，再往前
+    留 k+1 段的餘裕（一段異常剛好跨過邊界時仍看得到它的開頭）。這個 epoch 還沒完整同步過 → None（整條鏈都讀）。"""
+    if not carry.get("synced_all"):
+        return None
+    latest = _dt(carry.get("data_until_ts"))
+    if latest is None:
+        return None
+    start = latest - LOOKBACK
+    opened = _dt(carry.get("open_since_ts"))
+    if opened is not None:
+        start = min(start, opened)
+    margin = timedelta(seconds=(k + 1) * window * every) if every else timedelta(days=1)
+    return start - margin
+
+
+def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict, source: dict, scorer: dict,
+                 report: dict | None = None) -> dict:
+    """§6.5：綁了資料來源、有評分模型的線——用模型評收進來的新資料，存分數、同步待辦、寫線狀態。
+
+    ``report``＝套用版本的線（D2b）同一輪依檢查報告同步待辦的結果（D6；照舊），併進這條線的摘要。"""
+    assert c.sources is not None
+    sid = binding["stream_id"]
+    if report is not None:  # 依檢查報告同步時寫的提醒（例如報告與目前停機門檻不同）要留在線狀態上
+        row = _line_row(c.con, key)
+        report = {**report, "notices": [n for n in ((row[1] if row else {}).get("notices") or [])
+                                        if "不會即時評分" not in n]}
+    bundle = _load_scorer(c, scorer)
+    w = int(getattr(bundle, "window", None) or bundle.config.drift_window)
+    k = int(resolve_persistence_k(bundle))
+    fwer = bool(getattr(bundle, "compute_fwer", True))
+    fmap = scorer.get("feature_map") or {}
+    columns = [str(fmap.get(col, col)) for col in bundle.x_columns]
+    contract = binding.get("contract") or {}
+    every = float(contract["sample_seconds"]) if contract.get("sample_seconds") else None
+    gap = float(eff["value"])
+    model_info = {"id": scorer["id"], "kind": scorer["kind"], "version": scorer.get("version"), "label": scorer["label"],
+                  "path": scorer["path"], "bundle_model_id": getattr(bundle, "model_id", None),
+                  "created_at": bundle.created_at, "feature_map": scorer.get("feature_map")}
+    scoring_key = _digest([scorer["kind"], scorer["id"], model_info["bundle_model_id"], w, w, k, fwer, gap, True,
+                           SEGMENT_RULE, every, columns])
+    digest = _digest(["stream", sid, scoring_key])
+    fam = [e for e in _epochs(c.con, key) if _family(e) == "stream"]
+    cur = fam[-1] if fam else None
+    plan = None
+    if cur is not None and cur.get("settings_digest") == digest:
+        grades = (cur.get("settings") or {}).get("grades")
+    else:
+        grades = _scorer_grades(bundle, scorer, w)
+        plan = _stream_plan(c, cur, binding, w, k, scoring_key)
+    settings = {**_settings(eff, c.pstate), "window": w, "step": w, "persistence_k": k, "compute_fwer": fwer,
+                "grades": grades, "steady_only": True, "sample_seconds": every}
+    epoch = resolve_epoch(c.con, key, digest, {
+        "line": ref, "mode": "stream", "stream_id": sid, "model": model_info, "scoring_key": scoring_key,
+        "binding": {"id": binding["id"], "revision": binding["revision"], "action": binding.get("action"),
+                    "spec": binding.get("spec")},
+        "chain_id": (plan or {}).get("chain_id") or (cur or {}).get("chain_id"),
+        "start_row": (plan or {}).get("start_row", 0), "carry_from": (cur or {}).get("id"),
+        "settings": settings, "policy_version": int(c.pstate.get("version", 0))}, c.now)
+    version, carry = _state(c.con, epoch["id"])
+    state = _runner(c.con, epoch["id"])
+    if state is None:
+        if plan is not None and version == 0:  # 新 epoch：先存起點與承接值（之後每輪都從這裡接，重算起點不會遺失）
+            state, carry = plan["state"], dict(plan["carry"])
+        else:
+            state = RunnerState(cursor=int(epoch.get("start_row") or 0))
+        version = _put_state(c.con, epoch["id"], version, carry, runner=state)
+    problems = c.sources.contract_problems(binding, bundle, scorer.get("record"), columns=columns)
+    if problems:
+        return _stream_blocked(c, p, ref, key, eff, epoch, source, scorer, report, state="contract", failed=True,
+                               message="契約不符，這條線不評分：" + "；".join(problems))
+    base_src = c.sources.stream(sid, columns)
+    n = len(base_src)
+    if n < state.cursor:  # 資料流只增不改：變短＝被換成較舊的檔（例如從備份還原），不能拿錯位的列號接著評
+        raise ValueError(f"資料流只有 {n} 列，比上次已評到的第 {state.cursor} 列還少（可能從備份還原了較舊的資料流），"
+                         "自動監控不評分；請確認 HEALTH_INDEX_DATA_DIR 與資料流檔。")
+    src = _View(base_src, n, bundle.x_columns)
+    tail = tail_segments(src, cursor=state.cursor, n=n, stop_gap_minutes=gap, sample_seconds=every, grades=grades,
+                         steady_only=True, carry=carry)
+    cadence = stop_gap_conflict(tail.frame, stop_gap_minutes=gap, sample_seconds=every)
+    if cadence is not None:  # 門檻不大於取樣間隔：每一筆都會被當成停機——不評分、不開案，講對原因（stopgap §3.5）
+        text = stop_gap_conflict_message(cadence, gap, source=eff["source"],
+                                         line_name=ref.get("display_name") or p.get("display_name"), short=True)
+        return _stream_blocked(c, p, ref, key, eff, epoch, source, scorer, report, state="stop_gap_conflict",
+                               failed=False, message=text,
+                               conflict={"sample_seconds": cadence, "suggest": suggest_stop_gap_minutes(cadence)})
+    if state.cursor == 0 and state.consecutive_alarm and len(tail.starts) and (tail.starts[0] or tail.seg[0] < 0):
+        state = RunnerState(cursor=0, consecutive_alarm=0)  # 接續的資料流第一列就是新段（中間停機）：承接的計數歸零
+    start_row = int(epoch.get("start_row") or 0)
+    warm_left = max(0, (start_row - state.cursor) // w)
+    scores, new_state = poll_once(bundle, src, state, window=w, step=w, persistence_k=k, compute_fwer=fwer,
+                                  max_windows_per_poll=c.max_windows + warm_left, segments=tail.seg)
+    warm = [s for s in scores if s.start < start_row]
+    stored = [s for s in scores if s.start >= start_row]
+    if warm:  # 主代理裁定：重算的窗只用來算連續計數，不存、不開案；記下來供說明與追溯
+        carry["warmup"] = {"from_row": int(warm[0].start), "windows": len(warm), "consecutive": int(warm[-1].consecutive)}
+    tag_map = demo.tag_map_for(c.models_dir, p["dataset"])
+    bodies = [_window_body(bundle, s, tail, columns, stream_id=sid, epoch=epoch, scorer=scorer, tag_map=tag_map,
+                           stop_gap=gap) for s in stored]
+    if new_state.cursor - 1 >= tail.c0:
+        carry["segment_start_ts"] = tail.segment_start_ts(new_state.cursor - 1)
+    data_ts = tail.ts(n - 1) if n else carry.get("newest_data_ts", carry.get("data_until_ts"))
+    backlog = max(0, (n - new_state.cursor) // w)
+    # 主代理裁定：證據的「已讀到」＝游標。積壓還沒評完時只到這一輪真的評到的列（還沒評的積壓不算已讀到，否則積壓期間
+    # 關案、之後才評到的超標全被當成關案前看過，紅框不出現）；積壓評完時含尾端湊不滿一段的列（原裁定）。
+    until_row = n if backlog == 0 else int(new_state.cursor)
+    until_ts = data_ts if backlog == 0 else (tail.ts(until_row - 1) or carry.get("data_until_ts"))
+    carry.update(data_until_ts=until_ts, data_until_row=until_row, newest_data_ts=data_ts, stream_id=sid,
+                 judged=_merge_judged(carry.get("judged"), bodies, sid),
+                 n_windows=int(carry.get("n_windows") or 0) + len(bodies))
+    first = min((e for e in _epochs(c.con, key) if _family(e) == "stream"), key=lambda e: int(e.get("seq", 0)))
+    if first["id"] == epoch["id"] and not carry.get("takeover_until_ts") and data_ts:
+        carry["takeover_until_ts"] = data_ts  # Q-M2：第一次接手時已經在資料流裡的資料＝補評歷史資料
+    version = _put_state(c.con, epoch["id"], version, carry, [(int(s.start), b) for s, b in zip(stored, bodies)],
+                         runner=new_state)
+    points = _chain_points(c.con, key, epoch.get("chain_id"), since=_stream_since(carry, window=w, k=k, every=every))
+    evidence = {"source_mode": "stream", "model_key": scorer["id"], "model_label": scorer["label"],
+                "model_version": bundle.created_at, "stream_id": sid, "epoch_id": epoch["id"], "stop_gap_minutes": gap,
+                "data_source": (binding.get("spec") or {}).get("title")}
+    if scorer["unverified"]:
+        evidence[activation.EVIDENCE_FLAG] = True
+    _v, first_carry = _state(c.con, first["id"])
+    sync = sync_incidents(c, p=p, ref=ref, key=key, epoch=epoch, points=points, carry=carry, version=version,
+                          evidence=evidence, title_prefix=activation.PERFORMANCE_UNVERIFIED if scorer["unverified"] else None,
+                          eff=eff, detail=_stream_detail, binding_id=scorer.get("binding_id"), stream=True,
+                          takeover=_dt(first_carry.get("takeover_until_ts")))
+    return _finish_stream(c, p, ref, key, eff, epoch, source, scorer, report, points=points, carry=carry, sync=sync,
+                          new_scores=len(bodies), backlog=backlog)
+
+
+def _stream_body(c: _Ctx, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict) -> dict:
+    return {"line": ref, "line_key": key, "mode": "stream", "epoch_id": epoch["id"],
+            "epoch": {"reason": epoch.get("reason"), "started_at": epoch.get("started_at"), "note": epoch.get("note"),
+                      "changes": epoch.get("changes") or []},
+            "source": source, "stream_id": epoch.get("stream_id"),
+            "scorer": {"kind": scorer["kind"], "label": scorer["label"], "unverified": scorer["unverified"],
+                       "prefix": scorer.get("prefix")},
+            "stop_gap": {"minutes": eff["value"], "source": eff["source"], "policy_version": int(c.pstate.get("version", 0))}}
+
+
+def _stream_last(c: _Ctx, source: dict, ok: bool, stage: str, message: str) -> dict:
+    if not source.get("ok"):
+        message = f"這一輪{source['message']}；評分：{message}"
+    return {"at": c.now, "run_id": c.run_id, "ok": bool(ok and source.get("ok")),
+            "stage": stage if source.get("ok") else "source", "message": message,
+            "ingest_run_id": source.get("ingest_run_id")}
+
+
+def _with_report(body: dict, out: dict, report: dict | None) -> dict:
+    """套用版本的線（D2b）：依檢查報告同步待辦（D6）的結果併進這條線的摘要；任一邊失敗＝這條線本輪失敗。"""
+    if report is None:
+        return out
+    body["report"] = {k: report.get(k) for k in ("ok", "message", "created", "merged", "unchanged", "skipped")}
+    body["notices"] = list(body.get("notices") or []) + list(report.get("notices") or [])
+    out = dict(out)
+    for k in ("created", "merged", "unchanged", "skipped"):
+        out[k] = int(out.get(k) or 0) + int(report.get(k) or 0)
+    if report.get("failed"):
+        out.update(ok=False, failed=True, message=f"{out.get('message')}；檢查報告的待辦：{report.get('message')}")
+    return out
+
+
+def _stream_blocked(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict,
+                    report: dict | None, *, state: str, failed: bool, message: str,
+                    conflict: dict | None = None) -> dict:
+    """契約不符（M21）或停機門檻不大於取樣間隔（E4）：這輪不評分、不開案；燈號灰色並寫明原因（首頁據此放按鈕）。"""
+    body = _stream_body(c, ref, key, eff, epoch, source, scorer)
+    body.update(scoring={"state": state, "text": f"未進行——{message}"},
+                light={"state": state, "tone": "gray", "text": message, **({"stop_gap_conflict": conflict} if conflict else {})},
+                last=_stream_last(c, source, False, state, message), notices=[message], backlog_windows=None)
+    out = {"ok": False, "failed": bool(failed or not source.get("ok")), "mode": "stream", "message": body["last"]["message"]}
+    out = _with_report(body, out, report)
+    _write_line(c.con, key, body, c.now)
+    return out
+
+
+def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict,
+                   report: dict | None, *, points: list[dict], carry: dict, sync: dict, new_scores: int,
+                   backlog: int) -> dict:
+    """§6.5-6／7：線狀態（燈號＝最後一個可評分段，與 _current_window 同定義）、還有幾段等評分、資料停止更新提醒、無法判讀
+    的位置（Q-M3）、換模型／改門檻的說明。"""
+    evaluated = [x for x in points if x.get("status") != "not_applicable"]
+    last = evaluated[-1] if evaluated else None
+    gap = float(eff["value"])
+    notices = []
+    if scorer["kind"] == "workspace":
+        notices.append(f"這條線使用資料管理套用的版本（{scorer.get('prefix')}）：收進來的新資料用這個版本即時評分（停機門檻用"
+                       f"這條線目前的設定 {gap:g} 分鐘），每件待辦標「{activation.PERFORMANCE_UNVERIFIED}」；依檢查報告開的"
+                       "待辦另外保留。")
+    elif scorer["unverified"]:
+        notices.append(f"這條線的現役模型 {scorer['label']} 是以「{activation.PERFORMANCE_UNVERIFIED}」啟用的現役模型（抓不抓得到"
+                       f"偏移沒有驗證過）：照常評分、開待辦，每件待辦標「{activation.PERFORMANCE_UNVERIFIED}」；沒有告警不代表"
+                       "沒有偏移。")
+    if backlog:
+        notices.append(f"還有 {backlog} 段資料等下一輪評分（每輪最多評 {c.max_windows} 段，不跳過）。")
+    if carry.get("unscored_previous_rows") and epoch.get("reason") == "stream_changed":
+        notices.append(f"改收新的資料流時，舊資料流還有 {carry['unscored_previous_rows']} 筆沒有評到，之後也不會再評。")
+    bad = [x for x in evaluated if x.get("status") == "unavailable"]
+    if bad:
+        where = "；".join(f"{col} 在 {'、'.join(v.get('source_refs') or [])}"
+                         for col, v in (bad[-1].get("invalid_inputs") or {}).items())
+        notices.append(f"有 {len(bad)} 段無法判讀（最近一段 {_short(bad[-1].get('start_ts'))}" + (f"：{where}" if where else "")
+                       + "）；之後的段照常評分。")
+    newest, now = _dt(carry.get("newest_data_ts") or carry.get("data_until_ts")), _dt(c.now)
+    interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
+    if newest is not None and now is not None and (now - newest) > timedelta(minutes=gap + interval):
+        notices.append(f"最後一筆資料是 {_short(newest.isoformat())}，已超過這條線的停機門檻 {gap:g} 分鐘沒有新資料"
+                       f"（自動監控每 {interval:g} 分鐘一輪）。可能是停機，或來源停止匯出。")
+    if sync.get("skipped"):
+        notices.append(f"有 {sync['skipped']} 段持續異常落在已判過的時段、沒有對應的舊待辦；依規則沒有另開新案。")
+    ok = bool(sync.get("ok", True))
+    # 主代理（第 3 輪複驗 minor）：n_windows 只算目前這組評分設定（epoch）之後評的段，改門檻或換模型後從 0 起算；
+    # 寫「共 0 段」會讓人以為這條線沒有分數（之前的段仍在，見產線明細）。
+    message = sync.get("message") or (f"目前的評分設定已評 {carry.get('n_windows', 0)} 段（本輪新評 {new_scores} 段）；"
+                                      f"待辦：新開 {sync['created']} 件、併入 {sync['merged']} 件")
+    scored_until = last.get("end_ts") if last else None
+    body = _stream_body(c, ref, key, eff, epoch, source, scorer)
+    light: dict[str, Any]
+    if last is None:
+        light = {"state": "none", "tone": "gray", "text": "還沒有可評分的完整時段"}
+    else:
+        light = {"state": last.get("status"), "tone": {"alarm": "red", "pending": "amber", "healthy": "green"}.get(
+                     str(last.get("status")), "gray"),
+                 "health": last.get("health_index"), "consecutive": last.get("consecutive"),
+                 "evidence_time": last.get("end_ts"), "window": [last.get("start"), last.get("end")],
+                 "stream_id": last.get("stream_id"), "reasons": last.get("reasons") or [],
+                 "invalid_inputs": last.get("invalid_inputs")}
+    body.update(scoring={"state": "scored", "text": f"自動監控 {scorer['label']}｜已評到 "
+                                                     f"{_short(scored_until) if scored_until else '（尚未評到任何一段）'}｜"
+                                                     f"還有 {backlog} 段等評分"},
+                light=light, last=_stream_last(c, source, ok, "done" if ok else "incidents", message),
+                scored_until_ts=scored_until, data_until_ts=carry.get("data_until_ts"),
+                newest_data_ts=carry.get("newest_data_ts") or carry.get("data_until_ts"),
+                n_windows=carry.get("n_windows", 0), backlog_windows=backlog,
+                interrupted_alarms=interrupted_alarms(evaluated), notices=notices,
+                incidents={k: sync.get(k, 0) for k in ("created", "merged", "unchanged", "skipped")})
+    out = {"ok": bool(ok and source.get("ok")), "failed": not (ok and source.get("ok")), "mode": "stream",
+           "new_scores": new_scores, "message": body["last"]["message"],
+           **{k: sync.get(k, 0) for k in ("created", "merged", "unchanged", "skipped")}}
+    if sync.get("switched"):
+        out["switched"] = True
+    out = _with_report(body, out, report)
+    _write_line(c.con, key, body, c.now)
+    return out
+
+
 # ---------------------------------------------------------------- 待辦同步（§7.4，冪等、無快取）
 
 def _scored_windows(points: list[dict], *, rows: bool) -> list[dict]:
@@ -822,7 +1473,8 @@ def _add_span(spans: list[list], kind: str, cur: tuple | None) -> None:
     spans[:] = keep
 
 
-def _create_rule(c: _Ctx, key: str, epoch: dict, judged: dict) -> tuple[Any, Any]:
+def _create_rule(c: _Ctx, key: str, epoch: dict, judged: dict, *, stream: bool = False,
+                 takeover: datetime | None = None) -> tuple[Any, Any]:
     """回傳 ``(allowed(ep, kind) -> bool, backfill(ep) -> bool)``。
 
     allowed：已被之前的 epoch 判過的資料（確認點落在之前 epoch **真的評過分的窗**內——``judged["windows"]``，不評分與
@@ -833,7 +1485,9 @@ def _create_rule(c: _Ctx, key: str, epoch: dict, judged: dict) -> tuple[Any, Any
     backfill（使用者裁決 Q-M2）：這段資料是自動監控**第一次接手這條線**時就已存在的舊資料（目前就是第一個 epoch，或
     確認點落在第一個 epoch 讀到的整段資料範圍內——含當時不評分、無法判讀的窗）→ 標「補評歷史資料」。標示跟著資料走：
     同一段舊資料晚一點才補開（例如第一次接手時跨停機不評分、改門檻後才評到），仍標補評。不改成「第一個真的評到這段
-    資料的 epoch」：之後才讀到的新資料（stream）也是第一次被評到，那樣會把即時告警全標成補評。"""
+    資料的 epoch」：之後才讀到的新資料（stream）也是第一次被評到，那樣會把即時告警全標成補評。
+    ``stream=True``（批次 6）：資料流一直長大，「第一次接手時就已存在的資料」＝第一個 stream epoch 第一次評分時資料流
+    已有的資料（``takeover``＝當時最後一列的時間）；之後才收進來的是即時資料，不標補評。"""
     prior = [e for e in _epochs(c.con, key) if e["id"] != epoch["id"]]
     ranges, first = [], []
     opened: dict[str, list[tuple[str, tuple | None]]] = {}
@@ -868,6 +1522,9 @@ def _create_rule(c: _Ctx, key: str, epoch: dict, judged: dict) -> tuple[Any, Any
         return any(_overlap(span, s) for e in hits for k, s in opened.get(e["id"], []) if k == kind)
 
     def backfill(ep: dict) -> bool:
+        if stream:
+            ts = _dt(ep.get("confirmed_ts"))
+            return takeover is not None and ts is not None and ts <= takeover
         return epoch.get("reason") == "first" or bool(judged_by(ep, first, scored=False))
     return allowed, backfill
 
@@ -882,24 +1539,99 @@ def _lookback(points: list[dict], eps: list[dict]) -> datetime | None:
     return min([start, *open_starts])
 
 
+def _freeze_ended(plans: list[dict], points: list[dict]) -> None:
+    """stream（批次 6）：已結束的期間（解除、換段）之後不會再有新的超標窗併進來；它的證據「已讀到的資料」固定為結束它的
+    那一段（解除段，或期間之後的第一段），不隨每輪新資料改變——否則每一輪都要改寫回看範圍內每一件舊待辦（證據內容須是
+    確定性的；``upsert_episode`` 說明）。仍在進行的期間照主代理裁定帶這次實際讀到的資料範圍（after_close 的基準）。"""
+    for pl in plans:
+        ep = pl["episode"]
+        if ep.get("end_reason") is None:
+            continue
+        if ep.get("cleared_ts"):
+            until_ts, until_row = ep["cleared_ts"], ep.get("cleared_row")
+        else:
+            last = _dt(ep.get("last_seen_ts"))
+            nxt = next((x for x in points if last is not None and (_dt(x.get("end_ts")) or last) > last), None)
+            end = _dt(nxt.get("end_ts")) if nxt is not None else None
+            until_ts = end.isoformat() if end is not None else ep.get("last_seen_ts")
+            until_row = nxt.get("end") if nxt is not None and end is not None else ep.get("last_seen_row")
+        pl["evidence"]["data_until_ts"], pl["evidence"]["data_until_row"] = until_ts, until_row
+
+
+def _synced_until(carry: dict) -> str | None:
+    """stream：這個 epoch（含承接自同一條資料流鏈之前的 epoch）已把哪個資料時間以前**結束**的期間完整寫成待辦。"""
+    vals = [t for t in (_dt(carry.get("synced_until_ts")), _dt(carry.get("inherited_synced_until_ts"))) if t is not None]
+    return max(vals).isoformat() if vals else None
+
+
+def _ended_ts(ep: dict, points: list[dict]) -> datetime | None:
+    """已結束期間是被哪一段結束的（那一段的結束時間）：解除＝解除段；換段＝最後超標之後第一個新段／不評分的段
+    （``episodes.incident_episodes`` 的同一規則）。進行中或找不到 → None。"""
+    if ep.get("end_reason") is None:
+        return None
+    if ep.get("end_reason") == "cleared":
+        return _dt(ep.get("cleared_ts"))
+    last = _dt(ep.get("last_seen_ts"))
+    for x in points:
+        end = _dt(x.get("end_ts"))
+        if last is not None and end is not None and end > last and (x.get("new_segment")
+                                                                    or x.get("status") == "not_applicable"):
+            return end
+    return None
+
+
+def _drop_final(inc: IncidentStore, ref: dict, todo: list[dict], points: list[dict], synced: datetime) -> list[dict]:
+    """stream 新 epoch（第 2 輪驗證者）：同一條資料流鏈之前的 epoch 已寫好的已結束期間（結束它的那一段不晚於它們最後一次
+    成功同步時已讀到的資料）不再改寫——否則每換一次設定就多一筆掛新設定的證據（那段其實是舊設定評的）與一筆歷程，
+    已關案的案也一樣。事件檔裡沒有它、它還停在進行中，或重疊的待辦裡還沒有這條資料流鏈的證據（被還原成較舊的版本）
+    → 照常補回（D-19）。邊界用 ``<=``：結束這件的那一段剛好是上次同步讀到的最後一段時，它也已經寫好了。"""
+    final = []
+    for pl in todo:
+        ended = _ended_ts(pl["episode"], points)
+        if ended is not None and ended <= synced:
+            final.append(pl)
+    if not final:
+        return todo
+    # 這條資料流鏈自己寫過的證據鍵（與 incident_plans 的 key 同格式）：只有已併入它們的已結束待辦才算「已寫好」
+    keys = {f"stream|{x['epoch_id']}" for x in points if x.get("epoch_id")}
+    have = inc.has_ended_episodes(line=ref, pairs=[(pl["kind"], pl["episode"]) for pl in final], evidence_keys=keys)
+    skip = {id(pl) for pl, h in zip(final, have) if h}
+    return [pl for pl in todo if id(pl) not in skip]
+
+
 def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points: list[dict], carry: dict, version: int,
-                   evidence: dict, title_prefix: str | None, eff: dict, detail: Any, binding_id: str | None = None) -> dict:
+                   evidence: dict, title_prefix: str | None, eff: dict, detail: Any, binding_id: str | None = None,
+                   stream: bool = False, takeover: datetime | None = None) -> dict:
     """由這個 epoch 的已存分數推出持續異常期間，逐件 ``upsert_episode``（§7.4）。冪等：內容相同 → 不寫檔；
     不靠「已同步」快取——事件檔被還原成較舊的版本，下一輪照算就把缺的補回、不重複（D-19）。
 
     寫入在 ``legacy_write_guard``（static）／``head_write_guard``（workspace，使用版本必須仍是這次評分的那一份）
     之內，與資料管理「套用」互斥；監控表一律在 guard 之外寫（呼叫端）。回傳 {created, merged, unchanged, skipped,
-    blocked, ok, message, ...}。"""
+    blocked, ok, message, ...}。
+
+    ``stream=True``（批次 6）：``points``＝同一條資料流鏈各 epoch 的分數（§7.1）；已結束期間的證據範圍固定
+    （``_freeze_ended``）；補評歷史資料依 ``takeover``（``_create_rule``）；另記最早一個未結束期間的開始
+    （``open_since_ts``，下一輪回看範圍用）。"""
     out: dict[str, Any] = {"created": 0, "merged": 0, "unchanged": 0, "skipped": 0, "line_deleted": 0, "ok": True,
                            "message": None, "blocked": None}
     plans = demo.incident_plans(points, key=f"{epoch['mode']}|{epoch['id']}", evidence=evidence, detail=detail,
                                 until_ts=carry.get("data_until_ts"), until_row=carry.get("data_until_row"))
     full = not carry.get("synced_all")
+    if stream:
+        _freeze_ended(plans, points)
+        opened = [t for t in (_dt(pl["episode"].get("start_ts")) for pl in plans
+                              if pl["episode"].get("end_reason") is None) if t is not None]
+        open_since = min(opened).isoformat() if opened else None
+        if open_since != carry.get("open_since_ts"):
+            carry = {**carry, "open_since_ts": open_since}
+            version = _put_state(c.con, epoch["id"], version, carry)
+    # stream：成功同步後記下這次已讀到的資料時間——之前結束的期間都已寫好，之後同一條鏈的新 epoch 不再改寫（_drop_final）
+    synced_mark = {"synced_until_ts": carry.get("data_until_ts")} if stream and carry.get("data_until_ts") else {}
     if not plans:  # 沒有任何持續異常：判決照樣生效（之後的 epoch 依「已判過」處理）
-        if full:
-            _put_state(c.con, epoch["id"], version, {**carry, "synced_all": True})
+        if full or any(carry.get(k) != v for k, v in synced_mark.items()):
+            _put_state(c.con, epoch["id"], version, {**carry, "synced_all": True, **synced_mark})
         return out
-    allowed, backfill = _create_rule(c, key, epoch, carry.get("judged") or {})
+    allowed, backfill = _create_rule(c, key, epoch, carry.get("judged") or {}, stream=stream, takeover=takeover)
     cutoff = None if full else _lookback(points, [pl["episode"] for pl in plans])
     todo = [pl for pl in plans if cutoff is None or (_dt(pl["episode"].get("last_seen_ts")) or cutoff) >= cutoff]
     blocks = c.st.blocks("open_incident", p["id"])
@@ -910,6 +1642,9 @@ def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points
     spans: list[list] = [list(x) for x in carry.get("opened_spans") or []]
     before = copy.deepcopy(spans)
     inc = IncidentStore(c.incidents)
+    inherited = _dt(carry.get("inherited_synced_until_ts")) if stream else None
+    if inherited is not None:
+        todo = _drop_final(inc, ref, todo, points, inherited)
     created_at = ref.get("created_at")
 
     def alive() -> bool:
@@ -934,17 +1669,19 @@ def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points
                 display_name=ref.get("display_name") or p.get("display_name"), title_prefix=title_prefix,
                 now=c.now, create=ok_create, note=epoch.get("note"), backfill=backfill(plan["episode"]),
                 open_note=_epoch_note(str(epoch.get("reason") or "first"), list(epoch.get("changes") or []),
-                                      str(epoch.get("started_at") or c.now), opening=True),
+                                      str(epoch.get("started_at") or c.now), opening=True, mode=epoch.get("mode")),
                 **plan)
             out[outcome] = out.get(outcome, 0) + 1
             if outcome == "line_deleted":
                 break
             if outcome in ("created", "merged", "unchanged"):  # 這個 epoch 真的開過或併入過的期間：之後的 epoch 只有
                 _add_span(spans, kind, _span(plan["episode"]))  # 這些可以補開（_create_rule）
+    if out.get("line_deleted"):
+        synced_mark = {}
     # 監控表在 guard 外寫：第一次完整同步成功後，之後每輪只看回看範圍內的期間（§7.1）；開過／併入過的期間只增不減
-    if full or spans != before:
+    if full or spans != before or any(carry.get(k) != v for k, v in synced_mark.items()):
         _put_state(c.con, epoch["id"], version, {**carry, "synced_all": True if full else carry.get("synced_all"),
-                                                 "opened_spans": spans})
+                                                 "opened_spans": spans, **synced_mark})
     return out
 
 
@@ -1134,21 +1871,108 @@ def status(models_dir: Any, data_dir: Any, *, now: Any = None) -> dict:
     return out
 
 
-def line_view(data_dir: Any, line_ref: dict, *, since: Any = None) -> dict:
+def _mark_text(epoch: dict) -> str:
+    """產線明細／證據頁時間線上換 epoch 的標註（§9.2）：例「10/08 09:12 改用 v3」「10/08 10:00 停機門檻 30→120」。"""
+    parts = []
+    for ch in epoch.get("changes") or []:
+        if ch["item"] == "model":
+            parts.append(f"改用 {ch['to']}")
+        elif ch["item"] == "stop_gap_minutes":
+            parts.append(f"停機門檻 {float(ch['from']):g}→{float(ch['to']):g}")
+        elif ch["item"] == "stream":
+            parts.append("改收新的資料流")
+        elif ch["item"] == "mode":
+            parts.append("開始即時評分")
+    return f"{_short(epoch.get('started_at'))} " + ("、".join(parts) or "評分設定改變")
+
+
+def _stream_view(con, key: str, epochs: list[dict]) -> dict | None:
+    """即時線（目前用 stream 方式評分）的逐段分數（產線明細、證據頁與首頁同一份已存分數；C1）：同一條資料流鏈、最近
+    ``STREAM_VIEW_DAYS`` 天的資料時間（Rule 6）；每段帶評分的模型版本與停機門檻；換 epoch 的點給圖上標示。"""
+    fam = [e for e in epochs if _family(e) == "stream"]
+    if not fam:
+        return None
+    cur = fam[-1]
+    _v, carry = _state(con, cur["id"])
+    latest = _dt(carry.get("data_until_ts"))
+    since = latest - timedelta(days=STREAM_VIEW_DAYS) if latest is not None else None
+    pts = _chain_points(con, key, cur.get("chain_id"), since=since)
+    marks = []
+    chain = [e for e in fam if e.get("chain_id") == cur.get("chain_id")]
+    for e in chain[1:]:
+        first = next((x for x in pts if x.get("epoch_id") == e["id"]), None)
+        if first is not None:
+            marks.append({"ts": first.get("start_ts"), "start": first.get("start"), "text": _mark_text(e)})
+    settings = cur.get("settings") or {}
+    return {"points": pts, "marks": marks, "stream_id": cur.get("stream_id"), "epoch": cur,
+            "window": settings.get("window"), "persistence_k": settings.get("persistence_k"),
+            "stop_gap_minutes": settings.get("stop_gap_minutes"), "stop_gap_source": settings.get("stop_gap_source"),
+            "since": since.isoformat() if since is not None else None, "days": STREAM_VIEW_DAYS}
+
+
+def line_view(data_dir: Any, line_ref: dict, *, since: Any = None, points: bool = False) -> dict:
     """產線明細與證據頁讀這條線的監控紀錄（唯讀）：``{line: 線狀態或 None, epochs: [...], current: 目前 epoch}``。
-    跨 epoch 的換模型、改門檻點給畫面標示（§9.2）；stream 線的逐段分數在批次 6 才由這裡供圖。"""
+    跨 epoch 的換模型、改門檻點給畫面標示（§9.2）。``points=True``（批次 6）另回 ``stream``＝即時線的逐段分數
+    （``_stream_view``；這條線沒有用 stream 方式評過分 → None）。"""
     key = line_key(line_ref)
     with _ro(data_dir) as con:
         if con is None:
-            return {"line": None, "epochs": [], "current": None}
-        row = con.execute("SELECT body FROM monitor_lines WHERE line_key=?", (key,)).fetchone()
+            return {"line": None, "epochs": [], "current": None, **({"stream": None} if points else {})}
+        row = con.execute("SELECT body, updated_at FROM monitor_lines WHERE line_key=?", (key,)).fetchone()
         epochs = sorted((json.loads(r["body"]) for r in
                          con.execute("SELECT body FROM monitor_epochs WHERE line_key=?", (key,)).fetchall()),
                         key=lambda e: int(e.get("seq", 0)))
+        stream = _stream_view(con, key, epochs) if points else None
     if since is not None:
         lo = _dt(since)
         epochs = [e for e in epochs if lo is None or (_dt(e.get("started_at")) or lo) >= lo]
-    return {"line": json.loads(row["body"]) if row else None, "epochs": epochs, "current": epochs[-1] if epochs else None}
+    body = {**json.loads(row["body"]), "updated_at": row["updated_at"]} if row else None
+    out = {"line": body, "epochs": epochs, "current": epochs[-1] if epochs else None}
+    if points:
+        out["stream"] = stream
+    return out
+
+
+def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) -> dict:
+    """首頁即時線的燈號（M22、C2；§9.1）：讀自動監控已存的線狀態（最後一個可評分段，與 ``demo._current_window`` 同
+    定義），**不重算資料集**。回傳要併進首頁 asset 的欄位（status／health／alarm／pending／evidence_time／
+    unavailable_reason／stop_gap_conflict）。
+
+    自動監控超過停擺門檻（3 倍監控間隔）沒有更新這條線 → ``status="stale"``（灰色「過期」），附最後結果的時間——不能
+    一直顯示最後一次的綠燈（綠燈不能當放行依據）。"""
+    base = {"stream": True, "health": None, "alarm": None, "pending": False, "evidence_time": None}
+    light = (body or {}).get("light") if (body or {}).get("mode") == "stream" else None
+    if not light:
+        return {**base, "status": "data_unavailable",
+                "unavailable_reason": "自動監控還沒有評過這條線收進來的新資料（綁了資料來源的線，燈號依即時評分）。"}
+    state = str(light.get("state"))
+    base["evidence_time"] = light.get("evidence_time")
+    verdict = {"alarm": "持續告警", "pending": "待確認（單次超標）", "healthy": "健康", "unavailable": "無法判讀"}.get(state)
+    upd, now_dt = _dt((body or {}).get("updated_at")), _dt(_ts(now))
+    stall = (interval or float(policy.SETTINGS["monitor_interval_minutes"].default)) * STALL_FACTOR
+    if upd is None or now_dt is None or (now_dt - upd) > timedelta(minutes=stall):
+        last = f"最後結果：{_short(light.get('evidence_time'))} {verdict}" if verdict else "最後一次沒有可評分的結果"
+        return {**base, "status": "stale",
+                "unavailable_reason": f"過期：自動監控已超過 {stall:g} 分鐘沒有更新這條線（{last}；更新於 {_short(upd.isoformat()) if upd else '未記錄'}）。"
+                                      "現在的狀態未知，請確認自動監控是否在執行。"}
+    last_run = (body or {}).get("last") or {}
+    if not last_run.get("ok", True) and last_run.get("stage") in ("error", "config"):
+        # 這一輪評分本身失敗（模型讀不到、使用版本無法判斷…）：燈號不能停在上一次的結果
+        return {**base, "status": "data_unavailable", "unavailable_reason": f"這條線本輪沒有評分：{last_run.get('message')}"}
+    health = light.get("health")
+    if state == "alarm":
+        return {**base, "status": "alarm", "alarm": True, "health": round(float(health), 3)}
+    if state in ("pending", "healthy"):
+        return {**base, "status": "healthy", "alarm": False, "pending": state == "pending", "health": round(float(health), 3)}
+    if state == "stop_gap_conflict":
+        return {**base, "status": "data_unavailable", "unavailable_reason": light.get("text"),
+                "stop_gap_conflict": light.get("stop_gap_conflict")}
+    if state == "unavailable":
+        where = "；".join(f"{col} 在 {'、'.join(v.get('source_refs') or [])}"
+                         for col, v in (light.get("invalid_inputs") or {}).items())
+        return {**base, "status": "data_unavailable",
+                "unavailable_reason": "最後一段無法判讀" + (f"（{where}）" if where else "") + "；下一段照常評分。"}
+    return {**base, "status": "data_unavailable", "unavailable_reason": light.get("text") or "還沒有可評分的完整時段。"}
 
 
 # ---------------------------------------------------------------- 指令列

@@ -527,19 +527,24 @@ def _timeline_scope(bundle, frame, window: int, stop_gap_minutes: float) -> dict
     """
     from .workspace_datasets import applicable_mask
 
-    grade = frame[GRADE_LABEL] if GRADE_LABEL in frame.columns else None
-    rows = getattr(bundle, "training_rows", None)
-    rows = list(rows) if rows is not None else []
-    if grade is None or not rows or max(rows) >= len(frame) or min(rows) < 0:
-        model_grades, thin = None, []
-    else:
-        counts = grade.iloc[rows].value_counts()
-        model_grades = sorted(counts.index.tolist())
-        thin = sorted(g for g, c in counts.items() if c < window)
+    model_grades, thin = model_grades_of(bundle, frame, window)
     applicable = applicable_mask(frame, model_grades)
     codes = segment_starts(frame, stop_gap_minutes=stop_gap_minutes)
     segs = segment_ids(frame, stop_gap_minutes=stop_gap_minutes, applicable=applicable, codes=codes)
     return {"segments": segs, "codes": codes, "model_grades": model_grades, "thin": thin}
+
+
+def model_grades_of(bundle, frame, window: int) -> tuple[list | None, list]:
+    """舊登錄模型適用的產品（``_timeline_scope`` 的規則，抽出來給自動監控即時評分共用；P1-M6）：bundle 凍結的訓練列
+    （``training_rows``，``frame`` 的列號）的產品；未記錄訓練列、沒有產品欄或列號超出範圍 → (None, [])。
+    第二個值＝訓練列中不足一窗的產品（只警告、不排除）。"""
+    grade = frame[GRADE_LABEL] if GRADE_LABEL in frame.columns else None
+    rows = getattr(bundle, "training_rows", None)
+    rows = list(rows) if rows is not None else []
+    if grade is None or not rows or max(rows) >= len(frame) or min(rows) < 0:
+        return None, []
+    counts = grade.iloc[rows].value_counts()
+    return sorted(counts.index.tolist()), sorted(g for g, c in counts.items() if c < window)
 
 
 def _timeline_segments(bundle, frame, window: int, stop_gap_minutes: float):
@@ -793,10 +798,14 @@ def window_detail(
     as_of_cursor: int | None = None,
     as_of_time=None,
     tag_map: dict | None = None,
+    feature_map: dict | None = None,
     **build_kwargs,
 ) -> dict:
     """單一窗的**詳細 AVM 指標**（點選時間線某窗時的下鑽，C1）：GSI/T²/SPE 原始值與控制限、RBC 肇因
     排行、各層 p-value 與分層語義（重用 alarms.engineer_view）。
+
+    P1-M6（監控設計 §9.3、C1）：``name`` 是 ``st-<資料流>`` 時只讀這一窗的列（列號＝資料流列號，與自動監控已存分數的
+    start／end 一致），不整條載入；``feature_map``＝模型欄名 → 資料欄名（資料管理套用版本的欄位對應，D2b；None＝同名）。
 
     回答使用者「demo 看不到 GSI/RI 等詳細指標」：本函式把偵測器內部量（原 subscores 摺疊掉的 GSI/T²/SPE/
     RBC/p-value）攤開供工程師下鑽。Y 側（軟測量 Ŷ + 可信度）在 C2 另接（需 bundle.y_health）。
@@ -811,18 +820,31 @@ def window_detail(
         dict：engineer_view（layers/rbc_ranking/model_version）+ ``mspc``（GSI/T²/SPE 原始與限、越限比例）
         + ``subscores`` + ``fwer_pvalues`` + ``alarm``/``is_alarm``。
     """
+    from dataclasses import replace as _replace
+
+    from . import workspace_datasets as _wsd
     bundle = load(bundle_path)
-    ds, _gt = registry.build(name, **build_kwargs)
     cols = list(bundle.x_columns)
-    X = ds.frame.iloc[int(start) : int(end)][cols].to_numpy(dtype=float)
+    base = 0
+    if _wsd.parse_stream_name(name) is not None and int(start) >= 0:
+        frame = _wsd.stream_rows(name, int(start), int(end))  # 只讀這一窗（第 0 列＝資料流第 start 列）
+        base = int(start)
+    else:
+        ds, _gt = registry.build(name, **build_kwargs)
+        frame = ds.frame
+    fmap = {c: feature_map[c] for c in cols if feature_map and feature_map.get(c, c) != c}
+    if fmap:
+        frame = frame.rename(columns={v: k for k, v in fmap.items()})
+    s0, e0 = int(start) - base, int(end) - base
+    X = frame.iloc[s0:e0][cols].to_numpy(dtype=float)
     compute_fwer = getattr(bundle, "compute_fwer", True) if compute_fwer is None else compute_fwer
-    if as_of_cursor is not None and (as_of_cursor < end or as_of_cursor > len(ds.frame)):
+    if as_of_cursor is not None and (as_of_cursor < end or as_of_cursor - base > len(frame)):
         raise ValueError("as_of_cursor must be between window end and source length")
-    if int(start) < 0 or int(end) <= int(start) or int(end) > len(ds.frame):
+    if s0 < 0 or e0 <= s0 or e0 > len(frame):
         raise ValueError("invalid window bounds")
-    scores, _ = poll_once(bundle, FrameSource(ds.frame.iloc[:int(end)], cols), RunnerState(cursor=int(start)),
-                          window=int(end) - int(start), compute_fwer=compute_fwer)
-    score = scores[0]
+    scores, _ = poll_once(bundle, FrameSource(frame.iloc[:e0], cols), RunnerState(cursor=s0),
+                          window=e0 - s0, compute_fwer=compute_fwer)
+    score = _replace(scores[0], start=int(start), end=int(end))
     if score.status == "unavailable":
         return {"status": "unavailable", "alarm": None, "confidence": None, "health_index": None,
                 "rbc_ranking": [], "layers": {}, "subscores": {}, "mspc": {}, "fwer_pvalues": None,
@@ -859,10 +881,10 @@ def window_detail(
     if yh is None:
         detail["soft_sensor"] = {"available": False}
     else:
-        ysrc = FrameSource(ds.frame, cols, y_value=Y_VALUE,
-                           y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
-        yw = ysrc.y_values_asof(as_of_cursor if as_of_cursor is not None else int(end),
-                                as_of=as_of_time)[int(start):int(end)]
+        ysrc = FrameSource(frame, cols, y_value=Y_VALUE,
+                           y_timestamp="y_timestamp" if "y_timestamp" in frame else None)
+        yw = ysrc.y_values_asof(as_of_cursor - base if as_of_cursor is not None else e0,
+                                as_of=as_of_time)[s0:e0]
         obs = np.isfinite(yw)
         n_obs = int(obs.sum())
         # 誠實揭露品質維度涵蓋（紅隊 blocker：勿隱含「全品質涵蓋」）：純量 Y 只有 map(X→Y 關係)分量，
@@ -1520,6 +1542,42 @@ def _pending_version(models: list[dict], criteria: dict | None) -> dict:
     return {"pending_version": info}
 
 
+def _bound_to_source(workspace_dir, p: dict) -> bool:
+    """這條線（代號＋建立時間）綁了資料來源（P1-M5／M6）；讀不到資料來源紀錄 → False（由自動監控與資料來源卡明講）。"""
+    import sqlite3
+    from .ingest import SourceCatalog, SourceError
+    ref = _policy.line_ref(p)
+    if not ref or not ref.get("created_at"):
+        return False
+    try:
+        return SourceCatalog(workspace_dir).binding_for(ref) is not None
+    except (SourceError, sqlite3.Error, OSError, ValueError):
+        return False
+
+
+def _live_asset(a: dict, p: dict, cur: dict | None, binding: dict | None, monitor_state: dict | None,
+                policy_error: str | None) -> None:
+    """綁了資料來源、有現役模型（或資料管理套用版本）的線＝即時線（P1-M6）：首頁燈號＝自動監控已存的最後一個可評分段
+    （``monitor.stream_asset``；與產線明細、異常證據同一份分數，C1），不呼叫 ``_score_current``（那會回播建模資料，與
+    即時資料是兩回事；M22）。監控超過停擺門檻沒更新這條線 → 灰色「過期」（C2）。"""
+    from . import monitor as _monitor
+    if binding is not None:  # 套用版本的線綁了來源：用工作區模型即時評分（D2b），標示「效能未驗證」
+        a.update({k: v for k, v in binding.items() if k not in ("status", "health", "alarm", "pending", "evidence_time")})
+        a["version_label"] = (f"工作區 r{binding.get('workspace_revision')} · {activation.PERFORMANCE_UNVERIFIED}"
+                              "（即時評分）")
+    elif cur is not None:
+        a["version"] = cur["version"]
+        a["bundle_path"] = None  # 即時線不回播建模資料（產線明細、證據頁讀已存分數）
+        if activation.is_unverified(cur):
+            a.update(performance_unverified=True, version_label=f"模型 v{cur['version']}{activation.UNVERIFIED_TAG}")
+    if policy_error:
+        a.update(status="data_unavailable", workspace_error=policy_error, policy_error=policy_error)
+        return
+    ref = _policy.line_ref(p)
+    body = ((monitor_state or {}).get("lines") or {}).get(_monitor.line_key(ref))
+    a.update(_monitor.stream_asset(body, interval=(monitor_state or {}).get("interval_minutes")))
+
+
 def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60,
                     workspace_dir=None, storage_ctx=None) -> dict:
     """總覽資料源（取代 plant_hierarchy 接 registry）：列非刪製程（含 placeholder「待建模」），健康燈**三態**
@@ -1603,7 +1661,14 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
             try:
                 cur = store.current_model(p["id"])
                 binding = workspace.asset(registry_path, p['id']) if workspace else None
-                if binding is not None:
+                live = workspace_dir is not None and (binding is not None or cur is not None) and \
+                    _bound_to_source(workspace_dir, p)
+                if live:  # P1-M6（M22、C2）：即時線的燈號讀自動監控已存的分數，不重算資料集
+                    _live_asset(a, p, cur, binding, monitor_state, policy_error)
+                    if pstate is not None:
+                        eff = _policy.effective(pstate, "stop_gap_minutes", _policy.line_ref(p))
+                        a.update(stop_gap_minutes=eff["value"], stop_gap_source=eff["source"])
+                elif binding is not None:
                     a.update(binding)
                 elif cur is not None:
                     a["version"] = cur["version"]
@@ -1644,7 +1709,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     n_alarm = sum(1 for a in assets if a["status"] == "alarm")
     n_monitored = sum(1 for a in assets if a["status"] in ("healthy", "alarm"))
     n_placeholder = sum(1 for a in assets if a["status"] in ("placeholder", "data_unavailable"))
-    unavailable = any(a["status"] == "data_unavailable" for a in assets)
+    unavailable = any(a["status"] in ("data_unavailable", "stale") for a in assets)  # stale＝即時線的監控過期（P1-M6）
     plant_status = "alarm" if n_alarm else ("data_unavailable" if unavailable else ("healthy" if n_monitored else "empty"))
     groups: dict = {}
     for a in assets:

@@ -83,15 +83,18 @@ def collect_line(info: dict) -> tuple[str, str]:
 
 
 def scoring_line(info: dict) -> tuple[str, str]:
-    """「評分」那一行（文字, 顏色）：沒有現役模型＝未進行（灰）；有現役模型＝新資料尚未即時評分（批次 6）。"""
+    """「評分」那一行（文字, 顏色）：沒有現役模型＝未進行（灰）；有現役模型（或資料管理套用的版本）＝自動監控即時評分的
+    進度（P1-M6：「自動監控 v3｜已評到 …｜還有 N 段等評分」；契約不符、停機門檻衝突時寫未進行與原因）。"""
     st = info.get("status") or {}
     if not st.get("bound"):
         return "", _GRAY
-    if info.get("model") is None:
-        return "評分：未進行——這條線還沒有現役模型，自動監控只收資料、不評分、不開待辦。", _GRAY
     body = info.get("monitor") or {}
-    text = (body.get("scoring") or {}).get("text") or monitor.NOT_SCORED_YET.format(how="回播建模資料")
-    return "評分：" + text, _BLUE
+    scoring = body.get("scoring") or {}
+    if info.get("model") is None and not (body.get("mode") == "stream" and scoring.get("state") == "scored"):
+        if scoring.get("state") not in ("contract", "stop_gap_conflict"):
+            return "評分：未進行——這條線還沒有現役模型，自動監控只收資料、不評分、不開待辦。", _GRAY
+    text = scoring.get("text") if body.get("mode") == "stream" else None
+    return "評分：" + (text or monitor.NOT_SCORED_YET), (_BLUE if scoring.get("state") == "scored" else _GRAY)
 
 
 def _input(kind, pid, where, value=None, *, placeholder="", width="260px", type_="text"):

@@ -67,8 +67,9 @@ def _remember():
         pass  # 記錄失敗不影響操作；下一次刷新首頁會再記
 _ACCENT = "#2457a7"
 _OK, _BAD, _CONF = "#16a34a", "#dc2626", "#1565c0"  # 語義狀態色：綠健康/紅告警/藍可信度
-_REGION_COLOR = {"golden": _OK, "clean_reentry": "#66bb6a", "drift": _BAD, "other": "#ef6c00"}
-_REGION_ZH = {"golden": "黃金基準", "clean_reentry": "乾淨回歸", "drift": "殘留飄移", "other": "換產品/其他"}
+_REGION_COLOR = {"golden": _OK, "clean_reentry": "#66bb6a", "drift": _BAD, "other": "#ef6c00", "live": "#546e7a"}
+_REGION_ZH = {"golden": "黃金基準", "clean_reentry": "乾淨回歸", "drift": "殘留飄移", "other": "換產品/其他",
+              "live": "即時資料（沒有標準答案）"}  # P1-M6：自動監控收進來的新資料沒有已知偏移標記
 
 app = Dash(__name__, title="ProcessGuard 製程健康監控", assets_folder=os.path.join(os.path.dirname(__file__), "assets"))
 
@@ -885,6 +886,102 @@ def _workspace_result(context):
         return bound_panel(view, pid), go.Figure(), go.Figure(), {'binding_id': view['binding']['id']}
     except Exception as exc:
         return wb.notice('使用版本無法讀取', f'{str(exc).rstrip("。")}。請到資料管理的「驗證與使用版本」檢查或回退。', 'unknown'), go.Figure(), go.Figure(), []
+
+
+def _live_view(context):
+    """異常證據頁的即時線（P1-M6，監控設計 §9.3）：這條線綁了資料來源、有現役模型或套用版本 → 回傳
+    ``{process, view（monitor.line_view(points=True)）}``；其餘（含已刪除、讀不到）→ None（走原本的頁面）。"""
+    from health_index.deploy import monitor
+    pid = (context or {}).get("process_id")
+    if not pid:
+        return None
+    try:
+        store = AssetStore(_REGISTRY)
+        p = store.get_process(pid)
+        if p.get("deleted") or not p.get("created_at"):
+            return None
+        if store.current_model(pid) is None and not _workspace_head(context):
+            return None
+        if not demo._bound_to_source(_DATA_DIR, p):
+            return None
+        return {"process": p, "view": monitor.line_view(_DATA_DIR, policy.line_ref(p), points=True)}
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def _local_ts(value):
+    """已存分數的 UTC 時間 → 本機時間（不帶時差，畫圖用；與示範資料的時間線一樣顯示本機時間）。"""
+    try:
+        return _dt.datetime.fromisoformat(str(value)).astimezone().replace(tzinfo=None).isoformat(timespec="minutes")
+    except (TypeError, ValueError):
+        return None
+
+
+def _live_result(bundle, live):
+    """即時線的證據頁（§9.3）：時間線＝自動監控已存的分數（最近 30 天的資料時間）；頁首註明資料來源是即時資料流；點窗
+    下鑽用資料流本身（``st-<資料流>``）。這一頁不開待辦（D-24）。"""
+    p, view = live["process"], live["view"]
+    stream, body = view.get("stream"), view.get("line") or {}
+    title = bundle.get("display_name") or p.get("display_name") or p["id"]
+    src = ((body.get("source") or {}).get("spec") or {}).get("title") or "綁定的資料來源"
+    head = wb.notice("資料來源：" + f"{src}（即時資料流）",
+                     "這一頁、首頁與產線明細讀同一份自動監控已存的分數；點時間線上的點，用資料流本身的資料下鑽。", "info")
+    if not stream or not stream["points"]:
+        why = [html.Div(n, style={"color": "#b26a00", "fontSize": "13px"}) for n in body.get("notices") or []]
+        return (html.Div([head, wb.notice("即時資料還沒有評分", f"{title} 綁了資料來源，這一頁顯示自動監控對收進來的新資料的"
+                                         "評分；自動監控還沒有評過這條線（原因見下方）。", "unknown"), *why,
+                          _monitor_notice(p["id"])]),
+                go.Figure(), go.Figure(), [])
+    marks = {(m.get("start"), m.get("ts")): m.get("text") for m in stream.get("marks") or []}
+    pts = []
+    for x in stream["points"]:
+        if x.get("status") == "not_applicable":
+            continue
+        q = {**x, "ts_local": _local_ts(x.get("start_ts")), "region": "live"}
+        if (x.get("start"), x.get("ts")) in marks:
+            q["epoch_mark"] = marks[(x.get("start"), x.get("ts"))]
+        pts.append(q)
+    last = pts[-1] if pts else None
+    from health_index.deploy import monitor
+    try:
+        interval = float(policy.read(_DATA_DIR)["values"]["monitor_interval_minutes"]["value"])
+    except policy.PolicyUnreadable:
+        interval = None
+    asset = monitor.stream_asset(body, interval=interval)  # 與首頁燈號同一個判斷（含「過期」）
+    verdict = {"alarm": "需要確認（持續告警）", "healthy": "未觸發告警", "stale": "過期（自動監控未更新）"}.get(
+        asset["status"], "無法判斷")
+    if asset.get("pending"):
+        verdict = "待確認：最後一段單次超標"
+    msg = f"{title}：最後一段 {verdict}（資料時間 {wb.shown_time(last.get('end_ts')) if last else '未提供'}）"
+    color = _BAD if asset["status"] == "alarm" else (_OK if asset["status"] == "healthy" and not asset.get("pending")
+                                                    else "#b26a00")
+    alarmed = [x for x in pts if x.get("persisted_alarm")]
+    worst = min(alarmed, key=lambda x: x["health_index"]) if alarmed else None
+    worst_line = html.Div(f"② 最嚴重：{wb.shown_time(worst.get('start_ts'))} 起的一段　主因 "
+                          f"{(worst.get('top') or [['(見窗下鑽)']])[0][0]}　健康 {wb.hi3(worst['health_index'])}　可信 "
+                          f"{worst.get('confidence')}（點下方時間線該紅點看完整肇因與製程參數）",
+                          style={"color": _BAD, "fontSize": "13px", "marginTop": "4px"}) if worst else None
+    rt = {"window": stream.get("window"), "persistence_k": stream.get("persistence_k"),
+          "stop_gap_minutes": stream.get("stop_gap_minutes"), "stop_gap_source": stream.get("stop_gap_source")}
+    status = html.Div([
+        head,
+        html.Div("① 健康指標（即時資料流）", style={"color": "#94a3b8", "fontSize": "12px"}),
+        html.Span(msg, style={"color": color}),
+        html.Div(f"顯示最近 {stream.get('days')} 天的資料，共 {len(pts)} 段（其中 {len(alarmed)} 段持續告警）；"
+                 "每段由當時的模型版本與停機門檻評分，換模型／改門檻處有標註。"
+                 + (f"另有 {len(stream['points']) - len(pts)} 段跨換線／停機或屬於模型不適用的產品、非穩態，未評分。"
+                    if len(stream["points"]) > len(pts) else ""), className="pg-help"),
+        html.Div(asset.get("unavailable_reason"), style={"color": "#b26a00", "fontSize": "13px"})
+        if asset.get("unavailable_reason") else None,
+        # 自動監控這條線的提醒（無法判讀的位置、還有幾段等評分、資料停止更新…；Q-M3「下一段照常評分」要看得到）
+        *[html.Div(n, style={"color": "#b26a00", "fontSize": "13px"}) for n in body.get("notices") or []],
+        _unverified_notice(bundle),
+        _monitor_notice(p["id"]),
+        *wb.timeline_notes(rt),
+        worst_line,
+        wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": p["id"], "source": "results"}),
+    ])
+    return status, _timeline_fig(pts, 0.6), go.Figure(), pts
 
 
 @app.callback(Output("settings-resume", "disabled"), Input("wiz-proc", "data"),
@@ -1940,25 +2037,35 @@ def _history_activate_feedback(res, pid, refresh=0, policy_refresh=0):
 
 def _timeline_fig(pts, threshold):
     """健康時間線圖（共用：_run 初繪 + 門檻 slider 重繪）。threshold 控制門檻線位置（what-if）。"""
-    xs = [p.get("ts") or p["start"] for p in pts]
+    xs = [p.get("ts_local") or p.get("ts") or p["start"] for p in pts]  # ts_local：即時資料換成本機時間（P1-M6）
     colors = [_REGION_COLOR[p["region"]] for p in pts]
-    custom = [[p["spe_mean"], p["gsi_mean"], _REGION_ZH[p["region"]], p["start"], p["end"] - p["start"]]
-              for p in pts]  # 末兩位 [start, win]：A20 下鑽用該點確切窗（=bundle.window 掃出）、非重算
+    custom = [[p.get("spe_mean"), p.get("gsi_mean"),
+               _REGION_ZH[p["region"]] + (f"｜{p['model_label']}｜停機門檻 {float(p['stop_gap_minutes']):g} 分鐘"
+                                          if p.get("model_label") and p.get("stop_gap_minutes") is not None else ""),
+               p.get("stream_id"), p["start"], p["end"] - p["start"]]
+              for p in pts]  # 末兩位 [start, win]：A20 下鑽用該點確切窗（=bundle.window 掃出）、非重算；即時線另標模型版本與停機門檻
+    # 倒數第三位＝即時線的資料流（接續的資料流列號從 0 重來，同列號要靠它分；C1 下鑽）
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=xs, y=[p["health_index"] for p in pts], mode="lines+markers",
                   marker={"color": colors, "size": 9}, line={"color": "#999"}, name="健康指標", customdata=custom,
                   hovertemplate="時間 %{x}<br>健康度 %{y:.3f}<br>SPE %{customdata[0]}　GSI %{customdata[1]}<br>%{customdata[2]}<extra></extra>"))
-    fig.add_trace(go.Scatter(x=xs, y=[p["confidence"] for p in pts], mode="lines",
+    fig.add_trace(go.Scatter(x=xs, y=[p.get("confidence") for p in pts], mode="lines",
                   line={"color": _CONF, "dash": "dot"}, name="可信度",
-                  customdata=[[p["start"], p["end"] - p["start"]] for p in pts],  # A21+A20：帶 [start,win] 下鑽不錯位
+                  customdata=[[p.get("stream_id"), p["start"], p["end"] - p["start"]] for p in pts],  # A21+A20：帶 [start,win]
                   hovertemplate="時間 %{x}<br>可信度 %{y:.3f}<extra></extra>"))
-    al = [(p.get("ts") or p["start"], p["health_index"], p["start"], p["end"] - p["start"])
-          for p in pts if p["persisted_alarm"]]
+    al = [(p.get("ts_local") or p.get("ts") or p["start"], p["health_index"], p["start"], p["end"] - p["start"],
+           p.get("stream_id")) for p in pts if p["persisted_alarm"]]
     if al:
         fig.add_trace(go.Scatter(x=[a[0] for a in al], y=[a[1] for a in al], mode="markers",
                       marker={"symbol": "x", "color": _BAD, "size": 14}, name="告警",
-                      customdata=[[a[2], a[3]] for a in al]))  # 末兩位 [start, win]
+                      customdata=[[a[4], a[2], a[3]] for a in al]))  # 末兩位 [start, win]、倒數第三位資料流
     fig.add_hline(y=threshold, line_dash="dash", line_color="#888", annotation_text=f"門檻 {threshold}")
+    for p in pts:  # P1-M6（§9.2）：即時線換模型、改停機門檻的那一點畫垂直線並標註
+        if p.get("epoch_mark"):
+            x = p.get("ts_local") or p.get("ts") or p["start"]
+            fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line={"color": _ACCENT, "dash": "dash"})
+            fig.add_annotation(x=x, y=1, yref="paper", text=p["epoch_mark"], showarrow=False, xanchor="left",
+                               font={"size": 11, "color": _ACCENT})
     fig.update_layout(yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
                       xaxis={"title": "時間"}, height=420, legend={"orientation": "h"})
     return fig
@@ -2075,6 +2182,9 @@ def _run(screen, bundle, name, window):
         return "", go.Figure(), go.Figure(), []
     if not bundle:
         return html.Span("⚠ 請先建立模型", style={"color": "#ef6c00"}), go.Figure(), go.Figure(), []
+    live = _live_view(bundle)
+    if live is not None:  # P1-M6（§9.3、C1）：即時線讀自動監控已存的分數（與首頁、產線明細同一份），不回播建模資料
+        return _live_result(bundle, live)
     if _workspace_head(bundle):
         return _workspace_result(bundle)
     if not _registered_process_active(bundle):
@@ -2210,17 +2320,44 @@ def _recolor(thr, pts):
     return _timeline_fig(pts, thr), f"門檻 {thr} 試算：{n}/{len(pts)} 窗低於門檻（what-if，不改模型實際告警）"
 
 
+def _same_time(a, b):
+    """點擊的 x 與點的時間是否同一刻：Plotly 回傳「2026-10-08 00:10」（空白分隔），存的是「2026-10-08T00:10」，不能比字串。"""
+    try:
+        ta, tb = _dt.datetime.fromisoformat(str(a)), _dt.datetime.fromisoformat(str(b))
+    except (TypeError, ValueError):
+        return False
+    if (ta.tzinfo is None) != (tb.tzinfo is None):
+        return False
+    return ta == tb
+
+
+def _live_point(pts, start, end, x, stream_id=None):
+    """點到的是即時線的哪一段（P1-M6）：tl-store 裡帶 ``stream_id`` 的點，依資料流與列號對到；不是即時線 → None。
+
+    接續的資料流（改資料夾，D-7）列號從 0 重來，同一條鏈會有列號相同的點：點擊帶了資料流（customdata 倒數第三位）就用它
+    分；沒帶（舊格式）就用解析後的時間比對；仍分不出來 → 不猜（None 之外的唯一結果才回傳）。"""
+    hits = [p for p in (pts if isinstance(pts, list) else []) if isinstance(p, dict) and p.get("stream_id")
+            and p.get("start") == start and p.get("end") == end]
+    if stream_id:
+        hits = [p for p in hits if p.get("stream_id") == stream_id]
+    if len(hits) > 1:  # 接續的資料流列號可能重複：再用點到的時間分
+        hits = [p for p in hits if _same_time(x, p.get("ts_local")) or _same_time(x, p.get("ts"))]
+    return hits[0] if len(hits) == 1 else None
+
+
 @app.callback(Output("window-detail", "children"), Input("timeline", "clickData"), Input("role-sel", "value"),
               State("bundle-store", "data"), State("dataset", "value"), State("window", "value"),
-              prevent_initial_call=True, running=wb.busy_controls("window"))
-def _detail(click, role, bundle, name, window):
+              State("tl-store", "data"), prevent_initial_call=True, running=wb.busy_controls("window"))
+def _detail(click, role, bundle, name, window, pts=None):
     if not bundle or not click:
         return ""
-    if _workspace_head(bundle):
-        return wb.notice('請使用固定驗證證據', '此製程已切換工作區版本，請到驗證報告選擇視窗查看；舊圖不再重算。')
-    name = bundle.get("dataset") or name  # 與 _run 一致：評分用製程綁定的資料源
     pt = click["points"][0]
     cd = pt.get("customdata")  # 末兩位 = [窗 start, 窗長 win]（x 軸已改 wall-clock，不能用 x 反推）
+    live = (_live_point(pts, int(cd[-2]), int(cd[-2]) + int(cd[-1]), pt.get("x"), cd[-3] if len(cd) >= 3 else None)
+            if cd and len(cd) >= 2 else None)
+    if live is None and _workspace_head(bundle):
+        return wb.notice('請使用固定驗證證據', '此製程已切換工作區版本，請到驗證報告選擇視窗查看；舊圖不再重算。')
+    name = bundle.get("dataset") or name  # 與 _run 一致：評分用製程綁定的資料源
     # A21+A20：所有可點 trace（健康/可信/告警）均帶 [start,win]；缺失＝點到不可下鑽元素（如門檻線）→ 明確拒絕，
     # 不用脆弱退路 pointNumber×window（降採樣 step≠window 系統性錯位）。win 取自該點（=bundle.window 掃出的確切窗，
     # A20 單一真相），非重算 start+精靈窗長 → 下鑽窗與時間線窗一致。
@@ -2229,9 +2366,21 @@ def _detail(click, role, bundle, name, window):
                          style={"color": "#ef6c00", "fontSize": "13px"})
     start, win = int(cd[-2]), int(cd[-1])
     end = start + win
+    if live is None and any(isinstance(p, dict) and p.get("stream_id") and p.get("start") == start
+                            and p.get("end") == end for p in (pts if isinstance(pts, list) else [])):
+        return html.Span("這一點對不到即時資料流的哪一段（接續的資料流列號相同、時間也對不上），不猜；請重新點選一次。",
+                         style={"color": "#ef6c00", "fontSize": "13px"})  # 不退回建模資料或另一條資料流（C1）
     try:
-        d = demo.window_detail(bundle["bundle_path"], name, start, end,
-                               tag_map=demo.tag_map_for(_MODELS_DIR, name))
+        if live is not None:  # P1-M6（§9.3、C1）：即時線用資料流本身下鑽（列號＝已存分數的 start／end），模型＝評這一段的模型
+            from health_index.deploy.replay_workspace import ReplayWorkspace
+            model = live.get("model") or {}
+            root = str(ReplayWorkspace(_DATA_DIR).root) if model.get("kind") == "workspace" else _MODELS_DIR
+            d = demo.window_detail(os.path.join(root, model["path"]), _wsd.stream_dataset_name(live["stream_id"]),
+                                   start, end, tag_map=demo.tag_map_for(_MODELS_DIR, name),
+                                   feature_map=model.get("feature_map"))
+        else:
+            d = demo.window_detail(bundle["bundle_path"], name, start, end,
+                                   tag_map=demo.tag_map_for(_MODELS_DIR, name))
     except Exception as e:
         return html.Span(f"❌ 詳細指標載入失敗：{e}", style={"color": _BAD})
     if d.get("status") == "unavailable":

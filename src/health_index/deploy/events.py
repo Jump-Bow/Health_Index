@@ -634,6 +634,30 @@ class IncidentStore:
             self._save(items)
             return rec, "merged"
 
+    def has_ended_episodes(self, *, line: dict, pairs: list[tuple[str, dict]],
+                           evidence_keys: set[str] | None = None) -> list[bool]:
+        """每個 ``(種類, 期間)`` 在事件檔裡是否已有待辦、而且已寫成結束的樣子（與 ``upsert_episode`` 同一個去重鍵：
+        線身分＋種類＋資料期間有交集；所有重疊的待辦的期間都已結束）。給 ``evidence_keys`` 時，還要至少一件重疊的待辦
+        已經有其中一個鍵的證據（主代理，第 3 輪程式審查：事件檔被還原成「只有別的評分方式寫的、已結束的重疊待辦」、
+        這條資料流的證據還沒併進來的版本，又換了設定時，只看「都已結束」會讓資料流的證據永遠補不回來）。
+
+        自動監控 stream 模式用：之前的 epoch 已寫好的已結束期間，新 epoch 不再改寫；事件檔被還原成較舊的版本、少了它
+        或它還停在「進行中」時，仍照常補回（D-19）。不比對結束位置與超標窗數：新設定重算的期間範圍可能與舊設定不同
+        （例如改門檻後那次停機不再算換段），那段是舊設定評的，不該被新設定改寫。"""
+        ident = {"id": str(line["id"]), "created_at": line.get("created_at") or None}
+        with file_lock(self.path):
+            items = [it for it in self._load() if _same_line_or_legacy(it, ident)]
+        out = []
+        for kind, episode in pairs:
+            span = _span(episode)
+            hits = [it for it in items if span is not None and it.get("kind", "process") == kind and _overlaps(it, span)]
+            done = bool(hits) and all(isinstance(it.get("episode"), dict)
+                                      and it["episode"].get("end_reason") is not None for it in hits)
+            if done and evidence_keys is not None:
+                done = any(e.get("key") in evidence_keys for it in hits for e in (it.get("evidence") or []))
+            out.append(done)
+        return out
+
     def _update(self, incident_id: str, **changes) -> Incident:
         """內部：假設已持鎖（不自己取鎖）。"""
         items = self._load()

@@ -1221,6 +1221,8 @@ def epoch_threshold_note(body):
     epoch = (body or {}).get("epoch") or {}
     if not any(ch.get("item") == "stop_gap_minutes" for ch in epoch.get("changes") or []):
         return None
+    if (body or {}).get("mode") == "stream":  # P1-M6：即時評分不重算已評的段，每段依當時的門檻（圖上有標註）
+        return f"{epoch.get('note') or '本線停機門檻已改變'}。圖上每一段依當時的門檻評分（改門檻處有標註）。"
     return f"{epoch.get('note') or '本線停機門檻已改變'}。此前的待辦依當時門檻判定，本圖依目前門檻重算。"
 
 
@@ -1281,11 +1283,14 @@ def overview(data, search="", status="all", *, summary=True):
                                                                  + (a.get("area") or "")).lower())
               and (status == "all" or a["status"] == status or status == "attention" and
                    (a["status"] != "healthy" or a.get("active_incidents", 0)))]
-    assets.sort(key=lambda a: ({"alarm": 0, "data_unavailable": 1, "placeholder": 2}.get(a["status"], 3), a["display_name"]))
+    assets.sort(key=lambda a: ({"alarm": 0, "data_unavailable": 1, "stale": 1, "placeholder": 2}.get(a["status"], 3),
+                               a["display_name"]))
     rows = []
-    labels = {"alarm": "需要確認", "healthy": "未觸發告警", "placeholder": "待建模", "data_unavailable": "無法判斷"}
+    # P1-M6（C2）：stale＝即時線的自動監控超過停擺門檻沒有更新（灰色「過期」，不顯示最後一次的綠燈）
+    labels = {"alarm": "需要確認", "healthy": "未觸發告警", "placeholder": "待建模", "data_unavailable": "無法判斷",
+              "stale": "過期（自動監控未更新）"}
     next_steps = {"alarm": "查看異常時間與偏移參數", "healthy": "追蹤趨勢與待結事件", "placeholder": "建立並驗收監控基準",
-                  "data_unavailable": "先查資料來源與模型載入紀錄"}
+                  "data_unavailable": "先查資料來源與模型載入紀錄", "stale": "確認自動監控是否在執行（見上方自動監控列）"}
     for a in assets:
         pid, state = a["process_id"], a["status"]
         pv = a.get("pending_version") if state == "placeholder" else None  # 3c：沒有現役、只有待啟用版本
@@ -1297,6 +1302,8 @@ def overview(data, search="", status="all", *, summary=True):
             primary = button("完成監控設定", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         elif a.get("stop_gap_conflict"):  # P1-0 收尾複驗：要做的事是改這條線的門檻，主按鈕就是它，不再推去查資料
             primary = stop_gap_button(pid, "home", primary=True)
+        elif state == "stale":  # P1-M6：看產線頁最後的分數與收資料狀態
+            primary = button("查看製程", {"type": "ui-line", "pid": pid}, primary=True)
         else:
             primary = button("檢查資料與模型", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         actions = [primary]

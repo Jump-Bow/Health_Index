@@ -1043,12 +1043,17 @@ def test_monitor_interval_is_an_audited_setting_that_never_shows_as_a_model_diff
 
 def test_apply_preview_says_the_monitor_will_open_cases_from_the_report(ready):
     """§6.6 WHY（D6）：套用之後，自動監控改成依這份檢查報告開正式待辦、新資料不再即時評分；確認框要寫明，否則使用者
-    以為套用只是換首頁的圖。"""
+    以為套用只是換首頁的圖。
+
+    期望值改變（P1-M6，D2b；Rule 9 註明）：使用者裁決 Q-M1 (b) 後，**綁了即時資料來源**的線套用之後，收進來的新資料
+    改用這個套用版本即時評分（標「效能未驗證」）；「新資料不再即時評分」只對沒綁資料來源的線成立，確認框要分開寫清楚，
+    否則綁了來源的線使用者會以為套用後新資料就沒人看了。"""
     from frontend import replay_workspace as frw
     w, v, root, _inputs, _c = ready
     r = w.validate(v, registry_path=root / "registry.json", models_dir=root)
     text = str(frw.preview_view(preview(w, r, root)))
-    assert "自動監控會改成依這份檢查報告開待辦" in text and "新資料不再即時評分" in text
+    assert "自動監控會改成依這份檢查報告開待辦" in text and "沒有綁資料來源的線，新資料不再即時評分" in text
+    assert "綁了即時資料來源的線，收進來的新資料改用這個套用版本即時評分" in text and "效能未驗證" in text
 
 
 # ---------------------------------------------------------------- 批次 2 留下的 (a)–(e)

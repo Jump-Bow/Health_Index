@@ -4,7 +4,6 @@ WHY：綁了資料來源的線，自動監控每輪要向來源收新資料；�
 評分、也不會開待辦」——不能顯示綠燈或「正常」，否則就是「看起來有在監控、其實沒有」（C4 同類）。來源出問題（疑似
 換檔）時那條線要大聲失敗（結束碼 1），其他線照常；修好之後從原來的水位接著收，不從頭重算。
 """
-import copy
 import json
 import sqlite3
 from pathlib import Path
@@ -13,8 +12,8 @@ import pytest
 
 from health_index.deploy import demo, monitor, policy
 from health_index.deploy.assets import AssetStore
+from health_index.deploy.events import IncidentStore
 from health_index.deploy.ingest import SourceCatalog
-from test_incident_episodes import _timeline
 from test_ingest_file import CONTRACT, MAPPING, _csv, _write
 
 _NOW = "2026-10-08T09:00:00+08:00"
@@ -151,26 +150,31 @@ def test_m10_rewritten_rolling_file_with_default_settle_is_not_reported_as_no_ne
     assert src["new_rows"] == 30 and any("一直在被改寫" in n for n in src["notices"]), src
     assert len(SourceCatalog(data).stream(b["stream_id"], ["TI101"])) == 150
 
-def test_static_line_with_binding_keeps_scoring_and_reports_collection_failure(tmp_path, monkeypatch):
-    """§6.2 WHY：有現役模型的線綁了來源後，在即時評分（批次 6）完成前照原本的方式評分、開待辦，不能因為綁了來源就
-    默默停掉；收資料失敗時這條線本輪算失敗（結束碼 1），已評的分數照存；線狀態寫明新資料還沒有即時評分。"""
+def test_bound_line_with_active_model_scores_new_data_and_reports_collection_failure(tmp_path, monkeypatch):
+    """§6.2／§6.5-1 WHY：有現役模型的線綁了來源，不能因為綁了來源就默默停掉評分；收資料失敗時這條線本輪算失敗
+    （結束碼 1），之前已收進來的資料照評、分數照存。
+
+    期望值改變（P1-M6，監控設計批次 6；Rule 9 註明）：批次 5 時這種線照原本的方式回播建模資料（static）、線狀態寫「即時
+    評分在下一個版本」；批次 6 起改用現役模型評**收進來的新資料**（stream 模式，任務指定「改用資料流評分」），所以模式是
+    stream、評分說明是「自動監控 v1｜已評到…」，而不是回播建模資料。"""
+    from test_monitor_stream import _csv as _stream_csv, _save_model
     models, data, reg = _env(tmp_path)
     folder = tmp_path / "share"
     folder.mkdir()
     p, b = _line(tmp_path, reg, data, "A 線", folder)
-    AssetStore(reg).record_build(p["id"], path="a_v1.joblib", dataset="synthetic", golden_range=(0, 10),
-                                 fingerprint_hi=1.0, at="2026-01-01T00:00:00+08:00")
-    tl = _timeline("N" + "AAAN" * 2)
-    monkeypatch.setattr(demo, "score_timeline", lambda *a, **k: copy.deepcopy(tl))
-    monkeypatch.setattr(demo, "window_detail", lambda *a, **k: {"rbc_ranking": [["TI101", 0.8]],
-                                                                 "layers": {"L1": {"unhealthy": True}},
-                                                                 "direction": {"variable": "TI101", "z": 2.5}})
-    folder.rmdir()  # 共用資料夾連不到
-    rep = monitor.run_once(models, data, now=_NOW)
+    m = _save_model(models, "a_v1.joblib")
+    AssetStore(reg).record_build(p["id"], path="a_v1.joblib", dataset="synthetic", golden_range=(3000, 3300),
+                                 fingerprint_hi=m.fingerprint_hi, at="2026-01-01T00:00:00+08:00")
+    monkeypatch.setattr(demo, "score_timeline", lambda *a, **k: pytest.fail("綁了來源的線不回播建模資料"))
+    _write(folder / "L1.csv", _stream_csv(range(0, 60), drift=range(30, 60)))
+    rep = monitor.run_once(models, data)
     key = monitor.line_key(policy.line_ref(p))
-    assert rep.exit_code == 1 and rep.lines[key]["failed"] and rep.lines[key]["mode"] == "static"
+    assert rep.exit_code == 0 and rep.lines[key]["mode"] == "stream" and rep.lines[key]["created"] == 1
+    n = _body(data, p)["n_windows"]
+    folder.rename(tmp_path / "gone")  # 共用資料夾連不到
+    rep = monitor.run_once(models, data)
+    assert rep.exit_code == 1 and rep.lines[key]["failed"] and rep.lines[key]["mode"] == "stream"
     body = _body(data, p)
     assert body["source"]["error"]["code"] == "unavailable" and "暫時" in body["last"]["message"]
-    assert "下一個版本" in body["scoring"]["text"]
-    assert body["n_windows"] > 0
-    assert rep.lines[key]["created"] == 2
+    assert body["scoring"]["state"] == "scored" and "自動監控 v1" in body["scoring"]["text"]
+    assert body["n_windows"] == n > 0 and len(IncidentStore(str(Path(models) / "incidents.json")).list()) == 1

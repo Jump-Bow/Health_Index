@@ -265,18 +265,40 @@ def _resolve_stream(name: str, root: Path | None = None) -> tuple[dict, pd.DataF
     return meta, frame
 
 
-def _build_stream(name: str) -> tuple[ProcessDataset, GroundTruth]:
-    meta, part = _resolve_stream(name)
-    features = list(meta["features"])
+def _stream_frame(meta: dict, part: pd.DataFrame) -> pd.DataFrame:
+    """資料流的列 → 資料集的欄位格式（時間、原檔位置、分段欄、各參數；Y 一律沒有）。"""
     out = pd.DataFrame({TIMESTAMP: part["timestamp"], "source_row": part["row"].astype(int),
                         "source_ref": part["source_ref"].astype(str), MACHINE_ID: part["machine_id"].astype(str),
                         GRADE_LABEL: part["grade_label"].astype(str), MODE: part["mode"].astype(str),
                         CAMPAIGN_ID: part["campaign_id"].astype(str)})
-    for c in features:
+    for c in list(meta["features"]):
         out[c] = part[c].astype(float).to_numpy()
     out[Y_VALUE] = np.nan
     out[Y_TIMESTAMP] = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns, UTC]")
-    out = out.copy()
+    return out.copy()
+
+
+def stream_rows(name: str, start: int, end: int) -> pd.DataFrame:
+    """``st-<資料流>`` 的第 [start, end) 列（欄位與 ``build`` 相同；第 0 列＝資料流第 start 列）。只讀這幾列，不整條載入
+    （P1-M6：異常證據頁點窗下鑽；監控設計 §16 風險 6 的「改成只讀所需範圍」）。找不到 → WorkspaceDataUnavailable。"""
+    sid = parse_stream_name(name)
+    if sid is None:
+        raise KeyError(f"資料流的資料集名稱格式不對：{name!r}（應為 st-<資料流代號>）")
+    root = data_dir()
+    from .ingest import SourceCatalog, SourceError
+    cat = SourceCatalog(root)
+    try:
+        meta = cat.stream_meta(sid)
+        part = cat.stream(sid, meta["features"]).frame(int(start), int(end))
+    except (SourceError, OSError) as exc:
+        raise _stream_missing(name, root, "這個資料夾裡沒有這條資料流。" if "找不到" in str(exc) else f"{exc}。") from None
+    return _stream_frame(meta, part).reset_index(drop=True)
+
+
+def _build_stream(name: str) -> tuple[ProcessDataset, GroundTruth]:
+    meta, part = _resolve_stream(name)
+    features = list(meta["features"])
+    out = _stream_frame(meta, part)
     ds = ProcessDataset(frame=out, x_columns=tuple(features), name=name)
     gt = GroundTruth(x_columns=tuple(features), golden_mask=np.zeros(len(out), dtype=bool),
                      segments=_segments(out) if len(out) else (), drift_mask=None)

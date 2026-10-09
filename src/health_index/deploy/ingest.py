@@ -643,6 +643,39 @@ class SourceCatalog:
         meta = self.stream_meta(stream_id)
         return StreamSource(self.stream_path(stream_id), stream_id, meta["features"], x_columns)
 
+    def contract_problems(self, binding: dict, bundle: Any, model_record: dict | None, *,
+                          columns: list[str] | None = None) -> list[str]:
+        """評分前核對契約（§4.3、§6.5-3、M21）：模型要的參數資料流有沒有、單位與取樣間隔和綁定契約是否一致（白話；
+        有任何一條 → 自動監控不評分）。本版不自動換算單位、不重取樣。
+
+        ``columns``＝資料流裡對應模型各參數的欄名（資料管理套用版本的欄位對應；None＝與模型同名）。單位與取樣間隔只在
+        模型有記下時比對（自家資料模型的 ``provenance``；示範資料模型沒有記單位，無從比對，不猜）。"""
+        cols = list(getattr(bundle, "x_columns", ()) or ())
+        mapped = list(columns) if columns is not None else cols
+        out = []
+        try:
+            features = list(self.stream_meta(binding["stream_id"])["features"])
+        except SourceError as exc:
+            return [str(exc)]
+        contract = binding.get("contract") or {}
+        bound = list(contract.get("x_columns") or [])
+        for col, src in zip(cols, mapped):
+            name = col if src == col else f"{col}（資料流欄位 {src}）"
+            if src not in features:
+                out.append(f"{name}：資料流沒有這個參數（資料流參數：{'、'.join(features)}）")
+            elif bound and src not in bound:
+                out.append(f"{name}：這條線綁定資料來源時沒有列入這個參數")
+        prov = (model_record or {}).get("provenance") or getattr(bundle, "provenance", None) or {}
+        units, have = prov.get("units") or {}, contract.get("units") or {}
+        for col, src in zip(cols, mapped):
+            want, got = str(units.get(col) or "").strip(), str(have.get(src) or "").strip()
+            if want and got and want != got:
+                out.append(f"{col} 單位：模型 {want}、資料來源 {got}（本版不自動換算）")
+        a, b = prov.get("sample_seconds"), contract.get("sample_seconds")
+        if a is not None and b is not None and float(a) != float(b):
+            out.append(f"取樣間隔：模型 {float(a):g} 秒、資料來源 {float(b):g} 秒（本版不自動重取樣）")
+        return out
+
     def stream_info(self, stream_id: str) -> dict:
         """畫面用：資料流大小、列數、水位、最近一次成功、連續失敗次數。"""
         path = self.stream_path(stream_id)

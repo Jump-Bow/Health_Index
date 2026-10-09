@@ -18,7 +18,8 @@ from health_index.deploy.activation import UNVERIFIED_TAG as _UNVERIFIED_TAG
 
 _OK, _BAD, _CONF, _ACCENT = "#23734d", "#b42332", "#1565c0", "#2457a7"
 _STATUS = {"healthy": ("● 未觸發告警", _OK), "alarm": ("● 需要確認", _BAD), "placeholder": ("○ 待建模", "#b26a00"),
-           "data_unavailable": ("○ 資料源不可得", "#888"), "unknown": ("○ 未知", "#888")}
+           "data_unavailable": ("○ 資料源不可得", "#888"), "unknown": ("○ 未知", "#888"),
+           "stale": ("○ 過期（自動監控未更新）", "#888")}  # P1-M6（C2）：即時線的監控停了，不顯示最後一次的綠燈
 _UNAVAIL = {"placeholder": "尚未建立監控模型", "data_unavailable": "資料源不可得，無法評分"}
 
 
@@ -40,8 +41,16 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         workspace = ReplayWorkspace(workspace_dir)
         try:
             if workspace.head(registry_path, process_id):
-                return dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id,
-                            source=_source_info(workspace_dir, registry_path, models_dir, process_id))
+                out = dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id,
+                           source=_source_info(workspace_dir, registry_path, models_dir, process_id))
+                # P1-M6（D2b）：套用的線綁了即時來源 → 另顯示用工作區模型即時評分的結果（與首頁同一份分數）
+                ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window,
+                                                workspace_dir=workspace_dir)
+                asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
+                if asset is not None and asset.get("stream"):
+                    from health_index.deploy.assets import AssetStore
+                    out["realtime"] = live_realtime(workspace_dir, AssetStore(registry_path).get_process(process_id), asset)
+                return out
         except (OSError, ValueError, KeyError) as exc:
             return dict(workspace_error=str(exc), process_id=process_id)
     ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
@@ -59,7 +68,10 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         except policy.PolicyUnreadable:
             pass
     alarms = history["incidents"]
-    if asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
+    if asset is not None and asset.get("stream") and workspace_dir is not None:
+        # P1-M6（§9.2、C1）：即時線讀自動監控已存的分數（與首頁、異常證據同一份），不回播建模資料
+        realtime = live_realtime(workspace_dir, history.get("process"), asset)
+    elif asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
         # 2026-10 P0-9：用模型自己的窗長（window=None→bundle.window），與首頁、異常證據同一套定義；
         # 傳入的 window 只當沒有 bundle.window 的舊模型退路（交給 fleet_overview）。
         # P1-0：停機門檻用這條線的值（首頁 asset 已用 policy.effective 取好），不再拿 overview 的全系統值。
@@ -90,6 +102,26 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
             "source": _source_info(workspace_dir, registry_path, models_dir, process_id)}
 
 
+def live_realtime(workspace_dir, process: dict | None, asset: dict) -> dict:
+    """即時線（綁了資料來源、用自動監控評分）的「歷史健康趨勢」資料（P1-M6，§9.2）：``monitor.line_view`` 的已存分數
+    （最近 30 天的資料時間）、每段的模型版本與停機門檻、換模型／改門檻的標註點。燈號與首頁同一個來源（asset）。"""
+    from health_index.deploy import monitor, policy
+    ref = policy.line_ref(process)
+    view = monitor.line_view(workspace_dir, ref, points=True).get("stream") if ref and ref.get("created_at") else None
+    if not view or not view["points"]:
+        return {"unavailable": asset.get("unavailable_reason") or "自動監控還沒有評過這條線收進來的新資料。", "live": True}
+    pts = [p for p in view["points"] if p.get("status") != "not_applicable"]
+    skipped = len(view["points"]) - len(pts)
+    return {"points": pts, "n_alarms": sum(1 for p in pts if p.get("persisted_alarm")), "window": view.get("window"),
+            "warnings": [f"另有 {skipped} 段跨換線／停機或屬於模型不適用的產品、非穩態，未評分"] if skipped else [],
+            "has_y_mapping": False, "product": None, "n_quality_alarms": 0, "current_health": asset.get("health"),
+            "current_status": asset.get("status"), "pending": asset.get("pending", False),
+            "evidence_time": asset.get("evidence_time"), "stale_reason": asset.get("unavailable_reason"),
+            "live": True, "marks": view.get("marks") or [], "days": view.get("days"),
+            "n_excluded_windows": len(view["points"]) - len(pts), "stop_gap_minutes": view.get("stop_gap_minutes"),
+            "stop_gap_source": view.get("stop_gap_source"), "persistence_k": view.get("persistence_k")}
+
+
 def _source_info(workspace_dir, registry_path, models_dir, process_id):
     """資料來源卡的資料（P1-M5，監控設計 §9.5）；沒有工作區（舊呼叫、單元測試）→ None（不顯示這一節）。"""
     if workspace_dir is None:
@@ -113,16 +145,26 @@ def realtime_figure(rt: dict) -> go.Figure:
     ys = [p["health_index"] for p in pts]
     colors = [_BAD if p["persisted_alarm"] else "#946200" if p.get("raw_alarm") else
               "#637080" if p.get("status") == "unavailable" else _OK for p in pts]
-    custom = [[p["region"], p.get("spe_mean"), p.get("ts") or ""] for p in pts]
+    # P1-M6（§9.2）：即時線每段標示是哪個模型版本、哪個停機門檻評的
+    custom = [[p["region"], p.get("spe_mean"), p.get("ts") or "",
+               f"{p['model_label']}｜停機門檻 {float(p['stop_gap_minutes']):g} 分鐘"
+               if p.get("model_label") and p.get("stop_gap_minutes") is not None else ""] for p in pts]
     fig.add_trace(go.Scatter(
         x=xs, y=ys, mode="lines+markers", name="健康指標",
         line={"color": "#999"}, marker={"color": colors, "size": 8}, customdata=custom,
         hovertemplate="窗 %{x}<br>健康度 %{y:.3f}<br>區段 %{customdata[0]}　SPE %{customdata[1]}"
-                      "<br>%{customdata[2]}<extra></extra>"))
+                      "<br>%{customdata[2]}<br>%{customdata[3]}<extra></extra>"))
     for i in range(1, len(pts)):  # 2026-10 P0-8：換產品／停機處畫虛線斷開（只加形狀，不動 trace 與下鑽 index）
         a, b = pts[i - 1].get("segment"), pts[i].get("segment")
-        if a is not None and b is not None and a != b:
+        if (a is not None and b is not None and a != b) or (rt.get("live") and pts[i].get("new_segment")):
             fig.add_vline(x=i + 0.5, line_dash="dot", line_color="#94a3b8")
+    for mark in rt.get("marks") or []:  # P1-M6（§9.2）：換模型、改停機門檻的那一點畫垂直線並標註
+        at = next((j for j, p in enumerate(pts) if p.get("start") == mark.get("start") and p.get("ts") == mark.get("ts")),
+                  None)
+        if at is not None:  # 第 at 點（從 0 數）畫在 x＝at+1：標在它和前一點之間
+            fig.add_vline(x=at + 0.5, line_dash="dash", line_color=_ACCENT)
+            fig.add_annotation(x=at + 0.5, y=1.02, text=mark.get("text"), showarrow=False, font={"size": 11},
+                               xanchor="left")
     fig.update_layout(margin={"l": 40, "r": 12, "t": 28, "b": 30}, height=240,
                       yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
                       xaxis={"title": "時間窗（近＝右）"}, showlegend=False,
@@ -160,7 +202,8 @@ def _line_card(a: dict, selected: bool) -> html.Div:
         txt = f"○ {wb.STOP_GAP_STATUS}"
     hp = (f"健康度 {_hi3(a['health'])}　{a.get('version_label') or 'v' + str(a['version'])}" if a["health"] is not None
           else (_pending_text(a) or "尚未建立監控模型") if a["status"] == "placeholder"
-          else "（停機門檻需設定，無法評分）" if conflict else "（資料源不可得）")
+          else "（停機門檻需設定，無法評分）" if conflict
+          else "（自動監控沒有更新，狀態未知）" if a["status"] == "stale" else "（資料源不可得）")
     ai = a.get("active_incidents", 0)
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
     return html.Div([
@@ -229,15 +272,22 @@ def _realtime_view(rt: dict) -> html.Div:
         return html.Div([f"（歷史記錄無法判讀：{rt['unavailable']}）", fix],
                         style={"color": "#51607a", "background": "#f6f7f9", "padding": "10px 14px", "borderRadius": "8px"})
     _t, col = _STATUS.get(rt["current_status"], _STATUS["unknown"])
-    head = html.Div(f"資料末窗：{_t}　健康度 {_hi3(rt['current_health'])}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
-                    f"完整回播共 {rt['n_alarms']} 個製程告警窗" + (f"、{rt['n_quality_alarms']} 個品質飄移窗" if rt["has_y_mapping"] else ""),
-                    style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
+    if rt.get("live"):  # P1-M6：即時資料（自動監控已存的分數），不是完整回播
+        head = html.Div(f"最後一段：{_t}　健康度 {_hi3(rt['current_health'])}　·　最近 {rt.get('days')} 天的資料共 "
+                        f"{len(rt['points'])} 段，其中 {rt['n_alarms']} 段持續告警（與首頁、異常證據同一份分數）",
+                        style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
+    else:
+        head = html.Div(f"資料末窗：{_t}　健康度 {_hi3(rt['current_health'])}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
+                        f"完整回播共 {rt['n_alarms']} 個製程告警窗" + (f"、{rt['n_quality_alarms']} 個品質飄移窗" if rt["has_y_mapping"] else ""),
+                        style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
     timestamps = [p['ts'] for p in rt['points'] if p.get('ts')]
     from frontend import workbench as wb
     period = (f"圖示資料時間：{wb.shown_time(timestamps[0])} 至 {wb.shown_time(timestamps[-1])}（各窗起點）" if timestamps else
               "此資料源未提供時間戳，圖表僅顯示時間窗順序。")
     pending = ([html.Div(f"待確認：最後一段單次超標（資料時間 {wb.shown_time(rt.get('evidence_time')) or '未提供'}）",
                          style={"color": "#946200", "fontSize": "13px"})] if rt.get("pending") else [])
+    if rt.get("live") and rt.get("current_status") in ("stale", "data_unavailable") and rt.get("stale_reason"):
+        pending.append(html.Div(rt["stale_reason"], style={"color": "#946200", "fontSize": "13px"}))
     return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True), html.Div(period, className="pg-help"),
                      dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
 
@@ -360,7 +410,14 @@ def detail_panel(detail: dict, *, source_result=None) -> html.Div:
         from frontend.replay_workspace import bound_panel
         panel = bound_panel(detail['workspace_view'], detail['process_id'])
         section = _source_section(detail, source_result)
-        return html.Div([panel, section]) if section is not None else panel
+        live = None
+        if detail.get("realtime"):  # P1-M6（D2b）：工作區模型即時評分的結果
+            live = _section("即時資料評分（用這個套用版本評收進來的新資料）", html.Div([
+                html.Button("查看異常證據與完整趨勢", id={"type": "open-model", "pid": detail["process_id"]}, n_clicks=0,
+                            className="pg-button primary") if "unavailable" not in detail["realtime"] else None,
+                _realtime_view(detail["realtime"])]))
+        parts = [x for x in (panel, live, section) if x is not None]
+        return html.Div(parts) if len(parts) > 1 else panel
     if 'workspace_error' in detail:
         from frontend import workbench as wb
         title = '判斷規則設定檔無法讀取' if detail.get('policy_error') else '目前使用版本無法讀取'
@@ -380,7 +437,9 @@ def detail_panel(detail: dict, *, source_result=None) -> html.Div:
     ])
     return html.Div([
         html.H2(name),
-        html.P("歷史資料回播。下列時間與分數不代表現場已持續採集。", className="pg-help"),
+        html.P("即時資料：自動監控從資料來源收進來、每輪評分的結果（首頁、產線明細、異常證據同一份分數）。"
+               if detail["realtime"].get("live") else "歷史資料回播。下列時間與分數不代表現場已持續採集。",
+               className="pg-help"),
         _unverified_note(detail["model_info"]),
         _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
