@@ -22,6 +22,7 @@ if not __package__:
 
 import plotly.graph_objects as go
 from dash import ALL, MATCH, Dash, Input, Output, State, ctx, dcc, html, no_update
+from dash.exceptions import MissingCallbackContextException
 from flask import send_file
 
 from health_index.deploy import catalog, demo, policy, storage
@@ -37,6 +38,7 @@ try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_ap
     from frontend import batch_onboarding as _bq, batch_analysis as _ba
     from frontend import data_workspace as _dw
     from frontend import data_sources as _ds
+    from frontend import api_sources as _api
 except ImportError:
     import batch_wizard as _bw
     import fleet as _fleet
@@ -45,6 +47,7 @@ except ImportError:
     import batch_analysis as _ba
     import data_workspace as _dw
     import data_sources as _ds  # type: ignore[no-redef]  # 與上一行同一種寫法（script 直跑）；只為不新增型別關卡錯誤
+    import api_sources as _api  # type: ignore[no-redef]
 
 # 2026-10 P0-1：模型預設改存專案 data/models（不再放系統暫存，避免被清理）；環境變數覆寫不變。
 _MODELS_DIR, _DATA_DIR, _MODELS_IS_DEFAULT = storage.resolve_dirs(
@@ -519,7 +522,8 @@ _DONE_PENDING_TEXT = ("待啟用版本已保存。啟用前，首頁顯示原本
                       "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
 
 
-# 2026-10 P1-7（監控設計 §5.2）：第①關資料來源三選一。API 由批次 7 實作，本批只顯示、不能選。
+# 2026-10 P1-7（監控設計 §5.2）：第①關資料來源三選一。P1-M7（批次 7）：「從 API 抓一段歷史資料」可以選——抓完先存成
+# 資料管理的資料版本（與匯入同一套檢查），下拉選單改選它，之後的選段、建模、驗收與自家資料完全相同。
 _OWN_NOTE = ("自家資料沒有「標準答案」：系統不知道哪段真的正常、哪段真的偏移。這次能檢查的是「你確認正常的那段資料，"
              "後半段會不會亂報」；抓不抓得到偏移，目前沒有辦法驗證，畫面會標「偵測力未驗證」。品質（Y）這一版不評估。")
 _OWN_RULE = ("自家資料的正常基準段必須是同一產品、同一生產段、穩態、連續不中斷、沒有無效值的一段（和資料管理「建立候選」"
@@ -530,7 +534,7 @@ _OWN_RULE = ("自家資料的正常基準段必須是同一產品、同一生產
 def _source_options():
     return [{"label": " 示範資料（TEP 化工模擬，有標準答案，可以驗證抓不抓得到偏移）", "value": "demo"},
             {"label": " 資料管理裡的資料版本（從 Excel／CSV 匯入的自家資料）", "value": "workspace"},
-            {"label": " 從 API 抓一段歷史資料（之後提供）", "value": "api", "disabled": True}]
+            {"label": " 從 API 抓一段歷史資料（抓完先存成資料版本）", "value": "api"}]
 
 
 def _wizard_view():
@@ -551,7 +555,29 @@ def _wizard_view():
                     html.Div("資料從哪裡來？", style={"fontSize": "13px", "color": "#51607a", "marginBottom": "2px"}),
                     dcc.RadioItems(id="wiz-source", value="demo", options=_source_options(),
                                    labelStyle={"display": "block", "margin": "2px 0"},
-                                   style={"fontSize": "13px", "marginBottom": "8px"})]),
+                                   style={"fontSize": "13px", "marginBottom": "8px"}),
+                    # P1-M7（監控設計 §5.2）：從 API 抓一段歷史資料 → 存成資料版本 → 下拉選單改選它
+                    dcc.Store(id="wiz-pulled"),
+                    html.Div(id="wiz-api-box", style={"display": "none"}, children=[
+                        html.Div(id="wiz-api-hint", style={"fontSize": "12.5px", "color": "#51607a", "marginBottom": "4px"}),
+                        dcc.Dropdown(id="wiz-api-spec", options=[], placeholder="選擇 API 資料來源設定",
+                                     style={"width": "560px", "maxWidth": "100%", "marginBottom": "6px"}),
+                        html.Div([dcc.Input(id="wiz-api-from", type="text", placeholder="抓取開始（含時差，例如 2026-09-01T00:00:00+08:00）",
+                                            style={"width": "300px"}),
+                                  dcc.Input(id="wiz-api-to", type="text", placeholder="抓取結束（含時差）", style={"width": "220px"})],
+                                 className="pg-toolbar"),
+                        html.Div([dcc.Input(id="wiz-api-title", type="text", placeholder="資料版本名稱（例如 A 線 9 月 API）",
+                                            style={"width": "260px"}),
+                                  dcc.Input(id="wiz-api-by", type="text", placeholder="抓取人姓名／工號（必填）")],
+                                 className="pg-toolbar"),
+                        # P0-11 Q5：勾選框預設隱藏，抓到疑似越過量測極限時才連同提醒出現（照資料管理的做法）
+                        dcc.Store(id="wiz-api-range-asked"),
+                        html.Div(id="wiz-api-range-box", style={"display": "none"}, children=[
+                            dcc.Checklist(id="wiz-api-range", value=[], style={"fontSize": "13px"},
+                                          options=[{"label": " 我確認這是儀表量程，不是規格界限", "value": "confirmed"}])]),
+                        _btn("抓取並存成資料版本", "wiz-api-pull", style={"marginTop": "6px", "padding": "6px 14px"}),
+                        dcc.Loading(html.Div(id="wiz-api-result", role="status", style={"fontSize": "13px", "marginTop": "6px"})),
+                    ])]),
                 dcc.Dropdown(id="dataset", clearable=False, value="tep_tp", style={"width": "560px", "maxWidth": "100%"},
                              options=[{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]),
                 html.Div(id="overview", style={"marginTop": "10px", "fontSize": "14px", "color": "#51607a"}),
@@ -1103,28 +1129,100 @@ def _wiz_bind(wp, created=None):
 
 @app.callback(Output("dataset", "options"), Output("dataset", "value", allow_duplicate=True),
               Input("wiz-source", "value"), Input("wiz-proc", "data"), State("dataset", "value"),
-              prevent_initial_call=True)
-def _wiz_source(source, wp=None, current=None):
+              Input("wiz-pulled", "data"), prevent_initial_call=True)
+def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
     """第①關資料來源（P1-7，監控設計 §5.2）：示範資料＝目錄裡的示範資料集；資料管理的資料版本＝每份資料版本的每個機台
-    （標題、資料時間、參數數、筆數；不印內部名稱）。API 由批次 7 提供，本批不能選。
+    （標題、資料時間、參數數、筆數；不印內部名稱）。從 API 抓（P1-M7）＝抓完存成資料版本，所以清單同資料管理的資料版本，
+    剛抓好的那一份（wiz-pulled）會被選上。
 
-    選中的值：從資料管理進來時（wiz-proc 的 preset）或為既有製程建模時用那份資料；原本選的仍在清單裡就不變；否則選第一項
-    （資料管理還沒有資料版本時清空，第①關會說明先去匯入）。"""
+    選中的值：剛從 API 抓好的（只在這次是「剛抓好」觸發時——wiz-pulled 留在記憶體裡，之後切換來源或從資料管理帶別份
+    資料進來都不能再被它蓋掉，P1-M7 第 2 輪）；從資料管理進來時（wiz-proc 的 preset）或為既有製程建模時用那份資料；原本
+    選的仍在清單裡就不變；否則選第一項（資料管理還沒有資料版本時清空，第①關會說明先去匯入）。"""
+    if triggered is None:
+        try:
+            triggered = ctx.triggered_id
+        except MissingCallbackContextException:  # 不在 callback 裡（直接呼叫）：沒有觸發者
+            triggered = None
     wp = wp or {}
+    own = source in ("workspace", "api")
     bound = wp.get("dataset") if wp.get("mode") == "build" else wp.get("preset")
-    if source == "workspace":
+    if own:
         options = _wsd.options(_DATA_DIR)
     else:
         options = [{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]
     values = [o["value"] for o in options]
-    if bound and bound not in values and _wsd.is_own(bound) == (source == "workspace"):
+    if bound and bound not in values and _wsd.is_own(bound) == own:
         options = [{"label": wb.dataset_title(bound), "value": bound}] + options  # 綁定的資料版本找不到時仍顯示（標題寫明）
         values = [bound] + values
+    if triggered == "wiz-pulled" and own and pulled in values and wp.get("mode") != "build":
+        return options, pulled
     if bound in values:
         return options, bound
     if current in values:
         return options, current
     return options, (values[0] if values else None)
+
+
+@app.callback(Output("wiz-api-box", "style"), Output("wiz-api-spec", "options"), Output("wiz-api-hint", "children"),
+              Input("wiz-source", "value"), Input("registry-refresh", "data"))
+def _wiz_api_box(source, _refresh=None):
+    """第①關「從 API 抓一段歷史資料」（P1-M7）：選了才出現；列出資料管理裡已存的 API 資料來源設定。"""
+    if source != "api":
+        return {"display": "none"}, no_update, ""
+    options = _api.spec_options(_DATA_DIR)
+    if not options:
+        hint = ("還沒有 API 資料來源設定：請先到「資料管理 → ① 加入另一份資料 → 從 API 取得」填網址、時間參數、金鑰的環境變數名稱"
+                "與欄位對應（真實 API 規格待 IT 提供；第一版只支援寬表＋Basic／Bearer）。")
+    else:
+        hint = ("選一份 API 設定和時段，按「抓取並存成資料版本」：抓回的資料和匯入檔案走同一套檢查（時區、單位、無效值代碼、量測極限），"
+                "存好後下方會改選這份資料。金鑰從執行網頁的 Windows 帳號環境變數讀。")
+    return {"display": "block", "border": "1px solid #c7d7f5", "borderRadius": "8px", "padding": "8px 12px",
+            "margin": "0 0 8px", "background": "#f8fbff"}, options, hint
+
+
+@app.callback(Output("wiz-api-result", "children"), Output("wiz-pulled", "data"),
+              Output("wiz-api-range-box", "style"), Output("wiz-api-range", "value"), Output("wiz-api-range-asked", "data"),
+              Input("wiz-api-pull", "n_clicks"),
+              State("wiz-api-spec", "value"), State("wiz-api-from", "value"), State("wiz-api-to", "value"),
+              State("wiz-api-title", "value"), State("wiz-api-by", "value"), State("wiz-api-range", "value"),
+              State("wiz-api-range-asked", "data"),
+              prevent_initial_call=True, running=[(Output("wiz-api-pull", "disabled"), True, False)])
+def _wiz_api_pull(n, spec_id, start, end, title, by, confirmed, asked=None):
+    """抓一段歷史資料存成資料版本（P1-M7；``api_sources.pull_for_wizard`` → ``SourceCatalog.pull_history``）。成功後
+    wiz-pulled＝新資料版本的資料集名稱，``_wiz_source`` 依它改選。
+
+    量測極限（P0-11 Q5「醒目提醒且必須勾選」；照資料管理的做法）：勾選框預設隱藏；疑似填成規格界限時顯示提醒（指名
+    參數）與勾選框，並清掉勾選、記下這次提醒的是哪份設定（含版本）、時段與點名的參數（wiz-api-range-asked）。只有對
+    同一份設定、同一時段看過提醒之後的勾選才算數——事先勾好或沿用前一次的勾選都不算；確認時疑似越界的參數和提醒時不同
+    （例如資料在這之間變了）→ 重新提醒（P1-M7 收尾）。抓成功後清空勾選、收起、清掉提醒紀錄。"""
+    hidden = {"display": "none"}
+    if not n:
+        return no_update, no_update, no_update, no_update, no_update
+    seen = bool(asked) and asked.get("spec") == spec_id and asked.get("start") == start and asked.get("end") == end
+    ok_to_confirm = seen and "confirmed" in (confirmed or [])
+    out = _api.pull_for_wizard(_DATA_DIR, spec_id, start, end, title=title, by=by, range_confirmed=ok_to_confirm,
+                               revision=asked.get("revision") if ok_to_confirm else None,
+                               range_columns=asked.get("columns") if ok_to_confirm else None)
+    if out.get("range"):
+        return (wb.notice("尚未保存：量測極限可能填成了規格界限", out["text"], "warning"), no_update, {"display": "block"}, [],
+                {"spec": spec_id, "start": start, "end": end, "revision": out.get("revision"),
+                 "columns": out.get("columns") or []})
+    if not out["ok"]:
+        return wb.notice("沒有抓成資料版本", out["text"], "warning"), no_update, no_update, no_update, no_update
+    msg = wb.notice("已抓成資料版本", out["text"])
+    if out.get("warn"):  # 使用者裁決 Q-M3：沒宣告的文字當成無效值，醒目指出參數、文字與位置
+        msg = html.Div([msg, wb.notice(_dw.UNDECLARED_TITLE, out["warn"], "warning")])
+    return msg, out["dataset"], hidden, [], None
+
+
+@app.callback(Output("wiz-api-range", "value", allow_duplicate=True),
+              Output("wiz-api-range-box", "style", allow_duplicate=True),
+              Output("wiz-api-range-asked", "data", allow_duplicate=True),
+              Input("wiz-api-spec", "value"), Input("wiz-api-from", "value"), Input("wiz-api-to", "value"),
+              Input("wiz-source", "value"), Input("wiz-proc", "data"), prevent_initial_call=True)
+def _wiz_api_range_reset(_spec, _start, _end, _source, _wp):
+    """換了設定、時段、資料來源選項或重新進精靈：之前的量測極限提醒與勾選都不算數（P0-11 Q5；不沿用到下一次抓取）。"""
+    return [], {"display": "none"}, None
 
 
 @app.callback(Output("wiz-created", "data", allow_duplicate=True), Input("wiz-proc", "data"), prevent_initial_call=True)
@@ -1195,8 +1293,9 @@ def _nav_disabled(step):
               Input("dataset", "value"))
 def _on_dataset(name):
     if not name:  # P1-7：資料管理還沒有任何資料版本
-        return (html.Span("資料管理裡還沒有資料版本：請先到「資料管理 → ① 加入另一份資料」匯入 Excel／CSV 並保存資料版本，"
-                          "或改選示範資料。", style={"color": "#946200"}), 1500, [0, 600], {}, 1500, 60, None, [], [], [], [])
+        return (html.Span("資料管理裡還沒有資料版本：請先到「資料管理 → ① 加入另一份資料」匯入 Excel／CSV 並保存資料版本"
+                          "（或在上方從 API 抓一段歷史資料），或改選示範資料。", style={"color": "#946200"}),
+                1500, [0, 600], {}, 1500, 60, None, [], [], [], [])
     cat = catalog.describe(name)  # item3：人話說明 + 推薦窗長（讓使用者點下一關就看到對應結果）
     try:
         ov = demo.dataset_overview(name)

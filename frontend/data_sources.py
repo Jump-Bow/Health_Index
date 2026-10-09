@@ -7,6 +7,7 @@
 用資料管理資料版本建模的線（``ws-`` 資料集）可以在這裡綁檔案資料來源：沿用那份資料版本的欄位對應（時間欄、單位、
 時區、無效值代碼），只填資料夾與檔名規則；預設從建模資料的最後一筆之後開始收（使用者裁決 Q-M2）。改綁時說明哪種
 修改沿用同一條資料流、哪種從目前水位之後接續；來源被整個換掉時可「從某個時間之後重新開始收」（有稽核）。
+P1-M7：資料版本是從 API 抓的 → 綁同一份 API 設定（最新版本）；之後在資料管理把 API 設定改版，回到這裡「改用最新版本」。
 本檔是呈現殼：設定與收資料的規則全在 ``health_index.deploy.ingest``（已測）。
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ from health_index.deploy.assets import AssetStore, RegistryUnreadable
 _RED, _AMBER, _GRAY, _BLUE = "#b42332", "#946200", "#637080", "#2457a7"
 D7_NOTE = ("改綁時：只改「等檔案寫完的秒數」，沿用同一條資料流（已收的資料與評分進度不變）；改資料夾或檔名規則，會開一條新的"
            "資料流，從目前已收到的時間之後接續（不重收、不重評已收過的時段）。")
+API_D7_NOTE = ("改用新版本時：只改逾時、重試、等資料到齊的秒數或金鑰的環境變數名稱，沿用同一條資料流（已收的資料與評分進度不變）；"
+               "改網址、參數或欄位對應，會開一條新的資料流，從目前已收到的時間之後接續（不重收、不重評已收過的時段）。")
 REBASE_NOTE = ("從某個時間之後重新開始收：開一條新的資料流、從這個時間之後重新收（舊資料流保留不改，會留紀錄）。用在來源檔被整個"
                "換掉、系統因「看起來像換成另一份資料」停住這條線時。")
 
@@ -34,7 +37,7 @@ def card_data(data_dir, registry_path, models_dir, process_id: str) -> dict:
     """單一產線資料來源卡的資料（唯讀）：{process, ref, status（ingest.source_status）, monitor（監控的線狀態）,
     model（現役）, latest_model, defaults（可綁定時的預設值，ws- 線才有）, error}。讀不到只寫原因、不拋。"""
     out: dict = {"process_id": process_id, "process": None, "ref": None, "status": None, "monitor": None,
-                 "model": None, "latest_model": None, "defaults": None, "error": None}
+                 "model": None, "latest_model": None, "defaults": None, "error": None, "data_dir": str(data_dir)}
     try:
         store = AssetStore(str(registry_path))
         proc = store.get_process(process_id)
@@ -150,10 +153,71 @@ def source_card(info: dict, *, where: str, result: dict | None = None) -> html.D
     return html.Div(parts, className="pg-panel")
 
 
+def _rebase_box(pid, where):
+    return html.Details([
+        html.Summary("從某個時間之後重新開始收"),
+        html.P(REBASE_NOTE, className="pg-help"),
+        html.Div([_input("src-rebase-at", pid, where, placeholder="含時差，例如 2026-10-08T09:00:00+08:00", width="300px"),
+                  _input("src-rebase-actor", pid, where, placeholder="設定人（必填）", width="140px"),
+                  _input("src-rebase-reason", pid, where, placeholder="理由（必填）", width="240px"),
+                  wb_button("重新開始收", {"type": "src-rebase", "pid": pid, "where": where})],
+                 className="pg-toolbar")])
+
+
+def _api_form(info: dict, where: str, api: dict | None):
+    """API 資料來源的綁定／改用最新版本（P1-M7）。``api``＝資料版本的抓取來源（snapshot_defaults['api']）；已綁 API 時
+    以目前綁定的設定為準。"""
+    pid = info.get("process_id")
+    defaults = info.get("defaults") or {}
+    st = info.get("status") or {}
+    bound = bool(st.get("bound"))
+    actor = [_input("src-actor", pid, where, placeholder="設定人姓名／工號（必填）", width="180px"),
+             _input("src-reason", pid, where, placeholder="理由（必填，會留紀錄）", width="300px")]
+    if not bound:
+        assert api is not None
+        env = "、".join(api.get("env") or []) or "（不需要金鑰）"
+        return html.Div([
+            html.Div("綁定 API 資料來源（自動監控定期向 API 要新資料）", style={"fontWeight": 500, "marginTop": "8px"}),
+            html.P(f"這份資料是從 API 設定「{api['title']}」抓的；綁定時用它的最新版本（第 {api['latest']} 版；{api['url']}）與"
+                   f"欄位對應，機台 {defaults.get('machine')}。自動監控要讀得到金鑰的環境變數 {env}——自動監控和網頁是不同的程式，"
+                   "要在執行自動監控的 Windows 帳號設定，設好後重新啟動。", className="pg-help"),
+            html.Div([html.Span("只收這個時間之後：", className="pg-help"),
+                      _input("src-start", pid, where, defaults.get("start_after"), width="300px",
+                             placeholder="含時差，例如 2026-09-30T23:59:00+08:00"),
+                      html.Span("（預設＝建模資料的最後一筆；中間沒人看過的資料也會收進來評；API 一定要有開始時間）",
+                                className="pg-help")], className="pg-toolbar"),
+            html.Div(actor + [wb_button("綁定資料來源", {"type": "src-bind", "pid": pid, "where": where})],
+                     className="pg-toolbar")])
+    b, spec = st["binding"], st.get("spec") or {}
+    latest = _latest_revision(info)
+    rows = [html.Div("API 資料來源設定", style={"fontWeight": 500, "marginTop": "8px"}),
+            html.P(f"目前用設定第 {b['spec']['revision']} 版（{(spec.get('connection') or {}).get('url')}）；最新第 {latest} 版。"
+                   "要改網址、參數或金鑰的環境變數名稱，請到資料管理「① 加入另一份資料 → 從 API 取得」選這份設定改版，再回來這裡"
+                   "改用新版本。", className="pg-help")]
+    if latest > int(b["spec"]["revision"]):
+        rows.append(html.Div(actor + [wb_button(f"改用最新版本（第 {latest} 版）",
+                                                {"type": "src-bind", "pid": pid, "where": where})], className="pg-toolbar"))
+    rows += [html.P(API_D7_NOTE, className="pg-help"), _rebase_box(pid, where)]
+    return html.Div(rows)
+
+
+def _latest_revision(info: dict) -> int:
+    st = info.get("status") or {}
+    spec = st.get("spec") or {}
+    try:
+        return int(ingest.SourceCatalog(info["data_dir"]).spec(spec["id"])["revision"])
+    except (ingest.SourceError, KeyError, TypeError, OSError):
+        return int(spec.get("revision") or 0)
+
+
 def _form(info: dict, where: str):
     pid = info.get("process_id")
     defaults = info.get("defaults")
     st = info.get("status") or {}
+    if st.get("bound") and (st.get("spec") or {}).get("kind") == "api":
+        return _api_form(info, where, None)
+    if not st.get("bound") and defaults is not None and defaults.get("api"):
+        return _api_form(info, where, defaults["api"])
     if defaults is None:
         return html.P("這條線的模型不是用資料管理的資料版本建立的（例如示範資料），系統不知道檔案的欄位對應，所以不能在這裡"
                       "綁檔案資料來源。請先到資料管理匯入一份這條線的資料，再用它建立模型。", className="pg-help")
@@ -185,14 +249,7 @@ def _form(info: dict, where: str):
                          className="pg-toolbar"))
     if bound:
         rows.append(html.P(D7_NOTE, className="pg-help"))
-        rows.append(html.Details([
-            html.Summary("從某個時間之後重新開始收"),
-            html.P(REBASE_NOTE, className="pg-help"),
-            html.Div([_input("src-rebase-at", pid, where, placeholder="含時差，例如 2026-10-08T09:00:00+08:00", width="300px"),
-                      _input("src-rebase-actor", pid, where, placeholder="設定人（必填）", width="140px"),
-                      _input("src-rebase-reason", pid, where, placeholder="理由（必填）", width="240px"),
-                      wb_button("重新開始收", {"type": "src-rebase", "pid": pid, "where": where})],
-                     className="pg-toolbar")]))
+        rows.append(_rebase_box(pid, where))
     return html.Div(rows)
 
 
@@ -225,11 +282,13 @@ def bind_action(data_dir, registry_path, models_dir, process_id: str, form: dict
     actor, reason = str(form.get("actor") or "").strip(), str(form.get("reason") or "").strip()
     if not actor or not reason:
         return {"ok": False, "title": "沒有綁定", "text": "請填設定人與理由（會留紀錄）。"}
+    st = info["status"] or {}
+    if (st.get("bound") and (st.get("spec") or {}).get("kind") == "api") or (not st.get("bound") and defaults.get("api")):
+        return _bind_api(data_dir, registry_path, process_id, info, form, actor, reason, storage_ctx)
     try:
         if storage_ctx is not None:
             storage.require_writable(storage_ctx, "commit_binding", process_id=process_id)
         cat = ingest.SourceCatalog(data_dir)
-        st = info["status"] or {}
         conn = {"folder": form.get("folder"), "pattern": form.get("pattern"), "parse": defaults["parse"],
                 "settle_seconds": form.get("settle") if form.get("settle") not in (None, "") else
                 ingest.DEFAULT_SETTLE_SECONDS}
@@ -253,10 +312,47 @@ def bind_action(data_dir, registry_path, models_dir, process_id: str, form: dict
                           reason=reason)
     except (ingest.SourceError, storage.StorageBlocked, ValueError, KeyError, OSError) as exc:
         return {"ok": False, "title": "沒有綁定", "text": str(exc)}
+    return _bound_message(info, b)
+
+
+def _bound_message(info: dict, b: dict) -> dict:
     after = _time(b.get("start_after")) if b.get("start_after") else "（不限）"
+    # P1-M7：批次 6 起有現役模型的線會用它評收進來的新資料（原本寫「在下一個版本提供」已不正確，Rule 12）
     tail = ("自動監控下一輪開始收；這條線還沒有現役模型，所以只收資料、不評分、不開待辦。" if info.get("model") is None
-            else "自動監控下一輪開始收；用現役模型評這些新資料在下一個版本提供。")
+            else "自動監控下一輪開始收，並用現役模型評這些新資料。")
     return {"ok": True, "title": "已綁定資料來源", "text": f"只收 {after} 之後的資料。{tail}", "binding": b}
+
+
+def _bind_api(data_dir, registry_path, process_id: str, info: dict, form: dict, actor: str, reason: str,
+              storage_ctx) -> dict:
+    """API 資料來源（P1-M7）：沒綁 → 綁抓這份資料時的 API 設定（最新版本）；已綁 → 改用最新版本（D-7：只改傳輸或金鑰的
+    環境變數名稱沿用同一條資料流；改網址、參數、欄位對應從目前水位之後接續）。"""
+    st = info["status"] or {}
+    defaults = info.get("defaults") or {}
+    try:
+        if storage_ctx is not None:
+            storage.require_writable(storage_ctx, "commit_binding", process_id=process_id)
+        cat = ingest.SourceCatalog(data_dir)
+        if st.get("bound"):
+            old = st["binding"]
+            latest = cat.spec(old["spec"]["id"])
+            if int(latest["revision"]) == int(old["spec"]["revision"]):
+                return {"ok": False, "title": "沒有改綁", "text": "目前已經是這份 API 設定的最新版本；要改設定請先到資料管理改版。"}
+            contract = defaults.get("contract") or old["contract"]
+            b = cat.bind_line(registry_path, process_id, latest["id"], machine=old["machine"], start_after=None,
+                              contract=contract, by=actor, reason=reason, expected_revision=old["revision"],
+                              spec_revision=latest["revision"])
+            how = ("沿用同一條資料流（已收的資料與進度不變）" if b["stream_id"] == old["stream_id"] else
+                   f"開了一條新的資料流，從 {_time(b.get('continues_from_ts'))} 之後接續")
+            return {"ok": True, "title": "已改綁", "text": f"改用 API 設定第 {latest['revision']} 版；{how}。自動監控下一輪開始照"
+                                                        "新設定收資料。", "binding": b}
+        api = defaults["api"]
+        b = cat.bind_line(registry_path, process_id, api["spec_id"], machine=defaults["machine"],
+                          start_after=_parse_time(form.get("start")), contract=defaults["contract"], by=actor,
+                          reason=reason, spec_revision=api["latest"])
+    except (ingest.SourceError, storage.StorageBlocked, ValueError, KeyError, OSError) as exc:
+        return {"ok": False, "title": "沒有綁定", "text": str(exc)}
+    return _bound_message(info, b)
 
 
 def rebase_action(data_dir, registry_path, process_id: str, form: dict, *, storage_ctx=None) -> dict:

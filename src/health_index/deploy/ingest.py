@@ -19,26 +19,44 @@
 - ``ingest_once`` 不拋資料來源的錯誤：一律回 ``IngestResult``，**有任何失敗一定 ok=False**（C4「失敗但回報成功」）。
   兩個程式同時收同一條資料流 → 以游標版本號判斷，後到的 ``busy``，不重複追加、不遺失。
 
-本版只有檔案來源；API 來源在批次 7（``kind='api'`` 的設定會被拒絕並講明）。確定性、無 LLM（Rule 5）。
+**API 來源**（批次 7；§4.1、§4.5、§4.6）：真實規格待 IT 回覆（使用者裁決 Q-M4），第一版只做最小契約——寬表（每筆
+一個時間點、各參數各一欄；JSON 記錄或 CSV）＋ Basic／Bearer（或 header 引用環境變數）、GET、時間參數（ISO UTC 或
+epoch 秒）。不做分頁接續、長表、品質旗標、POST、OAuth／Kerberos。
+- **金鑰只放在執行程式的 Windows 帳號環境變數**，設定裡只存變數名稱；網址不得含帳密或查詢字串（參數一律放
+  ``params``，值是文字或 ``{"env": 變數名}``）；header 值只能引用環境變數。讀不到 → ``auth``，訊息只寫變數名稱與「哪個
+  程式讀不到」。**所有存檔文字**（抓取紀錄、原始回傳、錯誤訊息、監控線狀態與執行紀錄、指令列輸出、紀錄檔）在寫出前把
+  本次從環境變數取得的每個值（含網址編碼、Basic 的 base64）逐字遮成 ``***``。不跟隨轉址（避免把金鑰送到別的網址）。
+- 抓回的資料先轉成與匯出檔同一種表格（CSV 文字），再走同一條讀檔與正規化（T-I1）：抓歷史資料（``pull_history``）＝
+  ``DataWorkspace.upload`` → ``create_snapshot``，與手動匯入同一條路（D-3；量測極限確認照舊；沒宣告的文字依使用者
+  裁決 Q-M3 當無效值並記下位置——手動匯入檔案才擋下）；自動監控（``ingest_once``）＝依時間增量請求 ``(上次請求到的時間, now − settle_seconds]``，單次最多 24 小時、
+  自動分段，與檔案來源同一套對帳（重複、更正、晚到）。
+- 重試：網頁的「試抓」「抓歷史資料」照設定重試暫時錯誤（429／5xx／連不上），認證錯誤不重試；自動監控一律
+  ``retries=0``（下一輪就是重試；§4.6）。
+
+確定性、無 LLM（Rule 5）。
 """
 from __future__ import annotations
 
+import base64
 import csv
 import fnmatch
 import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import time
+import urllib.error
+import urllib.request
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-from urllib.parse import quote
+from typing import Any, Callable
+from urllib.parse import quote, quote_plus, urlencode, urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -46,12 +64,15 @@ import pandas as pd
 
 from . import policy
 from .assets import AssetStore, RegistryUnreadable
-from .data_workspace import (_clock, _zone, canonical_mapping, normalize_frame, read_table, suspected_columns,
-                             zone_display)
+from .data_workspace import (MAX_BYTES, MAX_ROWS, DataWorkspace, RangeConfirmationRequired, TextOnlyColumns, _clock,
+                             _zone, canonical_mapping, normalize_frame, read_table, suspected_columns, zone_display)
 
 STREAM_DIR = "streams"
 SUPPORTED_SUFFIXES = (".csv", ".xlsx")
-TRANSPORT_KEYS = {"file": ("settle_seconds",), "api": ("timeout_s", "retries", "backoff_s", "settle_seconds")}
+# 只影響「怎麼抓」、不影響資料語意的設定（D-7：只改這些 → 同一條資料流）。API 的認證（auth、headers）也是：換金鑰的
+# 環境變數名稱不會讓同一份資料變成另一條資料流。
+TRANSPORT_KEYS = {"file": ("settle_seconds",),
+                  "api": ("timeout_s", "retries", "backoff_s", "settle_seconds", "auth", "headers")}
 COMPARE_ROWS = 2000        # 暫定（§4.4-3）：與資料流最後這麼多列逐筆對帳；更早的舊列只計數（Rule 6：比對成本有上限）
 CHANGED_RATIO = 0.05       # 暫定（§4.4-5）：比對範圍內不同的格子超過這個比例＝疑似換成另一份資料，停住該線
 MIN_COMPARED_ROWS = 20     # 比對的列太少時不判「換檔」（少數幾格修正不該停監控）
@@ -61,6 +82,15 @@ DEFAULT_MAX_FILES = 50     # 暫定（§4.4-7）
 DEFAULT_SETTLE_SECONDS = 60
 SETTLE_MAX_WAITS = 2       # 暫定：同一個檔連續這麼多輪「還在寫」被延後、這輪仍在改寫 → 照讀並橘字寫明（不默默停住）
 RAW_MAX_BYTES = 10 * 1024 * 1024
+API_SPAN_NS = 24 * 3600 * 10**9   # §4.1：單次請求最多涵蓋 24 小時（內部常數，不是設定欄），超過自動分段
+API_MAX_REQUESTS = 12      # 暫定（Rule 6）：自動監控每輪每條資料流最多送幾次請求；落後很多時分幾輪補齊（不跳過）
+API_TIME_FORMATS = ("iso_utc", "epoch_s")
+API_DEFAULTS = {"timeout_s": 30.0, "retries": 2, "backoff_s": 5.0, "settle_seconds": 120.0}
+API_PREVIEW_ROWS = 8
+MASK = "***"
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+FetchFn = Callable[[str, dict, dict, float], "tuple[int, str, bytes]"]
 _SPEC_TABLES = """
 CREATE TABLE IF NOT EXISTS source_records(kind TEXT NOT NULL, id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS line_sources(line_key TEXT PRIMARY KEY, revision INTEGER NOT NULL, binding_id TEXT NOT NULL);
@@ -246,6 +276,462 @@ def _check_file_connection(conn: Any) -> dict:
             "settle_seconds": settle}
 
 
+# ---------------------------------------------------------------- API 設定（批次 7；§4.1 最小契約）
+
+_ENV_ONLY = ("只能引用環境變數（寫成 {\"env\": \"變數名\"}；金鑰放在執行網頁與自動監控的 Windows 帳號的使用者環境變數），"
+             "不得寫明文。")
+
+
+def _env_name(value: Any, what: str, *, prefix: bool = False) -> str:
+    """``{"env": 變數名}``（header 可另有 ``prefix``）→ 變數名；明文或其他寫法 → config。"""
+    allowed = {"env", "prefix"} if prefix else {"env"}
+    if isinstance(value, dict) and set(value) <= allowed and isinstance(value.get("env"), str) \
+            and _ENV_NAME.fullmatch(value["env"].strip()) \
+            and (not prefix or isinstance(value.get("prefix", ""), str)):
+        return value["env"].strip()
+    raise SourceError("config", f"{what}{_ENV_ONLY}")
+
+
+def _api_number(conn: dict, key: str, lo: float, hi: float, label: str, *, integer: bool = False) -> float:
+    value = conn.get(key, API_DEFAULTS[key])
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if not np.isfinite(number) or not lo <= number <= hi or (integer and number != int(number)):
+        kind = "整數" if integer else "數字"
+        raise SourceError("config", f"{label}要是 {lo:g}–{hi:g} 的{kind}（目前是「{value}」）。")
+    return int(number) if integer else number
+
+
+def _check_api_connection(conn: Any) -> dict:
+    """API 連線設定（§4.1 最小契約）→ 正規化後的 dict；不合規 → config（白話、講怎麼改）。
+
+    從設定面擋住明文憑證（T-I3）：網址不得含「帳號:密碼@」或查詢字串（參數一律放 ``params``）；``params`` 的值是文字或
+    ``{"env": 變數名}``；``headers`` 的值只能引用環境變數；``auth`` 只能是 Bearer（一個變數）或 Basic（帳號、密碼兩個
+    變數）。"""
+    if not isinstance(conn, dict):
+        raise SourceError("config", "API 資料來源要填網址、時間參數與回傳格式。")
+    url = str(conn.get("url") or "").strip()
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port
+    except ValueError:
+        raise SourceError("config", f"網址看不懂：「{url}」。請寫成 https://主機/路徑 。") from None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        raise SourceError("config", "網址要以 http:// 或 https:// 開頭，並寫出主機名稱（例如 https://pims.example/api/history）。")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise SourceError("config", "網址不得含「帳號:密碼@」：帳號與密碼請放在執行程式的 Windows 帳號環境變數，認證方式選 "
+                                    "Basic 並填兩個變數名稱。")
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        raise SourceError("config", "網址不得含查詢字串（? 之後的部分）：參數請逐一填在「參數」欄；金鑰請用環境變數，建議放在"
+                                    " header（放在參數會出現在網址裡，可能被代理伺服器或對方的紀錄記下）。")
+    tp = conn.get("time_params")
+    if not isinstance(tp, dict):
+        raise SourceError("config", "請填時間參數：開始、結束的參數名稱與時間格式（ISO UTC 或 epoch 秒）。")
+    start_name, end_name = str(tp.get("start") or "").strip(), str(tp.get("end") or "").strip()
+    fmt = tp.get("format") or "iso_utc"
+    if not start_name or not end_name or start_name == end_name:
+        raise SourceError("config", "時間參數要填開始、結束兩個不同的參數名稱（例如 start、end）。")
+    if fmt not in API_TIME_FORMATS:
+        raise SourceError("config", "時間格式只支援 iso_utc（例如 2026-10-08T01:00:00Z）或 epoch_s（1970 年起算的秒數）。")
+    raw_params = conn.get("params") or {}
+    if not isinstance(raw_params, dict):
+        raise SourceError("config", "參數要逐一填「名稱＝值」。")
+    params: dict[str, Any] = {}
+    for name, value in raw_params.items():
+        name = str(name or "").strip()
+        if not name:
+            raise SourceError("config", "參數名稱不能空白。")
+        if name in (start_name, end_name):
+            raise SourceError("config", f"參數「{name}」和時間參數同名；時間由系統依每次要抓的時段填入。")
+        if isinstance(value, dict):
+            params[name] = {"env": _env_name(value, f"參數「{name}」的值若是金鑰，")}
+        elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            params[name] = str(value)
+        else:
+            raise SourceError("config", f"參數「{name}」的值只能是文字，或引用環境變數（{{\"env\": \"變數名\"}}）。")
+    raw_headers = conn.get("headers") or {}
+    if not isinstance(raw_headers, dict):
+        raise SourceError("config", f"header 要逐一填名稱，值{_ENV_ONLY}")
+    headers: dict[str, dict] = {}
+    for name, value in raw_headers.items():
+        name = str(name or "").strip()
+        if not _HEADER_NAME.fullmatch(name) or name.lower() in ("host", "content-length"):
+            raise SourceError("config", f"header 名稱「{name}」不能使用。")
+        env = _env_name(value, f"header「{name}」的值", prefix=True)
+        headers[name] = {"env": env, "prefix": str(value.get("prefix") or "")}
+    auth = conn.get("auth")
+    if auth in (None, {}, {"type": "none"}):
+        auth = None
+    elif isinstance(auth, dict) and auth.get("type") == "bearer" and set(auth) <= {"type", "env"}:
+        auth = {"type": "bearer", "env": _env_name({"env": auth.get("env")}, "Bearer 金鑰")}
+    elif isinstance(auth, dict) and auth.get("type") == "basic" and set(auth) <= {"type", "user_env", "password_env"}:
+        auth = {"type": "basic", "user_env": _env_name({"env": auth.get("user_env")}, "Basic 帳號"),
+                "password_env": _env_name({"env": auth.get("password_env")}, "Basic 密碼")}
+    else:
+        raise SourceError("config", "認證方式只支援 Bearer（填存放金鑰的環境變數名稱）或 Basic（填存放帳號、密碼的兩個環境變數"
+                                    f"名稱）；認證資料{_ENV_ONLY}")
+    if auth is not None and any(h.lower() == "authorization" for h in headers):
+        raise SourceError("config", "已經選了認證方式，header 不能再另填 Authorization。")
+    resp = conn.get("response") or {}
+    if not isinstance(resp, dict):
+        resp = {}
+    if resp.get("format", "json_records") == "json_records":
+        path = str(resp.get("records_path") or "").strip()
+        if any(not p for p in path.split(".")) and path:
+            raise SourceError("config", "records_path 要寫成以點分隔的欄位名稱（例如 data.items）；回傳本身就是清單時留空。")
+        response: dict[str, Any] = {"format": "json_records", "records_path": path}
+    elif resp.get("format") == "csv":
+        encoding, delimiter = resp.get("encoding") or "utf-8-sig", resp.get("delimiter") or ","
+        if encoding not in ("utf-8-sig", "big5", "cp950") or delimiter not in (",", ";", "\t"):
+            raise SourceError("config", "請選擇支援的 CSV 編碼（utf-8-sig、big5、cp950）與分隔符（逗號、分號、Tab）。")
+        response = {"format": "csv", "encoding": encoding, "delimiter": delimiter}
+    else:
+        raise SourceError("config", "回傳格式只支援 JSON 記錄清單（json_records）或 CSV；本版只支援寬表（每筆一個時間點、"
+                                    "各參數各一欄）。")
+    return {"url": url, "params": params, "time_params": {"start": start_name, "end": end_name, "format": fmt},
+            "headers": headers, "auth": auth, "response": response,
+            "timeout_s": _api_number(conn, "timeout_s", 1, 300, "逾時秒數"),
+            "retries": _api_number(conn, "retries", 0, 5, "網頁抓取的重試次數", integer=True),
+            "backoff_s": _api_number(conn, "backoff_s", 0, 300, "重試間隔秒數"),
+            "settle_seconds": _api_number(conn, "settle_seconds", 0, 86400, "不抓最近幾秒（資料還沒到齊）")}
+
+
+def check_api_connection(conn: Any) -> dict:
+    """畫面用（公開名稱）：檢查並正規化 API 連線設定；不合規 → SourceError('config')。"""
+    return _check_api_connection(conn)
+
+
+def check_mapping(mapping: Any) -> dict:
+    """畫面用（公開名稱）：檢查並正規化欄位對應；不合規 → SourceError('config')。"""
+    return _check_mapping(mapping)
+
+
+def env_names(conn: dict | None) -> list[str]:
+    """這份 API 設定用到的環境變數名稱（畫面與指令列只顯示名稱與「已設定／未設定」，不顯示值）。"""
+    conn = conn or {}
+    out = [v["env"] for v in (conn.get("params") or {}).values() if isinstance(v, dict)]
+    out += [v["env"] for v in (conn.get("headers") or {}).values()]
+    auth = conn.get("auth") or {}
+    out += [auth[k] for k in ("env", "user_env", "password_env") if auth.get(k)]
+    return list(dict.fromkeys(out))
+
+
+def _mask_text(text: str, secrets: list[str]) -> str:
+    for s in sorted(set(secrets), key=len, reverse=True):
+        if s:
+            text = text.replace(s, MASK)
+    return text
+
+
+def _mask_obj(value: Any, secrets: list[str]) -> Any:
+    """把本次從環境變數取得的每個值逐字遮成 ***（遞迴；所有要存檔或顯示的文字都經過這裡）。"""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        return _mask_text(value, secrets)
+    if isinstance(value, dict):
+        return {_mask_obj(k, secrets): _mask_obj(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_obj(v, secrets) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_obj(v, secrets) for v in value)
+    return value
+
+
+def _mask_bytes(content: bytes, secrets: list[str]) -> bytes:
+    for s in sorted(set(secrets), key=len, reverse=True):
+        if s:
+            content = content.replace(s.encode("utf-8"), MASK.encode())
+    return content
+
+
+def _mask_result(res: "IngestResult", secrets: list[str]) -> None:
+    if not secrets:
+        return
+    for name in res.__dataclass_fields__:
+        setattr(res, name, _mask_obj(getattr(res, name), secrets))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """不跟隨轉址：urllib 預設會把 Authorization 一起送到轉址後的網址（可能是另一台主機）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def http_fetch(url: str, params: dict, headers: dict, timeout_s: float) -> tuple[int, str, bytes]:
+    """預設的抓取函式（urllib；``FetchFn``）：GET ``url?params``，回 (HTTP 狀態, Content-Type, 內容)。HTTP 錯誤也回狀態
+    （由呼叫端分類）；連不上、逾時則拋 OSError 類例外。內容最多讀 10 MB＋1 位元組（呼叫端據此判斷過大）。"""
+    full = url + ("?" + urlencode(params) if params else "")
+    req = urllib.request.Request(full, headers=dict(headers or {}), method="GET")
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(req, timeout=float(timeout_s)) as resp:
+            return int(resp.status), str(resp.headers.get("Content-Type") or ""), resp.read(RAW_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(65536) or b""
+        except Exception:  # noqa: BLE001 —— 錯誤內容只是附帶說明
+            body = b""
+        ctype = str(exc.headers.get("Content-Type") or "") if exc.headers is not None else ""
+        return int(exc.code), ctype, body
+
+
+def _time_param(ns: int, fmt: str) -> str:
+    if fmt == "epoch_s":
+        return str(int(ns // 10**9))
+    return pd.Timestamp(int(ns), tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _time_range(start: Any, end: Any) -> tuple[int, int]:
+    """畫面填的開始、結束時間（含時差）→ (UTC 奈秒, UTC 奈秒)；沒填、沒時差、結束不晚於開始 → config。"""
+    try:
+        lo, hi = _ns(start), _ns(end)
+    except (ValueError, TypeError) as exc:
+        raise SourceError("config", f"時間無法辨識：{exc}") from None
+    if lo is None or hi is None:
+        raise SourceError("config", "請填開始與結束時間（含時差，例如 2026-10-08T09:00:00+08:00）。")
+    if hi <= lo:
+        raise SourceError("config", "結束時間要晚於開始時間。")
+    return lo, hi
+
+
+def _timed_out(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+
+
+# 暫時連不上時的下一步（P1-M7 收尾）：自動監控下一輪真的會再試；網頁的試抓、抓歷史資料是人按的按鈕，沒有「下一輪」。
+AGAIN_MONITOR = "下一輪會再試；這不是「沒有新資料」。"
+AGAIN_WEB = "請稍後再按一次；若一直失敗，請把這則訊息（含網址；有回應摘要時一併）交給 IT。"
+_JSON_U = re.compile(r"(?:\\u[0-9a-fA-F]{4})+")
+
+
+def _unescape_u(text: str) -> str:
+    """回應裡 JSON 的反斜線 u 加四碼跳脫 → 原字（含代理對）；還原不了的（例如落單的代理碼）原樣保留。"""
+    def one(m: re.Match) -> str:
+        try:
+            out = json.loads('"' + m.group(0) + '"')
+            out.encode("utf-8")
+        except (ValueError, UnicodeEncodeError):
+            return m.group(0)
+        return out
+    return _JSON_U.sub(one, text)
+
+
+class _ApiClient:
+    """一次收資料（或試抓、抓歷史）用的 API 呼叫者：讀環境變數（記下每個值供遮蔽）、送請求、分類錯誤、重試。
+
+    ``secrets``＝呼叫端傳入的清單，本物件把讀到的每個值（含網址編碼、JSON 跳脫、Basic 的 base64）加進去；讀不到的
+    變數 → ``auth``（訊息只有變數名稱與哪個程式讀不到）。所有錯誤訊息在這裡就已遮過金鑰。"""
+
+    def __init__(self, conn: dict, *, environ: Any, reader: str, fetch: FetchFn | None, timeout_s: float,
+                 retries: int, secrets: list[str], backoff_s: float = 0.0, sleep: Callable[[float], None] = time.sleep,
+                 again: str = AGAIN_MONITOR):
+        self.conn, self.reader, self.again = conn, reader, again
+        self.fetch: FetchFn = fetch or http_fetch
+        self.timeout_s, self.retries, self.backoff_s, self.sleep = float(timeout_s), int(retries), float(backoff_s), sleep
+        self.secrets = secrets
+        self.calls: list[dict] = []
+        env = os.environ if environ is None else environ
+        missing: list[str] = []
+
+        def read(name: str) -> str:
+            value = env.get(name)
+            if value is None or str(value) == "":
+                missing.append(name)
+                return ""
+            self._secret(str(value))
+            return str(value)
+        self.params = {k: read(v["env"]) if isinstance(v, dict) else v for k, v in conn["params"].items()}
+        self.headers = {k: v["prefix"] + read(v["env"]) for k, v in conn["headers"].items()}
+        auth = conn.get("auth")
+        if auth and auth["type"] == "bearer":
+            self.headers["Authorization"] = "Bearer " + read(auth["env"])
+        elif auth and auth["type"] == "basic":
+            user, password = read(auth["user_env"]), read(auth["password_env"])
+            token = base64.b64encode(f"{user}:{password}".encode()).decode()
+            self._secret(f"{user}:{password}")
+            self._secret(token)
+            self.headers["Authorization"] = "Basic " + token
+        if missing:
+            names = "、".join(dict.fromkeys(missing))
+            raise SourceError("auth", f"讀不到環境變數 {names}（{reader}讀不到）。金鑰要設在執行{reader}的 Windows 帳號的使用者"
+                                      f"環境變數裡，這裡只填變數名稱；設定或修改環境變數後，{reader}要重新啟動才讀得到。")
+
+    def _secret(self, value: str) -> None:
+        for v in (value, quote_plus(value), quote(value, safe=""), json.dumps(value)[1:-1]):
+            if v and v not in self.secrets:
+                self.secrets.append(v)
+
+    def mask(self, value: Any) -> Any:
+        return _mask_obj(value, self.secrets)
+
+    def params_for(self, lo: int, hi: int) -> dict:
+        tp = self.conn["time_params"]
+        return {**self.params, tp["start"]: _time_param(lo, tp["format"]), tp["end"]: _time_param(hi, tp["format"])}
+
+    def display(self, lo: int, hi: int) -> str:
+        """請求網址（含參數）——金鑰已遮成 ***；錯誤訊息附上它，讓 IT 查得到是哪一個請求。"""
+        return self.mask(self.conn["url"] + "?" + urlencode(self.params_for(lo, hi)))
+
+    def _status_error(self, status: int, body: bytes, where: str) -> SourceError:
+        # 回應摘要：先把 JSON 的反斜線 u 跳脫還原成可讀的字、遮金鑰，再截 300 字（遮完再截：金鑰跨在截斷點也不留前半段）
+        snippet = " ".join(self.mask(_unescape_u(body[:4000].decode("utf-8", errors="replace"))).split())[:300]
+        tail = f"網址：{where}" + (f"；回應：{snippet}" if snippet else "")
+        names = "、".join(env_names(self.conn)) or "（這份設定沒有用到金鑰）"
+        if status in (401, 403):
+            return SourceError("auth", self.mask(f"API 拒絕認證（HTTP {status}）：請確認環境變數 {names} 的金鑰是否正確、是否過期"
+                                                 f"（認證錯誤不會自動重試）。{tail}"))
+        if 300 <= status < 400:
+            return SourceError("config", self.mask(f"API 回應轉址（HTTP {status}）；系統不跟隨轉址（避免把金鑰送到別的網址），"
+                                                   f"請改填最終的網址。{tail}"))
+        if status == 429:
+            return SourceError("unavailable", self.mask(f"API 暫時連不上（HTTP 429 限流：請求太頻繁）。{self.again}{tail}"),
+                               retryable=True)
+        if status >= 500:
+            return SourceError("unavailable", self.mask(f"API 暫時連不上（HTTP {status}：服務暫時無法回應）。{self.again}{tail}"),
+                               retryable=True)
+        if status == 404:
+            return SourceError("config", self.mask(f"找不到這個 API 網址（HTTP 404）：請確認網址。{tail}"))
+        return SourceError("config", self.mask(f"API 不接受這個請求（HTTP {status}）：請確認參數名稱與時間格式設定。{tail}"))
+
+    def get(self, lo: int, hi: int) -> bytes:
+        """要 (lo, hi] 這段時間的資料（回原始內容）；暫時錯誤依 ``retries`` 重試，認證與設定錯誤不重試。"""
+        params = self.params_for(lo, hi)
+        where = self.display(lo, hi)
+        attempt = 0
+        while True:
+            attempt += 1
+            t0 = time.monotonic()
+            try:
+                status, _ctype, body = self.fetch(self.conn["url"], params, dict(self.headers), self.timeout_s)
+            except Exception as exc:  # noqa: BLE001 —— 抓取函式邊界：網路例外一律轉成白話、已遮金鑰的錯誤
+                why = (f"等了 {self.timeout_s:g} 秒沒有回應，逾時" if _timed_out(exc) else
+                       f"{type(exc).__name__}：{exc}")
+                err = SourceError("unavailable", self.mask(f"API 暫時連不上（{why}）。{self.again}網址：{where}"),
+                                  retryable=True)
+            else:
+                if len(body) > RAW_MAX_BYTES:
+                    raise SourceError("too_large", self.mask(f"API 一次回傳超過 {RAW_MAX_BYTES // 1024 // 1024} MB：請縮短時間"
+                                                             f"範圍或請 IT 提供分頁。網址：{where}"))
+                if 200 <= int(status) < 300:
+                    self.calls.append({"start": _ts_text(lo), "end": _ts_text(hi), "status": int(status),
+                                       "attempts": attempt, "bytes": len(body),
+                                       "sha256": hashlib.sha256(body).hexdigest(),
+                                       "elapsed_s": round(time.monotonic() - t0, 3)})
+                    return body
+                err = self._status_error(int(status), body, where)
+            if not err.retryable or attempt > self.retries:
+                raise err
+            if self.backoff_s > 0:
+                self.sleep(self.backoff_s)
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return repr(value)
+    return str(value)
+
+
+def _table_bytes(columns: list[str], rows: Any) -> bytes:
+    """寬表 → CSV 位元組（與匯出檔同一種表格；之後走同一個 ``read_table``）。"""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(columns)
+    for r in rows:
+        w.writerow(r)
+    return buf.getvalue().encode("utf-8")
+
+
+def _parse_response(body: bytes, response: dict, label: str) -> pd.DataFrame | None:
+    """API 回傳 → 原始表（全部是文字，與 CSV 匯出檔經 ``read_table`` 讀出來的一樣；T-I1）；沒有資料 → None。
+    JSON 記錄每筆的欄位要相同、不能是巢狀（本版只支援寬表），否則 ``format``。"""
+    if response["format"] == "csv":
+        try:
+            text = body.decode(response["encoding"])
+        except UnicodeDecodeError:
+            raise SourceError("format", f"{label}：回傳的文字編碼不是設定的 {response['encoding']}。") from None
+        if sum(1 for line in text.splitlines() if line.strip()) <= 1:
+            return None
+        try:
+            return read_table(body, ".csv", header_row=1, encoding=response["encoding"],
+                              delimiter=response["delimiter"], max_rows=None)
+        except ValueError as exc:
+            raise SourceError("format", f"{label}：回傳的 CSV 讀不懂：{exc}") from None
+    try:
+        obj = json.loads(body.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        head = " ".join(body[:120].decode("utf-8", errors="replace").split())
+        raise SourceError("format", f"{label}：回傳的內容不是 JSON（開頭是「{head}」）。請確認網址與回傳格式設定。") from None
+    path = response.get("records_path") or ""
+    for key in [k for k in path.split(".") if k]:
+        if not isinstance(obj, dict) or key not in obj:
+            have = "、".join(list(obj)[:10]) if isinstance(obj, dict) else type(obj).__name__
+            raise SourceError("format", f"{label}：回傳內容找不到 records_path「{path}」（在「{key}」這一層，有的是：{have}）。")
+        obj = obj[key]
+    if not isinstance(obj, list):
+        raise SourceError("format", f"{label}：records_path「{path or '（回傳本身）'}」不是一串記錄（清單）。")
+    if not obj:
+        return None
+    keys: list[str] | None = None
+    rows = []
+    for n, rec in enumerate(obj, 1):
+        if not isinstance(rec, dict):
+            raise SourceError("format", f"{label}：第 {n} 筆不是一筆記錄（本版只支援每筆一個時間點、各參數各一欄的寬表）。")
+        if keys is None:
+            keys = [str(k) for k in rec]
+        elif set(rec) != set(keys):
+            more, less = sorted(set(rec) - set(keys)), sorted(set(keys) - set(rec))
+            raise SourceError("format", f"{label}：第 {n} 筆的欄位和第 1 筆不同（多了 {more or '無'}、少了 {less or '無'}）。各筆欄位"
+                                        "要一致；這批不收。")
+        nested = [k for k, v in rec.items() if isinstance(v, (dict, list))]
+        if nested:
+            raise SourceError("format", f"{label}：第 {n} 筆的 {nested[0]} 是巢狀資料。本版只支援寬表（每筆一個時間點、各參數"
+                                        "各一欄）；長表或巢狀格式要等 IT 提供規格後再加。")
+        rows.append([_cell(rec[k]) for k in keys])
+    assert keys is not None
+    try:
+        return read_table(_table_bytes(keys, rows), ".csv", header_row=1, max_rows=None)
+    except ValueError as exc:
+        raise SourceError("format", f"{label}：{exc}") from None
+
+
+def _api_window(raw: pd.DataFrame, mapping: dict, label: str, lo: int, hi: int, *, first: bool,
+                columns: list[str] | None = None) -> tuple[pd.DataFrame, np.ndarray, int]:
+    """一段 API 回傳 → 只留請求時段內的列（``first``＝第一段含開始時間本身）。回傳時間必須由早到晚（§4.5），否則
+    ``format``；``columns``＝前幾段的欄名，各段要一致。回 (留下的原始列, 每列的回傳筆號, 時段外略過的筆數)。"""
+    names = list(raw.columns)
+    if columns is not None and names != columns:
+        raise SourceError("format", f"{label}：這一段回傳的欄位（{names}）和前一段（{columns}）不同；這批不收。")
+    needed = [mapping["timestamp"], *mapping["features"]] + [mapping[k] for k in (
+        "machine_column", "product_column", "mode_column", "campaign_column") if mapping.get(k)]
+    missing = [c for c in needed if c not in names]
+    if missing:
+        raise SourceError("format", f"{label}：回傳少了欄位 {missing}（欄位改名或少欄）。這批不收；請確認 API 參數，或修改資料來源"
+                                    "設定的欄位對應。")
+    number = np.asarray(raw.attrs.get("source_rows") or np.arange(2, len(raw) + 2), dtype=int) - 1
+    try:
+        t = _clock(raw[mapping["timestamp"]], mapping.get("timezone"), number).asi8
+    except ValueError as exc:
+        raise SourceError("data_invalid", f"{label}：{exc}（這裡的第幾列＝回傳的第幾筆）") from None
+    back = np.flatnonzero(np.diff(t) < 0)
+    if back.size:
+        k = int(back[0]) + 1
+        col = raw[mapping["timestamp"]]
+        raise SourceError("format", f"{label}：回傳的時間不是由早到晚：第 {int(number[k])} 筆「{col.iloc[k]}」比上一筆「"
+                                    f"{col.iloc[k - 1]}」早。本版要求回傳依時間由早到晚排列；這批不收。")
+    keep = ((t >= lo) if first else (t > lo)) & (t <= hi)
+    sub = raw.iloc[np.flatnonzero(keep)].reset_index(drop=True)
+    return sub, number[keep], int((~keep).sum())
+
+
 def contract_mismatch(contract: dict, spec: dict) -> list[str]:
     """綁定契約（模型的參數、單位、取樣間隔）與資料來源設定不符之處（白話；T-I17）。本版不自動換算、不重取樣。"""
     mapping = spec.get("mapping") or {}
@@ -386,18 +872,20 @@ class SourceCatalog:
     # ---------- 設定
     def save_spec(self, spec: dict, *, by: str, reason: str, expected_revision: int | None = None) -> dict:
         """新增或改版一份資料來源設定（封存、不可改；舊版保留）。改既有設定要帶 ``expected_revision``（畫面上看到的
-        版本），不符 → SourceError('changed')，不會蓋掉別人剛存的版本。本版只接受 kind='file'。"""
+        版本），不符 → SourceError('changed')，不會蓋掉別人剛存的版本。kind＝'file'（共用資料夾的匯出檔）或 'api'
+        （§4.1 最小契約；金鑰只能引用環境變數，見 ``_check_api_connection``）。"""
         by, reason = str(by or "").strip(), str(reason or "").strip()
         if not by or not reason:
             raise SourceError("config", "請填設定人與理由（會留紀錄）。")
-        if (spec or {}).get("kind") != "file":
-            raise SourceError("config", "本版只支援檔案資料來源（共用資料夾的匯出檔，或一直長大的檔）；API 資料來源在"
-                                        "之後的版本提供。")
+        kind = (spec or {}).get("kind")
+        if kind not in ("file", "api"):
+            raise SourceError("config", "資料來源只支援檔案（共用資料夾的匯出檔，或一直長大的檔）或 API。")
         title = str(spec.get("title") or "").strip()[:100]
         if not title:
             raise SourceError("config", "請幫這個資料來源取個名稱（例如「A 線 DCS 匯出檔」）。")
-        body = {"kind": "file", "title": title, "connection": _check_file_connection(spec.get("connection")),
-                "mapping": _check_mapping(spec.get("mapping"))}
+        conn = _check_file_connection(spec.get("connection")) if kind == "file" else \
+            _check_api_connection(spec.get("connection"))
+        body = {"kind": kind, "title": title, "connection": conn, "mapping": _check_mapping(spec.get("mapping"))}
         with self._db() as con:
             con.execute("BEGIN IMMEDIATE")
             sid = spec.get("id")
@@ -567,6 +1055,9 @@ class SourceCatalog:
                     if cont_ns is not None and (start_ns is None or start_ns < cont_ns):
                         start_ns = cont_ns
                 start_text = _ts_text(start_ns) if start_ns is not None else None
+            if spec["kind"] == "api" and start_text is None:
+                raise SourceError("config", "API 資料來源要填開始收的時間（「只收這個時間之後」，含時差）：API 只能依時間要資料，"
+                                            "沒有開始時間就不知道從哪裡要起（不會預設抓全部歷史）。")
             binding = {"id": uuid4().hex, "revision": rev_now + 1, "previous_id": prev["id"] if prev else None,
                        "line": ref, "spec": {"id": spec["id"], "revision": int(spec["revision"]),
                                              "title": spec["title"]},
@@ -581,6 +1072,19 @@ class SourceCatalog:
             con.execute("INSERT OR REPLACE INTO line_sources VALUES (?,?,?)", (key, binding["revision"], binding["id"]))
             con.commit()
         return binding
+
+    def current_bindings(self) -> list[dict]:
+        """每條線目前的綁定（資料來源設定清單用；唯讀）。"""
+        with self._ro() as con:
+            if con is None:
+                return []
+            ids = [r["binding_id"] for r in con.execute("SELECT binding_id FROM line_sources")]
+            out = []
+            for bid in ids:
+                b = con.execute("SELECT body FROM source_records WHERE kind='binding' AND id=?", (bid,)).fetchone()
+                if b is not None:
+                    out.append(json.loads(b["body"]))
+        return out
 
     def bindings_history(self, ref: dict | None) -> list[dict]:
         """這條線的綁定歷程（舊到新；稽核用）。"""
@@ -699,6 +1203,142 @@ class SourceCatalog:
                                "ORDER BY id LIMIT ?", (int(limit),)).fetchall()
         return [dict(zip(("ts", "col", "kind", "first", "later", "source_ref", "run_id", "found_at"), r)) for r in rows]
 
+    # ---------- API：試抓、抓歷史資料（批次 7）
+    def test_spec(self, spec: dict, *, start: Any, end: Any, fetch: FetchFn | None = None, environ: Any = None,
+                  timeout_s: float = 10, reader: str = "網頁") -> dict:
+        """試抓（§4.3）：用一份 API 設定（可以是還沒存的草稿，``mapping`` 可省略）要 ``(start, end]`` 的第一段（最多 24
+        小時）資料，回傳欄位、筆數、前幾筆（文字原樣）與遮過金鑰的請求網址。**不封存、不建資料版本、不寫任何檔**；不重試
+        （人在等，結果直接顯示）。有欄位對應時另外試一次正規化，把問題（缺欄、時間格式、沒宣告的文字…）列在
+        ``problems``。不拋 SourceError：錯誤放在 ``error``（已遮金鑰）。``frame``＝原始表（畫面預覽用）。"""
+        t0 = time.monotonic()
+        out: dict = {"ok": False, "columns": [], "rows": [], "n_records": 0, "url": None, "message": "",
+                     "problems": [], "normalized": None, "error": None, "elapsed_s": 0.0, "frame": None}
+        secrets: list[str] = []
+        try:
+            if (spec or {}).get("kind") != "api":
+                raise SourceError("config", "試抓只用在 API 資料來源（檔案來源請直接看資料夾裡的檔）。")
+            conn = _check_api_connection(spec.get("connection"))
+            mapping = _check_mapping(spec["mapping"]) if spec.get("mapping") else None
+            lo, hi = _time_range(start, end)
+            hi = min(hi, lo + API_SPAN_NS)
+            client = _ApiClient(conn, environ=environ, reader=reader, fetch=fetch, secrets=secrets,
+                                timeout_s=timeout_s, retries=0, again=AGAIN_WEB)
+            out["url"] = client.display(lo, hi)
+            body = client.get(lo, hi)
+            raw = _parse_response(body, conn["response"], "試抓")
+            if raw is None:
+                out.update(ok=True, message="這段時間 API 沒有回傳任何資料（請確認時間範圍與參數）。")
+            else:
+                out.update(ok=True, columns=list(raw.columns), n_records=len(raw), frame=raw,
+                           rows=raw.head(API_PREVIEW_ROWS).to_dict("records"),
+                           message=f"API 回傳 {len(raw):,} 筆、{len(raw.columns)} 欄。")
+                if mapping is not None:
+                    try:
+                        sub, number, _skipped = _api_window(raw, mapping, "試抓", lo, hi, first=True)
+                        sub.attrs["source_rows"] = [int(r) for r in number]
+                        frame, summary = normalize_frame(sub, mapping, max_rows=None, undeclared_text="invalid")
+                        out["normalized"] = {"rows": int(len(frame)), "invalid_x": summary.get("invalid_x"),
+                                             "undeclared_text": summary.get("undeclared_text")}
+                    except (SourceError, ValueError) as exc:
+                        out["problems"].append(str(exc))
+        except SourceError as exc:
+            out["error"] = {"code": exc.code, "message": str(exc), "retryable": exc.retryable}
+        out["elapsed_s"] = round(time.monotonic() - t0, 3)
+        frame = out.pop("frame")
+        out = _mask_obj(out, secrets)
+        out["frame"] = frame
+        return out
+
+    def pull_history(self, spec_id: str, start: Any, end: Any, *, title: str, by: str, fetch: FetchFn | None = None,
+                     environ: Any = None, range_confirmed: bool = False, revision: int | None = None,
+                     reader: str = "網頁", sleep: Callable[[float], None] = time.sleep,
+                     range_columns: list[str] | None = None) -> dict:
+        """從 API 抓一段歷史資料存成資料版本（精靈第①關第三選項、資料管理「從 API 取得」；§4.3、D-3）。
+
+        依設定逐段（每段最多 24 小時）請求 ``[start, end]``，暫時錯誤照設定重試（認證錯誤不重試）；各段只留請求時段內的
+        列（兩端都包含的 API，邊界那一筆不會重複），回傳時間要由早到晚、各段欄位一致，否則 ``format``。全部轉成一份
+        CSV 後走**手動匯入同一條路**：``DataWorkspace.upload`` → ``create_snapshot``——時區、單位、無效值代碼、量測
+        極限同一套；唯一不同是沒宣告的文字（使用者裁決 Q-M3「自動監控／API 遇到沒宣告的文字當無效值；手動匯入檔案維持
+        擋下」）：只把那一格當無效值，參數、文字、格數與位置（抓回表格的列號與資料時間）記在資料版本的
+        ``summary['undeclared_text']``，畫面醒目列出；但某參數**整欄**沒有任何數值、只有沒宣告的文字 → ``data_invalid``
+        （點名參數與文字範例；多半是欄位對應錯了，P1-M7 收尾）。量測極限疑似填成規格界限 → 原樣拋
+        ``RangeConfirmationRequired``（P0-11 Q5；``range_columns``＝確認時看過的提醒點名的參數，參數變了就重新提醒）。超過 10 萬列或 10 MB → ``too_large``。成功時留一筆抓取紀錄
+        （``source_records`` kind='pull'：設定版本、時段、每次請求的摘要與遮過金鑰的網址）。回傳資料版本紀錄。"""
+        title, by = str(title or "").strip(), str(by or "").strip()
+        if not title or not by:
+            raise SourceError("config", "請填資料版本名稱與抓取人（會留紀錄）。")
+        spec = self.spec(spec_id, revision)
+        if spec["kind"] != "api":
+            raise SourceError("config", "這份資料來源設定不是 API。")
+        conn, mapping = spec["connection"], spec["mapping"]
+        lo, hi = _time_range(start, end)
+        secrets: list[str] = []
+        t0 = time.monotonic()
+        try:
+            client = _ApiClient(conn, environ=environ, reader=reader, fetch=fetch, secrets=secrets,
+                                timeout_s=conn["timeout_s"], retries=conn["retries"], backoff_s=conn["backoff_s"],
+                                sleep=sleep, again=AGAIN_WEB)
+            frames, columns, total, size, outside = [], None, 0, 0, 0
+            cur, first = lo, True
+            while cur < hi:
+                nxt = min(cur + API_SPAN_NS, hi)
+                label = "API " + pd.Timestamp(cur, tz="UTC").strftime("%Y-%m-%dT%H:%MZ") + " 起"
+                body = client.get(cur, nxt)
+                size += len(body)
+                raw = _parse_response(body, conn["response"], label)
+                if raw is not None:
+                    sub, _number, skipped = _api_window(raw, mapping, label, cur, nxt, first=first, columns=columns)
+                    columns, outside = list(raw.columns), outside + skipped
+                    frames.append(sub)
+                    total += len(sub)
+                if total > MAX_ROWS or size > RAW_MAX_BYTES:
+                    raise SourceError("too_large", f"這段時間的資料超過 {MAX_ROWS:,} 列或 {RAW_MAX_BYTES // 1024 // 1024} MB（"
+                                                   "與手動匯入同一個上限）：請縮短時間範圍，分幾次抓。")
+                cur, first = nxt, False
+            if not total:
+                raise SourceError("no_data", "這段時間 API 沒有回傳任何資料，沒有建立資料版本。請確認時間範圍與參數。")
+            merged = pd.concat(frames, ignore_index=True)
+            assert columns is not None
+            content = _table_bytes(columns, merged.astype(str).itertuples(index=False, name=None))
+            if len(content) > MAX_BYTES:
+                raise SourceError("too_large", "抓回的資料轉成表格後超過 10 MB（與手動匯入同一個上限）：請縮短時間範圍，分幾次抓。")
+            store = DataWorkspace(self.root)
+            stamp = pd.Timestamp(lo, tz="UTC").strftime("%Y%m%dT%H%MZ")
+            upload = store.upload(f"api_{spec['id'][:8]}_r{spec['revision']}_{stamp}.csv", content)
+            try:
+                rec = store.create_snapshot(upload["id"], mapping, title=title, header_row=1, encoding="utf-8-sig",
+                                            delimiter=",", range_confirmed=range_confirmed,
+                                            undeclared_text="invalid_partial", range_columns=range_columns)
+            except RangeConfirmationRequired:
+                raise
+            except TextOnlyColumns as exc:
+                raise SourceError("data_invalid", f"API 抓回的資料沒有存成資料版本：{exc}") from None
+            except ValueError as exc:
+                raise SourceError("data_invalid", f"API 抓回的資料沒有存成資料版本：{exc}（這裡的第幾列＝抓回後轉成的表格第幾列，"
+                                                  "第 1 列是欄名）。") from None
+        except SourceError as exc:
+            raise SourceError(exc.code, _mask_text(str(exc), secrets), retryable=exc.retryable,
+                              detail=_mask_obj(exc.detail, secrets)) from None
+        pull = {"id": uuid4().hex, "spec": {"id": spec["id"], "revision": int(spec["revision"]), "title": spec["title"]},
+                "start": _ts_text(lo), "end": _ts_text(hi), "by": by, "at": _now_iso(), "title": title,
+                "snapshot_id": rec["id"], "upload_id": upload["id"], "rows": int(total), "outside_rows": int(outside),
+                "requests": list(client.calls), "url": client.display(lo, min(hi, lo + API_SPAN_NS)),
+                "elapsed_s": round(time.monotonic() - t0, 3)}
+        with self._db() as con:
+            con.execute("INSERT INTO source_records VALUES (?,?,?)", ("pull", pull["id"], _json(_mask_obj(pull, secrets))))
+            con.commit()
+        return rec
+
+    def pulls(self) -> list[dict]:
+        """抓歷史資料的紀錄（新到舊）。"""
+        with self._ro() as con:
+            recs = self._records(con, "pull") if con is not None else []
+        return sorted(recs, key=lambda r: r.get("at") or "", reverse=True)
+
+    def pull_for_snapshot(self, snapshot_id: str) -> dict | None:
+        """這份資料版本是不是從 API 抓的（最近一筆抓取紀錄；不是 → None）。綁資料來源時據此預設用同一份 API 設定。"""
+        return next((p for p in self.pulls() if p.get("snapshot_id") == snapshot_id), None)
+
     # ---------- 收資料
     def _binding_of_stream(self, stream_id: str) -> tuple[dict, dict]:
         with self._ro() as con:
@@ -715,16 +1355,21 @@ class SourceCatalog:
                     return body, spec
         raise SourceError("config", "這條資料流已被改綁或重新開始收的新資料流取代，不再收資料。")
 
-    def ingest_once(self, stream_id: str, *, now: Any = None, fetch: Any = None, environ: Any = None,
+    def ingest_once(self, stream_id: str, *, now: Any = None, fetch: FetchFn | None = None, environ: Any = None,
                     max_rows: int = DEFAULT_MAX_ROWS, max_files: int = DEFAULT_MAX_FILES, timeout_s: float | None = None,
-                    retries: int = 0, registry_path: Any = None) -> IngestResult:
-        """收一次新資料（§4.3、§4.4）。不拋資料來源的錯誤：一律回 ``IngestResult``（有任何失敗一定 ok=False）；只有
+                    retries: int = 0, registry_path: Any = None, reader: str = "自動監控") -> IngestResult:
+        """收一次新資料（§4.3、§4.4、§4.5）。不拋資料來源的錯誤：一律回 ``IngestResult``（有任何失敗一定 ok=False）；只有
         程式錯誤才拋。``registry_path``＝核對這條線仍存在、且是綁定時的那一條（刪掉重建 → config；登錄讀不到 →
-        registry_unreadable）。``fetch``／``environ``／``timeout_s``／``retries`` 給 API 來源（批次 7），檔案來源不用。"""
+        registry_unreadable）。
+
+        API 來源（批次 7）：``fetch``＝抓取函式（None＝``http_fetch``）、``environ``＝讀金鑰的環境變數（None＝本行程的
+        os.environ）、``timeout_s``（None＝設定值）、``retries``（自動監控一律 0：下一輪就是重試；§4.6）、``reader``＝
+        讀不到金鑰時訊息寫「哪個程式讀不到」。所有寫進資料流檔的文字與回傳的結果都已把金鑰遮成 ***。"""
         t0 = time.monotonic()
         at = _now_iso(now)
         res = IngestResult(ok=False, status="error", stream_id=str(stream_id), run_id=uuid4().hex, at=at)
         version: int | None = None
+        secrets: list[str] = []
         try:
             binding, spec = self._binding_of_stream(stream_id)
             if registry_path is not None:
@@ -735,8 +1380,8 @@ class SourceCatalog:
                 if proc is None or proc.get("deleted") or not policy.same_line(policy.line_ref(proc), binding["line"]):
                     raise SourceError("config", "綁定這條資料流的產線已刪除或重建（建立時間不同），不再收資料；請到產線頁"
                                                 "重新綁定資料來源。")
-            if spec["kind"] != "file":
-                raise SourceError("config", "本版只支援檔案資料來源。")
+            if spec["kind"] not in ("file", "api"):
+                raise SourceError("config", "資料來源只支援檔案或 API。")
             path = self.stream_path(stream_id)
             if not path.is_file():
                 raise SourceError("catalog_unreadable", f"找不到資料流檔：{path}（請確認 HEALTH_INDEX_DATA_DIR，或從備份"
@@ -751,28 +1396,39 @@ class SourceCatalog:
                 rcon.close()
             res.stream_rows_before = res.stream_rows_after = 0 if n_rows is None else int(n_rows) + 1
             res.watermark_before = res.watermark_after = res.newest_data_ts = cursor.get("watermark")
-            plan = _FileRound(spec, binding, cursor, window, res, max_rows=max_rows, max_files=max_files).run()
-            self._commit(stream_id, version, cursor, plan, res, at)
+            if spec["kind"] == "api":
+                conn = spec["connection"]
+                client = _ApiClient(conn, environ=environ, reader=reader, fetch=fetch, secrets=secrets,
+                                    timeout_s=conn["timeout_s"] if timeout_s is None else timeout_s, retries=retries)
+                now_ns = _ns(at)
+                assert now_ns is not None
+                plan = _ApiRound(spec, binding, cursor, window, res, max_rows=max_rows, client=client,
+                                 now_ns=now_ns).run()
+            else:
+                plan = _FileRound(spec, binding, cursor, window, res, max_rows=max_rows, max_files=max_files).run()
+            self._commit(stream_id, version, cursor, plan, res, at, secrets)
         except SourceError as exc:
             _clear_progress(res)
             res.error = {"code": exc.code, "message": str(exc), "retryable": exc.retryable, "detail": exc.detail}
             res.status = "busy" if exc.code == "busy" else "error"
-            self._record_failure(stream_id, version, res, at, raw=getattr(exc, "raw", None))
+            self._record_failure(stream_id, version, res, at, raw=getattr(exc, "raw", None), secrets=secrets)
         except RegistryUnreadable as exc:
             _clear_progress(res)
             res.error = {"code": "registry_unreadable", "message": f"產線登錄讀不到，這次沒有收資料：{exc}",
                          "retryable": False, "detail": None}
             res.ok, res.status = False, "error"
-            self._record_failure(stream_id, version, res, at)
+            self._record_failure(stream_id, version, res, at, secrets=secrets)
         except sqlite3.Error as exc:
             _clear_progress(res)
             res.error = {"code": "catalog_unreadable", "message": f"資料庫讀寫失敗，這次沒有收資料：{exc}",
                          "retryable": True, "detail": None}
             res.ok, res.status = False, "error"
+        _mask_result(res, secrets)
         res.elapsed_s = round(time.monotonic() - t0, 3)
         return res
 
-    def _commit(self, stream_id: str, version: int, cursor: dict, plan: "_Plan", res: IngestResult, at: str) -> None:
+    def _commit(self, stream_id: str, version: int, cursor: dict, plan: "_Plan", res: IngestResult, at: str,
+                secrets: list[str] | None = None) -> None:
         path = self.stream_path(stream_id)
         con = sqlite3.connect(path, timeout=15)
         try:
@@ -807,9 +1463,10 @@ class SourceCatalog:
             res.status = "new_rows" if plan.rows else "no_new_data"
             res.ok = True
             plan.notices_after_commit(res)
+            _mask_result(res, secrets or [])
             body = {**cursor, "watermark": wm, "files": plan.files, "consecutive_failures": 0, "last_success_at": at,
                     "rows": res.stream_rows_after, "pending": res.pending, "last_error": None,
-                    "settle_waits": plan.settle_waits}
+                    "settle_waits": plan.settle_waits, **plan.extra}
             if plan.rows:
                 body["last_new_data_at"] = at
             con.execute("UPDATE cursor SET version=?, body=? WHERE id=1", (int(version) + 1, _json(body)))
@@ -827,8 +1484,12 @@ class SourceCatalog:
             con.close()
 
     def _record_failure(self, stream_id: str, version: int | None, res: IngestResult, at: str, *,
-                        raw: bytes | None = None) -> None:
-        """失敗也留一筆抓取紀錄；游標只加連續失敗次數（水位、已讀檔紀錄不動）。資料流檔不存在或別人剛寫過 → 只回報。"""
+                        raw: bytes | None = None, secrets: list[str] | None = None) -> None:
+        """失敗也留一筆抓取紀錄；游標只加連續失敗次數（水位、已讀檔紀錄不動）。資料流檔不存在或別人剛寫過 → 只回報。
+        寫入前先遮金鑰（錯誤訊息、原始回傳）。"""
+        _mask_result(res, secrets or [])
+        if raw is not None and secrets:
+            raw = _mask_bytes(raw, secrets)
         try:
             path = self.stream_path(stream_id)
         except SourceError:
@@ -899,6 +1560,7 @@ class _Plan:
     raw: tuple[str, bytes] | None
     after: list
     settle_waits: dict
+    extra: dict = field(default_factory=dict)   # 另外寫進游標的欄位（API：上次請求到的時間 api_until）
 
     def notices_after_commit(self, res: IngestResult) -> None:
         for fn in self.after:
@@ -1389,17 +2051,91 @@ class _FileRound:
         for col, item in undeclared.items():
             for f in item["first"]:
                 if len(self.res.invalid_text) < 20:
-                    self.res.invalid_text.append({"file": name, "row": int(f["row"]), "column": col, "text": f["text"]})
+                    self.res.invalid_text.append(self._text_entry(name, col, f))
             first = item["first"][0]
             more = f"等 {item['cells']} 格" if item["cells"] > 1 else ""
-            self.res.notices.append(f"{name} 第 {first['row']} 列 {col} 是沒宣告的文字「{first['text']}」{more}：當成無效值"
+            self.res.notices.append(f"{self._text_place(name, first)} {col} 是沒宣告的文字「{first['text']}」{more}：當成無效值"
                                     "（含這格的時段無法判讀，之後的資料照常收）。如果這是儀表的狀態文字，請在 "
                                     f"{col} 的無效值代碼加上它。")
+
+    def _text_entry(self, name: str, col: str, f: dict) -> dict:
+        return {"file": name, "row": int(f["row"]), "column": col, "text": f["text"]}
+
+    def _text_place(self, name: str, f: dict) -> str:
+        """沒宣告的文字在哪裡：檔案來源＝原檔列號（人可以打開原檔找）。"""
+        return f"{name} 第 {f['row']} 列"
 
     def _excursion_notice(self, res: IngestResult) -> None:
         if res.suspected_excursion and not any("逐步越過量測極限" in n for n in res.notices):
             res.notices.append(f"注意：{'、'.join(res.suspected_excursion)} 的數值逐步越過量測極限，被當成無效值照收；這可能"
                                "是真實的製程偏移，不是儀表故障。量測極限只能填儀表量程，請確認設定。")
+
+
+class _ApiRound(_FileRound):
+    """一輪 API 收資料（§4.5）：請求 ``(上次請求到的時間, now − settle_seconds]``，超過 24 小時自動分段、每輪最多
+    ``API_MAX_REQUESTS`` 次請求（落後很多時分幾輪補齊，不跳過）。每段回傳轉成與匯出檔同一種原始表後，用檔案來源同一套
+    分類與對帳（新列照收；已收時段的重複、更正、晚到照 §4.4-4 處理）。任何錯誤拋 SourceError（整批不收、游標不動）。
+
+    「上次請求到的時間」（游標 ``api_until``）和水位分開記：某段時間 API 沒有資料（停機）時水位不動，但同一段時間不能
+    每輪重抓（否則永遠卡在那一天）。API 不會回頭重抓已請求過的時段——settle 之後才被修正的值看不到（已知限制）。"""
+
+    def __init__(self, spec: dict, binding: dict, cursor: dict, window: list, res: IngestResult, *, max_rows: int,
+                 client: _ApiClient, now_ns: int):
+        super().__init__(spec, binding, cursor, window, res, max_rows=max_rows, max_files=0)
+        self.client, self.now_ns = client, int(now_ns)
+        self.api_until = _ns(cursor.get("api_until"))
+
+    def _text_entry(self, name: str, col: str, f: dict) -> dict:
+        return {**super()._text_entry(name, col, f), "time": f.get("time")}
+
+    def _text_place(self, name: str, f: dict) -> str:
+        """API 沒有原檔：「第幾列」只是那次請求回傳的第幾筆，另外寫出資料時間（與抓歷史資料一致；P1-M7 收尾）。"""
+        when = f"（資料時間 {self._local(_ns(f['time']))}）" if f.get("time") else ""
+        return f"{name} 第 {f['row']} 列{when}"
+
+    def run(self) -> _Plan:
+        end_all = self.now_ns - int(round(self.settle * 1e9))
+        starts = [x for x in (self.api_until, self.wm) if x is not None]
+        lo = max(starts) if starts else self.start_after
+        if lo is None:
+            raise SourceError("config", "這條 API 資料流沒有「只收這個時間之後」，不知道從哪裡開始要資料；請重新綁定並填開始收的"
+                                        "時間。")
+        requests, columns, outside = 0, None, 0
+        while lo < end_all and requests < API_MAX_REQUESTS and len(self.rows) < self.max_rows:
+            hi = min(lo + API_SPAN_NS, end_all)
+            label = "API@" + pd.Timestamp(lo, tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+            body = self.client.get(lo, hi)
+            requests += 1
+            stored = _mask_bytes(body, self.client.secrets)
+            until = hi
+            try:
+                raw = _parse_response(body, self.conn["response"], label)
+                if raw is not None:
+                    sub, number, skipped = _api_window(raw, self.mapping, label, lo, hi, first=True, columns=columns)
+                    columns, outside = list(raw.columns), outside + skipped
+                    if len(sub):
+                        cut = self._classify(label, sub, number, stored, full=False)
+                        if cut is not None:  # 每輪列數上限：下一輪從最後收進來的那一筆之後接著要
+                            until = int(self.wm) if self.wm is not None else lo
+            except SourceError as exc:  # 格式或資料問題：原始回傳（已遮金鑰）存一份備查（§4.2「有問題的批次」）
+                if exc.code in ("format", "data_invalid", "history_changed") and len(stored) <= RAW_MAX_BYTES:
+                    exc.raw = stored  # type: ignore[attr-defined]
+                raise
+            self.api_until = lo = until
+            if until < hi:
+                break
+        self.res.files_read.extend(c["start"] + "～" + c["end"] for c in self.client.calls)
+        if lo < end_all:
+            left = (end_all - lo) / 3.6e12
+            self.res.pending["api"] = {"from": _ts_text(lo), "hours": round(left, 1)}
+            self.res.notices.append(f"還有約 {left:.1f} 小時的資料（{self._local(lo)} 之後）等下一輪抓（每輪最多 "
+                                    f"{API_MAX_REQUESTS} 次請求、每次最多 24 小時、{self.max_rows:,} 列；不會跳過）。")
+        if outside:
+            self.res.notices.append(f"API 回傳了 {outside} 筆不在請求時段內的資料，這次沒有收（時段之後的會在下一輪請求時收）。")
+        wm = _ts_text(self.wm) if self.wm is not None else None
+        extra = {"api_until": _ts_text(self.api_until) if self.api_until is not None else None,
+                 "api_requests": list(self.client.calls)}
+        return _Plan(self.rows, self.corrections, {}, wm, self.raw, self.after, {}, extra)
 
 
 def zipfile_errors() -> tuple[type[BaseException], ...]:
@@ -1412,7 +2148,10 @@ def zipfile_errors() -> tuple[type[BaseException], ...]:
 def snapshot_defaults(data_dir: Any, dataset: str) -> dict | None:
     """用資料管理資料版本建模的線（``ws-`` 資料集）綁檔案資料來源時的預設值：沿用那份資料版本的欄位對應（時間欄、
     參數、單位、時區、取樣間隔、無效值代碼、量測極限）與讀檔方式、機台，以及「只收這個時間之後」＝建模資料（該
-    機台）的最後一筆（使用者裁決 Q-M2）。不是 ``ws-`` 資料集、或資料版本找不到 → None（不猜欄位）。"""
+    機台）的最後一筆（使用者裁決 Q-M2）。不是 ``ws-`` 資料集、或資料版本找不到 → None（不猜欄位）。
+
+    P1-M7：資料版本是從 API 抓的（有抓取紀錄）→ 另有 ``api``＝{spec_id, revision（抓取時）, latest（最新版本）, title,
+    url, env}：綁資料來源時預設用同一份 API 設定（最新版本），讓自動監控定期向同一個 API 要新資料。"""
     from . import workspace_datasets as _wsd
     parsed = _wsd.parse_name(dataset)
     if parsed is None:
@@ -1428,10 +2167,22 @@ def snapshot_defaults(data_dir: Any, dataset: str) -> dict | None:
     last = part["timestamp"].max() if len(part) else None
     mapping = {k: v for k, v in (rec.get("mapping") or {}).items() if k != "header_row"}
     parse = dict(rec.get("parse") or {})
+    api = None
+    try:
+        cat = SourceCatalog(root)
+        pull = cat.pull_for_snapshot(parsed[0])
+        if pull is not None:
+            latest = cat.spec(pull["spec"]["id"])
+            api = {"spec_id": latest["id"], "revision": int(pull["spec"]["revision"]), "latest": int(latest["revision"]),
+                   "title": latest["title"], "url": latest["connection"].get("url"),
+                   "env": env_names(latest["connection"])}
+    except (SourceError, sqlite3.Error, OSError, KeyError):
+        api = None
     return {"mapping": mapping, "machine": machine, "title": rec.get("title"),
             "parse": {"encoding": parse.get("encoding") or "utf-8-sig", "delimiter": parse.get("delimiter") or ",",
                       "header_row": int(parse.get("header_row") or 1), "sheet": parse.get("sheet")},
-            "start_after": pd.Timestamp(last).isoformat() if last is not None and not pd.isna(last) else None}
+            "start_after": pd.Timestamp(last).isoformat() if last is not None and not pd.isna(last) else None,
+            "api": api}
 
 
 def contract_for(model: dict | None, mapping: dict) -> dict:

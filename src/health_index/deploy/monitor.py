@@ -55,7 +55,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import numpy as np
@@ -67,7 +67,7 @@ from .data_workspace import interrupted_alarms
 from .episodes import data_until, direction_of, incident_episodes, timeline_points, to_utc
 from .events import IncidentStore, severity_of
 from .filelock import LockBusy, file_lock
-from .ingest import SourceCatalog, SourceError, collect_text
+from .ingest import SourceCatalog, SourceError, collect_text, env_names
 from .replay_workspace import ReplayWorkspace, evidence_label
 from .runner import RunnerState, poll_once, resolve_persistence_k
 from .sources import SEGMENT_KEYS as _SEGMENT_KEYS
@@ -91,6 +91,8 @@ UNEXPECTED = "unexpected"        # 逐線隔離以外的程式錯誤：該輪記
 _MODE_ZH = {"static": "固定資料回播", "workspace": "資料管理套用的版本", "stream": "即時資料流"}
 BACKOFF_AFTER = 3                # 暫定（§4.6）：連續失敗這麼多次後開始退避
 BACKOFF_CAP_MINUTES = 60         # 暫定（§4.6）：退避的上限
+MONITOR_TIMEOUT_S = 30           # §4.6：排程的自動監控收資料逾時（秒；不重試，下一輪就是重試）
+INTERACTIVE_TIMEOUT_S = 10       # §4.6、§9.3：網頁「立即檢查這條線」逾時（秒；不重試，網頁不能被卡住）
 STREAM_VIEW_DAYS = 30            # 產線明細／異常證據的即時時間線只顯示最近這麼多天的資料時間（Rule 6；與回看範圍相同）
 
 log = logging.getLogger("health_index.monitor")
@@ -377,7 +379,9 @@ class _Ctx:
     interactive: bool = False
     sources: SourceCatalog | None = None
     max_windows: int = 120
-    down: dict = field(default_factory=dict)   # 本輪已連不上的資料來源（設定代號 → 原因；§4.6 同來源斷路）
+    down: dict = field(default_factory=dict)   # 本輪已連不上的資料來源（網址或資料夾 → 原因；§4.6 同來源斷路）
+    fetch: Any = None                          # API 抓取函式（None＝ingest.http_fetch；測試注入）
+    environ: Any = None                        # 讀 API 金鑰的環境變數（None＝本行程的 os.environ）
 
 
 def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | None = None,
@@ -386,7 +390,9 @@ def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | Non
     """跑一輪（全部依賴可注入；不 chdir、不 import frontend）。``only``＝只處理這條線（網頁「立即檢查這條線」）。
 
     ``max_windows_per_line``＝stream 模式每條線每輪最多評幾段（剩下的下一輪接著評，不跳窗；Rule 6）；``fetch``／
-    ``environ`` 給 API 來源（批次 7）。``interactive``＝網頁「立即檢查」：不受收資料失敗的退避限制（人主動要求）。
+    ``environ`` 給 API 來源（批次 7；None＝urllib 與本行程的環境變數）。收資料一律不重試、逾時 ``MONITOR_TIMEOUT_S``
+    （30 秒）；``interactive``＝網頁「立即檢查」：逾時 ``INTERACTIVE_TIMEOUT_S``（10 秒），不受收資料失敗的退避限制
+    （人主動要求）。
     ``budget_s``＝本輪時間預算（None＝監控間隔 × 0.5；interactive 不設預算）：超過後其餘的線本輪不處理，下一輪優先。"""
     models_dir, data_dir = str(models_dir), str(data_dir)
     if isinstance(max_windows_per_line, bool) or not isinstance(max_windows_per_line, int) or max_windows_per_line < 1:
@@ -398,13 +404,13 @@ def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | Non
         return RunReport(None, EXIT_BUSY, "busy", message="另一個自動監控正在執行，這次沒有做任何事（等它跑完即可）。")
     try:
         return _run_locked(models_dir, data_dir, now=now, only=only, budget_s=budget_s, interactive=interactive,
-                           max_windows=max_windows_per_line)
+                           max_windows=max_windows_per_line, fetch=fetch, environ=environ)
     finally:
         lock.__exit__(None, None, None)
 
 
 def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, budget_s: float | None,
-                interactive: bool, max_windows: int = 120) -> RunReport:
+                interactive: bool, max_windows: int = 120, fetch: Any = None, environ: Any = None) -> RunReport:
     t0 = time.monotonic()
     started = _ts(now)
     run_id = uuid4().hex
@@ -425,7 +431,7 @@ def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, b
         try:
             return _run_lines(con, report, run, t0, models_dir=models_dir, data_dir=data_dir, started=started,
                               run_id=run_id, ws=ws, only=only, budget_s=budget_s, interactive=interactive,
-                              max_windows=max_windows)
+                              max_windows=max_windows, fetch=fetch, environ=environ)
         except Exception as exc:  # noqa: BLE001 —— 逐線隔離以外的錯誤：這一輪記為失敗，不能留成「執行中」（Rule 12）
             log.exception("自動監控本輪意外中止")
             fatal = {"code": UNEXPECTED,
@@ -436,7 +442,7 @@ def _run_locked(models_dir: str, data_dir: str, *, now: Any, only: str | None, b
 
 def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str, data_dir: str, started: str,
                run_id: str, ws: ReplayWorkspace, only: str | None, budget_s: float | None,
-               interactive: bool, max_windows: int = 120) -> RunReport:
+               interactive: bool, max_windows: int = 120, fetch: Any = None, environ: Any = None) -> RunReport:
     """已寫入「執行中」紀錄之後的一輪本體（讀登錄與設定 → 逐線處理）；任何未預期的錯誤由呼叫端記為失敗。"""
     registry = os.path.join(models_dir, "registry.json")
     fatal = None
@@ -458,7 +464,7 @@ def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str,
     interval = float(pstate["values"]["monitor_interval_minutes"]["value"])
     budget = budget_s if budget_s is not None else (None if interactive else interval * 60 * 0.5)
     c = _Ctx(models_dir, data_dir, registry, os.path.join(models_dir, "incidents.json"), started, run_id, pstate,
-             st, ws, store, con, interactive, SourceCatalog(data_dir), max_windows)
+             st, ws, store, con, interactive, SourceCatalog(data_dir), max_windows, fetch=fetch, environ=environ)
     todo = [p for p in processes if only is None or p["id"] == only]
     if only is not None and not todo:
         report.lines[only] = {"ok": False, "failed": True, "message": f"找不到這條線（{only}），可能已刪除。"}
@@ -594,14 +600,20 @@ def _next_try(c: _Ctx, info: dict) -> datetime | None:
 
 
 def _source_key(c: _Ctx, binding: dict) -> str:
-    """§4.6「同一個資料來源」：檔案來源＝同一個資料夾（不同的設定指到同一個共用資料夾也算），其餘＝同一份設定。"""
+    """§4.6「同一個資料來源」：檔案來源＝同一個資料夾（不同的設定指到同一個共用資料夾也算）；API＝同一個網址（各線複製
+    設定、只改參數時也算同一個）；讀不到設定＝同一份設定。"""
     assert c.sources is not None
     spec = binding.get("spec") or {}
     try:
-        folder = (c.sources.spec(spec["id"], spec.get("revision")).get("connection") or {}).get("folder")
+        conn = c.sources.spec(spec["id"], spec.get("revision")).get("connection") or {}
     except (SourceError, KeyError, sqlite3.Error, OSError):
-        folder = None
-    return f"folder:{os.path.normcase(os.path.normpath(str(folder)))}" if folder else f"spec:{spec.get('id') or ''}"
+        conn = {}
+    if conn.get("folder"):
+        return f"folder:{os.path.normcase(os.path.normpath(str(conn['folder'])))}"
+    if conn.get("url"):
+        parts = urlsplit(str(conn["url"]))
+        return f"url:{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path}"
+    return f"spec:{spec.get('id') or ''}"
 
 
 def _collect(c: _Ctx, binding: dict) -> dict:
@@ -634,7 +646,9 @@ def _collect(c: _Ctx, binding: dict) -> dict:
                 "pending": info.get("pending") or {}, "elapsed_s": 0.0,
                 "consecutive_failures": int(info.get("consecutive_failures") or 0),
                 "last_success_at": info.get("last_success_at"), "next_try_at": nxt.isoformat() if nxt else None}
-    res = c.sources.ingest_once(sid, now=c.now, registry_path=c.registry, retries=0, timeout_s=30)
+    res = c.sources.ingest_once(sid, now=c.now, registry_path=c.registry, retries=0, fetch=c.fetch, environ=c.environ,
+                                timeout_s=INTERACTIVE_TIMEOUT_S if c.interactive else MONITOR_TIMEOUT_S,
+                                reader="網頁（立即檢查）" if c.interactive else "自動監控")
     after = _stream_progress(c, sid) if not res.ok else {}
     fails = int(after.get("consecutive_failures") or 0)
     if res.ok:
@@ -2003,6 +2017,23 @@ def _report_lines(rep: RunReport) -> list[str]:
     return out
 
 
+def _secret_status(data_dir: str, environ: Any = None) -> list[str]:
+    """``status`` 指令：每份 API 資料來源設定要用的環境變數在**這個程式**讀不讀得到（只寫已設定／未設定，絕不印值；
+    監控設計 §17 1-M9）。排程用的帳號與手動開的命令列視窗可能不同，要在排程的帳號下執行才準。"""
+    env = os.environ if environ is None else environ
+    out = []
+    try:
+        specs = [s for s in SourceCatalog(data_dir).specs() if s.get("kind") == "api"]
+    except (SourceError, sqlite3.Error, OSError):
+        return ["  （資料來源設定讀不到，無法檢查 API 金鑰的環境變數）"]
+    for s in specs:
+        names = env_names(s.get("connection"))
+        if names:
+            out.append(f"  API「{s['title']}」需要的環境變數（這個程式）："
+                       + "、".join(f"{n}（{'已設定' if env.get(n) else '未設定'}）" for n in names))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m health_index.deploy.monitor",
                                      description="自動監控：沒人開網頁也評分、開待辦（由工作排程器定期執行）")
@@ -2028,6 +2059,8 @@ def main(argv: list[str] | None = None) -> int:
         for k, v in s["lines"].items():
             last = v.get("last") or {}
             print(f"  {k}：{'正常' if last.get('ok', True) else '失敗'}　{last.get('message') or ''}")
+        for line in _secret_status(data_dir):
+            print(line)
         return 0
     _setup_log(data_dir)
     try:

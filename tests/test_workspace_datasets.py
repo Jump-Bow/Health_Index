@@ -486,13 +486,17 @@ def test_tw14_own_data_card_says_optimistic_and_that_the_strong_check_is_off(own
 # ---------------------------------------------------------------- 畫面入口
 
 def test_wizard_source_lists_snapshots_by_title_and_data_page_button_opens_wizard(own, monkeypatch):
-    """WHY：第①關三種資料來源（示範資料／資料管理的資料版本／API——API 本批只顯示「之後提供」、不能選）；資料版本用
-    標題列出（不印內部名稱）；資料管理「用這份資料建第一個基準」直接帶這份資料進精靈。"""
+    """WHY：第①關三種資料來源（示範資料／資料管理的資料版本／API）；資料版本用標題列出（不印內部名稱）；資料管理「用這份
+    資料建第一個基準」直接帶這份資料進精靈。
+
+    期望值改變（P1-M7，監控設計批次 7；Rule 9 註明）：批次 4 時 API 選項只顯示「之後提供」、不能選；批次 7 實作了「從 API
+    抓一段歷史資料（抓完先存成資料版本）」，所以改成斷言**可以選**並寫明抓完會存成資料版本（抓取流程本身見
+    test_api_sources_ui.py）。"""
     from types import SimpleNamespace
     ui = _wizard(own, monkeypatch)
     opts = ui._source_options()
     api = next(o for o in opts if o["value"] == "api")
-    assert api["disabled"] is True and "之後提供" in api["label"]
+    assert not api.get("disabled") and "存成資料版本" in api["label"]
     options, value = ui._wiz_source("workspace", {"mode": "new"}, None)
     assert value == own["name"] and options[0]["value"] == own["name"]
     assert "A 線 9 月" in options[0]["label"] and own["name"] not in options[0]["label"]

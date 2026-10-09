@@ -24,10 +24,12 @@ try:
     from frontend import workbench as wb
     from frontend import candidate_workspace as cw
     from frontend import replay_workspace as rw
+    from frontend import api_sources as api
 except ImportError:
     import workbench as wb
     import candidate_workspace as cw
     import replay_workspace as rw
+    import api_sources as api  # type: ignore[no-redef]
 
 
 def _field(label, component, help_text=None):
@@ -209,9 +211,41 @@ def clock_view(parsed, time_col, zone):
     return html.Div(out, id='dm-clock-table')
 
 
+UNDECLARED_TITLE = '注意：有沒宣告的文字，已當成無效值'
+
+
+def undeclared_text_note(summary, zone):
+    """API 抓歷史資料遇到沒宣告的文字（使用者裁決 Q-M3：當無效值、醒目指出位置）→ 白話說明；沒有 → ''。
+    逐參數寫文字、格數與前幾格的資料時間（依資料版本的時區）與抓回表格的列號；手動匯入擋下，不會有這一項。"""
+    undeclared = (summary or {}).get('undeclared_text') or {}
+    parts = []
+    for col, item in undeclared.items():
+        texts = '、'.join(f'「{t}」{n} 格' for t, n in item['texts'].items())
+        where = '、'.join(f"{_local_clock(f['time'], zone) if f.get('time') else '時間不明'}（第 {f['row']} 列）"
+                         for f in item['first'][:3])
+        more = '等' if item['cells'] > len(item['first'][:3]) else ''
+        parts.append(f'{col} {texts}，在 {where}{more}')
+    if not parts:
+        return ''
+    return ('API 抓回的資料有沒宣告的文字。API 沒有原檔可以修，所以只把那幾格當成無效值（不猜數值），資料照常存：' + '；'.join(parts)
+            + f'（時間是 {zone_display(zone)}；列號＝抓回後轉成的表格第幾列，第 1 列是欄名）。含這些格的評分時段會顯示'
+            '「無法判讀」。如果這是儀表的狀態文字，請在資料來源設定該參數的無效值代碼加上它（例如 -9999、Bad Input），'
+            '再重新抓一份（在資料管理「沿用已存的 API 設定」時，欄位對應、單位與無效值代碼不會帶入，試抓後要重新填）；'
+            '如果不是，請向資料來源的負責人確認。')
+
+
 def save_message(rec):
     """保存成功的訊息（2026-10 P0-11）：逐參數列出各代碼命中筆數、處數與最長連續長度；0 命中也講明是新版本；
-    超過一半被標為無效、或量測極限疑似填成規格界限時，醒目提醒。"""
+    超過一半被標為無效、或量測極限疑似填成規格界限時，醒目提醒。P1-M7：API 抓回的資料有沒宣告的文字（Q-M3 當無效值）
+    → 另加醒目提醒，寫出參數、文字與位置。"""
+    summary, mapping = rec['summary'], rec['mapping']
+    note = undeclared_text_note(summary, mapping.get('timezone'))
+    if note:
+        return html.Div([_save_message(rec), wb.notice(UNDECLARED_TITLE, note, 'warning')])
+    return _save_message(rec)
+
+
+def _save_message(rec):
     summary, mapping = rec['summary'], rec['mapping']
     declared = summary.get('declared_invalid')
     if declared is None:
@@ -282,17 +316,23 @@ def layout():
         html.Div(id='dm-catalog-message', role='status'),
         html.Details([html.Summary('① 加入另一份資料'),
             html.Fieldset([
-                dcc.Upload(id='dm-upload', children=html.Div(['拖曳 CSV／XLSX 到此，或 ', html.Strong('選擇檔案')]),
-                           multiple=False, max_size=MAX_BYTES, accept='.csv,.xlsx', className='dm-upload'),
-                dcc.Loading(html.Div(id='dm-upload-message', role='status')),
+                # 2026-10 P1-M7（監控設計 §5.3）：資料從哪裡來——上傳檔案，或從 API 取得（抓回後走同一套確認與保存）
+                dcc.RadioItems(id='dm-source-kind', value='file', inline=True, className='cw-action-choice', options=[
+                    dict(label='上傳檔案（Excel／CSV）', value='file'), dict(label='從 API 取得', value='api')]),
                 html.Div([
-                    _field('Excel 工作表', _select('dm-sheet', placeholder='Excel 請先選工作表')),
-                    _field('表頭所在列', dcc.Input(id='dm-header', type='number', value=1, min=1, max=50, step=1)),
-                    _field('CSV 編碼', _select('dm-encoding', ['utf-8-sig', 'big5', 'cp950'], value='utf-8-sig', clearable=False)),
-                    _field('CSV 分隔符', _select('dm-delimiter', [{'label': '逗號', 'value': ','}, {'label': '分號', 'value': ';'},
-                        {'label': 'Tab', 'value': '\t'}], value=',', clearable=False)),
-                ], className='dm-grid'),
-                wb.button('讀取欄位與預覽', 'dm-parse', primary=True),
+                    dcc.Upload(id='dm-upload', children=html.Div(['拖曳 CSV／XLSX 到此，或 ', html.Strong('選擇檔案')]),
+                               multiple=False, max_size=MAX_BYTES, accept='.csv,.xlsx', className='dm-upload'),
+                    dcc.Loading(html.Div(id='dm-upload-message', role='status')),
+                    html.Div([
+                        _field('Excel 工作表', _select('dm-sheet', placeholder='Excel 請先選工作表')),
+                        _field('表頭所在列', dcc.Input(id='dm-header', type='number', value=1, min=1, max=50, step=1)),
+                        _field('CSV 編碼', _select('dm-encoding', ['utf-8-sig', 'big5', 'cp950'], value='utf-8-sig', clearable=False)),
+                        _field('CSV 分隔符', _select('dm-delimiter', [{'label': '逗號', 'value': ','}, {'label': '分號', 'value': ';'},
+                            {'label': 'Tab', 'value': '\t'}], value=',', clearable=False)),
+                    ], className='dm-grid'),
+                    wb.button('讀取欄位與預覽', 'dm-parse', primary=True),
+                ], id='dm-file-box'),
+                api.layout(),
                 html.Div(id='dm-parse-message', role='status'),
                 html.Div(id='dm-preview'),
                 html.H3('確認資料的意義'),
@@ -345,6 +385,7 @@ def layout():
                                                                          'value': 'confirmed'}], value=[])],
                          id='dm-range-confirm-box', style={'display': 'none'}),
                 wb.button('保存資料版本', 'dm-save', primary=True),
+                wb.button('存 API 設定並抓成資料版本', 'dm-api-save', primary=True),
                 html.Div(id='dm-save-message', role='status'),
             ], id='dm-import-fields', className='dm-fieldset')], id='dm-import-section', open=True, className='dm-section'),
         html.Section([
@@ -405,6 +446,8 @@ def layout():
         ], className='dm-section', id='dm-existing-reports'),
         cw.layout(),
         rw.layout(),
+        # 2026-10 P1-M7（監控設計 §5.3）：資料來源設定清單（檔案與 API；每條資料流的大小與最近一次收資料）
+        html.Details([html.Summary('資料來源設定（自動監控收資料用）'), html.Div(id='dm-sources-list')], className='dm-section'),
         html.Details([html.Summary('最近的執行紀錄與保存位置'), html.Div(id='dm-jobs'), html.Code(id='dm-storage'),
             html.P('中斷工作保留「未完成」紀錄；本版不自動續跑，重新執行會建立新請求。', className='pg-help')], className='dm-section'),
     ], className='dm-workspace')
@@ -483,6 +526,7 @@ def model_options(catalog):
 def register(app, *, data_dir, registry_path, models_dir):
     cw.register(app, data_dir=data_dir)
     rw.register(app, data_dir=data_dir, registry_path=registry_path, models_dir=models_dir)
+    api.register(app, data_dir=data_dir)  # 2026-10 P1-M7：「從 API 取得」與資料來源設定清單
     def store():
         return DataWorkspace(data_dir)
 
@@ -634,6 +678,9 @@ def register(app, *, data_dir, registry_path, models_dir):
                 f"取樣間隔 {summary['sample_seconds']:g} 秒 · 時間間隔不連續 {summary['cadence_breaks']} 處"
                 "（中斷達停機門檻才切段，較短的掉筆不切段） · "
                 f"無效 X 儲存格 {total} 個{detail}。原始檔保留；尚未判定品質。")
+            note = undeclared_text_note(summary, zone)
+            if note:  # P1-M7（Q-M3）：API 抓回時當成無效值的文字，點選這份資料版本時也要看得到
+                info = html.Div([info, wb.notice(UNDECLARED_TITLE, note, 'warning')])
             trap = zone_trap(zone)
             if trap:  # 舊快照用了陷阱時區：明講可能差了幾小時
                 info = html.Div([info, wb.notice('注意：這份資料保存時選的時區可能讓時間差了幾小時',

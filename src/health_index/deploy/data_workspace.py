@@ -277,7 +277,16 @@ EXCURSION_STEPS = 10  # 逐步越界判定的倍數（暫定，NOT VERIFIED on r
 
 
 class RangeConfirmationRequired(ValueError):
-    """量測極限疑似被填成規格界限（數值從範圍內逐步越界）：須勾選確認才能保存（使用者裁決 Q5）。"""
+    """量測極限疑似被填成規格界限（數值從範圍內逐步越界）：須勾選確認才能保存（使用者裁決 Q5）。
+    ``columns``＝這次被提醒（疑似越界）的參數（P1-M7 收尾：確認時比對，參數變了要重新提醒）。"""
+
+    def __init__(self, message, columns=()):
+        super().__init__(message)
+        self.columns = list(columns)
+
+
+class TextOnlyColumns(ValueError):
+    """API 抓歷史資料時，某參數整欄沒有任何數值、只有沒宣告的文字（P1-M7 收尾：多半是欄位對應錯了）→ 擋下。"""
 
 
 _CODE_ITEM_SPLIT = re.compile(r'[、,，;；\r\n]+')
@@ -519,13 +528,16 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
       ``ingest_once(max_rows=…)`` 控制，不能因為檔案越長越大而撞上匯入上限、永久停擺。
     - 宣告過的文字型無效值代碼（例如「Bad Input」）照宣告標成無效（NaN），計入命中筆數。
     - ``undeclared_text``：沒宣告的文字。'block'（手動匯入，預設；第四步 Q4 維持）＝擋下並給原檔列號；'invalid'
-      （自動監控）＝只把那一格當無效值，summary 另記 ``undeclared_text``＝{參數: {cells, texts: {文字: 筆數},
-      first: [{row, text}…最多 5 筆]}}（只有發生時才加這個鍵）。
+      （自動監控、API 抓歷史資料）＝只把那一格當無效值，summary 另記 ``undeclared_text``＝{參數: {cells,
+      texts: {文字: 筆數}, first: [{row, time, text}…最多 5 筆]}}（只有發生時才加這個鍵；time＝該列資料時間 UTC，
+      給沒有原檔可查列號的 API 用）。'invalid_partial'（API 抓歷史資料；P1-M7 收尾）＝同 'invalid'，但某參數**整欄**
+      沒有任何數值、只有沒宣告的文字（例如永遠寫 RUN 的狀態欄）時擋下（``TextOnlyColumns``，點名參數與文字範例）：
+      那幾乎一定是欄位對應錯了，照存只會得到 100% 無效的參數。自動監控維持 'invalid'（一輪可能只有幾筆，不能因此停收）。
     """
     if frame.empty or (max_rows is not None and len(frame) > max_rows) or len(frame.columns) > MAX_COLUMNS:
         limit = f'1–{max_rows:,} 列' if max_rows is not None else '至少 1 列'
         raise ValueError(f'資料須有 {limit}、最多 {MAX_COLUMNS} 欄。')
-    if undeclared_text not in ('block', 'invalid'):
+    if undeclared_text not in ('block', 'invalid', 'invalid_partial'):
         raise ValueError(f'未知的文字處理方式：{undeclared_text!r}')
     features = list(mapping.get('features') or [])
     if not features or len(set(features)) != len(features):
@@ -566,7 +578,7 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
         except ValueError as exc:
             raise ValueError(_order_problem(machine, group, raw_times)) from exc
         gaps += int((np.abs(np.diff(times.asi8) / 1e9 - cadence) > 1e-6).sum())
-    invalid, declared, undeclared = {}, {}, {}
+    invalid, declared, undeclared, text_only = {}, {}, {}, []
     groups = [np.flatnonzero(out['machine_id'].to_numpy() == m) for m in out['machine_id'].unique()]
     rows_all = out['source_row'].to_numpy()
     for col in features:
@@ -575,6 +587,7 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
         number_codes = [c for c in codes.get(col, []) if not isinstance(c, str)]
         text_codes = {c for c in codes.get(col, []) if isinstance(c, str)}
         counts = dict(blank=0, nonfinite_text=0, codes=number_codes, text_hits={})
+        numbers = 0
         for index, value in enumerate(raw):
             try:
                 if pd.isna(value) or str(value).strip() == '':
@@ -582,6 +595,9 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
                     values.append(np.nan)
                     continue
                 number = float(value)
+                # 主代理（收尾驗證 minor）：宣告過的數值型無效值代碼（例如 -9999）不算「有數值」——狀態欄大多是 RUN、
+                # 只夾幾格 -9999 時，仍是整欄沒有可用數值，要擋下而不是存成 100% 無效的參數
+                numbers += bool(np.isfinite(number) and number not in number_codes)
                 counts['nonfinite_text'] += not np.isfinite(number)
                 values.append(number)
             except (ValueError, TypeError):
@@ -590,12 +606,12 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
                 if text in text_codes:  # 宣告過的文字型無效值代碼（Q-M3）
                     counts['text_hits'][text] = counts['text_hits'].get(text, 0) + 1
                     text_rows.append(index)
-                elif undeclared_text == 'invalid':  # 自動監控：只把這一格當無效值，位置記下來醒目指出（Q-M3）
+                elif undeclared_text != 'block':  # 自動監控、API：只把這一格當無效值，位置記下來醒目指出（Q-M3）
                     item = undeclared.setdefault(col, dict(cells=0, texts={}, first=[]))
                     item['cells'] += 1
                     item['texts'][text] = item['texts'].get(text, 0) + 1
                     if len(item['first']) < 5:
-                        item['first'].append(dict(row=int(rows_all[index]), text=text))
+                        item['first'].append(dict(row=int(rows_all[index]), time=pd.Timestamp(clock[index]).isoformat(), text=text))
                 else:
                     bad.append(index)
         if bad:
@@ -603,6 +619,8 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
             first = ' '.join(str(raw.iloc[bad[0]]).split())
             raise ValueError(f'{col} 含非數值，請修正原檔列 {rows}。（第一個是「{first}」；如果這是儀表的狀態文字，'
                              f'例如 Bad Input、I/O Timeout，可以把它加進 {col} 的無效值代碼，系統就會把它當成無效值。）')
+        if undeclared_text == 'invalid_partial' and col in undeclared and not numbers:
+            text_only.append(f"{col}（例如{'、'.join(f'「{t}」' for t in list(undeclared[col]['texts'])[:3])}）")
         values = np.asarray(values, dtype=float)
         if codes or ranges:  # 2026-10 P0-11：依宣告標為無效（NaN；不補值、不刪列）。只套用在 X。
             finite = np.isfinite(values)
@@ -621,6 +639,11 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
         invalid[col] = int((~np.isfinite(values)).sum())
         values[~np.isfinite(values)] = np.nan
         out[col] = values
+    if text_only:
+        raise TextOnlyColumns(f"{'、'.join(text_only)} 整欄沒有任何可用的數值，只有文字（或無效值代碼）：多半是欄位對應錯了"
+                              '（例如選到狀態或代號欄），請重新核對欄位對應；如果這段文字確實是儀表的無效值，請把它宣告成'
+                              '該參數的無效值代碼後再抓。欄位對應與無效值代碼要到「資料管理 → 從 API 取得」修改這份設定'
+                              '（沿用已存的設定時，欄位對應與無效值代碼要在試抓後重新填）；建模精靈裡改不了。')
     summary = dict(rows=len(out), start=clock.min().isoformat(), end=clock.max().isoformat(),
                    machines=sorted(out.machine_id.unique().tolist()), products=sorted(out.grade_label.unique().tolist()),
                    invalid_x=invalid, cadence_breaks=gaps, sample_seconds=cadence,
@@ -993,17 +1016,29 @@ class DataWorkspace:
                           encoding=encoding, delimiter=delimiter)
 
     def create_snapshot(self, upload_id, mapping, *, title='', sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
-                        range_confirmed=False):
+                        range_confirmed=False, undeclared_text='block', range_columns=None):
         """保存資料版本。2026-10 P0-11：宣告正規化（空宣告不寫入，身分與改動前逐位元相同）；量測極限疑似被填成規格界限
-        （數值逐步越界）時，沒有 range_confirmed=True 不保存（RangeConfirmationRequired，使用者裁決 Q5）。"""
+        （數值逐步越界）時，沒有 range_confirmed=True 不保存（RangeConfirmationRequired，使用者裁決 Q5）。
+
+        ``undeclared_text``：沒宣告的文字。手動匯入維持 'block'（擋下並給原檔列號）；API 抓歷史資料傳 'invalid_partial'（使用者
+        裁決 Q-M3：只把那一格當無效值，位置記在 summary['undeclared_text']；整欄都是文字則擋下）。
+
+        ``range_columns``（P1-M7 收尾）：確認時看過的提醒點名了哪些參數。給了而這次疑似越界的參數不同（例如提醒之後資料
+        變了）→ 不保存、重新提醒，確認不帶過沒被點名的參數。"""
         parse = dict(sheet=sheet, header_row=header_row, encoding=encoding, delimiter=delimiter)
         raw = self.read_upload(upload_id, **parse)
         spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
-        frame, summary = normalize_frame(raw, spec)
+        frame, summary = normalize_frame(raw, spec, undeclared_text=undeclared_text)
         suspected = suspected_columns(summary)
         if suspected and range_confirmed is not True:
             raise RangeConfirmationRequired(excursion_warning(summary, spec) + ' 如果確定填的是儀表量程（不是規格界限），'
-                                            '請勾選「我確認這是儀表量程，不是規格界限」後再保存。本次未保存。')
+                                            '請勾選「我確認這是儀表量程，不是規格界限」後再保存。本次未保存。', suspected)
+        if suspected and range_columns is not None and sorted(range_columns) != sorted(suspected):
+            raise RangeConfirmationRequired(
+                f"疑似越過量測極限的參數和剛才提醒時不同（剛才：{'、'.join(sorted(range_columns)) or '無'}；這次："
+                f"{'、'.join(sorted(suspected))}），之前的確認不算數。" + excursion_warning(summary, spec)
+                + ' 如果確定填的是儀表量程（不是規格界限），請再勾選「我確認這是儀表量程，不是規格界限」後保存。本次未保存。',
+                suspected)
         # Python's JSON float representation round-trips binary64, including tiny
         # signals. pandas.to_json's decimal precision cap can silently zero them.
         columns = {c: [None if pd.isna(v) else v.isoformat() if isinstance(v, pd.Timestamp)
