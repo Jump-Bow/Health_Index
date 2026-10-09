@@ -274,17 +274,61 @@ def local_span(summary, zone):
 # ---------- 2026-10 P0-11：儀表無效值宣告（使用者裁決 Q1、Q5）----------
 DEFAULT_INVALID_CODES = (-9999.0, -99999.0, 99999.0)  # 畫面預設帶入（不含 9999）；後端不自動套用，不猜
 EXCURSION_STEPS = 10  # 逐步越界判定的倍數（暫定，NOT VERIFIED on real plant data；只用來提醒）
-_CODE_SPLIT = re.compile(r'[、,，;；\s]+')
 
 
 class RangeConfirmationRequired(ValueError):
     """量測極限疑似被填成規格界限（數值從範圍內逐步越界）：須勾選確認才能保存（使用者裁決 Q5）。"""
 
 
+_CODE_ITEM_SPLIT = re.compile(r'[、,，;；\r\n]+')
+
+
+def _is_number_text(text):
+    try:
+        float(text)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def split_codes(text):
-    """「-9999、99999」「−9999，99999」→ ['-9999', '99999']（頓號、半形／全形逗號、分號、空白都可分隔）。"""
+    """「-9999、99999」「−9999，99999」→ ['-9999', '99999']（頓號、半形／全形逗號、分號、空白都可分隔）。
+
+    2026-10 P1-M5（使用者裁決 Q-M3：每個參數可宣告文字型無效值代碼）：以「、」、逗號、分號分開的每一段，全部是數字時
+    （含舊寫法「-9999 99999」用空白分開）逐一拆開；全部不是數字時整段當一個文字代碼（「Bad Input」中間的空白保留
+    成一格）；數字與文字混在同一段時原樣回傳那一段，交給後端說明「請用「、」分開」（不猜）。"""
     text = str(text or '').replace('−', '-').replace('－', '-')
-    return [t for t in _CODE_SPLIT.split(text) if t]
+    out = []
+    for part in _CODE_ITEM_SPLIT.split(text):
+        words = part.split()
+        if not words:
+            continue
+        if all(_is_number_text(w) for w in words):
+            out.extend(words)
+        else:
+            out.append(' '.join(words))
+    return out
+
+
+def _text_code(value, label):
+    """宣告的一個代碼若是文字型無效值代碼 → 正規化後的文字（連續空白併成一格）；是數字或像手誤的數字 → None
+    （交給 _decl_number 判斷／報錯）。
+
+    文字代碼至少要有 2 個英文字母，或含中文等非英文字母（例如「Bad Input」「I/O Timeout」「壞值」）：只多一個英文
+    字母的寫法（9999O、-9999l）多半是數字手誤，當成文字收下的話真正的 -9999 就不會被標成無效（不猜，照舊擋下）。
+    同一格數字與文字混寫（「-9999 Bad Input」）→ 白話錯誤。"""
+    if not isinstance(value, str):
+        return None
+    text = ' '.join(value.replace('−', '-').replace('－', '-').split())
+    if not text or _is_number_text(text):
+        return None
+    words = text.split()
+    if len(words) > 1 and any(_is_number_text(w) for w in words):
+        raise ValueError(f'{label}「{value}」同時有數字與文字；多個代碼請用「、」分開，例如：-9999、Bad Input。')
+    letters = sum(ch.isascii() and ch.isalpha() for ch in text)
+    if letters >= 2 or any(ch.isalpha() and not ch.isascii() for ch in text):
+        return text
+    return None
 
 
 def number_text(value):
@@ -304,7 +348,8 @@ def _decl_number(value, label, *, kind):
     try:
         number = float(text)
     except (TypeError, ValueError):
-        hint = '多個代碼請用「、」或逗號分開，例如：-9999、99999。' if kind == 'code' else ''
+        hint = ('多個代碼請用「、」或逗號分開，例如：-9999、99999；儀表的狀態文字要寫完整（例如 Bad Input）。'
+                if kind == 'code' else '')
         raise ValueError(f'{label}「{value}」不是數字。{hint}') from None
     if not np.isfinite(number):
         tail = '' if kind == 'code' else '；不限制請留空'
@@ -317,6 +362,8 @@ def _invalid_rule(mapping):
 
     invalid_codes 每個參數各自一組（使用者裁決 Q1）；valid_ranges 是**儀表量測極限**（物理量程），不是規格界限。
     '' 與空白字串、None 都等於沒填；nan、無限大、非數字、非已選 X 一律白話中文錯誤並指名欄位與值。
+    2026-10 P1-M5（使用者裁決 Q-M3）：代碼也可以是儀表的狀態文字（``_text_code`` 的規則）；每組依「數字由小到大、
+    再文字依字母順序」排列（沒有文字代碼時與改動前逐位元相同）。
     """
     features = set(mapping.get('features') or [])
     raw_codes, raw_ranges = mapping.get('invalid_codes') or {}, mapping.get('valid_ranges') or {}
@@ -331,7 +378,10 @@ def _invalid_rule(mapping):
             continue
         if col not in features:
             raise ValueError(f'{col} 不是已選的製程參數，不能設定無效值代碼。')
-        codes[col] = sorted({_decl_number(v, f'{col} 的無效值代碼', kind='code') for v in items})
+        label = f'{col} 的無效值代碼'
+        texts = {t for t in (_text_code(v, label) for v in items) if t is not None}
+        numbers = {_decl_number(v, label, kind='code') for v in items if _text_code(v, label) is None}
+        codes[col] = sorted(numbers) + sorted(texts)
     ranges = {}
     for col, pair in raw_ranges.items():
         if pair is None:
@@ -393,6 +443,7 @@ def _declared_detail(values, code_hit, out_hit, finite, groups, source_rows, cou
         n = int((code_hit & (values == code)).sum())
         if n:
             hits[number_text(code)] = n
+    hits.update(counts.get('text_hits') or {})  # 文字型代碼（Q-M3）：該格已是 NaN，命中筆數在讀格子時就數好
     outside = values[out_hit]
     return dict(code=int(code_hit.sum()), codes=hits, out_of_range=int(out_hit.sum()), blank=counts['blank'],
                 nonfinite_text=counts['nonfinite_text'], runs=len(lengths), longest_run=max(lengths),
@@ -460,10 +511,22 @@ def interrupted_alarms(points):
     return n
 
 
-def normalize_frame(frame, mapping):
-    """Validate roles without fabricating time, product, quality or a golden baseline."""
-    if frame.empty or len(frame) > MAX_ROWS or len(frame.columns) > MAX_COLUMNS:
-        raise ValueError(f'資料須有 1–{MAX_ROWS:,} 列、最多 {MAX_COLUMNS} 欄。')
+def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block'):
+    """Validate roles without fabricating time, product, quality or a golden baseline.
+
+    2026-10 P1-M5（監控設計 §4.4-9、使用者裁決 Q-M3）：
+    - ``max_rows``：列數上限（匯入預設 MAX_ROWS 不變）；自動監控收資料時傳 None——它每輪只正規化新列，上限由
+      ``ingest_once(max_rows=…)`` 控制，不能因為檔案越長越大而撞上匯入上限、永久停擺。
+    - 宣告過的文字型無效值代碼（例如「Bad Input」）照宣告標成無效（NaN），計入命中筆數。
+    - ``undeclared_text``：沒宣告的文字。'block'（手動匯入，預設；第四步 Q4 維持）＝擋下並給原檔列號；'invalid'
+      （自動監控）＝只把那一格當無效值，summary 另記 ``undeclared_text``＝{參數: {cells, texts: {文字: 筆數},
+      first: [{row, text}…最多 5 筆]}}（只有發生時才加這個鍵）。
+    """
+    if frame.empty or (max_rows is not None and len(frame) > max_rows) or len(frame.columns) > MAX_COLUMNS:
+        limit = f'1–{max_rows:,} 列' if max_rows is not None else '至少 1 列'
+        raise ValueError(f'資料須有 {limit}、最多 {MAX_COLUMNS} 欄。')
+    if undeclared_text not in ('block', 'invalid'):
+        raise ValueError(f'未知的文字處理方式：{undeclared_text!r}')
     features = list(mapping.get('features') or [])
     if not features or len(set(features)) != len(features):
         raise ValueError('請選擇不重複的製程參數欄位。')
@@ -503,13 +566,15 @@ def normalize_frame(frame, mapping):
         except ValueError as exc:
             raise ValueError(_order_problem(machine, group, raw_times)) from exc
         gaps += int((np.abs(np.diff(times.asi8) / 1e9 - cadence) > 1e-6).sum())
-    invalid, declared = {}, {}
+    invalid, declared, undeclared = {}, {}, {}
     groups = [np.flatnonzero(out['machine_id'].to_numpy() == m) for m in out['machine_id'].unique()]
     rows_all = out['source_row'].to_numpy()
     for col in features:
         raw = frame[col].reset_index(drop=True)
-        values, bad = [], []
-        counts = dict(blank=0, nonfinite_text=0, codes=codes.get(col, []))
+        values, bad, text_rows = [], [], []
+        number_codes = [c for c in codes.get(col, []) if not isinstance(c, str)]
+        text_codes = {c for c in codes.get(col, []) if isinstance(c, str)}
+        counts = dict(blank=0, nonfinite_text=0, codes=number_codes, text_hits={})
         for index, value in enumerate(raw):
             try:
                 if pd.isna(value) or str(value).strip() == '':
@@ -520,14 +585,29 @@ def normalize_frame(frame, mapping):
                 counts['nonfinite_text'] += not np.isfinite(number)
                 values.append(number)
             except (ValueError, TypeError):
-                values.append(np.nan); bad.append(index)
+                values.append(np.nan)
+                text = ' '.join(str(value).split())
+                if text in text_codes:  # 宣告過的文字型無效值代碼（Q-M3）
+                    counts['text_hits'][text] = counts['text_hits'].get(text, 0) + 1
+                    text_rows.append(index)
+                elif undeclared_text == 'invalid':  # 自動監控：只把這一格當無效值，位置記下來醒目指出（Q-M3）
+                    item = undeclared.setdefault(col, dict(cells=0, texts={}, first=[]))
+                    item['cells'] += 1
+                    item['texts'][text] = item['texts'].get(text, 0) + 1
+                    if len(item['first']) < 5:
+                        item['first'].append(dict(row=int(rows_all[index]), text=text))
+                else:
+                    bad.append(index)
         if bad:
             rows = out.iloc[bad[:5]]['source_row'].tolist()
-            raise ValueError(f'{col} 含非數值，請修正原檔列 {rows}。')
+            first = ' '.join(str(raw.iloc[bad[0]]).split())
+            raise ValueError(f'{col} 含非數值，請修正原檔列 {rows}。（第一個是「{first}」；如果這是儀表的狀態文字，'
+                             f'例如 Bad Input、I/O Timeout，可以把它加進 {col} 的無效值代碼，系統就會把它當成無效值。）')
         values = np.asarray(values, dtype=float)
         if codes or ranges:  # 2026-10 P0-11：依宣告標為無效（NaN；不補值、不刪列）。只套用在 X。
             finite = np.isfinite(values)
-            code_hit = np.isin(values, codes[col]) if col in codes else np.zeros(len(values), bool)
+            code_hit = np.isin(values, number_codes) if number_codes else np.zeros(len(values), bool)
+            code_hit[text_rows] = True
             low, high = ranges.get(col, [None, None])
             outside = np.zeros(len(values), bool)
             if low is not None:
@@ -547,6 +627,8 @@ def normalize_frame(frame, mapping):
                    y_status='not_evaluated', event_context='provided' if mapping.get('campaign_column') else 'campaign_not_provided')
     if codes or ranges:  # 只有宣告時才加（沒宣告的 summary 與改動前相同）；{} 代表「宣告過、沒找到」
         summary['declared_invalid'] = declared
+    if undeclared:  # 自動監控路徑才可能有（Q-M3）
+        summary['undeclared_text'] = undeclared
     return out, summary
 
 
@@ -746,6 +828,71 @@ def snapshot_frame(rec, data):
     return frame
 
 
+def read_table(content, suffix, *, sheets=None, sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
+               max_rows=MAX_ROWS):
+    """CSV／XLSX 位元組 → 原始表（全部是文字或 Excel 原值；``attrs['source_rows']``＝CSV 原檔實際列號）。
+    ``DataWorkspace.read_upload``（手動匯入）與自動監控收資料（``ingest``）共用同一段讀檔規則。
+
+    2026-10 P1-M5（監控設計 §4.4-3）：列數上限做成參數；匯入預設 MAX_ROWS 不變，自動監控傳 None（滾動或長大的檔
+    超過 10 萬列也要讀得到，不能永久停擺）。``sheets``＝Excel 的工作表清單（匯入時用上傳紀錄存的；None＝開檔讀）。"""
+    if isinstance(header_row, bool) or int(header_row) != header_row or not 1 <= int(header_row) <= 50:
+        raise ValueError('表頭列須為 1–50 的整數。')
+    header = int(header_row) - 1
+    if suffix == '.csv':
+        if encoding not in ('utf-8-sig', 'big5', 'cp950') or delimiter not in (',', ';', '\t'):
+            raise ValueError('請選擇支援的 CSV 編碼與分隔符。')
+        text = content.decode(encoding)
+        # Header location and evidence rows refer to physical source lines.
+        # Parse as text: automatic dtype/NA inference merges IDs such as 001/1.
+        rows = csv.reader(io.StringIO(''.join(text.splitlines(keepends=True)[header:])), delimiter=delimiter, strict=True)
+        names = next(rows, [])
+        data, source_rows = [], []
+        previous_line = rows.line_num
+        for row in rows:
+            source_line = header + previous_line + 1
+            previous_line = rows.line_num
+            if not row:
+                raise ValueError(f'CSV 第 {source_line} 列空白；請修正，系統不會默默移除資料列。')
+            if len(row) != len(names):
+                raise ValueError(f'CSV 第 {source_line} 列欄數與表頭不一致。')
+            data.append(row); source_rows.append(source_line)
+            if max_rows is not None and len(data) > max_rows:
+                break
+        frame = pd.DataFrame(data)
+        frame.attrs['source_rows'] = source_rows
+    else:
+        if sheets is None:
+            from openpyxl import load_workbook
+            book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            sheets = book.sheetnames; book.close()
+        if not sheet or sheet not in sheets:
+            raise ValueError('請明確選擇 Excel 工作表。')
+        from openpyxl import load_workbook
+        formulas = load_workbook(io.BytesIO(content), read_only=True, data_only=False)
+        values = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        try:
+            ws = values[sheet]
+            if (max_rows is not None and ws.max_row > max_rows + header + 1) or ws.max_column > MAX_COLUMNS:
+                raise ValueError('Excel 表格超過列／欄限制，請縮小範圍。')
+            pairs = zip(formulas[sheet].iter_rows(min_row=header + 1), ws.iter_rows(min_row=header + 1))
+            for left, right in pairs:
+                if any(a.data_type == 'f' and b.value is None for a, b in zip(left, right)):
+                    raise ValueError('Excel 公式缺少可讀取的數值快取，請先在 Excel 重算並另存值。')
+            names = [c.value for c in next(ws.iter_rows(min_row=header + 1, max_row=header + 1))]
+        finally:
+            formulas.close(); values.close()
+        frame = pd.read_excel(io.BytesIO(content), sheet_name=sheet, header=header, engine='openpyxl',
+                              dtype=object, keep_default_na=False)
+    names = [str(n).strip() if n is not None else '' for n in names]
+    if not names or any(not n for n in names) or len(set(names)) != len(names):
+        raise ValueError('表頭不可空白或重複，請先修正欄位名称。')
+    if (max_rows is not None and len(frame) > max_rows) or len(names) > MAX_COLUMNS or frame.empty:
+        limit = f'1–{max_rows:,} 列' if max_rows is not None else '至少 1 列'
+        raise ValueError(f'請提供 {limit}且不超過 {MAX_COLUMNS} 欄的資料。')
+    frame.columns = names
+    return frame
+
+
 class DataWorkspace:
     """Small, independently persisted catalog; no legacy registry migration or dual write."""
 
@@ -842,57 +989,8 @@ class DataWorkspace:
 
     def read_upload(self, upload_id, *, sheet=None, header_row=1, encoding='utf-8-sig', delimiter=','):
         rec = self._get('uploads', upload_id); content = self._bytes(rec)
-        if isinstance(header_row, bool) or int(header_row) != header_row or not 1 <= int(header_row) <= 50:
-            raise ValueError('表頭列須為 1–50 的整數。')
-        header = int(header_row) - 1
-        if rec['suffix'] == '.csv':
-            if encoding not in ('utf-8-sig', 'big5', 'cp950') or delimiter not in (',', ';', '\t'):
-                raise ValueError('請選擇支援的 CSV 編碼與分隔符。')
-            text = content.decode(encoding)
-            # Header location and evidence rows refer to physical source lines.
-            # Parse as text: automatic dtype/NA inference merges IDs such as 001/1.
-            rows = csv.reader(io.StringIO(''.join(text.splitlines(keepends=True)[header:])), delimiter=delimiter, strict=True)
-            names = next(rows, [])
-            data, source_rows = [], []
-            previous_line = rows.line_num
-            for row in rows:
-                source_line = header + previous_line + 1
-                previous_line = rows.line_num
-                if not row:
-                    raise ValueError(f'CSV 第 {source_line} 列空白；請修正，系統不會默默移除資料列。')
-                if len(row) != len(names):
-                    raise ValueError(f'CSV 第 {source_line} 列欄數與表頭不一致。')
-                data.append(row); source_rows.append(source_line)
-                if len(data) > MAX_ROWS:
-                    break
-            frame = pd.DataFrame(data)
-            frame.attrs['source_rows'] = source_rows
-        else:
-            if not sheet or sheet not in rec['sheets']:
-                raise ValueError('請明確選擇 Excel 工作表。')
-            from openpyxl import load_workbook
-            formulas = load_workbook(io.BytesIO(content), read_only=True, data_only=False)
-            values = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-            try:
-                ws = values[sheet]
-                if ws.max_row > MAX_ROWS + header + 1 or ws.max_column > MAX_COLUMNS:
-                    raise ValueError('Excel 表格超過列／欄限制，請縮小範圍。')
-                pairs = zip(formulas[sheet].iter_rows(min_row=header + 1), ws.iter_rows(min_row=header + 1))
-                for left, right in pairs:
-                    if any(a.data_type == 'f' and b.value is None for a, b in zip(left, right)):
-                        raise ValueError('Excel 公式缺少可讀取的數值快取，請先在 Excel 重算並另存值。')
-                names = [c.value for c in next(ws.iter_rows(min_row=header + 1, max_row=header + 1))]
-            finally:
-                formulas.close(); values.close()
-            frame = pd.read_excel(io.BytesIO(content), sheet_name=sheet, header=header, engine='openpyxl',
-                                  dtype=object, keep_default_na=False)
-        names = [str(n).strip() if n is not None else '' for n in names]
-        if not names or any(not n for n in names) or len(set(names)) != len(names):
-            raise ValueError('表頭不可空白或重複，請先修正欄位名称。')
-        if len(frame) > MAX_ROWS or len(names) > MAX_COLUMNS or frame.empty:
-            raise ValueError(f'請提供 1–{MAX_ROWS:,} 列且不超過 {MAX_COLUMNS} 欄的資料。')
-        frame.columns = names
-        return frame
+        return read_table(content, rec['suffix'], sheets=rec['sheets'], sheet=sheet, header_row=header_row,
+                          encoding=encoding, delimiter=delimiter)
 
     def create_snapshot(self, upload_id, mapping, *, title='', sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
                         range_confirmed=False):

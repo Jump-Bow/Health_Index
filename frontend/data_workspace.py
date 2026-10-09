@@ -139,7 +139,8 @@ def declared_text(mapping):
         return '未宣告無效值代碼與量測極限'
     parts = []
     if codes:
-        parts.append('代碼 ' + '；'.join(f"{c}：{'、'.join(number_text(v) for v in vals)}" for c, vals in codes.items()))
+        parts.append('代碼 ' + '；'.join(f"{c}：{'、'.join(f'「{v}」' if isinstance(v, str) else number_text(v) for v in vals)}"
+                                          for c, vals in codes.items()))  # P1-M5：文字型代碼加「」（Q-M3）
     if ranges:
         units = (mapping or {}).get('units') or {}
         parts.append('量測極限 ' + '；'.join(
@@ -327,7 +328,9 @@ def layout():
                 html.P('儀表斷線或通訊中斷時，系統常寫入固定數字。「儀表無效值代碼」逐參數填，可一次填多個，用「、」或逗號分開；'
                        f'預設已帶入 {DEFAULT_CODES_TEXT}（不含 9999），某參數的這些數字若是合法值，請把它刪掉。等於代碼的格子會標成'
                        '「無效」：不補值、也不刪列，評分時該時段顯示「無法判讀」。不知道代碼是什麼，請先問儀控或 PI 管理者，不要猜；'
-                       '旁邊的「原檔最小／最大」可以幫你看出檔案裡有沒有這類數字。', className='pg-help'),
+                       '旁邊的「原檔最小／最大」可以幫你看出檔案裡有沒有這類數字。PI／DCS 寫的是狀態文字時（例如 Bad Input、'
+                       'I/O Timeout），也可以把那段文字填進這個參數的代碼（要寫完整）；沒填的文字，匯入時會擋下並給原檔列號。',
+                       className='pg-help'),
                 html.P(['「量測下限／上限」', html.Strong('只填儀表物理上量不到的值'), '，例如壓力計量程 0–25 bar；超出這個範圍代表'
                         '儀表故障或斷線，不是製程超規。', html.Strong('不要填規格界限、管制界限或操作範圍'),
                         '：超規的真實數值必須留著，系統才能告警。剛好等於上下限的數值仍算有效。不填就不檢查。'], className='pg-help'),

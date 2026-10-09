@@ -750,6 +750,16 @@ def _zip_add(zf: zipfile.ZipFile, src: Any, arcname: str) -> None:
     zf.write(src, arcname)
 
 
+def _sqlite_copy(src_path: Any, dst_path: Any) -> None:
+    """用 SQLite 的 backup API 複製一個資料庫（唯讀開來源；不直接拷貝檔案位元組，避免拿到寫到一半的頁）。"""
+    src = sqlite3.connect('file:' + quote(Path(src_path).resolve().as_posix(), safe='/:') + '?mode=ro', uri=True)
+    dst = sqlite3.connect(dst_path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close(); src.close()
+
+
 def _place(tmp: Path, final: Path) -> None:
     """把暫存檔落地到 final；final 已存在就拒絕（絕不覆寫）。"""
     try:
@@ -776,15 +786,19 @@ def _backup(ctx: StorageContext, out_dir: Any, *, port: int) -> Path:
         raise StorageToolError(f'127.0.0.1:{port} 有程式在監聽，程式似乎仍在執行，請先關閉再備份。'
                                '（工具無法確認程式已停止，停機由操作者負責。）')
     models, data, out = Path(ctx.models_dir), Path(ctx.data_dir), Path(out_dir)
-    db = data / 'catalog.sqlite3'
-    for suffix in ('-journal', '-wal'):
-        if Path(str(db) + suffix).exists():
-            raise StorageToolError(f'{db.name}{suffix} 存在，程式似乎仍在執行或上次未正常結束，請先關閉程式再備份。')
+    # P1-M5（監控設計 §8.3、B1）：DATA_DIR 下每個 SQLite 檔（catalog.sqlite3 與 streams/ 的資料流）都用 SQLite 的
+    # backup API 複製；任何一個旁邊有 -journal／-wal＝還有程式在寫或上次沒正常結束 → 拒絕備份
+    dbs = sorted(p for p in _collect(data, [out]) if p.suffix == '.sqlite3')
+    for db in dbs:
+        for suffix in ('-journal', '-wal'):
+            if Path(str(db) + suffix).exists():
+                where = db.relative_to(data).as_posix()
+                raise StorageToolError(f'{where}{suffix} 存在，程式似乎仍在執行或上次未正常結束，請先關閉程式再備份。')
     first = ('registry.json', 'incidents.json', MANIFEST)
     model_files = _collect(models, [data, out])
     model_files = [models / n for n in first if (models / n) in model_files] + \
         [p for p in model_files if p.parent != models or p.name not in first]
-    data_files = _collect(data, [out], {'catalog.sqlite3', 'catalog.sqlite3-journal', 'catalog.sqlite3-wal'})
+    data_files = [p for p in _collect(data, [out]) if not p.name.endswith(('.sqlite3', '.sqlite3-journal', '.sqlite3-wal'))]
     data_files = sorted(data_files, key=lambda p: (not _inside(p, data / 'artifacts'), str(p)))
     watched = model_files + data_files
     before = {str(p): _sha(p) for p in watched}
@@ -797,15 +811,11 @@ def _backup(ctx: StorageContext, out_dir: Any, *, port: int) -> Path:
     try:
         names = []
         with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
-            if db.is_file():
-                copy = work / 'catalog.sqlite3'
-                src = sqlite3.connect('file:' + quote(db.resolve().as_posix(), safe='/:') + '?mode=ro', uri=True)
-                dst = sqlite3.connect(copy)
-                try:
-                    src.backup(dst)
-                finally:
-                    dst.close(); src.close()
-                _zip_add(z, copy, 'workspace/catalog.sqlite3'); names.append('workspace/catalog.sqlite3')
+            for k, db in enumerate(dbs):
+                name = 'workspace/' + db.relative_to(data).as_posix()
+                copy = work / f'{k}_{db.name}'
+                _sqlite_copy(db, copy)
+                _zip_add(z, copy, name); names.append(name)
             for p in data_files:
                 name = 'workspace/' + p.relative_to(data).as_posix()
                 _zip_add(z, p, name); names.append(name)

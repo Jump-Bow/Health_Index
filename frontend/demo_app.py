@@ -36,6 +36,7 @@ try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_ap
     from frontend import workbench as wb
     from frontend import batch_onboarding as _bq, batch_analysis as _ba
     from frontend import data_workspace as _dw
+    from frontend import data_sources as _ds
 except ImportError:
     import batch_wizard as _bw
     import fleet as _fleet
@@ -43,6 +44,7 @@ except ImportError:
     import batch_onboarding as _bq
     import batch_analysis as _ba
     import data_workspace as _dw
+    import data_sources as _ds  # type: ignore[no-redef]  # 與上一行同一種寫法（script 直跑）；只為不新增型別關卡錯誤
 
 # 2026-10 P0-1：模型預設改存專案 data/models（不再放系統暫存，避免被清理）；環境變數覆寫不變。
 _MODELS_DIR, _DATA_DIR, _MODELS_IS_DEFAULT = storage.resolve_dirs(
@@ -114,6 +116,7 @@ app.layout = html.Div(
         dcc.Store(id="wizard-pending"),  # 2026-10 第三步 3c：第④關剛建好的待啟用版本 {process_id, model_id}
         dcc.Store(id="activate-actor-last", storage_type="local"),  # 啟用人預填（只存在這台瀏覽器，個人便利）
         dcc.Store(id="activate-result"),  # 3c：最近一次按「啟用為現役」的結果；依目前顯示的版本／產線決定要不要顯示
+        dcc.Store(id="src-result"),  # P1-M5：最近一次綁定／重新開始收資料來源的結果（資料來源卡依線與位置顯示）
         dcc.Store(id="nrows", data=1500),
         dcc.Store(id="events-refresh", data=0),
         dcc.Store(id="registry-refresh", data=0),  # 建製程/建模/刪除後刷新總覽
@@ -650,6 +653,8 @@ def _wizard_view():
                 # 3e 驗證者：文字依這個版本目前的狀態（待啟用／已啟用為現役）由 _wizard_done 重畫
                 html.Div(_DONE_PENDING_TEXT, id="wp5-text",
                          style={"fontSize": "14px", "color": "#51607a", "marginBottom": "12px"}),
+                # P1-M5（監控設計 §9.5）：之後的新資料從哪裡來——資料來源卡（收資料與評分分兩行）
+                html.Div(id="wizard-source", style={"marginBottom": "12px"}),
                 _btn("查看健康指標 →", "go-results", primary=True),
             ]),
         ], style={"minHeight": "180px", "margin": "12px 0"}),
@@ -1790,6 +1795,18 @@ def _wizard_activation(pending, _refresh=0, _policy_refresh=0, last_actor=None):
                     className="pg-panel")
 
 
+@app.callback(Output("wizard-source", "children"), Input("wizard-pending", "data"), Input("registry-refresh", "data"),
+              Input("src-result", "data"))
+def _wizard_source(pending, _refresh=0, result=None):
+    """第⑤關「之後的新資料從哪裡來？」資料來源卡（§9.5）：收資料與評分分兩行；自家資料的線可在這裡綁檔案資料來源。"""
+    pid = (pending or {}).get("process_id")
+    if not pid:
+        return None
+    info = _ds.card_data(_DATA_DIR, _REGISTRY, _MODELS_DIR, pid)
+    return html.Div([html.Div("之後的新資料從哪裡來？（可以之後再到產線頁設定）", style={"fontWeight": 500, "marginBottom": "4px"}),
+                     _ds.source_card(info, where="wizard", result=result)])
+
+
 @app.callback(Output("wp5-text", "children"), Input("wizard-pending", "data"), Input("registry-refresh", "data"))
 def _wizard_done(pending, _refresh=0):
     """第⑤關文字依第④關這個版本目前的狀態（3e 行為驗證者）：剛啟用成功時不得再寫「待啟用版本已保存。啟用前…」。"""
@@ -2748,6 +2765,7 @@ _bw.register(app)  # batch-AVM 9 步精靈 callbacks（INC-5；與 5 步精靈�
 _bq.register(app, os.path.join(_MODELS_DIR, 'batch_analyses'))
 _dw.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR)
 _fleet.register(app, registry_path=_REGISTRY, models_dir=_MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)  # #4 產線總覽
+_ds.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR, storage_ctx=_storage_ctx)  # P1-M5 資料來源卡
 
 if __name__ == "__main__":
     app.run(debug=False, port=int(os.environ.get("HEALTH_INDEX_PORT", "8051")))

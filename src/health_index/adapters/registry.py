@@ -163,13 +163,14 @@ def available() -> list[str]:
 # ``deploy.workspace_datasets`` 依環境變數自己找資料管理資料夾解析——不需要任何程式先註冊（「換一個程式就失聯」
 # 是附錄 A3 C2 的錯）。延遲 import：adapters 層不在載入時依賴 deploy 層。
 _OWN_PREFIX = "ws-"
+_STREAM_PREFIX = "st-"  # 2026-10 P1-M5：自動監控收進來的整條資料流（只供異常證據頁逐窗下鑽），同一個解析器
 
 
 def exists(name: str) -> bool:
     """已註冊，或是可解析的自家資料名稱（資料版本在目前的資料管理資料夾、機台序號在範圍內）。"""
     if name in _BUILDERS:
         return True
-    if isinstance(name, str) and name.startswith(_OWN_PREFIX):
+    if isinstance(name, str) and name.startswith((_OWN_PREFIX, _STREAM_PREFIX)):
         from ..deploy import workspace_datasets
         return workspace_datasets.exists(name)
     return False
@@ -182,7 +183,7 @@ def build(name: str, **kwargs) -> tuple[ProcessDataset, GroundTruth]:
         KeyError: 未知資料集（附可用清單），或自家資料名稱格式不對。
         ValueError: 自家資料找不到（``workspace_datasets.WorkspaceDataUnavailable``，白話、附資料夾路徑）。
     """
-    if name not in _BUILDERS and isinstance(name, str) and name.startswith(_OWN_PREFIX):
+    if name not in _BUILDERS and isinstance(name, str) and name.startswith((_OWN_PREFIX, _STREAM_PREFIX)):
         from ..deploy import workspace_datasets
         return workspace_datasets.build(name, **kwargs)
     if name not in _BUILDERS:

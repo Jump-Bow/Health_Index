@@ -157,7 +157,9 @@ def fx3_values_with_shared_99999():
 
 
 @pytest.mark.parametrize('bad, words', [
-    (dict(invalid_codes={'PRES': ['abc']}), ['PRES', '「abc」', '不是數字']),
+    # 期望值改變（P1-M5，使用者裁決 Q-M3「每個參數可宣告文字型無效值代碼」）：原本用 'abc' 驗「不是數字」，現在
+    # 'abc' 是合法的文字代碼（例如 Bad Input）。WHY 不變——看起來像手誤的數字（只多一個英文字母）仍要擋下並指名。
+    (dict(invalid_codes={'PRES': ['9999O']}), ['PRES', '「9999O」', '不是數字']),
     (dict(invalid_codes={'PRES': ['nan']}), ['PRES', 'nan', '無限大']),
     (dict(invalid_codes={'PRES': [float('inf')]}), ['PRES', '無限大']),
     (dict(invalid_codes={'產品': [-9999]}), ['產品', '不是已選的製程參數']),

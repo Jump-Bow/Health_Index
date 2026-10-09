@@ -40,7 +40,8 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         workspace = ReplayWorkspace(workspace_dir)
         try:
             if workspace.head(registry_path, process_id):
-                return dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id)
+                return dict(workspace_view=workspace.current(registry_path, process_id), process_id=process_id,
+                            source=_source_info(workspace_dir, registry_path, models_dir, process_id))
         except (OSError, ValueError, KeyError) as exc:
             return dict(workspace_error=str(exc), process_id=process_id)
     ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
@@ -85,7 +86,23 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         realtime = {"unavailable": reason}
         if asset is not None and asset.get("stop_gap_conflict"):  # P1-0：一鍵到這條線的停機門檻設定處
             realtime["stop_gap_fix"] = process_id
-    return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history}
+    return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history,
+            "source": _source_info(workspace_dir, registry_path, models_dir, process_id)}
+
+
+def _source_info(workspace_dir, registry_path, models_dir, process_id):
+    """資料來源卡的資料（P1-M5，監控設計 §9.5）；沒有工作區（舊呼叫、單元測試）→ None（不顯示這一節）。"""
+    if workspace_dir is None:
+        return None
+    from frontend import data_sources
+    return data_sources.card_data(workspace_dir, registry_path, models_dir, process_id)
+
+
+def _source_section(detail, result=None):
+    if not detail.get("source"):
+        return None
+    from frontend import data_sources
+    return _section("資料來源", data_sources.source_card(detail["source"], where="fleet", result=result))
 
 
 def realtime_figure(rt: dict) -> go.Figure:
@@ -337,11 +354,13 @@ def _threshold_note(asset):
     return html.P(note, className="pg-help", style={"color": wb.BLUE}) if note else None
 
 
-def detail_panel(detail: dict) -> html.Div:
-    """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）。"""
+def detail_panel(detail: dict, *, source_result=None) -> html.Div:
+    """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）；P1-M5 另有「資料來源」一節（收資料與評分分開）。"""
     if 'workspace_view' in detail:
         from frontend.replay_workspace import bound_panel
-        return bound_panel(detail['workspace_view'], detail['process_id'])
+        panel = bound_panel(detail['workspace_view'], detail['process_id'])
+        section = _source_section(detail, source_result)
+        return html.Div([panel, section]) if section is not None else panel
     if 'workspace_error' in detail:
         from frontend import workbench as wb
         title = '判斷規則設定檔無法讀取' if detail.get('policy_error') else '目前使用版本無法讀取'
@@ -367,6 +386,7 @@ def detail_panel(detail: dict) -> html.Div:
         html.Div(actions, className="pg-actions"),
         _section("歷史健康趨勢", _realtime_view(detail["realtime"])),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
+        _source_section(detail, source_result),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
     ], style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
               "background": "#fff", "marginTop": "8px"})
@@ -412,8 +432,9 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
 
     @app.callback(Output("fleet-detail", "children"),
                   Input("fleet-line", "data"), Input("events-refresh", "data"), Input("tick", "n_intervals"),
-                  Input("screen", "data"), Input('registry-refresh', 'data'), prevent_initial_call=True)
-    def _fleet_detail(pid, _e, _t, screen, _r=None):
+                  Input("screen", "data"), Input('registry-refresh', 'data'), Input("src-result", "data"),
+                  prevent_initial_call=True)
+    def _fleet_detail(pid, _e, _t, screen, _r=None, src=None):
         if screen != "fleet":
             return no_update
         if not pid:
@@ -424,4 +445,4 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
             d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir)
         except Exception as e:  # 誠實降級，不吞錯
             return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD})
-        return detail_panel(d)
+        return detail_panel(d, source_result=src)

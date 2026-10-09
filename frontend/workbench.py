@@ -1233,6 +1233,21 @@ def monitor_line_notes(body):
     last = body.get("last") or {}
     if last and not last.get("ok", True):
         out.append(html.Small(f"自動監控：{last.get('message')}", style={"color": RED, "display": "block"}))
+    source = body.get("source") or {}
+    if source:  # P1-M5（§9.1、§9.5）：收資料與評分分開寫；只收資料的線要讓人看出「沒有在評分」
+        if source.get("ok"):
+            from health_index.deploy.ingest import collect_text
+            got = collect_text(source.get("new_rows") or 0, source.get("pending"))
+            out.append(html.Small(f"收資料：已收到 {shown_time(source.get('watermark')) or '（尚無資料）'}（上次 "
+                                  f"{shown_time(source.get('at')) or ''}，{got}）", style={"color": GRAY, "display": "block"}))
+        scoring = body.get("scoring") or {}
+        if scoring.get("text"):
+            out.append(html.Small("評分：" + scoring["text"],
+                                  style={"color": GRAY if scoring.get("state") == "no_active_model" else BLUE,
+                                         "display": "block", "fontWeight": 600 if scoring.get("state") == "no_active_model"
+                                         else 400}))
+        for text in source.get("notices") or []:
+            out.append(html.Small(text, style={"color": AMBER, "display": "block"}))
     if body.get("deferred"):
         out.append(html.Small(body["deferred"].get("message"), style={"color": AMBER, "display": "block"}))
     n = int(body.get("interrupted_alarms") or 0)
@@ -1289,6 +1304,10 @@ def overview(data, search="", status="all", *, summary=True):
             actions.append(stop_gap_button(pid, "home"))
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
+        if state not in ("alarm", "healthy") and (str(a.get("dataset") or "").startswith("ws-")
+                                                  or (a.get("monitor_line") or {}).get("source")):
+            # P1-M5：還沒有現役模型的自家資料線也要能到產線頁綁資料來源、看收資料的情形（§9.5）
+            actions.append(button("資料來源", {"type": "ui-line", "pid": pid}))
         conflict = state == "data_unavailable" and a.get("stop_gap_conflict")  # P1-0 收尾：不說成資料源問題
         status_cell = html.Span(f"○ 待啟用（v{pv['version']}）" if pv else
                                 STOP_GAP_STATUS if conflict else labels.get(state, "未知"),

@@ -46,6 +46,8 @@ from ..interface import (CAMPAIGN_ID, GRADE_LABEL, MACHINE_ID, MODE, TIMESTAMP, 
 
 PREFIX = "ws-"
 _NAME = re.compile(r"^ws-([0-9a-f]{32})-m([1-9][0-9]*)$")
+STREAM_PREFIX = "st-"  # 2026-10 P1-M5（監控設計 §3.3、§5.1）：整條資料流，只供異常證據頁逐窗下鑽
+_STREAM_NAME = re.compile(r"^st-([0-9a-f]{32})$")
 _MODE_ZH = {"steady": "穩態", "transition": "換線過渡", "maintenance": "維修"}
 _CACHE: OrderedDict = OrderedDict()  # (DATA_DIR, 快照 id, 資料摘要) → (紀錄, 整份資料)；快照不可變所以安全
 _CACHE_MAX = 4  # 每份是整個資料版本（全部機台）的 DataFrame：記憶體與份數成正比，所以不設大。實測（2026-10-09，本機）：
@@ -194,6 +196,7 @@ def clear_cache() -> None:
     with _LOCK:
         _CACHE.clear()
         _VERIFIED.clear()
+        _STREAM_CACHE.clear()
 
 
 def _segments(frame: pd.DataFrame) -> tuple[Segment, ...]:
@@ -208,10 +211,85 @@ def _segments(frame: pd.DataFrame) -> tuple[Segment, ...]:
     return tuple(out)
 
 
+def stream_dataset_name(stream_id: str) -> str:
+    """資料流代號 → 資料集名稱 ``st-<stream_id>``（P1-M5）。"""
+    name = f"{STREAM_PREFIX}{stream_id}"
+    if not _STREAM_NAME.fullmatch(name):
+        raise ValueError(f"資料流代號格式不對：{stream_id!r}")
+    return name
+
+
+def parse_stream_name(name: Any) -> str | None:
+    """``st-<id>`` → 資料流代號；不是這種名稱回 None。"""
+    m = _STREAM_NAME.fullmatch(str(name))
+    return m.group(1) if m else None
+
+
+_STREAM_CACHE: OrderedDict = OrderedDict()  # (DATA_DIR, 資料流代號, 列數) → (說明, 整條資料流)；資料流只增不改，列數變了就重讀
+
+
+def _stream_missing(name: str, root: Path, why: str) -> WorkspaceDataUnavailable:
+    message = (f"找不到這條線的即時資料流（代號 {name}，DATA_DIR：{root}）。{why}請確認 HEALTH_INDEX_DATA_DIR 指到自動監控"
+               "收資料的資料夾（或從備份還原），系統不會改用別的資料。")
+    return WorkspaceDataUnavailable(message, name=name, data_dir=str(root), title=None, why=why)
+
+
+def _resolve_stream(name: str, root: Path | None = None) -> tuple[dict, pd.DataFrame]:
+    """(資料流說明, 整條資料流)。找不到拋 WorkspaceDataUnavailable，名稱格式錯拋 KeyError。快取鍵含目前列數（Rule 6：
+    資料流長大後重讀；載入時間隨長度增加，批次 6 下鑽時量測）。"""
+    sid = parse_stream_name(name)
+    if sid is None:
+        raise KeyError(f"資料流的資料集名稱格式不對：{name!r}（應為 st-<資料流代號>）")
+    root = Path(root) if root is not None else data_dir()
+    from .ingest import SourceCatalog, SourceError
+    cat = SourceCatalog(root)
+    try:
+        meta = cat.stream_meta(sid)
+        src = cat.stream(sid, meta["features"])
+        n = len(src)
+    except (SourceError, OSError) as exc:
+        raise _stream_missing(name, root, "這個資料夾裡沒有這條資料流。" if "找不到" in str(exc) else f"{exc}。") from None
+    key = (str(root.resolve()), sid, n)
+    with _LOCK:
+        hit = _STREAM_CACHE.get(key)
+        if hit is not None:
+            _STREAM_CACHE.move_to_end(key)
+    if hit is not None:
+        return hit
+    frame = src.frame()
+    with _LOCK:
+        _STREAM_CACHE[key] = (meta, frame)
+        _STREAM_CACHE.move_to_end(key)
+        while len(_STREAM_CACHE) > _CACHE_MAX:
+            _STREAM_CACHE.popitem(last=False)
+    return meta, frame
+
+
+def _build_stream(name: str) -> tuple[ProcessDataset, GroundTruth]:
+    meta, part = _resolve_stream(name)
+    features = list(meta["features"])
+    out = pd.DataFrame({TIMESTAMP: part["timestamp"], "source_row": part["row"].astype(int),
+                        "source_ref": part["source_ref"].astype(str), MACHINE_ID: part["machine_id"].astype(str),
+                        GRADE_LABEL: part["grade_label"].astype(str), MODE: part["mode"].astype(str),
+                        CAMPAIGN_ID: part["campaign_id"].astype(str)})
+    for c in features:
+        out[c] = part[c].astype(float).to_numpy()
+    out[Y_VALUE] = np.nan
+    out[Y_TIMESTAMP] = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns, UTC]")
+    out = out.copy()
+    ds = ProcessDataset(frame=out, x_columns=tuple(features), name=name)
+    gt = GroundTruth(x_columns=tuple(features), golden_mask=np.zeros(len(out), dtype=bool),
+                     segments=_segments(out) if len(out) else (), drift_mask=None)
+    return ds, gt
+
+
 def build(name: str, **kwargs) -> tuple[ProcessDataset, GroundTruth]:
-    """``registry.build`` 遇到 ``ws-`` 名稱時呼叫（D-2）。回傳該機台的 (ProcessDataset, GroundTruth)，沒有任何真值。"""
+    """``registry.build`` 遇到 ``ws-`` 名稱時呼叫（D-2）。回傳該機台的 (ProcessDataset, GroundTruth)，沒有任何真值。
+    ``st-<資料流>``（P1-M5）：整條資料流（每列一個時間點、原檔位置在 ``source_ref``），同樣沒有任何真值。"""
     if kwargs:
         raise TypeError(f"自家資料的資料集不接受建構參數：{sorted(kwargs)}")
+    if str(name).startswith(STREAM_PREFIX):
+        return _build_stream(name)
     rec, _machine, part = _resolve(name)
     features = list(rec["mapping"]["features"])
     out = pd.DataFrame({TIMESTAMP: part["timestamp"], "source_row": part["source_row"].astype(int),
@@ -229,7 +307,16 @@ def build(name: str, **kwargs) -> tuple[ProcessDataset, GroundTruth]:
 
 
 def exists(name: str) -> bool:
-    """名稱格式正確、資料版本在目前的資料管理資料夾、機台序號在範圍內（只讀目錄，不讀整份資料）。"""
+    """名稱格式正確、資料版本在目前的資料管理資料夾、機台序號在範圍內（只讀目錄，不讀整份資料）。
+    ``st-<資料流>``：資料流檔在目前的資料管理資料夾。"""
+    sid = parse_stream_name(name)
+    if sid is not None:
+        from .ingest import SourceCatalog, SourceError
+        try:
+            SourceCatalog(data_dir()).stream_meta(sid)
+        except (SourceError, OSError):
+            return False
+        return True
     parsed = parse_name(name)
     if parsed is None:
         return False
@@ -253,9 +340,20 @@ def snapshot_info(name: str, root: Any = None) -> dict | None:
 
 
 def describe(name: str) -> dict:
-    """``catalog.describe`` 對 ``ws-`` 名稱的說明；畫面顯示資料源一律用標題（快照標題·機台），不印內部名稱。"""
-    info = snapshot_info(name)
+    """``catalog.describe`` 對 ``ws-`` 名稱的說明；畫面顯示資料源一律用標題（快照標題·機台），不印內部名稱。
+    ``st-<資料流>``：資料來源標題（即時資料流）·機台。"""
     base = {"default_window": DEFAULT.drift_window, "y_label": None, "covert": False, "own_data": True}
+    sid = parse_stream_name(name)
+    if sid is not None:
+        from .ingest import SourceCatalog, SourceError
+        try:
+            meta = SourceCatalog(data_dir()).stream_meta(sid)
+        except (SourceError, OSError):
+            return {**base, "title": "即時資料流（找不到）",
+                    "blurb": "資料管理資料夾裡找不到這條資料流；請確認 HEALTH_INDEX_DATA_DIR 是否正確。"}
+        return {**base, "title": f"{meta.get('title')}（即時資料流）·{meta.get('machine')}",
+                "blurb": "自動監控從資料來源收進來的資料（只增不改）。沒有標準答案；品質（Y）這一版不評估。"}
+    info = snapshot_info(name)
     if info is None:
         return {**base, "title": "自家資料（找不到資料版本）",
                 "blurb": "資料管理裡找不到這份資料版本；請確認資料管理資料夾（HEALTH_INDEX_DATA_DIR）是否正確。"}

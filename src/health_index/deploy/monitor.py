@@ -11,7 +11,10 @@
   （P1-M4b，使用者裁決 Q-M1 (b)）時照常評分、開待辦，每件待辦標「效能未驗證」。
 - **workspace**：資料管理「套用」的線（D6）。讀封存的驗證報告結果（不重算），依報告開正式待辦，標
   「離線回播・效能未驗證」（回退到原登錄版本快照則標「原登錄版本快照・離線回播」）。
-- stream（綁即時資料來源）在批次 5–6；本模組目前不收資料。
+- **收資料**（批次 5，P1-4 檔案部分）：綁了資料來源的線，每輪先向來源收新資料（``ingest.SourceCatalog.ingest_once``，
+  一律不在同一輪重試；失敗＝該線本輪失敗、結束碼 1，其他線照常）。沒有現役模型的線**只收資料**：線狀態寫明
+  「不評分、不開待辦」、燈號灰色，不是綠燈也不是「正常」（M24）。有現役模型或套用版本的線照原本的方式評分；用
+  現役模型評這些新資料（stream 模式）在批次 6。
 
 epoch（§6.4）：評分設定（模式、模型、資料、停機門檻、使用版本）任何一項改變＝新 epoch。依主代理裁定與
 lifecycle §6.3.1-4：改門檻／換模型後**已判過的資料維持原判、不回溯開案**——新 epoch 重新評分同一段資料時，持續異常
@@ -54,6 +57,7 @@ from .data_workspace import interrupted_alarms
 from .episodes import data_until, direction_of, incident_episodes, timeline_points, to_utc
 from .events import IncidentStore, severity_of
 from .filelock import LockBusy, file_lock
+from .ingest import SourceCatalog, SourceError, collect_text
 from .replay_workspace import ReplayWorkspace, evidence_label
 
 LOCK_NAME = storage.MONITOR_LOCK  # file_lock 鎖的是 DATA_DIR/monitor.lock（備份等工具也試拿同一把）
@@ -66,6 +70,9 @@ SEGMENT_RULE = "stop_gap_v1"
 EXIT_OK, EXIT_LINE_FAILED, EXIT_CANNOT_START, EXIT_BUSY = 0, 1, 2, 3
 NO_CREATED_AT = "這條線的登錄紀錄缺少建立時間，無法安全記錄進度，自動監控略過它。"
 NO_MODEL = "這條線還沒有現役模型（或只有待啟用版本），自動監控不評分、也不開待辦。"
+COLLECT_ONLY = "這條線還沒有現役模型（或只有待啟用版本），自動監控只收資料：不評分、也不開待辦。"
+NOT_SCORED_YET = ("這條線綁了即時資料來源，自動監控會收新資料；用現役模型評這些新資料（即時評分）在下一個版本提供，"
+                  "目前燈號與待辦仍依原本的方式（{how}）。")
 _FATAL_STORAGE = ("registry_corrupt", "registry_missing", "registry_replaced")
 UNEXPECTED = "unexpected"        # 逐線隔離以外的程式錯誤：該輪記為失敗（不留成「執行中」），首頁紅字附紀錄檔
 _MODE_ZH = {"static": "固定資料回播", "workspace": "資料管理套用的版本"}
@@ -317,6 +324,7 @@ class _Ctx:
     store: AssetStore
     con: sqlite3.Connection
     interactive: bool = False
+    sources: SourceCatalog | None = None
 
 
 def run_once(models_dir: Any, data_dir: Any, *, now: Any = None, only: str | None = None,
@@ -392,7 +400,7 @@ def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str,
     interval = float(pstate["values"]["monitor_interval_minutes"]["value"])
     budget = budget_s if budget_s is not None else (None if interactive else interval * 60 * 0.5)
     c = _Ctx(models_dir, data_dir, registry, os.path.join(models_dir, "incidents.json"), started, run_id, pstate,
-             st, ws, store, con, interactive)
+             st, ws, store, con, interactive, SourceCatalog(data_dir))
     todo = [p for p in processes if only is None or p["id"] == only]
     if only is not None and not todo:
         report.lines[only] = {"ok": False, "failed": True, "message": f"找不到這條線（{only}），可能已刪除。"}
@@ -477,15 +485,83 @@ def _process_line(c: _Ctx, p: dict) -> dict:
         head = c.ws.head(c.registry, p["id"])
     except ValueError as exc:  # 分岔、登錄或紀錄讀不到：不猜，不退回原登錄版本
         return _line_error(c, key, ref, "config", f"這條線的使用版本無法判斷：{exc}")
+    try:
+        binding = c.sources.binding_for(ref) if c.sources is not None else None
+    except SourceError as exc:  # 資料來源紀錄讀不到：明講，不當成「沒綁」
+        return _line_error(c, key, ref, "source", f"這條線的資料來源設定讀不到：{exc}")
+    source = _collect(c, binding) if binding else None
     if head:
-        return _workspace_line(c, p, ref, key, eff, head)
+        out = _workspace_line(c, p, ref, key, eff, head)
+        return _attach_source(c, key, source, out, how="依資料管理的檢查報告") if source else out
     model = c.store.current_model(p["id"])
     if model is None:
+        if source is not None:
+            return _collect_only_line(c, ref, key, source)
         body = {"line": ref, "line_key": key, "mode": "idle",
                 "last": {"at": c.now, "run_id": c.run_id, "ok": True, "stage": "idle", "message": NO_MODEL}}
         _write_line(c.con, key, body, c.now)
         return {"ok": True, "failed": False, "mode": "idle", "message": NO_MODEL}
-    return _static_line(c, p, ref, key, eff, model)
+    out = _static_line(c, p, ref, key, eff, model)
+    return _attach_source(c, key, source, out, how="回播建模資料") if source else out
+
+
+# ---------------------------------------------------------------- 收資料（批次 5，P1-4 檔案部分）
+
+def _collect(c: _Ctx, binding: dict) -> dict:
+    """向這條線綁定的資料來源收一次新資料（§6.5-1）。自動監控一律不在同一輪重試（下一輪就是重試；§4.6）。
+    回傳寫進線狀態的摘要（抓取細節只在資料流的抓取紀錄，線狀態存它的 ``ingest_run_id`` 參照；§4.2）。"""
+    assert c.sources is not None
+    res = c.sources.ingest_once(binding["stream_id"], now=c.now, registry_path=c.registry, retries=0, timeout_s=30)
+    if res.ok:
+        got = collect_text(res.new_rows, res.pending)  # 有檔還在寫或沒讀完時不寫「沒有新資料」（第二輪驗證）
+        message = f"收資料：{got}；已收到 {_short(res.watermark_after) if res.watermark_after else '（尚無資料）'}"
+    else:
+        message = f"收資料失敗（{'暫時' if (res.error or {}).get('retryable') else '需要處理'}）：{(res.error or {}).get('message')}"
+    return {"ok": res.ok, "status": res.status, "ingest_run_id": res.run_id, "at": c.now,
+            "stream_id": binding["stream_id"], "binding_id": binding["id"], "binding_revision": binding["revision"],
+            "spec": binding.get("spec"), "machine": binding.get("machine"), "new_rows": res.new_rows,
+            "watermark": res.watermark_after, "newest_data_ts": res.newest_data_ts, "message": message,
+            "error": res.error, "notices": list(res.notices), "removed_head": res.removed_head,
+            "truncated": res.truncated, "corrections": {k: v for k, v in res.corrections.items() if k != "examples"},
+            "late_rows": res.late_rows, "suspected_excursion": list(res.suspected_excursion),
+            "invalid_text": list(res.invalid_text), "pending": res.pending, "elapsed_s": res.elapsed_s}
+
+
+def _collect_only_line(c: _Ctx, ref: dict, key: str, source: dict) -> dict:
+    """綁了資料來源、沒有現役模型的線（M24）：只收資料。燈號灰色、文字寫明「不評分、不開待辦」——不能看起來像在監控。"""
+    ok = bool(source["ok"])
+    message = COLLECT_ONLY + (f"（{source['message']}）" if ok else f"這一輪{source['message']}")
+    body = {"line": ref, "line_key": key, "mode": "stream", "source": source,
+            "scoring": {"state": "no_active_model", "text": "未進行——這條線還沒有現役模型，自動監控只收資料、不評分、不開待辦。"},
+            "light": {"tone": "gray", "state": "collect_only", "text": "只收資料（不評分）"},
+            "last": {"at": c.now, "run_id": c.run_id, "ok": ok, "stage": "collect" if ok else "source",
+                     "message": message, "ingest_run_id": source["ingest_run_id"]}}
+    _write_line(c.con, key, body, c.now)
+    return {"ok": ok, "failed": not ok, "mode": "stream", "collect_only": True, "new_rows": source["new_rows"],
+            "message": message}
+
+
+def _attach_source(c: _Ctx, key: str, source: dict, out: dict, *, how: str) -> dict:
+    """有現役模型或套用版本、又綁了資料來源的線：評分照原本的方式（批次 6 才用現役模型評新資料），線狀態另記收資料
+    的結果；收資料失敗＝這條線本輪失敗（結束碼 1），評分結果照存。"""
+    row = _line_row(c.con, key)
+    if row is None:
+        return out
+    body = dict(row[1])
+    body["source"] = source
+    body["scoring"] = {"state": "not_stream_yet", "text": NOT_SCORED_YET.format(how=how)}
+    last = dict(body.get("last") or {})
+    last["ingest_run_id"] = source["ingest_run_id"]
+    if not source["ok"]:
+        last.update(ok=False, stage="source", message=f"這一輪{source['message']}" + (
+            f"；評分：{last.get('message')}" if last.get("message") else ""))
+    body["last"] = last
+    _write_line(c.con, key, body, c.now)
+    out = dict(out)
+    if not source["ok"]:
+        out.update(ok=False, failed=True, message=last["message"])
+    out["source_ok"] = bool(source["ok"])
+    return out
 
 
 def _line_error(c: _Ctx, key: str, ref: dict, stage: str, message: str) -> dict:
