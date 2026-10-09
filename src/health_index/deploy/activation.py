@@ -11,7 +11,9 @@
 - 誤報關卡採 (c)：只有「95% 下限 > 5%」（有證據顯示超標）才算 ``fpr_high_*``；其餘放行、醒目顯示上限。
   3a 只用這個規則算 blockers 與驗收紀錄；3c 起由 ``assets.AssetStore.activate_model`` 依它擋啟用。
 - 每個原因標 ``data_limited``（設計 §3.4）：沒有段外對照資料時量不到、段外資料本身切不出可判定的時段、段外樣本少
-  （< 59 段）而超標、沒有已知偏移。全部原因都是資料限制時，啟用區加 ``DATA_LIMITED_NOTE`` 這句結語。
+  （< 59 段）而超標、沒有已知偏移（沒有標準答案的資料；有標準答案時是選段問題，P1-M4b 收尾）。全部原因都是資料限制時，啟用區加 ``DATA_LIMITED_NOTE`` 這句結語。
+- P1-M4b（Q-M1 (b)）：沒有標準答案的資料（``truth_none``）的「偵測力未驗證」標 ``waivable``——勾確認並填姓名、理由後
+  可以啟用為現役（效能未驗證）（``assets.AssetStore.activate_model``），其餘原因一律照擋（``hard_blockers``）。
 
 確定性、無 LLM（Rule 5）。不改任何偵測數學。
 """
@@ -30,6 +32,21 @@ DATA_LIMITED_NOTE = "這是驗收規則對這份資料的誠實結果，不是�
 # P1-M4 收尾：沒有標準答案的資料（自家資料，fit_plan 的 no_truth）只因「偵測力未驗證」不能啟用時，換哪一段都一樣；
 # 與第④關自家資料醒目框同一個說法（不寫「不一定能通過」，免得使用者一再重選段）。
 NO_TRUTH_NOTE = "換選段也不會改變：這份資料沒有標準答案，哪一段都沒有已知偏移的時段可以驗證抓不抓得到偏移。"
+# P1-M4b（監控設計批次 4b，使用者裁決 Q-M1 (b)）：沒有標準答案的資料（truth=none）只豁免「偵測力未驗證」這一條，
+# 啟用要勾確認並填姓名、理由；這樣啟用的模型在首頁、產線頁、每件待辦都標「效能未驗證」（與資料管理套用的
+# 「離線回播・效能未驗證」同一個詞）。
+PERFORMANCE_UNVERIFIED = "效能未驗證"
+UNVERIFIED_MODE = "performance_unverified"  # 登錄紀錄的 activation_mode；沒有這個欄位＝一般啟用
+UNVERIFIED_ACK_TEXT = "我了解這個模型抓偏移的能力沒有驗證過"
+# P1-M4b 收尾（主代理裁定）：畫面一律不用「試用」（會讓人以為有期限或範圍受限）；這是正式設為現役，只是標示不同。
+# 各處的標示片段都從這裡取，不在畫面程式手寫（前一輪曾一處用「・」、一處用「 · 」）。
+UNVERIFIED_TAG = f" · {PERFORMANCE_UNVERIFIED}"  # 接在版本號後面：「v1 · 效能未驗證」「現役 · 效能未驗證」
+ACTIVATE_UNVERIFIED = f"啟用為現役（{PERFORMANCE_UNVERIFIED}）"  # 按鈕、啟用結果
+CAN_ACTIVATE_UNVERIFIED = f"可啟用（{PERFORMANCE_UNVERIFIED}）"  # 待啟用提示、驗收摘要
+WAIVE_ONLY_NOTE = f"勾選「{UNVERIFIED_ACK_TEXT}」只能豁免「偵測力未驗證」這一條，其他原因仍要先解決。"
+EVIDENCE_FLAG = "performance_unverified"  # 待辦證據的旗標鍵：這筆證據來自效能未驗證的模型
+EVIDENCE_UNVERIFIED = f"含{PERFORMANCE_UNVERIFIED}模型的證據"  # 開案時不是、之後併入效能未驗證模型證據的待辦
+WAIVABLE_FOR_NO_TRUTH = ("drift_unmeasured",)  # 只有這一條可以豁免（其他關卡照擋）
 
 
 def fpr_upper95(k: int, n: int) -> float | None:
@@ -117,8 +134,39 @@ def _pct(x: float | None) -> str:
     return "—" if x is None else f"{x:.0%}"
 
 
-def _blocker(code: str, reason: str, remedy: str, data_limited: bool = False) -> dict:
-    return {"code": code, "reason": reason, "remedy": remedy, "data_limited": bool(data_limited)}
+def _blocker(code: str, reason: str, remedy: str, data_limited: bool = False, waivable: bool = False) -> dict:
+    return {"code": code, "reason": reason, "remedy": remedy, "data_limited": bool(data_limited),
+            "waivable": bool(waivable)}
+
+
+def truth_none(acc: Any) -> bool:
+    """驗收紀錄是否來自**沒有標準答案**的資料（truth=none：adapter 的 ``drift_mask`` 為 None，例如自家資料、
+    真實非化工資料集）。P1-M4b：只有這種資料的「偵測力未驗證」可以豁免（使用者裁決 Q-M1 (b)）。
+
+    由 schema 2 驗收紀錄的兩個欄位推得（新舊紀錄都適用，不另存旗標）：沒有真值時 ``_acceptance_from_frame_v2``
+    不切段外（``groups.outside.source == "unavailable"``）、也沒有偏移群組（``drift`` 為 None）。兩者都要成立——
+    有標準答案的資料一定有偏移統計（偏移列為 0 也有，``scored`` 為 0），段外也是「已確認正常」資料；任何一個跡象
+    顯示有標準答案就不算（不豁免）。舊格式（schema 1）一律 False。
+    """
+    if not isinstance(acc, dict) or acc.get("schema") != 2:
+        return False
+    outside = (acc.get("groups") or {}).get("outside") or {}
+    return acc.get("drift") is None and acc.get("drift_recall") is None and outside.get("source") == "unavailable"
+
+
+def is_unverified(model: Any) -> bool:
+    """模型紀錄是「啟用為現役（效能未驗證）」（``activation_mode``；P1-M4b）。"""
+    return isinstance(model, dict) and model.get("activation_mode") == UNVERIFIED_MODE
+
+
+def hard_blockers(blockers: list[dict]) -> list[dict]:
+    """真的擋住啟用的原因（不含可豁免的；P1-M4b）。"""
+    return [b for b in blockers if not b.get("waivable")]
+
+
+def waived_blockers(blockers: list[dict]) -> list[dict]:
+    """勾確認後可以豁免的原因（目前只有沒有標準答案資料的「偵測力未驗證」；P1-M4b）。"""
+    return [b for b in blockers if b.get("waivable")]
 
 
 def holdout_exclusion(acc: dict) -> dict | None:
@@ -260,8 +308,18 @@ def activation_blockers(acc: dict | None, criteria: dict) -> list[dict]:
             "提供更多已確認正常的資料，或由有權限的人在「判斷規則設定」調整最少時段數（需填理由，會留紀錄）。"))
     drift = acc.get("drift") or {}
     if acc.get("drift_recall") is None:
-        out.append(_blocker("drift_unmeasured", "這份資料沒有已知偏移的時段，無法驗證抓不抓得到偏移（偵測力未驗證）。",
-                            "這是這份資料本身的限制，不是操作錯誤。", data_limited=True))
+        # P1-M4b（Q-M1 (b)）：沒有標準答案的資料只有這一條可以豁免（勾確認＋姓名＋理由，標「效能未驗證」）；
+        # 有標準答案時「偵測力未驗證」是選段沒涵蓋可評分的已知偏移，照擋。
+        if truth_none(acc):
+            out.append(_blocker("drift_unmeasured", "這份資料沒有已知偏移的時段，無法驗證抓不抓得到偏移（偵測力未驗證）。",
+                                "這是這份資料本身的限制，不是操作錯誤。", data_limited=True,
+                                waivable="drift_unmeasured" in WAIVABLE_FOR_NO_TRUTH))
+        else:  # P1-M4b 收尾 (7)：有標準答案＝已知偏移被選進基準段或落在不評分的時段，改選段就能量到（選段問題）
+            out.append(_blocker(
+                "drift_unmeasured", "所選基準段之外沒有可評分的已知偏移時段（已知偏移可能被選進基準段，或落在跨換線、"
+                                    "停機等不評分的時段），無法驗證抓不抓得到偏移（偵測力未驗證）。",
+                "這份資料有標準答案：請對照已知偏移的位置改選基準段，讓已知偏移落在基準段之外、屬於同一產品的連續時段，"
+                "才量得到偵測力。"))
     elif acc.get("recall_ok") is False:
         out.append(_blocker(
             "drift_low", f"已知偏移的 {drift.get('scored')} 段只抓到 {drift.get('single')} 段（以單次超標計）。"
@@ -308,12 +366,16 @@ def all_data_limited(blockers: list[dict]) -> bool:
 
 
 def describe(acc: Any, criteria: dict) -> dict:
-    """{allowed, blockers, data_limited_note}：畫面一次取用；全部原因都是資料限制時附結語，否則 None。
-    唯一的原因是沒有標準答案的資料（no_truth）偵測力未驗證時，結語用 ``NO_TRUTH_NOTE``（換選段也不會改變）。"""
+    """{allowed, unverified, blockers, data_limited_note}：畫面一次取用；全部原因都是資料限制時附結語，否則 None。
+    唯一的原因是沒有標準答案的資料（no_truth）偵測力未驗證時，結語用 ``NO_TRUTH_NOTE``（換選段也不會改變）。
+
+    P1-M4b：``allowed``＝沒有**擋住**的原因（可豁免的不算）；``unverified``＝有可豁免的原因，也就是啟用要勾確認、
+    填理由，啟用後標「效能未驗證」。``blockers`` 仍列全部原因（含可豁免的，各帶 ``waivable``）。"""
     blockers = activation_blockers(acc, criteria)
     note = None
     if all_data_limited(blockers):
         plan = (acc.get("fit_plan") or {}) if isinstance(acc, dict) else {}
         only_truth = [b["code"] for b in blockers] == ["drift_unmeasured"] and plan.get("reason_code") == "no_truth"
         note = NO_TRUTH_NOTE if only_truth else DATA_LIMITED_NOTE
-    return {"allowed": not blockers, "blockers": blockers, "data_limited_note": note}
+    return {"allowed": not hard_blockers(blockers), "unverified": bool(waived_blockers(blockers)),
+            "blockers": blockers, "data_limited_note": note}

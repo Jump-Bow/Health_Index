@@ -13,7 +13,8 @@ import plotly.graph_objects as go
 
 from health_index.deploy import storage
 from health_index.deploy.assets import AssetStore
-from health_index.deploy.replay_workspace import (BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace, first_after_training,
+from health_index.deploy.activation import PERFORMANCE_UNVERIFIED
+from health_index.deploy.replay_workspace import (BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace, evidence_label, first_after_training,
                                                   local_time, reason_text)
 from frontend import workbench as wb
 from frontend.candidate_workspace import axis_time_title, field, choices
@@ -115,17 +116,21 @@ def preview_view(plan):
         parts.append(wb.notice('無法判斷首頁資料時間會不會倒退',
             '原版本或這次套用的資料時間沒有時區（或沒有時間、原版本證據無法讀取），無法判斷這次套用會不會讓首頁資料時間倒退，'
             '請自行核對兩邊的資料時間，並勾選下面的「我已自行核對時間」才能套用。', 'warning'))
+    # P1-M4b：預覽寫的標示＝套用後首頁、產線頁與待辦的標示（plan 的 target_label；舊預覽沒有就依種類）
+    label = plan.get('target_label') or (BASELINE_REPLAY if baseline else OFFLINE_UNVERIFIED)
     if baseline:  # P0 收尾：r0 是原登錄模型的封存結果，不是一份沒驗證過的新資料
-        parts.append(wb.notice(f'套用後首頁標示「{BASELINE_REPLAY}」',
-            f'套用後，首頁會標示「{BASELINE_REPLAY}」：顯示首次切換前封存的原登錄模型與它當時的評分結果，不重新讀取資料源、'
-            '不重新評分。它仍是工作區的離線回播，不是監控設定裡的「現役模型」。'))
+        parts.append(wb.notice(f'套用後首頁標示「{label}」',
+            f'套用後，首頁會標示「{label}」：顯示首次切換前封存的原登錄模型與它當時的評分結果，不重新讀取資料源、'
+            '不重新評分。它仍是工作區的離線回播，不是監控設定裡的「現役模型」。'
+            + (f'原登錄模型當時是以「{PERFORMANCE_UNVERIFIED}」啟用為現役（抓不抓得到偏移沒有驗證過），所以仍標'
+               f'「{PERFORMANCE_UNVERIFIED}」。' if label != BASELINE_REPLAY else '')))
     else:
         parts.append(wb.notice(f'套用後首頁標示「{OFFLINE_UNVERIFIED}」',
             f'套用後，首頁會標示「{OFFLINE_UNVERIFIED}」。這不是監控設定裡的「現役模型」，也沒有通過上線驗收（誤報率與偵測力都未知）。'))
     # P1-M3（監控設計 §6.6，使用者裁決 D6）：套用的線也開正式待辦——依報告開，新資料不即時評分
     parts.append(wb.notice('套用後的待辦',
         '這條線目前若有自動監控在評分，套用之後，自動監控會改成依這份檢查報告開待辦（標「'
-        + (BASELINE_REPLAY if baseline else OFFLINE_UNVERIFIED) + '」），新資料不再即時評分（直到回退或另建模型啟用）。'
+        + label + '」），新資料不再即時評分（直到回退或另建模型啟用）。'
         '同一段資料重播或換模型重看，不會重複開案。'))
     return html.Div(parts)
 
@@ -178,7 +183,7 @@ def layout():
         html.Section([
             html.H2('⑤ 選擇首頁使用版本／回退'),
             wb.notice('使用範圍：工作區離線回播', '不接管現場製程。首頁、產線趨勢與下載會使用同一份已保存結果；自動監控依這份結果'
-                      '開正式待辦（標「離線回播・效能未驗證」）。現場效能待驗證。'),
+                      f'開正式待辦（標「{OFFLINE_UNVERIFIED}」）。現場效能待驗證。'),
             field('監控製程', dcc.Dropdown(id='rv-process', placeholder='選報告後帶入；也可選產線查看版本紀錄')),
             html.Div(id='rv-current'),
             field('這份驗證報告要使用的模型', dcc.RadioItems(id='rv-role', options=[], value='reference', className='cw-action-choice')),
@@ -291,7 +296,7 @@ def report_view(report, role=None):
 
 def bound_panel(view, pid):
     b = view['binding']; report = view['report']; role = b['evidence']['role']
-    label = BASELINE_REPLAY if _is_baseline(b.get('evidence')) else OFFLINE_UNVERIFIED
+    label = evidence_label(b.get('evidence'), report)  # P1-M4b：與首頁、待辦同一個來源
     return html.Section([html.H2(f"目前使用：工作區 r{b['revision']} · {label}"),
         html.P(f"套用時間 {wb.shown_time(b['created_at'], seconds=True)} · 執行人 {b['approval']['actor']} · 理由 {b['approval']['note']}"),
         wb.notice('此頁使用固定證據，不是即時現場資料', '查看或下載不重新評分、不建立正式告警。既有正式事件仍可從事件頁查看。'),

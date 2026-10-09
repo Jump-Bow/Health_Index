@@ -21,7 +21,7 @@ if not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import plotly.graph_objects as go
-from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
+from dash import ALL, MATCH, Dash, Input, Output, State, ctx, dcc, html, no_update
 from flask import send_file
 
 from health_index.deploy import catalog, demo, policy, storage
@@ -1729,6 +1729,12 @@ def _build_head_children(m, disp_name, cur):
         return [html.Div(f"✅ 已存成待啟用版本：{disp_name}（v{m['version']}）", style={"color": _OK, "fontWeight": 500}),
                 html.Div("還不是現役：通過下方的啟用條件、按「啟用為現役」之後，首頁才會改用這個版本。", style=sub)]
     if cur is not None and cur["id"] == m["id"]:
+        from health_index.deploy import activation
+        if activation.is_unverified(m):  # P1-M4b 收尾 (2)：與第⑤關、首頁、版本表同一個標示
+            return [html.Div(f"✅ 已啟用為現役：{disp_name}（v{m['version']}{activation.UNVERIFIED_TAG}）",
+                             style={"color": "#c2410c", "fontWeight": 600}),  # 與首頁版本欄同一套橘字
+                    html.Div("首頁、產線明細與異常證據已改用這個版本。下方是建模當時的驗收結果。" + wb.UNVERIFIED_ACTIVE_NOTE,
+                             style=sub)]
         return [html.Div(f"✅ 已啟用為現役：{disp_name}（v{m['version']}）", style={"color": _OK, "fontWeight": 500}),
                 html.Div("首頁、產線明細與異常證據已改用這個版本。下方是建模當時的驗收結果。", style=sub)]
     return [html.Div(f"這個版本（v{m['version']}）目前不是現役，也不是待啟用", style={"fontWeight": 500}),
@@ -1795,7 +1801,9 @@ def _wizard_done(pending, _refresh=0):
     except (KeyError, OSError, ValueError):
         cur = None
     if cur is not None and cur["id"] == m["id"]:
-        return (f"已啟用為現役（v{m['version']}）：首頁、產線明細與異常證據改用這個版本。"
+        from health_index.deploy import activation
+        tag = activation.UNVERIFIED_TAG if activation.is_unverified(m) else ""  # P1-M4b：與首頁同一個標示
+        return (f"已啟用為現役（v{m['version']}{tag}）：首頁、產線明細與異常證據改用這個版本。"
                 "下一步可以回播歷史資料看它的表現；回播現役版本時，持續告警會建立事件。"
                 "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
     return (f"這個版本（v{m['version']}）目前不是現役，也不是待啟用（可能已有其他版本啟用或已刪除），"
@@ -1815,9 +1823,12 @@ def _clear_build_hint(bundle, _screen=None):
               Input({"type": "activate-model", "mid": ALL, "where": ALL}, "n_clicks"),
               State({"type": "activate-actor", "mid": ALL, "where": ALL}, "value"),
               State({"type": "activate-note", "mid": ALL, "where": ALL}, "value"),
+              State({"type": "activate-ack", "mid": ALL, "where": ALL}, "value"),
               prevent_initial_call=True)
-def _activate(_clicks, actors, notes, triggered=None):
+def _activate(_clicks, actors, notes, acks=None, triggered=None):
     """「啟用為現役」：關卡在 registry 層（依目前設定），這裡只收姓名／理由；被擋時寫真正原因。
+    P1-M4b：acks＝「我了解這個模型抓偏移的能力沒有驗證過」勾選（與按鈕依序對應），原樣交給 registry 判斷（使用者
+    裁決 Q-M1 (b)：沒有標準答案的資料只豁免「偵測力未驗證」，要勾確認並填理由）。
 
     3c 第 2 輪複驗：結果只存進 activate-result（含哪個版本、在哪一區按、時間），由 ``_wizard_activate_feedback`` ／
     ``_history_activate_feedback`` 依目前顯示的版本／產線與目前現役決定要不要顯示，換版本、換線或在別處啟用後不殘留。"""
@@ -1829,6 +1840,7 @@ def _activate(_clicks, actors, notes, triggered=None):
     else:
         i = 0
     actor, note = (actors[i] or "").strip(), (notes[i] or "").strip()
+    ack = bool((acks or [])[i]) if acks is not None and i < len(acks) else False
 
     def result(ok, title, text):
         return {"mid": t["mid"], "where": t.get("where"), "ok": ok, "title": title, "text": text,
@@ -1838,12 +1850,30 @@ def _activate(_clicks, actors, notes, triggered=None):
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     try:
         rec = demo.activate_model_for_process(_REGISTRY, _MODELS_DIR, _DATA_DIR, t["mid"], by=actor, at=at, note=note,
-                                              storage_ctx=_storage_ctx())
+                                              storage_ctx=_storage_ctx(), acknowledge_unverified=ack)
     except (ValueError, KeyError, RuntimeError, OSError) as exc:
         return no_update, result(False, "沒有啟用", str(exc)), no_update
     _remember()
+    from health_index.deploy import activation
+    if activation.is_unverified(rec):  # P1-M4b：講清楚標示與意義（收尾 (1)：不用「試用」，這是正式設為現役）
+        done = result(True, f"已{activation.ACTIVATE_UNVERIFIED}",
+                      f"v{rec['version']} 已設為現役（{actor}，沒有期限）；首頁、產線明細與異常證據改用這個版本，自動監控會用"
+                      f"它評分、開待辦。首頁、產線頁與每件待辦都標「{activation.PERFORMANCE_UNVERIFIED}」：抓不抓得到偏移沒有"
+                      "驗證過，沒有告警不代表沒有偏移。")
+        return done["ts"], done, actor
     done = result(True, "已啟用為現役", f"v{rec['version']} 已設為現役（{actor}）；首頁、產線明細與異常證據改用這個版本。")
     return done["ts"], done, actor
+
+
+@app.callback(Output({"type": "activate-model", "mid": MATCH, "where": MATCH}, "disabled"),
+              Input({"type": "activate-ack", "mid": MATCH, "where": MATCH}, "value"),
+              State({"type": "activate-ack", "mid": MATCH, "where": MATCH}, "style"), prevent_initial_call=True)
+def _ack_gate(value, style):
+    """「啟用為現役（效能未驗證）」按鈕：沒勾「我了解…」之前停用（P1-M4b 收尾 (6)；registry 仍會拒絕，雙重把關）。
+    勾選框隱藏（一般啟用、不能啟用）時不動按鈕（那時按鈕的停用與否由啟用區依啟用條件決定）。"""
+    if (style or {}).get("display") == "none":
+        return no_update
+    return not bool(value)
 
 
 def _refresh_ts(value):
@@ -1933,6 +1963,18 @@ def _pending_model(bundle):
     沒有 process_id、對不到紀錄、登錄讀不到時維持現行行為，不擴大擋事件的範圍）。"""
     m = _bundle_model(bundle)
     return m if m is not None and m.get("pending_activation") is True else None
+
+
+def _unverified_notice(bundle):
+    """異常證據頁：回播的是啟用為現役（效能未驗證）的模型時，與首頁、產線頁同一個標示（P1-M4b，使用者裁決 Q-M1 (b)）。"""
+    from health_index.deploy import activation
+    m = _bundle_model(bundle)
+    if not activation.is_unverified(m):
+        return None
+    assert m is not None
+    return wb.notice(f"v{m['version']}{activation.UNVERIFIED_TAG}",
+                     "這個模型抓不抓得到偏移沒有驗證過（資料沒有已知偏移的時段）。分數與告警照常計算，"
+                     "但沒有告警不代表沒有偏移。", "warning")
 
 
 def _bundle_model(bundle):
@@ -2128,6 +2170,7 @@ def _run(screen, bundle, name, window):
                    html.Span(note, style={"color": "#888", "fontSize": "13px", "fontWeight": 400})]),
         wb.notice(f"這是尚未啟用的版本 v{pending_rec['version']}：只回播歷史資料，不建立事件。",
                   "啟用為現役之前，首頁與待辦不使用這個版本。", "warning") if pending_rec else None,
+        _unverified_notice(bundle) if not pending_rec else None,  # P1-M4b：啟用為現役（效能未驗證）的模型
         _monitor_notice(bundle.get("process_id")),  # P1-M3：放在 msg 之後，不改 children[1] 的位置
         *wb.timeline_notes(tl),  # P0-9：三處共用的告警口徑說明（放在 msg 之後，不改 children[1] 的位置）
         # P1-0 §4.4：停機門檻不大於取樣間隔時，一鍵到這條線的設定處（沒綁產線時不知道是哪條線，不放）
@@ -2432,7 +2475,8 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
         new = acc.get("schema") == 2
         fwer = wb.fwer_note(acc.get("fwer_rule") if new else None, acc=acc if new else None,
                             alarm_count=criteria.get("alarm_count", 2), window=acc.get("window"),
-                            blocked=bool(activation.activation_blockers(acc, criteria)), policy_snapshot=acc.get("policy"))
+                            blocked=bool(activation.hard_blockers(activation.activation_blockers(acc, criteria))),
+                            policy_snapshot=acc.get("policy"))
         pending = bool(m.get("pending_activation")) and not m["deleted"] and not p["deleted"]
         act = (_activation_panel(m, pid, where="history", last_actor=last_actor) if pending else "—")
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
@@ -2468,14 +2512,18 @@ def _version_state(m, cur, cur_rec, bound, criteria):
     from health_index.deploy import activation
     if m["deleted"]:
         return "已刪除"
+    unverified = activation.UNVERIFIED_TAG if activation.is_unverified(m) else ""  # P1-M4b
     if m["id"] == cur:
-        return "原登錄版本" if bound else "現役"
+        return ("原登錄版本" if bound else "現役") + unverified
     if m.get("pending_activation"):
         if cur_rec is not None and int(cur_rec["version"]) > int(m["version"]):
             return "待啟用（較新的版本已是現役，不能啟用）"
-        ok = not activation.activation_blockers(m.get("acceptance"), criteria)
-        return "待啟用（可啟用）" if ok else "待啟用（未通過）"
-    return "曾啟用" if m.get("activated_at") else "曾啟用（舊版，建立即啟用）"
+        blockers = activation.activation_blockers(m.get("acceptance"), criteria)
+        if activation.hard_blockers(blockers):
+            return "待啟用（未通過）"
+        return (f"待啟用・{activation.CAN_ACTIVATE_UNVERIFIED}" if activation.waived_blockers(blockers)
+                else "待啟用（可啟用）")
+    return ("曾啟用" if m.get("activated_at") else "曾啟用（舊版，建立即啟用）") + unverified
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True),

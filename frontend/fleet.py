@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from health_index.deploy import demo
+from health_index.deploy.activation import UNVERIFIED_TAG as _UNVERIFIED_TAG
 
 _OK, _BAD, _CONF, _ACCENT = "#23734d", "#b42332", "#1565c0", "#2457a7"
 _STATUS = {"healthy": ("● 未觸發告警", _OK), "alarm": ("● 需要確認", _BAD), "placeholder": ("○ 待建模", "#b26a00"),
@@ -119,6 +120,7 @@ def _pending_text(a: dict) -> str | None:
         return None
     from frontend import workbench as wb
     why = ("；" + wb.pending_reason(pv) if pv.get("first_reason") else
+           "；" + wb.UNVERIFIED_PENDING_TEXT if pv.get("allowed") and pv.get("unverified") else  # P1-M4b
            "；符合啟用條件，可到監控設定啟用" if pv.get("allowed") else "")
     return f"尚未啟用現役模型（另有待啟用 v{pv['version']}{why}）"
 
@@ -235,6 +237,7 @@ def _alarm_history_view(alarms: list) -> html.Div:
             html.Span(it["id"] + "　", style={"fontWeight": 500}),
             html.Span(ktxt, style={"background": kcol, "color": "#fff", "borderRadius": "6px",
                                    "padding": "1px 8px", "fontSize": "12px", "marginRight": "8px"}),
+            *_task_tags(it),  # P1-M4b 收尾 (3)：逐件標示（效能未驗證、離線回播），與待辦卡片同一個來源
             html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
             # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
             html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
@@ -242,6 +245,20 @@ def _alarm_history_view(alarms: list) -> html.Div:
                      style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"}),
         ], style={"borderBottom": "1px solid #f0f2f6", "padding": "6px 0"}))
     return html.Div(rows)
+
+
+def _task_tags(it: dict) -> list:
+    """產線頁告警紀錄每件待辦的標示（P1-M4b 收尾 (3)(4)）：開案前綴（「效能未驗證」「離線回播・效能未驗證」
+    「原登錄版本快照・離線回播」）照寫；開案後才併入效能未驗證模型證據的，加「含效能未驗證模型的證據」。含「效能未驗證」
+    的用與首頁同一套橘字。"""
+    from frontend import workbench as wb
+    from health_index.deploy.activation import PERFORMANCE_UNVERIFIED
+    tags = [t for t in (it.get("title_prefix"), wb.unverified_task_label(it)) if t]
+    out = []
+    for tag in dict.fromkeys(tags):  # 前綴本身含「效能未驗證」時兩者相同，只寫一次
+        color = "#c2410c" if PERFORMANCE_UNVERIFIED in tag else "#51607a"
+        out.append(html.Span(tag + "　", style={"color": color, "fontWeight": 600, "fontSize": "12px"}))
+    return out
 
 
 def _model_info_view(history: dict) -> html.Div:
@@ -255,7 +272,7 @@ def _model_info_view(history: dict) -> html.Div:
     cm = next((m for m in models if m["id"] == cur), None)
     shown = cm or (max(pend, key=lambda m: m["version"]) if pend else None)
     if cm is not None:
-        head = f"現役 v{cm['version']}"
+        head = f"現役 v{cm['version']}" + (_UNVERIFIED_TAG if _unverified(cm) else "")
     elif pend:
         head = f"現役：無（另有待啟用 v{max(m['version'] for m in pend)}）"
     else:
@@ -266,7 +283,8 @@ def _model_info_view(history: dict) -> html.Div:
         from frontend import workbench as wb
         cm = shown
         accs = wb.acceptance_brief(cm.get("acceptance"), history.get("criteria"))  # 新舊格式都能顯示
-        label = f"現役 v{cm['version']}" if cm["id"] == cur else f"待啟用 v{cm['version']}（尚未啟用，不是現役）"
+        label = (f"現役 v{cm['version']}" + (_UNVERIFIED_TAG if _unverified(cm) else "") if cm["id"] == cur
+                 else f"待啟用 v{cm['version']}（尚未啟用，不是現役）")
         lines.append(html.Div(f"{label}｜golden {cm.get('golden_range')}｜{accs}｜"
                               f"建於 {cm['created_at'][:19]}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))
@@ -288,6 +306,28 @@ def _model_info_view(history: dict) -> html.Div:
                           f"{len(history.get('audit', []))} 筆", style={"fontSize": "12px", "color": "#94a3b8",
                                                                         "marginTop": "4px"}))
     return html.Div(lines)
+
+
+def _unverified(m) -> bool:
+    """模型紀錄是「啟用為現役（效能未驗證）」（P1-M4b，使用者裁決 Q-M1 (b)）。"""
+    from health_index.deploy.activation import is_unverified
+    return is_unverified(m)
+
+
+def _unverified_note(history):
+    """產線頁：現役模型是啟用為現役（效能未驗證）時，寫明誰在什麼理由下啟用、綠燈不代表沒有偏移（P1-M4b；首頁版本欄
+    同一個詞）。"""
+    cur = (history.get("process") or {}).get("current_model_id")
+    m = next((x for x in history.get("models") or [] if x["id"] == cur), None)
+    if not _unverified(m):
+        return None
+    from frontend import workbench as wb
+    assert m is not None
+    when = wb.shown_time(m.get("activated_at")) or str(m.get("activated_at") or "")[:19]
+    return wb.notice(f"現役 v{m['version']}{_UNVERIFIED_TAG}",
+                     f"這個模型抓不抓得到偏移沒有驗證過（資料沒有已知偏移的時段）。由 {m.get('activated_by') or '未記錄'} 於 {when} "
+                     f"啟用為現役（沒有期限），理由：{m.get('activation_note') or '未填'}。分數照常計算、會開待辦，但沒有告警不代表沒有偏移；"
+                     "請定期對照品質與操作紀錄。", "warning")
 
 
 def _threshold_note(asset):
@@ -322,6 +362,7 @@ def detail_panel(detail: dict) -> html.Div:
     return html.Div([
         html.H2(name),
         html.P("歷史資料回播。下列時間與分數不代表現場已持續採集。", className="pg-help"),
+        _unverified_note(detail["model_info"]),
         _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
         _section("歷史健康趨勢", _realtime_view(detail["realtime"])),

@@ -11,6 +11,8 @@
   （``pending_activation=True``），通過啟用關卡才由 ``activate_model`` 設為現役。新增兩條不變式：
   current 永不指向待啟用版本；現役＝同製程「最高版、已啟用、未刪除」（``activate_model`` 拒絕比現役舊的版本）。
   舊資料沒有 ``pending_activation`` 鍵＝已啟用過（舊模型都是建好就設為現役）。
+- 2026-10 P1-M4b（使用者裁決 Q-M1 (b)）：沒有標準答案的資料只豁免「偵測力未驗證」；這樣啟用的模型記
+  ``activation_mode="performance_unverified"``（沒有這個欄位＝一般啟用），稽核 ``activate_unverified``。
 
 確定性、無 LLM（Rule 5）。命名刻意避開 ``ModelRegistry``（lifecycle.py）/ ``registry``（adapters.registry）。
 """
@@ -60,11 +62,22 @@ def registry_problem(d) -> str | None:
 
 
 class ActivationBlocked(ValueError):
-    """待啟用版本不符合啟用條件（依啟用當下的設定判斷）。``blockers``＝``activation.activation_blockers`` 的原因清單。"""
+    """待啟用版本不符合啟用條件（依啟用當下的設定判斷）。``blockers``＝真的擋住的原因（``activation.hard_blockers``）。
 
-    def __init__(self, blockers: list[dict]):
+    P1-M4b 收尾 (5)：另有可豁免的原因（``waived``，沒有標準答案資料的「偵測力未驗證」）時，訊息加上與啟用區同一句
+    ``activation.WAIVE_ONLY_NOTE``——勾「我了解」只能豁免那一條，上面的原因仍要先解決。"""
+
+    def __init__(self, blockers: list[dict], waived: list[dict] | None = None):
         self.blockers = blockers
-        super().__init__("不能啟用為現役（依目前設定判斷），原因：" + "；".join(b["reason"].rstrip("。") for b in blockers) + "。")
+        self.waived = list(waived or [])
+        text = "不能啟用為現役（依目前設定判斷），原因：" + "；".join(b["reason"].rstrip("。") for b in blockers) + "。"
+        if self.waived:
+            text += _activation.WAIVE_ONLY_NOTE
+        super().__init__(text)
+
+
+class UnverifiedNotAcknowledged(ValueError):
+    """啟用為現役（效能未驗證）（P1-M4b，使用者裁決 Q-M1 (b)）少了「我了解…」的確認或理由；登錄不變。"""
 
 
 def _status_of(incident_store, incident_id: str) -> str | None:
@@ -193,13 +206,19 @@ class AssetStore:
         return rec
 
     def activate_model(self, model_id: str, *, by: str, at: str | None = None, note: str = "",
-                       criteria: dict) -> dict:
+                       criteria: dict, acknowledge_unverified: bool = False) -> dict:
         """把待啟用版本設為現役（2026-10 第三步 3c，使用者裁決 D2）。關卡放在 registry 層，任何呼叫端都繞不過。
 
         criteria＝啟用當下的判斷規則 ``{min_windows, alarm_count}``（必填、沒有預設值；registry 不知道 DATA_DIR，
-        由呼叫端讀目前設定傳入，並寫進稽核可追溯）。依 ``activation.activation_blockers`` 判斷，有原因就拋
-        ``ActivationBlocked``，檔案不變。比目前現役舊的版本不能啟用（維持「現役＝最高版已啟用未刪除」，
-        之後刪除不相干版本時，重算不會悄悄換現役）。
+        由呼叫端讀目前設定傳入，並寫進稽核可追溯）。依 ``activation.activation_blockers`` 判斷，有擋住的原因
+        （``activation.hard_blockers``）就拋 ``ActivationBlocked``（只列擋住的原因），檔案不變。比目前現役舊的版本
+        不能啟用（維持「現役＝最高版已啟用未刪除」，之後刪除不相干版本時，重算不會悄悄換現役）。
+
+        P1-M4b（使用者裁決 Q-M1 (b)）：只剩可豁免的原因（沒有標準答案資料的「偵測力未驗證」）時，必須
+        ``acknowledge_unverified=True``（畫面上的「我了解這個模型抓偏移的能力沒有驗證過」）且理由不得空白，
+        否則拋 ``UnverifiedNotAcknowledged``、檔案不變；啟用後模型紀錄記 ``activation_mode="performance_unverified"``
+        與 ``unverified``（被豁免的項目、確認文字），稽核動作 ``activate_unverified``。沒有可豁免的原因時
+        ``acknowledge_unverified`` 不起作用（一般啟用，理由維持選填、不寫 activation_mode）。
         """
         if not str(by or "").strip():
             raise ValueError("請填寫啟用人姓名／工號")
@@ -219,17 +238,34 @@ class AssetStore:
             raise ValueError(f"較新的 v{cur['version']} 已是現役，較舊的待啟用版本不能啟用；要退回請先刪除 v{cur['version']}")
         criteria = {"min_windows": int(criteria["min_windows"]), "alarm_count": int(criteria["alarm_count"])}
         blockers = _activation.activation_blockers(m.get("acceptance"), criteria)
-        if blockers:
-            raise ActivationBlocked(blockers)
+        hard = _activation.hard_blockers(blockers)
+        waived = _activation.waived_blockers(blockers)
+        if hard:
+            raise ActivationBlocked(hard, waived)
+        if waived:  # P1-M4b：啟用為現役（效能未驗證）——確認與理由必填（使用者裁決 Q-M1 (b)）
+            if not acknowledge_unverified:
+                raise UnverifiedNotAcknowledged(
+                    f"這個版本抓不抓得到偏移沒有驗證過，要{_activation.ACTIVATE_UNVERIFIED}請勾選"
+                    f"「{_activation.UNVERIFIED_ACK_TEXT}」。")
+            if not str(note or "").strip():
+                raise UnverifiedNotAcknowledged(
+                    f"{_activation.ACTIVATE_UNVERIFIED}要填寫理由（為什麼在偵測力沒驗證時啟用）。")
         now = _iso(at)
         m.update(pending_activation=False, activated_at=now, activated_by=str(by).strip(),
                  activation_note=str(note or ""), activation_criteria=criteria)
+        if waived:
+            m.update(activation_mode=_activation.UNVERIFIED_MODE,
+                     unverified={"waived": [b["code"] for b in waived], "ack": _activation.UNVERIFIED_ACK_TEXT})
         p["current_model_id"] = m["id"]
         p["updated_at"] = now
         replaced = f"取代 v{cur['version']}" if cur is not None else "（原本沒有現役）"
         rule = f"最少 {criteria['min_windows']} 段、{_activation.basis_label(criteria['alarm_count'])}"
-        self._audit(d, actor=str(by).strip(), action="activate_model", process_id=p["id"], model_id=m["id"],
-                    detail=f"v{m['version']} {replaced}；依{rule}" + (f"；理由：{note}" if note else ""), at=at)
+        detail = f"v{m['version']} {replaced}；依{rule}"
+        if waived:
+            what = "、".join(b["reason"].rstrip("。") for b in waived)
+            detail += (f"；{_activation.PERFORMANCE_UNVERIFIED}（豁免：{what}）；確認：{_activation.UNVERIFIED_ACK_TEXT}")
+        self._audit(d, actor=str(by).strip(), action="activate_unverified" if waived else "activate_model",
+                    process_id=p["id"], model_id=m["id"], detail=detail + (f"；理由：{note}" if note else ""), at=at)
         self._save(d)
         return m
 

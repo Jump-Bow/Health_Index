@@ -86,6 +86,7 @@
 | `record_build(pid, path, dataset, golden_range, fingerprint_hi, has_y_health, acceptance, by, at, note)` | 新版本（取 next_version 後 +1）→ 設 current_model_id | build_model（v1）/ swap_model（v>1）|
 | `record_build(..., activate=False)`（2026-10 3c，建模精靈一律用這個） | 新版本存成**待啟用**（`pending_activation=true`），不動 current_model_id | build_pending |
 | `activate_model(model_id, by, at, note, criteria)`（2026-10 3c） | 待啟用 → 現役。`by` 必填；`criteria`＝啟用當下的判斷規則（最少時段數、誤報計法），**必填、無預設**，寫進稽核；依 `activation.activation_blockers` 判斷，不符拋 `ActivationBlocked`（檔案不變）；版本低於現役者拒絕。寫入 `activated_at／activated_by／activation_note／activation_criteria` | activate_model |
+| `activate_model(..., acknowledge_unverified=True)`（2026-10 P1-M4b，使用者裁決 Q-M1 (b)） | 沒有標準答案的資料（`activation.truth_none`）只剩可豁免的「偵測力未驗證」時才走這條：必須勾「我了解這個模型抓偏移的能力沒有驗證過」且理由不得空白，否則拋 `UnverifiedNotAcknowledged`（檔案不變）；其他原因照擋（`ActivationBlocked` 只列擋住的原因，另有可豁免的一條時附「勾選我了解只能豁免偵測力未驗證這一條，其他原因仍要先解決」）。另寫 `activation_mode="performance_unverified"`、`unverified={waived, ack}`（沒有 `activation_mode`＝一般啟用） | activate_unverified |
 | `soft_delete_model(model_id, reason, by, at)` | `deleted=true`；若為 current → current 退回**同製程最高版未刪** model 或 null | delete_model |
 | `soft_delete_process(pid, reason, by, at, incident_store=None)` | `deleted=true`；給 store 則**強制關閉其 active incidents**（reason=process_deleted）解孤兒 | delete_process |
 | `restore_process(pid)` / `restore_model(model_id)` | 反轉 deleted（入口僅在歷史/稽核頁，呼應「完全隱藏」）| restore_* |

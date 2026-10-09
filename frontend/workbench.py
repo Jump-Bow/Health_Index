@@ -1,6 +1,9 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 from dash import dcc, html, Output
 from health_index.deploy import catalog, policy
+from health_index.deploy.activation import (ACTIVATE_UNVERIFIED, CAN_ACTIVATE_UNVERIFIED, EVIDENCE_FLAG,
+                                            EVIDENCE_UNVERIFIED, PERFORMANCE_UNVERIFIED, UNVERIFIED_ACK_TEXT,
+                                            UNVERIFIED_TAG, is_unverified)
 from health_index.deploy.events import SEVERITY_ZH, IncidentStore, closed_by_text, history_lines
 
 BLUE = "#2457a7"
@@ -248,9 +251,16 @@ _FWER_OWN_REASON = {"block_short": "基準段只用前半，太短", "block_enou
                     "iid_fast": "資料前後不相依，計算時間在上限內", "iid_slow": "資料前後不相依，但計算時間超過上限",
                     "no_split": "訓練資料太短，切不出比較樣本"}
 
-OWN_DATA_ACTIVATION = ("這個版本已存成待啟用。就算誤報檢查都通過，目前也不能啟用：這份資料沒有已知偏移的時段，無法驗證抓不抓得到"
-                       "偏移。這一條是自家資料本身的限制，不是操作錯誤，換選段也不會改變（其他原因見下方啟用區）。因為沒有現役模型，自動監控不會評分這條線、也不會開待辦。"
-                       "標示「效能未驗證」的試用啟用（已決定採用的做法）會在下一版提供。")
+OWN_DATA_ACTIVATION = ("這個版本建好時存成待啟用（啟用與否以上方標題為準）。這份資料沒有已知偏移的時段，無法驗證抓不抓得到偏移；這是自家資料本身的限制，不是操作錯誤，"
+                       f"換選段也不會改變。依專案決定，這一條可以由負責人勾選「{UNVERIFIED_ACK_TEXT}」並填寫姓名與"
+                       f"理由後{ACTIVATE_UNVERIFIED}，這是正式設為現役、沒有期限：首頁、產線頁與每件待辦都會標"
+                       f"「{PERFORMANCE_UNVERIFIED}」，自動監控會用它評分並開待辦。誤報檢查等其他"
+                       "條件照常把關，沒通過就不能啟用（見下方啟用區）。還沒啟用時沒有現役模型，自動監控不會評分這條線、也不會開待辦。")
+# P1-M4b：待啟用版本只剩可豁免的「偵測力未驗證」時，首頁、監控設定、產線明細的提示（同一句）
+UNVERIFIED_PENDING_TEXT = f"{CAN_ACTIVATE_UNVERIFIED}：到版本與驗收紀錄勾選「我了解」、填姓名與理由後啟用為現役"
+# P1-M4b 收尾 (2)：已啟用為現役（效能未驗證）時，第④關卡片標題與啟用區的說明（與第⑤關、首頁、版本表一致）
+UNVERIFIED_ACTIVE_NOTE = (f"標「{PERFORMANCE_UNVERIFIED}」：這個模型抓不抓得到偏移沒有驗證過（資料沒有已知偏移的時段）。"
+                          "分數照常計算、會開待辦，但沒有告警不代表沒有偏移。")
 
 
 def own_data_notice(acc, provenance=None):
@@ -745,8 +755,10 @@ def acceptance_card(acc, criteria):
     parts.append(html.Div([html.Strong("偵測力：抓不抓得到已知偏移"), html.Small("（以單次超標計）", style=small_font)],
                           style={"marginTop": "10px"}))
     drift = acc.get("drift") or {}
-    if acc.get("drift_recall") is None:
-        parts.append(notice("偵測力未驗證", "這份資料沒有已知偏移的時段。", "warning"))
+    if acc.get("drift_recall") is None:  # P1-M4b 收尾 (7)：有標準答案時是選段沒讓已知偏移落在段外，不是資料沒有偏移
+        parts.append(notice("偵測力未驗證", "這份資料沒有已知偏移的時段。" if act.truth_none(acc) else
+                            "所選基準段之外沒有可評分的已知偏移時段（已知偏移可能被選進基準段，或落在不評分的時段）；"
+                            "改選基準段讓已知偏移落在段外，才量得到偵測力。", "warning"))
     else:
         scored, single = drift.get("scored"), drift.get("single")
         if acc.get("recall_ok") is False:
@@ -767,11 +779,16 @@ def acceptance_card(acc, criteria):
         parts.append(html.Div("同一份資料換不同選段，結果不一定隨長度變好；反覆換選段直到通過，會讓驗收數字偏樂觀。"
                               "每次建模都會留下一個待啟用版本。", style={"fontSize": "13px", "marginTop": "6px"}))
 
+    # 主代理（P1-M4b 收尾複驗）：只剩可豁免的「偵測力未驗證」時，不能寫紅色「不符合啟用條件」——正下方啟用區寫的是
+    # 「可啟用（效能未驗證）」，兩句互相矛盾。
+    only_waived = bool(blockers) and not act.hard_blockers(blockers)
+    verdict = ("符合啟用條件" if not blockers else
+               f"{act.CAN_ACTIVATE_UNVERIFIED}（偵測力未驗證這一條可由負責人勾選豁免）" if only_waived else "不符合啟用條件")
     verdict_head = (f"依新驗收規則（建模當下的設定：{acceptance_criteria_text(criteria)}；之後改了設定，"
-                    "請看下方啟用區、版本紀錄或產線明細的最新判定）："
-                    + ("符合啟用條件" if not blockers else "不符合啟用條件"))
+                    "請看下方啟用區、版本紀錄或產線明細的最新判定）：" + verdict)
     reasons = [html.Li([b["reason"], html.Span(" → " + b["remedy"], style={"color": GRAY})]) for b in blockers]
-    parts.append(html.Div([html.Span(verdict_head, className="pg-status " + ("healthy" if not blockers else "alarm")),
+    tone = "healthy" if not blockers else "warning" if only_waived else "alarm"
+    parts.append(html.Div([html.Span(verdict_head, className="pg-status " + tone),
                            html.Ul(reasons, style={"fontSize": "13px"}) if reasons else html.Span()],
                           style={"marginTop": "10px"}))
     pol = acc.get("policy") or {}
@@ -811,10 +828,13 @@ def acceptance_brief(acc, criteria=None):
     drift = acc.get("drift") or {}
     dtxt = (f"已知偏移 {drift.get('single')}/{drift.get('scored')} 段超標" if acc.get("drift_recall") is not None
             else "偵測力未驗證")
-    ok = not act.activation_blockers(acc, criteria)
+    blockers = act.activation_blockers(acc, criteria)
+    ok = not act.hard_blockers(blockers)
+    verdict = (CAN_ACTIVATE_UNVERIFIED if ok and act.waived_blockers(blockers)  # P1-M4b：不寫成「符合」
+               else f"{'符合' if ok else '不符合'}啟用條件")
     return (f"驗收（{'整段建模' if full else '前後各半'}，{act.basis_label(alarm_count)}）："
             + "；".join(bits) + f"；{dtxt}"
-            + f"（依 {acceptance_criteria_text(criteria)}：{'符合' if ok else '不符合'}啟用條件）")
+            + f"（依 {acceptance_criteria_text(criteria)}：{verdict}）")
 
 
 # ---------------- 2026-10 第三步 3b：加強檢查說明（D1）與設定差異提示 ----------------
@@ -1047,6 +1067,8 @@ def _pending_next_step(pv):
     """首頁「建議下一步」（只有待啟用版本的線）：查看驗收原因，並附第一個原因（設計 §6.3）。"""
     if pv.get("first_reason"):
         why = pending_reason(pv)
+    elif pv.get("allowed") and pv.get("unverified"):
+        why = UNVERIFIED_PENDING_TEXT
     elif pv.get("allowed"):
         why = "符合啟用條件，請到版本與驗收紀錄啟用"
     else:
@@ -1059,8 +1081,13 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     """啟用區（2026-10 第三步 3c；設計 §8.5）：精靈第④關與版本紀錄頁共用。
 
     一律依**目前**判斷規則（criteria）即時重算 ``activation.describe``，不讀建模當時的卡片或紀錄裡的 fpr_ok／passed；
-    不能啟用時按鈕停用、逐條寫原因與做得到的補救；全部原因都是資料限制時加結語。輸入框與按鈕一律三個一起出現
-    （啟用 callback 用 ALL 依序對應）。m＝registry 模型紀錄；current＝目前現役紀錄（或 None）。
+    不能啟用時按鈕停用、逐條寫原因與做得到的補救；全部原因都是資料限制時加結語。確認勾選框、輸入框與按鈕一律四個
+    一起出現（啟用 callback 用 ALL 依序對應）。m＝registry 模型紀錄；current＝目前現役紀錄（或 None）。
+    P1-M4b（使用者裁決 Q-M1 (b)）：只剩可豁免的「偵測力未驗證」時寫「可以啟用（效能未驗證）」，顯示勾選框
+    「我了解這個模型抓偏移的能力沒有驗證過」、理由改必填；勾選與理由由 registry 把關（畫面不是唯一關卡）。
+    P1-M4b 收尾：按鈕在勾選之前停用（``demo_app._ack_gate`` 依勾選切換；registry 仍拒絕，雙重把關）；不能啟用時，可豁免的
+    「偵測力未驗證」與真正擋住的原因分開寫（「不能啟用」清單＝registry ``ActivationBlocked`` 列的原因）；已啟用的
+    效能未驗證現役也標「效能未驗證」。
     """
     from health_index.deploy import activation as act
     mid = m["id"]
@@ -1071,11 +1098,16 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
         if current is not None and current["id"] == mid:
             who = (f"（{m['activated_by']} 於 {str(m.get('activated_at') or '')[:19]} 啟用）" if m.get("activated_by")
                    else "（舊版，建立即啟用）")
+            if is_unverified(m):  # P1-M4b 收尾 (2)：與第⑤關、首頁、版本表同一個標示
+                return html.Div([html.Span(f"✅ 已啟用為現役：v{m['version']}{UNVERIFIED_TAG}{who}",
+                                           className="pg-status pending"),
+                                 html.Div(UNVERIFIED_ACTIVE_NOTE, style={"color": "#c2410c", "fontWeight": 500,
+                                                                         "fontSize": "13px", "marginTop": "4px"})])
             return html.Div(html.Span(f"✅ 已啟用為現役：v{m['version']}{who}", className="pg-status healthy"))
         return html.Div(f"v{m['version']} 不是待啟用版本。", className="pg-help")
     acc = m.get("acceptance") or {}
     newer = current is not None and int(current["version"]) > int(m["version"])
-    parts, allowed = [], False
+    parts, allowed, unverified = [], False, False
     if bound:
         parts.append(html.Div("此製程已有工作區使用版本，啟用不會改變首頁；請從「資料管理 → 驗證與使用版本」更換。",
                               style={"color": RED}))
@@ -1086,8 +1118,26 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     else:
         view = act.describe(acc, criteria)
         allowed = view["allowed"]
+        unverified = bool(allowed and view.get("unverified"))
         rule = acceptance_criteria_text(criteria)
-        if allowed:
+        if unverified:  # P1-M4b（使用者裁決 Q-M1 (b)）：只剩可豁免的「偵測力未驗證」→ 勾確認＋理由後啟用為現役（效能未驗證）
+            after = (f"目前的 v{current['version']} 保留為歷史版本。" if current is not None else "這條線目前沒有現役版本。")
+            parts.append(html.Div([html.Span(f"可以啟用（{act.PERFORMANCE_UNVERIFIED}）", className="pg-status pending",
+                                             style={"marginRight": "8px"}),
+                                   html.Strong(f"誤報等其他檢查都符合啟用條件（依目前設定：{rule}），但抓不抓得到偏移沒有驗證過：")]))
+            parts.append(html.Ul([html.Li([html.Span(b["reason"], style={"color": AMBER}),
+                                           html.Span(" → " + b["remedy"], style={"color": GRAY})])
+                                  for b in act.waived_blockers(view["blockers"])], style={"fontSize": "13px"}))
+            if view["data_limited_note"]:
+                parts.append(html.Div(view["data_limited_note"], style={"fontSize": "13px"}))
+            parts.append(html.Div(
+                f"依專案決定，這一條可以由負責人確認後{ACTIVATE_UNVERIFIED}：勾選下面的確認、填寫啟用人與理由（勾選之前按鈕"
+                f"不能按）。這是正式設為現役、沒有期限，只是各處標「{act.PERFORMANCE_UNVERIFIED}」。啟用後，首頁、產線明細、"
+                f"異常證據改用 v{m['version']}，自動監控會用它評分並開待辦；首頁、產線頁與每件待辦都標「"
+                f"{act.PERFORMANCE_UNVERIFIED}」，沒有告警不代表沒有偏移。{after}"
+                "其他關卡（誤報有證據顯示超標、沒有可判定的時段、未達驗收最少時段數）不豁免。",
+                style={"fontSize": "13px", "color": "#c2410c", "fontWeight": 500}))
+        elif allowed:
             after = (f"目前的 v{current['version']} 保留為歷史版本。" if current is not None else "這條線目前沒有現役版本。")
             parts.append(html.Div([html.Span("可以啟用", className="pg-status healthy", style={"marginRight": "8px"}),
                                    f"這個待啟用版本符合啟用條件（依目前設定：{rule}）。啟用後，首頁、產線明細與異常證據"
@@ -1095,9 +1145,19 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
         else:
             parts.append(html.Div([html.Span("不能啟用", className="pg-status alarm", style={"marginRight": "8px"}),
                                    html.Strong("不能啟用為現役（依目前設定判斷），原因：")]))
+            # P1-M4b 收尾 (5)：「不能啟用」清單只列真正擋住的原因（＝registry ActivationBlocked 列的）；可豁免的
+            # 「偵測力未驗證」另外寫，並講清楚勾「我了解」只能豁免那一條
             parts.append(html.Ul([html.Li([html.Span(b["reason"], style={"color": RED}),
                                            html.Span(" → " + b["remedy"], style={"color": GRAY})])
-                                  for b in view["blockers"]], style={"fontSize": "13px"}))
+                                  for b in act.hard_blockers(view["blockers"])], style={"fontSize": "13px"}))
+            waived = act.waived_blockers(view["blockers"])
+            if waived:
+                parts.append(html.Div(
+                    [html.Div("另有可豁免的一條（目前仍不能啟用，因為上面的原因還在）：", style={"fontWeight": 500}),
+                     *[html.Div([html.Span(b["reason"], style={"color": AMBER}),
+                                 html.Span("（可豁免）", style={"color": AMBER})]) for b in waived],
+                     html.Div(act.WAIVE_ONLY_NOTE, style={"color": "#c2410c", "fontWeight": 500})],
+                    style={"fontSize": "13px", "marginTop": "4px"}))
             if view["data_limited_note"]:
                 parts.append(html.Div(view["data_limited_note"], style={"fontSize": "13px"}))
             parts.append(html.Div(f"這個版本已保存（依目前設定：{rule}判斷）" +
@@ -1109,21 +1169,29 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     if skipped:  # 第四步 Q2：無法判讀的時段另計、不進誤報率分母
         parts.append(html.Div(f"段外有 {skipped} 段無法判讀，已另計、不進誤報率分母。",
                               style={"color": "#c2410c", "fontWeight": 600, "fontSize": "13px"}))
+    # P1-M4b：勾選框一律跟輸入框、按鈕一起出現（_activate 用 ALL 依序對應）；不是效能未驗證啟用時隱藏、不勾
+    ack = dcc.Checklist(id={"type": "activate-ack", **key}, options=[{"label": act.UNVERIFIED_ACK_TEXT, "value": "yes"}],
+                        value=[], style={} if unverified else {"display": "none"})
     parts.append(html.Div([
+        ack,
         dcc.Input(id={"type": "activate-actor", **key}, type="text", value=last_actor or "", disabled=not allowed,
                   placeholder="啟用人姓名／工號（必填）", style={"width": "200px"}),
-        dcc.Input(id={"type": "activate-note", **key}, type="text", disabled=not allowed, placeholder="理由（選填）",
-                  style={"width": "240px"}),
-        html.Button("啟用為現役", id={"type": "activate-model", **key}, n_clicks=0, disabled=not allowed,
+        dcc.Input(id={"type": "activate-note", **key}, type="text", disabled=not allowed,
+                  placeholder="理由（必填：為什麼在偵測力沒驗證時啟用）" if unverified else "理由（選填）",
+                  style={"width": "320px" if unverified else "240px"}),
+        # P1-M4b 收尾 (6)：效能未驗證時，勾「我了解」之前按鈕停用（demo_app._ack_gate 依勾選切換）
+        html.Button(ACTIVATE_UNVERIFIED if unverified else "啟用為現役",
+                    id={"type": "activate-model", **key}, n_clicks=0, disabled=not allowed or unverified,
                     className="pg-button primary")], className="pg-actions"))
     return html.Div(parts, className="pg-activation")
 
 
 def version_cells(a):
     """首頁「建議下一步」欄的版本標示。資料管理套用的線（「工作區 rN · 離線回播・效能未驗證」）把後半用橘色
-    單獨標出（2026-10 P0-10，第三步 Q2 裁決）：套用不是現役模型，也沒有通過上線驗收。"""
+    單獨標出（2026-10 P0-10，第三步 Q2 裁決）：套用不是現役模型，也沒有通過上線驗收。P1-M4b：啟用為現役（效能未驗證）的模型
+    （「模型 vN · 效能未驗證」，使用者裁決 Q-M1 (b)）用同一套橘字標示。"""
     label = a.get('version_label') or (f"模型 v{a['version']}" if a.get("version") else "無現役模型")
-    if label.startswith("工作區") and "·" in label:
+    if (label.startswith("工作區") or PERFORMANCE_UNVERIFIED in label) and "·" in label:
         head, _, tail = label.partition("·")
         return [html.Small(head.strip()), html.Small(tail.strip(), style={"color": "#c2410c", "fontWeight": 600})]
     return [html.Small(label)]
@@ -1268,10 +1336,14 @@ def settings_list(items, search="", selected=None):
         version = f"目前使用 v{model['version']}" if model else "待建立基準"
         acceptance = (model or {}).get("acceptance") or {}
         state = "驗收有不足項目，請查看版本紀錄" if model and not acceptance.get("passed") else "可回播歷史資料" if model else "完成建模後才會有監控分數"
+        if is_unverified(model):  # P1-M4b：啟用為現役（效能未驗證）（Q-M1 (b)）
+            version += UNVERIFIED_TAG
+            state = f"{PERFORMANCE_UNVERIFIED}：抓不抓得到偏移沒有驗證過，請查看版本紀錄"
         pv = p.get("pending_version")  # 2026-10 第三步 3c：另有待啟用版本
         pending_note = None
         if pv:
             why = (pending_reason(pv) if pv.get("first_reason") else
+                   UNVERIFIED_PENDING_TEXT if pv.get("allowed") and pv.get("unverified") else
                    "可啟用，請到版本與驗收紀錄啟用" if pv.get("allowed") else "能否啟用：判斷規則設定讀不到")
             if model:
                 pending_note = f"另有待啟用 v{pv['version']}（{why}）"
@@ -1304,6 +1376,32 @@ def settings_list(items, search="", selected=None):
         notice("沒有符合條件的使用中製程", "可清除篩選，或按「新增監控製程」開始設定。"))
     return html.Div([active, html.Details([html.Summary(f"已移除的製程 ({len(removed)}) · 查看紀錄可還原"),
         *removed], open=bool(selected), className="pg-optional-tools") if removed else html.Div()])
+
+
+def unverified_task_label(item):
+    """待辦的「效能未驗證」標示（P1-M4b；卡片、產線頁告警紀錄共用）：開案前綴含「效能未驗證」→ 前綴本身；開案時不是、
+    之後併入了效能未驗證模型的證據（證據帶 ``activation.EVIDENCE_FLAG``）→「含效能未驗證模型的證據」；其餘 None。
+    （收尾 (4)：前綴只在開案時寫，併案不改前綴，只看前綴會漏標。）"""
+    prefix = item.get("title_prefix") or ""
+    if PERFORMANCE_UNVERIFIED in prefix:
+        return prefix
+    if any(ev.get(EVIDENCE_FLAG) for ev in item.get("evidence") or []):
+        return EVIDENCE_UNVERIFIED
+    return None
+
+
+def unverified_task_note(item):
+    """待辦卡片的「效能未驗證」橘字（P1-M4b，使用者裁決 Q-M1 (b)）：開這件待辦的模型抓偏移的能力沒有驗證過——啟用為
+    現役（效能未驗證）的模型（前綴「效能未驗證」）與資料管理套用的版本（「離線回播・效能未驗證」）同一句話；開案後才併入
+    效能未驗證模型證據的待辦另一句話（收尾 (4)）；其餘回 None。"""
+    label = unverified_task_label(item)
+    if label is None:
+        return None
+    style = {"color": "#c2410c", "fontWeight": 600, "fontSize": "13px"}
+    if label == EVIDENCE_UNVERIFIED:
+        return html.P(f"{label}：這件待辦併入了{PERFORMANCE_UNVERIFIED}的模型判出的異常（那個模型抓不抓得到偏移沒有驗證過），"
+                      "請對照現場紀錄判斷是否真的有偏移。", style=style)
+    return html.P(f"{label}：開這件待辦的模型抓不抓得到偏移沒有驗證過，請對照現場紀錄判斷是否真的有偏移。", style=style)
 
 
 def episode_notes(item):
@@ -1384,10 +1482,13 @@ def event_list(overview, names, status="active", product=None, query=""):
             html.Div([html.Div([html.Strong(names.get(item["product"], item["product"])),
                                  html.Small(f"　{iid} · {'品質量測偏移' if item.get('kind') == 'quality' else '製程參數異常'}"
                                             + (f" · {item['title_prefix']}" if item.get("title_prefix") else "")
+                                            + (f" · {EVIDENCE_UNVERIFIED}"  # 收尾 (4)：開案後才併入的證據
+                                               if unverified_task_label(item) == EVIDENCE_UNVERIFIED else "")
                                             + (" · 補評歷史資料" if item.get("backfill") else ""))]),
                       html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}[state],
                                 className="pg-status pending" if state != "closed" else "pg-status")], className="pg-event-head"),
             html.H4(item.get("top_cause") or "待確認偏移參數", style={"marginTop": "12px"}),
+            unverified_task_note(item),
             *episode_notes(item),
             html.Div(f"嚴重度：{SEVERITY_ZH.get(item['severity'], item['severity'])}"
                      f"　·　{who}{closer}{reopened}　·　資料時間：{incident_time(item, item['detected_at']) or item['detected_at']}"

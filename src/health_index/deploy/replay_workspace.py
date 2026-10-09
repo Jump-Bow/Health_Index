@@ -15,14 +15,29 @@ import numpy as np
 import pandas as pd
 
 from . import policy as _policy
+from .activation import PERFORMANCE_UNVERIFIED, is_unverified
 from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
 from .data_workspace import interrupted_alarms, rows_text  # interrupted_alarms：2026-10 P0-11 移到 data_workspace 共用
 
 # 資料管理「套用」不是監控設定裡的現役模型，也沒有通過上線驗收（第三步 Q2 裁決）：首頁與確認框一律這樣標示
-OFFLINE_UNVERIFIED = '離線回播・效能未驗證'
+# （P1-M4b：「效能未驗證」與啟用為現役（效能未驗證）的模型同一個詞，見 activation.PERFORMANCE_UNVERIFIED）
+OFFLINE_UNVERIFIED = f'離線回播・{PERFORMANCE_UNVERIFIED}'
 # P0 收尾：回退到 r0（首次切換前封存的原登錄模型與評分結果）時的標示；它不是一份沒驗證過的新資料
 BASELINE_REPLAY = '原登錄版本快照・離線回播'
+
+
+def evidence_label(evidence, report):
+    """套用版本的標示（首頁、產線頁、套用預覽、自動監控開的待辦共用同一個來源；P1-M4b）。
+
+    工作區驗證報告 → ``OFFLINE_UNVERIFIED``；r0（原登錄版本快照）→ ``BASELINE_REPLAY``，但封存的原登錄模型本身是
+    啟用為現役（效能未驗證）（``activation_mode``）時加上「・效能未驗證」——否則套用再回退一次，標示就不見了。"""
+    if (evidence or {}).get('kind') != 'baseline':
+        return OFFLINE_UNVERIFIED
+    reference = ((report or {}).get('artifacts') or {}).get('reference') or {}
+    if is_unverified(reference):
+        return f'{BASELINE_REPLAY}・{PERFORMANCE_UNVERIFIED}'
+    return BASELINE_REPLAY
 
 # 無法判讀／降級時段的原因代碼 → 中文（2026-10 3d；P0-11 之後會再指名到儀表）
 REASON_TEXT = {'nonfinite_input': '資料有空白或無效值', 'nonfinite_score': '分數算不出有限值',
@@ -464,7 +479,7 @@ class ReplayWorkspace(CandidateWorkspace):
                     '工程可讀取與可運算，不代表製程效能驗收。僅支援工作區連續 X 離線回播。',
                     '無 ground truth：誤報率、召回率、早於 SPC 及正常／異常回歸辨識尚待真實資料驗證。',
                     '訓練重疊只作回歸檢查；未發現重疊也不保證獨立。舊模型訓練來源未知。',
-                    'Y 品質、即時接流、SMTP 與現場控制不在本次啟用範圍；套用後自動監控依此報告開正式待辦（標「離線回播・效能未驗證」）。'])
+                    f'Y 品質、即時接流、SMTP 與現場控制不在本次啟用範圍；套用後自動監控依此報告開正式待辦（標「{OFFLINE_UNVERIFIED}」）。'])
             return self._publish('validation', report, request_id)
         except Exception as exc:
             self._failed(request_id, exc); raise
@@ -580,7 +595,8 @@ class ReplayWorkspace(CandidateWorkspace):
             created_at=_now(), snapshot_id=report.get('snapshot_id', ''), process=identity, display_name=p['display_name'],
             evidence=evidence, action=action, rollback_id=rollback_id, initial=initial, legacy_state=legacy_state,
             expected_revision=head['revision'] if head else -1, previous_id=head['binding_id'] if head else None,
-            target_title=report['title'], scope='offline_replay', time_regression=regression)
+            target_title=report['title'], scope='offline_replay', time_regression=regression,
+            target_label=evidence_label(evidence, report))  # P1-M4b：預覽寫的標示＝套用後首頁的標示
         return self._publish('change_plan', plan)
 
     def _recheck(self, report):
@@ -694,7 +710,8 @@ class ReplayWorkspace(CandidateWorkspace):
             view = self.current(registry, pid); report = view['report']; result = view['result']
             base.update(dataset=report['title'], workspace_report_id=report['id'])
             if ((view.get('binding') or {}).get('evidence') or {}).get('kind') == 'baseline':  # P0 收尾：回退到原登錄版本快照，不是未驗證的新資料
-                base['version_label'] = f"工作區 r{head['revision']} · {BASELINE_REPLAY}"
+                # P1-M4b：原登錄模型本身是效能未驗證啟用時保留「效能未驗證」（evidence_label）
+                base['version_label'] = f"工作區 r{head['revision']} · {evidence_label(view['binding']['evidence'], report)}"
             last = result['points'][-1] if result['points'] else None
             if last and last['health_index'] is not None and last['raw_alarm'] is not None and 'fwer_unavailable' not in last['reasons']:
                 base.update(health=last['health_index'], alarm=last['persisted_alarm'],

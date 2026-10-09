@@ -7,7 +7,8 @@
 
 模式（本批）：
 - **static**：沒綁資料來源、有現役模型（目前的示範線）。每個 epoch 用 ``demo.score_timeline``（與異常證據頁同一函式、
-  同一條線的停機門檻）評一次整份資料，之後同一 epoch 只讀已存分數。
+  同一條線的停機門檻）評一次整份資料，之後同一 epoch 只讀已存分數。現役模型是「啟用為現役（效能未驗證）」
+  （P1-M4b，使用者裁決 Q-M1 (b)）時照常評分、開待辦，每件待辦標「效能未驗證」。
 - **workspace**：資料管理「套用」的線（D6）。讀封存的驗證報告結果（不重算），依報告開正式待辦，標
   「離線回播・效能未驗證」（回退到原登錄版本快照則標「原登錄版本快照・離線回播」）。
 - stream（綁即時資料來源）在批次 5–6；本模組目前不收資料。
@@ -47,13 +48,13 @@ from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
-from . import demo, policy, storage
+from . import activation, demo, policy, storage
 from .assets import AssetStore, RegistryUnreadable
 from .data_workspace import interrupted_alarms
 from .episodes import data_until, direction_of, incident_episodes, timeline_points, to_utc
 from .events import IncidentStore, severity_of
 from .filelock import LockBusy, file_lock
-from .replay_workspace import BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace
+from .replay_workspace import ReplayWorkspace, evidence_label
 
 LOCK_NAME = storage.MONITOR_LOCK  # file_lock 鎖的是 DATA_DIR/monitor.lock（備份等工具也試拿同一把）
 LOG_FILE = os.path.join("logs", "monitor.log")
@@ -539,11 +540,20 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
     base = {"source_mode": "static", "model_key": model["id"], "model_label": label,
             "model_version": carry.get("model_version"), "dataset": dataset, "epoch_id": epoch["id"],
             "stop_gap_minutes": eff["value"]}
+    # P1-M4b（使用者裁決 Q-M1 (b)）：效能未驗證啟用的模型照常評分、開待辦，每件標「效能未驗證」；證據也記一筆
+    # （一般啟用的證據內容不變，既有待辦不會因本批被當成「有變」）
+    unverified = activation.is_unverified(model)
+    if unverified:
+        base[activation.EVIDENCE_FLAG] = True
     result = sync_incidents(c, p=p, ref=ref, key=key, epoch=epoch, points=points, carry=carry, version=version,
-                            evidence=base, title_prefix=None, eff=eff,
+                            evidence=base, title_prefix=activation.PERFORMANCE_UNVERIFIED if unverified else None, eff=eff,
                             detail=lambda w: w.get("detail") or {"top_cause": "(見窗下鑽)", "top_contributors": [],
                                                                   "n_layers_consistent": 0, "direction": None})
     notices = []
+    if unverified:
+        notices.append(f"這條線的現役模型 {label} 是以「{activation.PERFORMANCE_UNVERIFIED}」啟用的現役模型"
+                       f"（抓不抓得到偏移沒有驗證過；{model.get('activated_by') or '未記錄'} 啟用）：照常評分、開待辦，每件待辦標「"
+                       f"{activation.PERFORMANCE_UNVERIFIED}」；沒有告警不代表沒有偏移。")
     if carry.get("stop_gap_conflict"):
         notices.append(carry["stop_gap_conflict"])
     return _finish_line(c, key, ref, epoch, eff, points, carry, result, mode="static", new_scores=new_scores,
@@ -605,7 +615,7 @@ def _workspace_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, head: dict
         return _line_error(c, key, ref, "config", f"資料管理套用的版本無法讀取：{exc}")
     binding, report, result = view["binding"], view["report"], view["result"]
     baseline = (binding.get("evidence") or {}).get("kind") == "baseline"
-    prefix = BASELINE_REPLAY if baseline else OFFLINE_UNVERIFIED  # 與 ReplayWorkspace.asset 的標示一致
+    prefix = evidence_label(binding.get("evidence"), report)  # 與 ReplayWorkspace.asset 的標示同一個來源（P1-M4b）
     role = (binding.get("evidence") or {}).get("role") or "reference"
     label = f"工作區 r{binding['revision']}（{'候選模型' if role == 'candidate' else '原模型'}）"
     digest = _digest(["workspace", binding["id"]])

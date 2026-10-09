@@ -253,7 +253,9 @@ def test_build_never_activates_and_reports_blockers(tmp_path):
     assert acc["schema"] == 2 and set(acc["policy"]["values"]) == set(policy.SETTINGS)
     q = demo.create_process(reg, display_name="合成", dataset="synthetic", at=_AT)
     ok = demo.build_model_for_process(reg, md, q["id"], golden=(0, 300), window=60, at=_AT)
-    assert ok["activation"] == {"allowed": True, "blockers": [], "data_limited_note": None}
+    # 期望值改變（P1-M4b，使用者裁決 Q-M1 (b)）：describe 多回 unverified（是否為「啟用為現役（效能未驗證）」）。
+    # 有標準答案、全部通過的模型必須是 False——一般啟用不得被標成效能未驗證。
+    assert ok["activation"] == {"allowed": True, "unverified": False, "blockers": [], "data_limited_note": None}
     assert AssetStore(reg).get_process(q["id"])["current_model_id"] is None
     _activate(tmp_path, reg, md, ok["model"]["id"])
     assert AssetStore(reg).get_process(q["id"])["current_model_id"] == ok["model"]["id"]

@@ -365,7 +365,7 @@ def layout():
             html.H2('接下來要做什麼？'),
             dcc.RadioItems(id='dm-action', options=[
                 dict(label='用原模型檢查｜看這份資料是否有偏移', value='check'),
-                dict(label='建立候選並比較｜試用這份資料建立新基準', value='candidate'),
+                dict(label='建立候選並比較｜用這份資料建立新基準（候選）', value='candidate'),
                 dict(label='驗證與使用版本｜換資料、啟用或回退首頁版本', value='validate')],
                 value='check', className='cw-action-choice'),
         ], className='dm-section'),

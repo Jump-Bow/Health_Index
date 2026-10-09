@@ -64,9 +64,17 @@ def test_data_limited_follows_design_and_drives_closing_sentence():
     small["groups"]["outside"].update(windows=42, scored=42, eligible=39, single=31, persistent=24, events=5)
     got = _codes(small)
     assert set(got) == {"fpr_high_outside", "drift_unmeasured"}
-    assert got["fpr_high_outside"]["data_limited"] is True and got["drift_unmeasured"]["data_limited"] is True
+    # 期望值改變（P1-M4b 收尾 (7)）：這份紀錄有標準答案（段外是已確認正常資料、有偏移統計），「偵測力未驗證」代表
+    # 所選基準段把已知偏移包進去或偏移落在不評分的時段——改選基準段就能量到，是選段問題，不再算資料限制（原本斷言
+    # data_limited 為 True，結語會寫「不是操作錯誤」，讓使用者放棄做得到的修正）。沒有標準答案時仍是資料限制
+    # （tests/test_unverified_activation.py::test_closeout_7）。
+    assert got["fpr_high_outside"]["data_limited"] is True and got["drift_unmeasured"]["data_limited"] is False
     assert "換選段不一定會增加" in got["fpr_high_outside"]["remedy"]
     view = activation.describe(small, _CRIT)
+    assert view["allowed"] is False and view["data_limited_note"] is None
+    only_small = copy.deepcopy(small)
+    only_small.update(drift_recall=1.0, recall_ok=True)  # 只剩段外樣本少而超標（資料限制）→ 加結語
+    view = activation.describe(only_small, _CRIT)
     assert view["allowed"] is False and view["data_limited_note"] == activation.DATA_LIMITED_NOTE
     assert "不是操作錯誤" in activation.DATA_LIMITED_NOTE
 

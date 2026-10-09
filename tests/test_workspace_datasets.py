@@ -5,7 +5,7 @@ WHY：建模精靈原本只能選示範資料（tep_tp、tep），所有計算�
 本批把資料版本當成資料集（``ws-<快照 id>-m<機台序號>``），由解析器依環境變數自己找資料管理資料夾（不靠各程式先註冊，
 附錄 A3 C2「換一個程式就失聯」），並用與資料管理「建立候選」同一套正常基準段規則。
 自家資料沒有標準答案：驗收必須誠實呈現「偵測力未驗證」「段外未量測」，不得造出任何真值；本批啟用規則維持嚴格
-（豁免「偵測力未驗證」的試用啟用在批次 4b，使用者已裁決 Q-M1 (b)）。
+（豁免「偵測力未驗證」、啟用為現役（效能未驗證）在批次 4b，使用者已裁決 Q-M1 (b)）。
 
 情境（每小時一筆、3 個參數、480 列、台灣時間）：
 - 第 60 列 TEMP＝-9999（已宣告的無效值代碼）；第 200–229 列是維修（mode＝maintenance）；
@@ -24,7 +24,7 @@ import pytest
 
 from health_index.adapters import registry
 from health_index.deploy import demo, policy
-from health_index.deploy.assets import ActivationBlocked, AssetStore
+from health_index.deploy.assets import AssetStore
 from health_index.deploy.candidate_workspace import training_problems
 from health_index.deploy.data_workspace import DataWorkspace
 from frontend import demo_app  # noqa: F401 先在 conftest 的隔離路徑下載入（demo_app 載入時就固定路徑；夾具之後才改環境變數）
@@ -151,7 +151,11 @@ def test_tw2_chinese_line_name_gives_a_safe_id_and_the_model_file_is_saved(own):
 def test_tw3_tw4_tw5_tw12_every_call_point_works_and_acceptance_is_honest(own):
     """T-W3 WHY：13 個呼叫點都假設過示範資料，漏一處就是使用者第一次按就失敗；時間線不得出現 golden／乾淨回歸這類
     只有真值才有的標籤。T-W4 WHY：沒有標準答案就只能前後各半（no_truth）、段外不可得、偵測力未驗證——哪天這條失敗，
-    代表有東西偷偷造了真值。T-W5 WHY：本批不放寬 D2（試用啟用在 4b），自家資料模型不能設為現役。
+    代表有東西偷偷造了真值。T-W5 WHY：自家資料模型不能「一般啟用」——偵測力未驗證這一條仍列為原因。
+    期望值改變（P1-M4b，使用者裁決 Q-M1 (b)）：原本斷言 allowed=False、沒勾確認也拋 ActivationBlocked（「偵測力未驗證」
+    擋住）；現在這一條對沒有標準答案的資料改為「可豁免」（waivable）——allowed=True 但 unverified=True，沒勾「我了解…」
+    就啟用改拋 UnverifiedNotAcknowledged（仍是 ValueError、登錄不變）。只豁免這一條、其他關卡照擋的驗證在
+    tests/test_unverified_activation.py（T-W5b）。
     T-W12 WHY：之後依資料流判斷適用產品與語意契約要靠 provenance／applicable_products，不能靠建模資料的列號。"""
     from health_index.deploy.acceptance import acceptance_from_dataset
     from health_index.deploy.bundle import load
@@ -171,9 +175,11 @@ def test_tw3_tw4_tw5_tw12_every_call_point_works_and_acceptance_is_honest(own):
     assert acc["fit_plan"]["reason_code"] == "no_truth"
     assert acc["groups"]["outside"]["source"] == "unavailable" and acc["drift_recall"] is None
     codes = {b["code"]: b for b in r["activation"]["blockers"]}
-    assert codes["drift_unmeasured"]["data_limited"] is True and r["activation"]["allowed"] is False
+    assert codes["drift_unmeasured"]["data_limited"] is True and codes["drift_unmeasured"]["waivable"] is True
+    assert r["activation"]["allowed"] is True and r["activation"]["unverified"] is True
     rec = r["model"]
-    with pytest.raises(ActivationBlocked, match="偵測力未驗證"):
+    from health_index.deploy.assets import UnverifiedNotAcknowledged
+    with pytest.raises(UnverifiedNotAcknowledged, match="我了解"):
         AssetStore(own["reg"]).activate_model(rec["id"], by="王小明", at=_AT, criteria={"min_windows": 0, "alarm_count": 2})
     assert AssetStore(own["reg"]).current_model(p["id"]) is None
     # T-W12：模型紀錄與模型檔都帶來源與適用產品
@@ -469,7 +475,12 @@ def test_tw14_own_data_card_says_optimistic_and_that_the_strong_check_is_off(own
     on = {**acc, "fwer_rule": {**acc["fwer_rule"], "enabled": True, "reason_code": "iid_fast"}}
     on_text = " ".join(wb.own_data_notes(on, prov))
     assert "加強檢查：已開" in on_text and "多半用不上" not in on_text
-    assert "目前也不能啟用" in str(wb.own_data_notice(acc, prov))
+    # 期望值改變（P1-M4b，使用者裁決 Q-M1 (b)）：醒目框原本寫「目前也不能啟用」；現在偵測力未驗證可以勾確認後
+    # 啟用為現役（效能未驗證），醒目框改寫成這條規則——仍要講清楚「抓不抓得到偏移沒有驗證」、會標「效能未驗證」、其他條件照常把關。
+    notice = str(wb.own_data_notice(acc, prov))
+    assert "目前也不能啟用" not in notice
+    for must in ("無法驗證抓不抓得到偏移", "效能未驗證", "我了解這個模型抓偏移的能力沒有驗證過", "其他條件照常把關"):
+        assert must in notice, must
 
 
 # ---------------------------------------------------------------- 畫面入口

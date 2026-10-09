@@ -1294,12 +1294,13 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     供歷史頁判 rollback（紅隊 RT-3）。golden 可為 (s,e) / "auto" / {"segments":[...]}（接出 mask/auto 選法）。
     features：監控特徵子集（None→全用）；驗收與建模同步用此子集。policy：建模當下的判斷規則快照
     （``policy.snapshot``；None→預設值），同時是本次回傳的啟用判定所用的「目前設定」。
-    回傳 {saved, pending, acceptance, model, build, activation: {allowed, blockers, data_limited_note}}。
+    回傳 {saved, pending, acceptance, model, build, activation: {allowed, unverified, blockers, data_limited_note}}。
 
     自家資料（``ws-`` 資料集，2026-10 P1-7，監控設計 §5.2）：先過 ``own_data_block``（正常基準段規則與人工確認
     confirmation＝{stable, qualified, actor, note}），不過就不建模、``saved=False``、``block_reason``＝baseline_invalid／
     confirmation_required、``block_message`` 寫真正原因；建模後模型檔與登錄紀錄一起存 ``applicable_products``、
-    ``provenance``（T-W12）。自家資料沒有標準答案：驗收必為前後各半（no_truth）、偵測力未驗證；本批啟用規則不變。
+    ``provenance``（T-W12）。自家資料沒有標準答案：驗收必為前後各半（no_truth）、偵測力未驗證；P1-M4b 起這一條可以
+    勾確認、填理由後啟用為現役（效能未驗證）（``activation.describe`` 的 ``unverified``；使用者裁決 Q-M1 (b)），其他關卡不變。
     """
     if policy is None:
         policy = _policy.snapshot(None, at=at, line=None)
@@ -1363,12 +1364,13 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
 
 
 def activate_model_for_process(registry_path: str, models_dir: str, data_dir, model_id: str, *, by: str, at: str,
-                               note: str = "", storage_ctx=None) -> dict:
+                               note: str = "", storage_ctx=None, acknowledge_unverified: bool = False) -> dict:
     """把待啟用版本設為現役（2026-10 第三步 3c，使用者裁決 D2）。回傳更新後的模型紀錄。
 
     依序：資料不見或損壞時不寫（``storage.require_writable``）→ 讀**目前**判斷規則（損壞拋錯，不用預設值）→
     綁定工作區使用版本的線拒絕（首頁看的是工作區版本，啟用不會生效）→ 模型檔存在且指紋相符 →
     ``AssetStore.activate_model``（關卡在 registry 層：版本檢查、啟用條件，不符拋 ``ActivationBlocked``）。
+    ``acknowledge_unverified``（P1-M4b）：畫面上「我了解這個模型抓偏移的能力沒有驗證過」的勾選，原樣傳給 registry。
     """
     from . import storage
     from .replay_workspace import ReplayWorkspace
@@ -1388,7 +1390,8 @@ def activate_model_for_process(registry_path: str, models_dir: str, data_dir, mo
     if ReplayWorkspace(data_dir).head(registry_path, m["process_id"]):
         raise ValueError("此製程已有工作區使用版本，啟用不會改變首頁；請從「資料管理 → 驗證與使用版本」更換。")
     load(os.path.join(models_dir, m["path"]), verify=True)  # 模型檔不見或被換掉：拋錯，不啟用
-    rec = store.activate_model(model_id, by=by, at=at, note=note, criteria=criteria)
+    rec = store.activate_model(model_id, by=by, at=at, note=note, criteria=criteria,
+                               acknowledge_unverified=acknowledge_unverified)
     try:
         storage.remember(ctx, storage.inspect(ctx))
     except OSError:
@@ -1505,12 +1508,15 @@ def _pending_version(models: list[dict], criteria: dict | None) -> dict:
     if not pend:
         return {}
     m = max(pend, key=lambda x: x["version"])
-    info: dict = {"version": m["version"], "model_id": m["id"], "allowed": None, "first_reason": None, "more_reasons": 0}
+    info: dict = {"version": m["version"], "model_id": m["id"], "allowed": None, "first_reason": None, "more_reasons": 0,
+                  "unverified": False}
     if criteria is not None:
-        blockers = activation.activation_blockers(m.get("acceptance"), criteria)
+        all_blockers = activation.activation_blockers(m.get("acceptance"), criteria)
+        blockers = activation.hard_blockers(all_blockers)  # P1-M4b：可豁免的「偵測力未驗證」不算未通過
         # P0 收尾：其餘原因數也帶上，畫面寫「另有 N 項」，不能只顯示第一個把較嚴重的藏起來
         info.update(allowed=not blockers, first_reason=blockers[0]["reason"] if blockers else None,
-                    more_reasons=max(0, len(blockers) - 1))
+                    more_reasons=max(0, len(blockers) - 1),
+                    unverified=bool(activation.waived_blockers(all_blockers)))
     return {"pending_version": info}
 
 
@@ -1521,9 +1527,12 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
 
     回傳 {plant_status, n_assets, n_monitored, n_alarm, n_placeholder, configured, areas, assets}。
     無 registry 檔 → 空 registry（n_assets=0），前端顯「尚無製程」。
-    2026-10 第三步 3c：沒有現役、但有未刪除的待啟用版本的線，加 ``pending_version``＝{version, allowed, first_reason}
-    （最高版的待啟用版本；依目前判斷規則判斷，設定讀不到時只給版本號）。不新增燈號、仍是 placeholder，不進綠紅分母。
+    2026-10 第三步 3c：沒有現役、但有未刪除的待啟用版本的線，加 ``pending_version``＝{version, allowed, first_reason,
+    unverified}（最高版的待啟用版本；依目前判斷規則判斷，設定讀不到時只給版本號；P1-M4b：unverified＝可啟用（效能
+    未驗證）、會標「效能未驗證」）。不新增燈號、仍是 placeholder，不進綠紅分母。
     欄名不用 ``pending``（那是「最後一段單次超標、待確認」）。
+    P1-M4b：現役是啟用為現役（效能未驗證）的線加 ``performance_unverified`` 與 ``version_label``（「模型 vN · 效能未驗證」，
+    與工作區「離線回播・效能未驗證」同一套標示）。
     有給 workspace_dir（2026-10 P0-3）：另回 storage（資料不見／損壞的判定）與 incidents_error；
     registry 或事件檔讀不到不拋錯，一條線出錯只影響那條線；最後把這次看到的身分集合記下來。
     """
@@ -1549,7 +1558,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     if workspace_dir is not None:
         from . import storage
         from .assets import RegistryUnreadable
-        from .replay_workspace import ReplayWorkspace
+        from .replay_workspace import OFFLINE_UNVERIFIED, ReplayWorkspace
         ctx = storage_ctx or storage.StorageContext(
             models_dir=str(models_dir), data_dir=str(workspace_dir), registry_path=str(registry_path),
             incidents_path=str(incidents_path or os.path.join(models_dir, "incidents.json")))
@@ -1589,7 +1598,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
              "active_incidents": 0}
         if st is not None and p["id"] in st.lines:  # 上次的使用版本找不到：不退回舊模型評分
             a.update(status="data_unavailable", workspace_error=st.lines[p["id"]],
-                     version_label="工作區（找不到上次的版本）· 離線回播・效能未驗證")
+                     version_label=f"工作區（找不到上次的版本）· {OFFLINE_UNVERIFIED}")
         else:
             try:
                 cur = store.current_model(p["id"])
@@ -1599,6 +1608,9 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                 elif cur is not None:
                     a["version"] = cur["version"]
                     a["bundle_path"] = os.path.join(models_dir, cur["path"])
+                    if activation.is_unverified(cur):  # P1-M4b：啟用為現役（效能未驗證）（Q-M1 (b)）
+                        a.update(performance_unverified=True,
+                                 version_label=f"模型 v{cur['version']}{activation.UNVERIFIED_TAG}")
                     if policy_error:
                         a.update(status="data_unavailable", workspace_error=policy_error, policy_error=policy_error)
                     else:
