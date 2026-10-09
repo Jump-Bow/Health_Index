@@ -29,6 +29,7 @@ from .episodes import direction_of, incident_episodes
 from .events import IncidentStore, closed_by_text, history_lines, severity_of
 from . import activation
 from . import policy as _policy
+from . import reentry as _reentry
 from .roi import estimate_roi
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k, run_replay
 from .sources import (SEG_SHORT_GAP, SEG_STOP, FrameSource, segment_ids, segment_starts, stop_gap_conflict,
@@ -564,6 +565,8 @@ def score_timeline(
     stop_gap_minutes: float,
     stop_gap_source: str | None = None,
     line_name: str | None = None,
+    acceptance: dict | None = None,
+    activation_mode: str | None = None,
     **build_kwargs,
 ) -> dict:
     """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（含已知 drift 標記供對照）。
@@ -575,6 +578,10 @@ def score_timeline(
     stop_gap_minutes：這條線的停機門檻（**必填**，``policy.resolve`` 取得；P1-0 起不接受 None、不再默默用預設值）。
     2026-10 P0-8：換產品、停機（缺口 ≥ 門檻）分段，非模型產品與跨段的窗不評分（列在 excluded_windows，依原因計數），
     回到 A 的第一窗不繼承前段計數。stop_gap_source（'line'／'global'）與 line_name 只用於說明與追溯，不影響計算。
+    2026-10 P1-6（批次 A1）：acceptance／activation_mode＝這個模型登錄紀錄的驗收紀錄與啟用方式（沒給＝未驗證，保守：
+    不會寫「乾淨回來了」）。另回傳 ``reentries``（換線回來的每一段與判定，``reentry.reentries``）、``reentry_unavailable``
+    （None／``stop_gap_conflict``／``no_training_rows``：不判定的原因）、``reentry_evidence``（``reentry.evidence_of``），
+    並把判定寫進每個 point（``reentry``、``reentry_zh``、``reentry_mark``、``reentry_mark_text``）。只用評分結果，不看真值。
 
     Returns:
         {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows, excluded_windows,
@@ -712,6 +719,21 @@ def score_timeline(
             run = run + 1 if pt.get("y_quality_raw") else 0
             pt["y_quality_persisted"] = bool(run >= k)
     all_points = points
+    # 2026-10 P1-6（A1）：換線回來的那一段（只用分段與評分結果；不看 gt）。門檻衝突時每一列都是一段、整條線評不了分；
+    # 訓練列不合法時無法排除其他產品與建模段 → 都不判定（設計 §1.2）。沒有產品欄但訓練列合法 → 照常判定（GAP-10）。
+    k_used = resolve_persistence_k(bundle, persistence_k)
+    re_evidence = _reentry.evidence_of(acceptance, activation_mode=activation_mode, k=k_used)
+    re_items: list[dict] = []
+    if conflict is not None:
+        re_unavailable: str | None = "stop_gap_conflict"
+    elif not _reentry.training_rows_ok(getattr(bundle, "training_rows", None), n):
+        re_unavailable = "no_training_rows"
+    else:
+        re_unavailable = None
+        re_items = _reentry.reentries(all_points, ds.frame, segs, k=k_used, stop_gap_minutes=stop_gap,
+                                      stop_gap_source=stop_gap_source, training_rows=bundle.training_rows,
+                                      evidence=re_evidence, stream=False)
+    _reentry.annotate_points(all_points, re_items)  # 顯示用 points 是同一批 dict，抽樣後也帶著
     by_reason = {k: 0 for k in _EXCLUDED_ORDER if k != "nonsteady" or nonsteady_rows is not None}
     for e in excluded:
         by_reason[str(e["reason"])] = by_reason.get(str(e["reason"]), 0) + 1
@@ -771,6 +793,7 @@ def score_timeline(
         # P1-M2 程式審查：取有效時間的最大值，不取最後一列（最後一列是 NaT 或資料沒依時間排序時會退回窗結束點、換窗長出假紅框）
         "data_until_ts": (str(ts_col.dropna().max()) if (ts_col is not None and n and ts_col.notna().any()) else None),
         "data_until_row": int(n),
+        "reentries": re_items, "reentry_unavailable": re_unavailable, "reentry_evidence": re_evidence,
     }
 
 

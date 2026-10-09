@@ -286,15 +286,22 @@ def test_activation_during_legacy_detail_prevents_late_incident(ready, monkeypat
 
 
 def test_capture_legacy_keeps_timeline_segments(ready, monkeypatch):
-    """WHY（2026-10 P0-8）：段號被覆寫成 0 時，工作區圖會把被拿掉的產品 B 前後的 A 連成一條線。"""
+    """WHY（2026-10 P0-8）：段號被覆寫成 0 時，工作區圖會把被拿掉的產品 B 前後的 A 連成一條線。
+    T-R6c WHY（P1-6 A1，設計 §4.7、§8.6）：時間線的每個點從 A1 起帶「換線回來」的判定（reentry*）；原樣封存會讓不可改
+    的封存報告帶上判定，與「D6 套用線不判定（封存報告沒有記錄換產品或停機的原因）」矛盾 → 封存前剔除。"""
     w, _, root, _, _ = ready
+    marks = (('residual', '還留著偏移', 'start', '由 B 換回 A 00:20'), ('residual', '還留著偏移', 'period', None),
+             (None, None, None, None))
     pts = [dict(health_index=.9, raw_alarm=False, persisted_alarm=False, status='healthy', reasons=[], start=s, end=s + 20,
-                ts=f'2026-08-01T00:{s // 20:02d}:00Z', evaluated_at='2026-08-01T00:19:00Z', segment=seg)
-           for s, seg in ((0, 0), (20, 0), (60, 2))]
+                ts=f'2026-08-01T00:{s // 20:02d}:00Z', evaluated_at='2026-08-01T00:19:00Z', segment=seg,
+                **dict(zip(('reentry', 'reentry_zh', 'reentry_mark', 'reentry_mark_text'), mk)))
+           for (s, seg), mk in zip(((0, 0), (20, 0), (60, 2)), marks)]
     monkeypatch.setattr('health_index.deploy.demo.score_timeline', lambda *a, **kw: dict(all_points=pts, window=20))
     ref = w._capture_legacy(root / 'registry.json', root, 'P')
     sealed = w._record('baseline', ref['id'])['results']['reference']['points']
     assert [p['segment'] for p in sealed] == [0, 0, 2]
+    assert not [k for p in sealed for k in p if k.startswith('reentry')]
+    assert {p['region'] for p in sealed} == {'unknown'}
 
 
 def test_bound_line_carries_pending_flag(tmp_path, monkeypatch):

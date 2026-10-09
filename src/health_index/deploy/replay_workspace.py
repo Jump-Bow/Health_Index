@@ -514,6 +514,8 @@ class ReplayWorkspace(CandidateWorkspace):
                                  stop_gap_source=stop['source'], line_name=p.get('display_name'))
         points = []
         for i, point in enumerate(tl.get('all_points', tl.get('points', []))):
+            # 2026-10 P1-6（A1）：封存報告不判定換線回來（沒有記錄換產品或停機的原因，設計 §4.7、§8.6）→ 剔除 reentry* 欄位
+            point = {k: v for k, v in point.items() if not k.startswith('reentry')}
             # 2026-10 P0-8：保留時間線的段號（換產品／停機處斷開）；舊時間線沒有段號時才用 0
             points.append({**point, 'segment': point.get('segment', 0), 'timestamp': point.get('ts'),
                 'end_timestamp': point.get('evaluated_at'), 'source_rows': list(range(point['start'], point['end'])),
