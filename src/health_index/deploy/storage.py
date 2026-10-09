@@ -416,6 +416,32 @@ def inspect(ctx: StorageContext) -> StorageState:
                         st.bound[pid] = (created[pid], int(head['revision']))
                 except ValueError:
                     st.unresolved.add(pid)
+            # 2026-10 P1-7（監控設計 §5.1，P0-3 精神）：用自家資料（ws- 資料集）的線，資料版本在目前的資料管理資料夾
+            # 找不到或摘要不符 → 這條線列一筆（唯讀檢查），不擋其他線、不擋寫入；首頁該線另寫原因。
+            # P1-M4 收尾：資料版本紀錄整筆找不到時，訊息用模型紀錄（provenance）存的資料版本標題，不印內部代號；
+            # 檢查本身拋出任何沒預期的例外，也只變成這條線的提醒（不讓所有頁面一起出錯）。
+            from . import workspace_datasets as _wsd
+            titles = {(m.get('process_id'), (m.get('provenance') or {}).get('dataset')):
+                      (m.get('provenance') or {}).get('snapshot_title')
+                      for m in (reg or {}).get('models', []) if (m.get('provenance') or {}).get('snapshot_title')}
+            for p in processes:
+                if p.get('deleted') or not _wsd.is_own(p.get('dataset')):
+                    continue
+                try:
+                    problem = _wsd.check(ctx.data_dir, p['dataset'], title=titles.get((p['id'], p['dataset'])))
+                except Exception as exc:  # noqa: BLE001 - 逐線隔離（P0-3）
+                    issues.append(Issue('workspace_data_error', 'warn',
+                                        f'「{p.get("display_name") or p["id"]}」的自家資料這次檢查不了，這條線可能暫時無法'
+                                        '評分；其他產線不受影響。',
+                                        f'檢查資料版本時發生沒有預期的錯誤（{type(exc).__name__}：{exc}）。請工程師確認資料管理'
+                                        f'資料夾中這份資料檔是否完好、可讀（產線代號 {p["id"]}）；{cli("verify")} 只會再顯示這段'
+                                        '同樣的訊息。', (), (p['id'],)))
+                    continue
+                if problem:
+                    issues.append(Issue('workspace_data_missing', 'warn',
+                                        f'「{p.get("display_name") or p["id"]}」找不到建模用的自家資料，這條線暫時無法評分；'
+                                        '其他產線不受影響。',
+                                        f'{problem}（產線代號 {p["id"]}）', (), (p['id'],)))
             if orphans:
                 issues.append(Issue('workspace_orphans', 'warn',
                                     f'資料工作區有 {len(orphans)} 筆使用版本紀錄不屬於目前任何產線（不影響目前顯示）。',

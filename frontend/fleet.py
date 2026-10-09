@@ -124,6 +124,12 @@ def _pending_text(a: dict) -> str | None:
 
 
 # ---------- 呈現（layout-builds 驗證，視覺 NOT VERIFIED）----------
+def _dataset_title(name) -> str:
+    """資料源顯示標題（P1-7：自家資料不印內部名稱 ws-…）。"""
+    from frontend import workbench as wb
+    return wb.dataset_title(name)
+
+
 def _line_card(a: dict, selected: bool) -> html.Div:
     txt, col = _STATUS.get(a["status"], _STATUS["unknown"])
     pv = a.get("pending_version") if a["status"] == "placeholder" else None
@@ -140,7 +146,7 @@ def _line_card(a: dict, selected: bool) -> html.Div:
     border = _ACCENT if selected else (_BAD if a["status"] == "alarm" else "#e3e8ef")
     return html.Div([
         html.Div(a["display_name"], style={"fontWeight": 500}),
-        html.Div(f"區域 {a['area'] or '未分區'}　·　資料源 {a['dataset']}",
+        html.Div(f"區域 {a['area'] or '未分區'}　·　資料源 {_dataset_title(a['dataset'])}",
                  style={"color": "#94a3b8", "fontSize": "11px"}),
         html.Div(txt, style={"color": col, "fontSize": "14px", "margin": "4px 0"}),
         html.Div(hp, style={"color": "#51607a", "fontSize": "12px"}),
@@ -254,7 +260,7 @@ def _model_info_view(history: dict) -> html.Div:
         head = f"現役：無（另有待啟用 v{max(m['version'] for m in pend)}）"
     else:
         head = "現役 （無，待建模）"
-    lines = [html.Div(f"資料源 {p['dataset']}　·　{head}　·　共 {len(models)} 個版本",
+    lines = [html.Div(f"資料源 {_dataset_title(p['dataset'])}　·　{head}　·　共 {len(models)} 個版本",
                       style={"fontSize": "13px", "color": "#51607a"})]
     if shown is not None:
         from frontend import workbench as wb

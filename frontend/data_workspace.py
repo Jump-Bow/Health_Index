@@ -348,6 +348,15 @@ def layout():
             html.H2('② 查看已保存的資料'),
             _field('選擇資料版本', _select('dm-snapshot', placeholder='保存後會自動選取，也可重開歷史版本')),
             html.Div(id='dm-snapshot-info'),
+            # 2026-10 P1-7（監控設計 §5.3）：還沒有模型的新產線，直接用這份資料走建模精靈（預先選好這份資料版本）
+            # P1-M4 收尾：還沒選資料版本時按鈕停用並明講（原本按了沒反應）；選了才能按（build_first_state）
+            html.Div([html.Button('用這份資料建第一個基準', id='dm-build-first', n_clicks=0, className='pg-button',
+                                  disabled=True),
+                      html.Span('請先選擇資料版本（上方「選擇資料版本」）。', id='dm-build-first-hint',
+                                className='pg-help', style={'marginLeft': '8px'}),
+                      html.P('還沒有模型的新產線，用這份資料選一段正常期間建立第一個模型。已經有模型的產線，請用'
+                             '「用原模型檢查」或「建立候選」。自家資料沒有標準答案：建好的模型會存成待啟用，抓不抓得到偏移'
+                             '目前無法驗證。', className='pg-help')], style={'margin': '6px 0'}),
             _field('要看的參數', _select('dm-curve-param', placeholder='選擇曲線')),
             html.P('曲線依資料時間顯示；長序列僅圖形降採樣，評分使用全部資料。', className='pg-help'),
             dcc.Graph(id='dm-curve', figure=go.Figure(), responsive=True, config={'displaylogo': False}),
@@ -630,6 +639,14 @@ def register(app, *, data_dir, registry_path, models_dir):
             return info, features, features[0], summary['machines'], summary['machines'][0], summary['products'], summary['products'][0]
         except Exception as exc:
             return wb.notice('資料版本無法讀取', str(exc), 'warning'), [], None, [], None, [], None
+
+    @app.callback(Output('dm-build-first', 'disabled'), Output('dm-build-first-hint', 'children'),
+                  Input('dm-snapshot', 'value'))
+    def build_first_state(snapshot_id):
+        """「用這份資料建第一個基準」只在選了資料版本時可以按（P1-M4 收尾：沒選時按了沒反應，使用者以為壞了）。"""
+        if not snapshot_id:
+            return True, '請先選擇資料版本（上方「選擇資料版本」）。'
+        return False, ''
 
     @app.callback(Output('dm-curve', 'figure'), Input('dm-snapshot', 'value'), Input('dm-curve-param', 'value'))
     def curve(snapshot_id, param):

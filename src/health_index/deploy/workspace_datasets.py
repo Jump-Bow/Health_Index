@@ -1,0 +1,437 @@
+"""自家資料當成資料集（2026-10 P1-7／D4，監控設計 §3.3、§5.1、D-2、D-9、D-10；批次 4）。
+
+資料管理保存的「資料版本」（快照，不可變）的第 k 個機台，以名稱 ``ws-<快照 id 32 位小寫十六進位>-m<k>`` 當成資料集，
+經 ``adapters.registry.build`` 走既有的建模精靈、驗收、時間線與首頁（13 個呼叫點不改）。名稱只含 ``[a-z0-9-]``：
+純中文產線名時 ``assets._slug`` 會拿它當產線代號、再組模型檔名，不能含 ``:``、``@``。
+
+- **不靠各程式先註冊**（D-2；附錄 A3 C2「換一個程式就失聯」）：解析器每次依環境變數自己找資料管理資料夾
+  （``storage.resolve_dirs(os.environ, 專案根目錄)``；網頁、自動監控、storage 工具、測試都一樣）。
+- **唯讀**：SQLite 以 ``mode=ro`` 開，資料檔核對 sha256；不建資料夾、不建表、不寫 PRAGMA（第二步曾因開
+  DataWorkspace 動到使用者 catalog 的檔頭）。
+- **沒有標準答案**：``golden_mask`` 全 False、``drift_mask=None``；``y_value``＝NaN、``y_timestamp``＝NaT（依
+  ``adapters/dataframe.py`` 既有慣例，不在骨架契約上編造 Y 時鐘）。
+- ``applicable_mask``（D-10）：有 ``mode`` 欄時非穩態（換線過渡、維修）的列不適用；時間線、首頁、驗收共用
+  （``demo._timeline_scope`` 呼叫它）。沒有 ``mode`` 欄的資料（全部示範資料）行為逐位不變。
+- ``auto_golden``（D-9）：自動建議只在「沒有無效值、穩態、取樣不中斷、同一產品、同一生產段、段內每個參數都有變化」
+  且長度 ≥ 2×建模最少列數的**最早**一段內找；建議出來的段會通過與資料管理「建立候選」同一套正常基準段規則
+  （``candidate_workspace.training_problems``，以全部參數判斷）。之後的建模、驗收仍可能因其他原因失敗（例如參數彼此
+  幾乎完全相依），會照實說原因——不保證「一定建得成」（P1-M4 收尾，Rule 12）。
+- **快取與成本（Rule 6，P1-M4 收尾）**：解析後的整份資料版本放在程序內快取（最多 ``_CACHE_MAX`` 份、最近最少用的先
+  擠掉，加鎖供 Dash 多執行緒共用）；被擠掉的資料版本下次要用時重讀整個檔、算 sha256、解析，成本與檔案大小成正比。
+  storage 檢查（``check``，幾乎每個頁面都會呼叫）不用這個快取：只在資料檔的大小或修改時間變了才重讀算 sha256，
+  否則只看一次檔案資訊。
+
+確定性、無 LLM（Rule 5）。不碰偵測器數學。
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+from typing import Any
+from urllib.parse import quote
+
+import numpy as np
+import pandas as pd
+
+from ..adapters.base import GroundTruth, Segment
+from ..config import DEFAULT
+from ..interface import (CAMPAIGN_ID, GRADE_LABEL, MACHINE_ID, MODE, TIMESTAMP, Y_TIMESTAMP, Y_VALUE,
+                         ProcessDataset)
+
+PREFIX = "ws-"
+_NAME = re.compile(r"^ws-([0-9a-f]{32})-m([1-9][0-9]*)$")
+_MODE_ZH = {"steady": "穩態", "transition": "換線過渡", "maintenance": "維修"}
+_CACHE: OrderedDict = OrderedDict()  # (DATA_DIR, 快照 id, 資料摘要) → (紀錄, 整份資料)；快照不可變所以安全
+_CACHE_MAX = 4  # 每份是整個資料版本（全部機台）的 DataFrame：記憶體與份數成正比，所以不設大。實測（2026-10-09，本機）：
+#   CSV 上傳上限 10 MB 附近（43,200 列×22 參數）每份約 19 MB；被擠掉後重讀＋sha256＋解析約 0.26 秒、快取命中約 0.03 秒。
+#   XLSX 有壓縮，同樣 10 MB 可能多出數倍資料（未量測），所以不調大。同時在用的自家資料版本超過 4 份才會反覆重讀。
+_VERIFIED: dict = {}  # (DATA_DIR, 快照 id, 資料摘要) → (檔案大小, 修改時間 ns)：storage 檢查已核對過摘要的檔案狀態
+_LOCK = threading.Lock()  # Dash 用多執行緒處理 callback：快取的查、移、擠一律在鎖內（P1-M4 收尾；讀檔不在鎖內）
+
+
+class WorkspaceDataUnavailable(ValueError):
+    """找不到這條線的建模資料（資料版本不在目前的資料管理資料夾，或資料檔摘要不符）。訊息白話、附資料夾路徑。"""
+
+    def __init__(self, message: str, *, name: str, data_dir: str, title: str | None = None, why: str = ""):
+        super().__init__(message)
+        self.name, self.data_dir, self.title, self.why = name, data_dir, title, why
+
+    def text(self, fallback_title: str | None = None) -> str:
+        """白話原因。資料版本紀錄整筆找不到時解析器手上沒有標題，訊息只能寫內部代號；呼叫端有模型紀錄
+        （provenance）存的資料版本標題時傳進來，改用標題（P1-M4 收尾：首頁與 storage 檢查不顯示內部代號）。"""
+        if self.title or not fallback_title:
+            return str(self)
+        return _message(self.name, self.data_dir, fallback_title, self.why)
+
+
+def dataset_name(snapshot_id: str, machine_index: int) -> str:
+    """資料版本 id＋機台序號（1 起算，依 ``summary.machines`` 排序）→ 資料集名稱。"""
+    name = f"{PREFIX}{snapshot_id}-m{int(machine_index)}"
+    if not _NAME.fullmatch(name):
+        raise ValueError(f"資料版本代號格式不對：{snapshot_id!r}")
+    return name
+
+
+def parse_name(name: str) -> tuple[str, int] | None:
+    """``ws-<id>-m<k>`` → (快照 id, k)；不是這種名稱回 None。"""
+    m = _NAME.fullmatch(str(name))
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def is_own(name: Any) -> bool:
+    """是不是自家資料的資料集名稱（只看前綴；格式錯的也算，讓呼叫端講清楚原因）。"""
+    return isinstance(name, str) and name.startswith(PREFIX)
+
+
+def data_dir() -> Path:
+    """依環境變數找資料管理資料夾（與網頁、自動監控、storage 工具同一個規則；D-2）。"""
+    from .storage import resolve_dirs
+    return Path(resolve_dirs(os.environ, Path(__file__).resolve().parents[3])[1])
+
+
+def _connect_ro(root: Path) -> sqlite3.Connection | None:
+    db = root / "catalog.sqlite3"
+    if not db.is_file():
+        return None
+    uri = "file:" + quote(db.resolve().as_posix(), safe="/:") + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=15)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _record(root: Path, snapshot_id: str) -> dict | None:
+    """唯讀取資料版本的紀錄；資料夾、資料庫或這筆紀錄不存在回 None。"""
+    try:
+        con = _connect_ro(root)
+    except sqlite3.Error:
+        return None
+    if con is None:
+        return None
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
+            return None
+        row = con.execute("SELECT body FROM snapshots WHERE id=?", (snapshot_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return json.loads(row["body"]) if row else None
+
+
+def _message(name: str, root: Any, title: str | None, why: str = "") -> str:
+    shown = f"「{title}」" if title else f"（代號 {name}）"
+    return (f"找不到這條線的建模資料：資料管理的資料版本{shown}（DATA_DIR：{root}）。{why}"
+            "請確認 HEALTH_INDEX_DATA_DIR 指到當初匯入資料的資料夾（或從備份還原），系統不會改用別的資料。")
+
+
+def _missing(name: str, root: Path, title: str | None, why: str = "") -> WorkspaceDataUnavailable:
+    return WorkspaceDataUnavailable(_message(name, root, title, why), name=name, data_dir=str(root), title=title,
+                                    why=why)
+
+
+def _data_path(name: str, root: Path, rec: dict) -> Path:
+    path = (root.resolve() / rec["data_path"]).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise _missing(name, root, rec.get("title"), "資料檔路徑超出資料夾。")
+    return path
+
+
+def _verified_bytes(name: str, root: Path, rec: dict, path: Path) -> bytes:
+    """讀資料檔並核對保存時的 sha256；讀不到或不符拋 WorkspaceDataUnavailable。"""
+    try:
+        content = path.read_bytes()
+    except OSError:
+        raise _missing(name, root, rec.get("title"), "資料檔不見了。") from None
+    if hashlib.sha256(content).hexdigest() != rec["data_sha256"]:
+        raise _missing(name, root, rec.get("title"), "資料檔內容與保存時不同（摘要不符）。")
+    return content
+
+
+def _resolve(name: str, root: Path | None = None) -> tuple[dict, str, pd.DataFrame]:
+    """(資料版本紀錄, 機台, 該機台的列)；找不到或摘要不符拋 WorkspaceDataUnavailable，名稱格式錯拋 KeyError。"""
+    parsed = parse_name(name)
+    if parsed is None:
+        raise KeyError(f"自家資料的資料集名稱格式不對：{name!r}（應為 ws-<資料版本代號>-m<機台序號>）")
+    sid, k = parsed
+    root = Path(root) if root is not None else data_dir()
+    rec = _record(root, sid)
+    if rec is None:
+        raise _missing(name, root, None, "這個資料夾裡沒有這份資料版本。")
+    machines = list((rec.get("summary") or {}).get("machines") or [])
+    if k > len(machines):
+        raise _missing(name, root, rec.get("title"), f"這份資料版本只有 {len(machines)} 個機台，沒有第 {k} 個。")
+    key = (str(root.resolve()), sid, rec.get("data_sha256"))
+    with _LOCK:  # 查與移在同一把鎖內：不會查到之後被別的執行緒擠掉（假的「找不到」）
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
+    if hit is not None:
+        frame = hit[1]
+    else:  # 讀檔、算摘要、解析不在鎖內（大檔不卡住其他執行緒）；兩個執行緒同時讀同一份時各讀一次，結果相同
+        from .data_workspace import snapshot_frame
+        try:
+            path = _data_path(name, root, rec)
+        except OSError:
+            raise _missing(name, root, rec.get("title"), "資料檔不見了。") from None
+        frame = snapshot_frame(rec, _verified_bytes(name, root, rec, path))
+        with _LOCK:
+            _CACHE[key] = (rec, frame)
+            _CACHE.move_to_end(key)
+            while len(_CACHE) > _CACHE_MAX:
+                _CACHE.popitem(last=False)
+    machine = machines[k - 1]
+    return rec, machine, frame[frame["machine_id"] == machine].reset_index(drop=True)
+
+
+def clear_cache() -> None:
+    """清掉解析快取與 storage 檢查的核對紀錄（測試、或資料檔被搬動後重新讀）。"""
+    with _LOCK:
+        _CACHE.clear()
+        _VERIFIED.clear()
+
+
+def _segments(frame: pd.DataFrame) -> tuple[Segment, ...]:
+    keys = frame[[GRADE_LABEL, CAMPAIGN_ID, MODE]].astype(str)
+    starts = np.flatnonzero(np.r_[True, keys.ne(keys.shift()).any(axis=1).to_numpy()[1:]])
+    ends = np.r_[starts[1:], len(frame)]
+    out = []
+    for i, (s, e) in enumerate(zip(starts, ends)):
+        grade, mode = str(frame[GRADE_LABEL].iloc[s]), str(frame[MODE].iloc[s])
+        label = grade if mode == "steady" else f"{grade}（{_MODE_ZH.get(mode, mode)}）"
+        out.append(Segment(id=i, start=int(s), end=int(e), label=label))
+    return tuple(out)
+
+
+def build(name: str, **kwargs) -> tuple[ProcessDataset, GroundTruth]:
+    """``registry.build`` 遇到 ``ws-`` 名稱時呼叫（D-2）。回傳該機台的 (ProcessDataset, GroundTruth)，沒有任何真值。"""
+    if kwargs:
+        raise TypeError(f"自家資料的資料集不接受建構參數：{sorted(kwargs)}")
+    rec, _machine, part = _resolve(name)
+    features = list(rec["mapping"]["features"])
+    out = pd.DataFrame({TIMESTAMP: part["timestamp"], "source_row": part["source_row"].astype(int),
+                        MACHINE_ID: part["machine_id"].astype(str), GRADE_LABEL: part["grade_label"].astype(str),
+                        MODE: part["mode"].astype(str), CAMPAIGN_ID: part["campaign_id"].astype(str)})
+    for c in features:
+        out[c] = part[c].astype(float).to_numpy()
+    out[Y_VALUE] = np.nan
+    out[Y_TIMESTAMP] = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns, UTC]")
+    out = out.copy()  # 去碎片化（逐欄加入）
+    ds = ProcessDataset(frame=out, x_columns=tuple(features), name=name)
+    gt = GroundTruth(x_columns=tuple(features), golden_mask=np.zeros(len(out), dtype=bool), segments=_segments(out),
+                     drift_mask=None)
+    return ds, gt
+
+
+def exists(name: str) -> bool:
+    """名稱格式正確、資料版本在目前的資料管理資料夾、機台序號在範圍內（只讀目錄，不讀整份資料）。"""
+    parsed = parse_name(name)
+    if parsed is None:
+        return False
+    rec = _record(data_dir(), parsed[0])
+    return rec is not None and parsed[1] <= len((rec.get("summary") or {}).get("machines") or [])
+
+
+def snapshot_info(name: str, root: Any = None) -> dict | None:
+    """畫面用：{title, machine, rows, sample_seconds, timezone, summary, mapping, snapshot_id}；找不到回 None（不拋錯）。"""
+    parsed = parse_name(name)
+    if parsed is None:
+        return None
+    rec = _record(Path(root) if root is not None else data_dir(), parsed[0])
+    machines = list(((rec or {}).get("summary") or {}).get("machines") or [])
+    if rec is None or parsed[1] > len(machines):
+        return None
+    return dict(snapshot_id=rec["id"], title=rec.get("title"), machine=machines[parsed[1] - 1],
+                machines=machines, rows=(rec.get("summary") or {}).get("rows"), summary=rec.get("summary") or {},
+                mapping=rec.get("mapping") or {}, sample_seconds=(rec.get("mapping") or {}).get("sample_seconds"),
+                timezone=(rec.get("mapping") or {}).get("timezone"), data_sha256=rec.get("data_sha256"))
+
+
+def describe(name: str) -> dict:
+    """``catalog.describe`` 對 ``ws-`` 名稱的說明；畫面顯示資料源一律用標題（快照標題·機台），不印內部名稱。"""
+    info = snapshot_info(name)
+    base = {"default_window": DEFAULT.drift_window, "y_label": None, "covert": False, "own_data": True}
+    if info is None:
+        return {**base, "title": "自家資料（找不到資料版本）",
+                "blurb": "資料管理裡找不到這份資料版本；請確認資料管理資料夾（HEALTH_INDEX_DATA_DIR）是否正確。"}
+    every = info["sample_seconds"]
+    every_text = f"每 {float(every) / 60:g} 分鐘一筆" if every else "取樣間隔未知"
+    return {**base, "title": f"{info['title']}·{info['machine']}",
+            "blurb": (f"資料管理匯入的自家資料（{every_text}）。沒有標準答案：只能檢查你確認正常的那段後半會不會亂報，"
+                      "抓不抓得到偏移目前無法驗證；品質（Y）這一版不評估。")}
+
+
+def _verify(name: str, root: Path) -> None:
+    """storage 檢查（唯讀、不解析、不用資料快取）：資料版本紀錄、機台序號、資料檔都在且摘要相符；否則拋
+    WorkspaceDataUnavailable（名稱格式錯拋 KeyError）。Rule 6（P1-M4 收尾）：資料檔的大小與修改時間和上次核對時
+    相同就不重讀；變了（被換掉、改過）就重讀算 sha256——所以不會拿舊的核對結果掩蓋被換掉的檔案。"""
+    parsed = parse_name(name)
+    if parsed is None:
+        raise KeyError(f"自家資料的資料集名稱格式不對：{name!r}（應為 ws-<資料版本代號>-m<機台序號>）")
+    sid, k = parsed
+    rec = _record(root, sid)
+    if rec is None:
+        raise _missing(name, root, None, "這個資料夾裡沒有這份資料版本。")
+    machines = list((rec.get("summary") or {}).get("machines") or [])
+    if k > len(machines):
+        raise _missing(name, root, rec.get("title"), f"這份資料版本只有 {len(machines)} 個機台，沒有第 {k} 個。")
+    try:
+        path = _data_path(name, root, rec)
+        st = path.stat()
+    except OSError:
+        raise _missing(name, root, rec.get("title"), "資料檔不見了。") from None
+    key, sig = (str(root.resolve()), sid, rec.get("data_sha256")), (st.st_size, st.st_mtime_ns)
+    with _LOCK:
+        if _VERIFIED.get(key) == sig:
+            return
+    try:
+        _verified_bytes(name, root, rec, path)
+    except WorkspaceDataUnavailable:
+        with _LOCK:
+            _VERIFIED.pop(key, None)
+        raise
+    with _LOCK:
+        _VERIFIED[key] = sig
+
+
+def check(root: Any, name: str, title: str | None = None) -> str | None:
+    """storage 檢查用（唯讀）：這個資料集在 root 找得到且摘要相符 → None；否則回白話原因。title＝模型紀錄
+    （provenance）存的資料版本標題：資料版本紀錄整筆找不到時用它，不印內部代號（P1-M4 收尾）。"""
+    try:
+        _verify(name, Path(root))
+    except WorkspaceDataUnavailable as exc:
+        return exc.text(title)
+    except KeyError as exc:
+        return str(exc.args[0]) if exc.args else str(exc)
+    return None
+
+
+def options(root: Any = None) -> list[dict]:
+    """精靈第①關「資料管理的資料版本」下拉選單：每份資料版本的每個機台一項（標題、資料時間、參數數、筆數）。"""
+    root = Path(root) if root is not None else data_dir()
+    try:
+        con = _connect_ro(root)
+    except sqlite3.Error:
+        return []
+    if con is None:
+        return []
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").fetchone():
+            return []
+        recs = [json.loads(r["body"]) for r in con.execute("SELECT body FROM snapshots")]
+    finally:
+        con.close()
+    from .data_workspace import local_span
+    out = []
+    for rec in sorted(recs, key=lambda r: r.get("created_at") or "", reverse=True):
+        summary = rec.get("summary") or {}
+        machines = list(summary.get("machines") or [])
+        zone = (rec.get("mapping") or {}).get("timezone")
+        for k, machine in enumerate(machines, 1):
+            label = (f"{rec.get('title')}｜機台 {machine}｜{local_span(summary, zone)}｜"
+                     f"{len((rec.get('mapping') or {}).get('features') or [])} 個參數｜整份 {summary.get('rows', 0):,} 筆")
+            out.append({"label": label, "value": dataset_name(rec["id"], k)})
+    return out
+
+
+# ---------------------------------------------------------------- D-10 非穩態不適用
+
+def applicable_mask(frame: pd.DataFrame, grades, *, steady_only: bool = True) -> np.ndarray | None:
+    """每列是否適用這個模型（D-10）：產品在 grades 內（grades=None 不看產品），且有 ``mode`` 欄時只有穩態適用。
+
+    兩個條件都不適用（沒給產品、也沒有 mode 欄或 steady_only=False）回 None（＝全部適用，與改動前相同）。
+    時間線、首頁燈號、驗收的分段共用（``demo._timeline_scope``），與資料管理 ``score_snapshot`` 的 nonsteady 一致。"""
+    mask = None
+    if grades is not None and GRADE_LABEL in frame.columns:
+        mask = frame[GRADE_LABEL].isin(list(grades)).to_numpy()
+    if steady_only and MODE in frame.columns:
+        steady = frame[MODE].astype(str).eq("steady").to_numpy()
+        mask = steady if mask is None else (mask & steady)
+    return mask
+
+
+# ---------------------------------------------------------------- D-9 自動建議
+
+def minimum_rows(window: int, n_features: int, config=DEFAULT) -> int:
+    """建模最少列數（與資料管理「建立候選」相同：max(3W, 每維最少樣本×p, 30)）。精靈前後各半，選段要它的 2 倍。"""
+    return int(max(3 * int(window), int(config.min_samples_per_dim) * int(n_features), 30))
+
+
+def clean_runs(frame: pd.DataFrame, columns, cadence: float) -> list[tuple[int, int]]:
+    """同產品、穩態、同生產段、相鄰時間差＝取樣間隔、所有參數都有效的連續區段 [(起, 迄)]（迄不含）。"""
+    n = len(frame)
+    if n == 0:
+        return []
+    ok = np.isfinite(frame[list(columns)].to_numpy(dtype=float)).all(axis=1)
+    if MODE in frame.columns:
+        ok &= frame[MODE].astype(str).eq("steady").to_numpy()
+    keys = [k for k in (GRADE_LABEL, CAMPAIGN_ID, MACHINE_ID) if k in frame.columns]
+    brk: np.ndarray = np.zeros(n, dtype=bool)
+    brk[0] = True
+    if keys:
+        block = frame[keys].astype(str)
+        brk[1:] |= block.ne(block.shift()).any(axis=1).to_numpy()[1:]
+    dt = frame[TIMESTAMP].diff().dt.total_seconds().to_numpy()
+    brk[1:] |= np.abs(dt[1:] - float(cadence)) > 1e-6
+    runs, start = [], None
+    for i in range(n):
+        if not ok[i]:
+            if start is not None:
+                runs.append((start, i))
+            start = None
+            continue
+        if start is None:
+            start = i
+        elif brk[i]:
+            runs.append((start, i))
+            start = i
+    if start is not None:
+        runs.append((start, n))
+    return runs
+
+
+def _varies(x: np.ndarray) -> bool:
+    """每個參數在這段裡都有變化（與 ``training_problems`` 的「訓練參數沒有變異」同一條件：ptp > 0）。"""
+    return bool(x.size) and bool(np.all(np.ptp(x, axis=0) > 0))
+
+
+def auto_golden(name: str, prefer: str, *, window: int | None = None, features=None) -> np.ndarray:
+    """自家資料的自動建議（第②關；D-9）：在**最早**一段長度 ≥ 2×建模最少列數、段內每個參數都有變化的乾淨區段內，呼叫
+    既有的 ``_auto_select_golden``（穩定優先／長度優先），最少段長＝2×建模最少列數；這段乾淨資料不夠切出兩段時整段
+    建議；挑出來的子段若有參數沒有變化（或不夠長），改建議整段乾淨資料（P1-M4 收尾：與建模同一條件，不建議一定會被
+    擋下的段）。回傳 bool mask。沒有符合的區段 → ValueError（白話，請改用自選連續區間或匯入更長的資料）。"""
+    from ..adapters.dataframe import _auto_select_golden
+    if prefer not in ("stable", "long"):
+        raise ValueError(f"未知的自動選段方式 {prefer!r}（stable｜long）")
+    rec = _resolve(name)[0]
+    ds, _gt = build(name)
+    fr = ds.frame
+    cols = [c for c in rec["mapping"]["features"] if not features or c in features]
+    w = int(window or DEFAULT.drift_window)
+    need = 2 * minimum_rows(w, len(cols))
+    cadence = float(rec["mapping"]["sample_seconds"])
+    x_all = fr[cols].to_numpy(dtype=float)
+    run = next(((s, e) for s, e in clean_runs(fr, cols, cadence) if e - s >= need and _varies(x_all[s:e])), None)
+    if run is None:
+        raise ValueError(f"沒有夠長的乾淨資料可以自動建議：需要一段連續 {need:,} 筆以上（每段 {w} 筆、{len(cols)} 個參數，"
+                         "前後各半）、同一產品與生產段、穩態、取樣不中斷、沒有無效值、段內每個參數都有變化的資料。"
+                         "請改用「自選連續區間」，或匯入更長的資料。")
+    s, e = run
+    mask: np.ndarray = np.zeros(len(fr), dtype=bool)
+    if e - s < 2 * need:  # 這段乾淨資料切不出兩段夠長的區間：整段建議（不再細分，也不發「結果不可信」的退化警告）
+        mask[s:e] = True
+        return mask
+    x = fr.iloc[s:e][cols].to_numpy(dtype=float)
+    labels = fr[GRADE_LABEL].iloc[s:e].to_numpy()
+    # 既有的退化警告照常往上拋（畫面據此說明，例如長度優先「沒有可延長的平穩段」）；結果一律落在這段乾淨資料內、長度 ≥ need
+    mask[s:e] = np.asarray(_auto_select_golden(x, config=DEFAULT, min_frac=(need + 0.5) / (e - s), stacklevel=3,
+                                               prefer=prefer, labels=labels), dtype=bool)
+    if int(mask.sum()) < need or not _varies(x_all[mask]):  # 挑出來的子段會被基準段規則擋下：改建議整段（整段符合）
+        mask[:] = False
+        mask[s:e] = True
+    return mask

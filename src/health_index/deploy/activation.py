@@ -27,6 +27,9 @@ GROUP_LABEL = {"outside": "基準段外的已確認正常資料", "inside": "基
 # 2/2 是 22.4%。舊精靈「整段建模 vs 前後各半」的切換門檻與驗收主要群組共用這個數（同一個判斷，不各算一套）。
 MIN_BLOCKABLE_WINDOWS = 2
 DATA_LIMITED_NOTE = "這是驗收規則對這份資料的誠實結果，不是操作錯誤；換選段不一定能通過。"
+# P1-M4 收尾：沒有標準答案的資料（自家資料，fit_plan 的 no_truth）只因「偵測力未驗證」不能啟用時，換哪一段都一樣；
+# 與第④關自家資料醒目框同一個說法（不寫「不一定能通過」，免得使用者一再重選段）。
+NO_TRUTH_NOTE = "換選段也不會改變：這份資料沒有標準答案，哪一段都沒有已知偏移的時段可以驗證抓不抓得到偏移。"
 
 
 def fpr_upper95(k: int, n: int) -> float | None:
@@ -305,7 +308,12 @@ def all_data_limited(blockers: list[dict]) -> bool:
 
 
 def describe(acc: Any, criteria: dict) -> dict:
-    """{allowed, blockers, data_limited_note}：畫面一次取用；全部原因都是資料限制時附結語，否則 None。"""
+    """{allowed, blockers, data_limited_note}：畫面一次取用；全部原因都是資料限制時附結語，否則 None。
+    唯一的原因是沒有標準答案的資料（no_truth）偵測力未驗證時，結語用 ``NO_TRUTH_NOTE``（換選段也不會改變）。"""
     blockers = activation_blockers(acc, criteria)
-    return {"allowed": not blockers, "blockers": blockers,
-            "data_limited_note": DATA_LIMITED_NOTE if all_data_limited(blockers) else None}
+    note = None
+    if all_data_limited(blockers):
+        plan = (acc.get("fit_plan") or {}) if isinstance(acc, dict) else {}
+        only_truth = [b["code"] for b in blockers] == ["drift_unmeasured"] and plan.get("reason_code") == "no_truth"
+        note = NO_TRUTH_NOTE if only_truth else DATA_LIMITED_NOTE
+    return {"allowed": not blockers, "blockers": blockers, "data_limited_note": note}

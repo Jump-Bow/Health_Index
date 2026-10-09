@@ -109,12 +109,23 @@ def dataset_preview(name: str, *, max_points: int = 500, **build_kwargs) -> dict
     }
 
 
-def golden_arg_from_spec(name: str, spec, **build_kwargs):
+def golden_arg_from_spec(name: str, spec, *, window: int | None = None, **build_kwargs):
     """UI golden 規格 → ``build_and_save_model`` 接受的引數（接出後端 _resolve_golden 既有能力）。
 
     spec：``"auto"``（穩定優先）| ``"auto_long"``（長度優先，2026-10 第三步 3b；回 bool mask）| ``(s,e)``/``[s,e]`` |
     ``{"range":[s,e]}`` | ``{"segments":[seg_id,...]}``（多段/非連續）。
+
+    自家資料（``ws-``，2026-10 P1-7，監控設計 §5.2、D-9）：自動建議改由 ``workspace_datasets.auto_golden`` 只在最早一段
+    夠長的乾淨資料內找（回 bool mask；需要的長度依 window，沒給用預設窗長）；正常基準段必須連續，不提供勾選生產批次。
+    示範資料不看 window，行為不變。
     """
+    from . import workspace_datasets as _wsd
+    if _wsd.is_own(name):
+        if spec in ("auto", "auto_long"):
+            return _wsd.auto_golden(name, "long" if spec == "auto_long" else "stable", window=window)
+        if isinstance(spec, dict) and "segments" in spec:
+            raise ValueError("自家資料的正常基準段必須是同一產品、同一生產段、連續不中斷的一段，不提供勾選生產批次；"
+                             "請用自動建議或自選連續區間。")
     if spec == "auto":
         return "auto"
     if spec == "auto_long":  # 長度優先：同一組變點、同一套乾淨準則，往後接相鄰同產品的平穩區段（不跨產品）
@@ -151,7 +162,7 @@ def fwer_preview(name: str, golden_spec, window: int | None, features: list[str]
     from .acceptance import fwer_preview as _preview
 
     policy = _policy.snapshot(None) if policy is None else policy
-    return _preview(name, golden=golden_arg_from_spec(name, golden_spec, **build_kwargs), window=window,
+    return _preview(name, golden=golden_arg_from_spec(name, golden_spec, window=window, **build_kwargs), window=window,
                     policy=policy, features=features, **build_kwargs)
 
 
@@ -164,15 +175,16 @@ def fit_plan_preview(name: str, golden_spec, window: int | None, features: list[
 
     policy = _policy.snapshot(None) if policy is None else policy
     garg = (np.asarray(golden_spec, dtype=bool) if isinstance(golden_spec, np.ndarray)
-            else golden_arg_from_spec(name, golden_spec, **build_kwargs))
+            else golden_arg_from_spec(name, golden_spec, window=window, **build_kwargs))
     return _plan(name, golden=garg, window=window, policy=policy, features=features, **build_kwargs)
 
 
-def resolve_golden_runs(name: str, spec, **build_kwargs) -> dict:
-    """把 golden 規格解析為連續區間 runs（供前端預覽疊圖）+ 選取樣本數。auto 走變點切段。"""
+def resolve_golden_runs(name: str, spec, *, window: int | None = None, **build_kwargs) -> dict:
+    """把 golden 規格解析為連續區間 runs（供前端預覽疊圖）+ 選取樣本數。auto 走變點切段。
+    window：自家資料的自動建議需要的長度依窗長（P1-7）；示範資料不看。"""
     from ..adapters.dataframe import _resolve_golden
 
-    arg = golden_arg_from_spec(name, spec, **build_kwargs)
+    arg = golden_arg_from_spec(name, spec, window=window, **build_kwargs)
     ds, gt = registry.build(name, **build_kwargs)
     n = len(ds.frame)
     x_arr = ds.frame[list(gt.x_columns)].to_numpy(dtype=float)
@@ -426,14 +438,28 @@ def replay_preview(name: str, *, window: int = 60, **build_kwargs) -> dict:
 
 GAP_WARN_FRAC = 0.2  # 暫定：因停機不評分的窗超過可評分窗的這個比例就警告（未經現場標定）
 _EXCLUDED_ZH = {"different_product": "其他產品", "product_change": "跨換線", "time_gap": "因資料中斷（停機）",
-                "stop_gap_not_above_sampling": "因停機門檻不大於取樣間隔（不是真的停機）"}
-_EXCLUDED_ORDER = ("different_product", "product_change", "time_gap", "stop_gap_not_above_sampling")
+                "stop_gap_not_above_sampling": "因停機門檻不大於取樣間隔（不是真的停機）",
+                "nonsteady": "非穩態（換線過渡／維修）"}
+# nonsteady（2026-10 P1-7，D-10）只在資料有 mode 欄時才出現在 n_excluded_by_reason（示範資料的時間線逐位不變）
+_EXCLUDED_ORDER = ("different_product", "nonsteady", "product_change", "time_gap", "stop_gap_not_above_sampling")
 
 
 def default_stop_gap_minutes() -> float:
     """停機門檻的全系統出廠預設值（不讀設定檔）。只供沒有工作區的舊單元測試路徑參考；正式程式碼評某一條線一律經
     ``policy.resolve``／``policy.effective`` 取該線的值（P1-0；T9 靜態檢查限制呼叫處）。"""
     return _policy.resolve(None, "stop_gap_minutes", None)["value"]
+
+
+def sample_seconds(name: str, **build_kwargs) -> float | None:
+    """資料的取樣間隔（秒）：精靈第③關把每段筆數換算成時間用（P1-M4 收尾）。自家資料用匯入時宣告的取樣間隔；示範資料
+    用時間欄同一產品段相鄰列時間差的中位數——門檻 0 時 ``stop_gap_conflict`` 回傳的就是它（與停機判斷同一算法，
+    不另算一套）。沒有時間欄或讀不到回 None（畫面就不換算）。"""
+    from . import workspace_datasets as _wsd
+    if _wsd.is_own(name):
+        every = (_wsd.snapshot_info(name) or {}).get("sample_seconds")
+        return float(every) if every else None
+    ds, _gt = registry.build(name, **build_kwargs)
+    return stop_gap_conflict(ds.frame, stop_gap_minutes=0.0)
 
 
 def _require_stop_gap(value) -> float:
@@ -495,17 +521,22 @@ def _timeline_scope(bundle, frame, window: int, stop_gap_minutes: float) -> dict
     原始檔案列號，語義不同，不得套用（它們不走這條路徑）。未記錄訓練列、沒有產品欄或列號超出範圍 → 不排除任何產品，
     ``model_grades=None``（畫面揭露），但換產品仍分段、歸零。適用範圍只看產品、不看機台（資料管理則先選定單一機台）。
     訓練列中不足一窗的產品列入 ``thin``：只警告、不自動排除（自動排除會是一條新的判斷規則）。
+    2026-10 P1-7（監控設計 D-10）：資料有 ``mode`` 欄時，非穩態（換線過渡、維修）的列也不適用（段號 -1），由共用的
+    ``workspace_datasets.applicable_mask`` 決定（與資料管理 ``score_snapshot`` 的 nonsteady 一致）；沒有 mode 欄的資料
+    （全部示範資料）行為逐位不變。
     """
+    from .workspace_datasets import applicable_mask
+
     grade = frame[GRADE_LABEL] if GRADE_LABEL in frame.columns else None
     rows = getattr(bundle, "training_rows", None)
     rows = list(rows) if rows is not None else []
     if grade is None or not rows or max(rows) >= len(frame) or min(rows) < 0:
-        applicable, model_grades, thin = None, None, []
+        model_grades, thin = None, []
     else:
         counts = grade.iloc[rows].value_counts()
         model_grades = sorted(counts.index.tolist())
         thin = sorted(g for g, c in counts.items() if c < window)
-        applicable = grade.isin(counts.index.tolist()).to_numpy()
+    applicable = applicable_mask(frame, model_grades)
     codes = segment_starts(frame, stop_gap_minutes=stop_gap_minutes)
     segs = segment_ids(frame, stop_gap_minutes=stop_gap_minutes, applicable=applicable, codes=codes)
     return {"segments": segs, "codes": codes, "model_grades": model_grades, "thin": thin}
@@ -568,6 +599,8 @@ def score_timeline(
     dm = np.asarray(gt.drift_mask) if gt.drift_mask is not None else np.zeros(len(ds.frame), bool)
     grade = ds.frame[GRADE_LABEL].to_numpy() if GRADE_LABEL in ds.frame.columns else None
     golden_label = grade[np.flatnonzero(gm)[0]] if (grade is not None and gm.any()) else None
+    # P1-7（D-10）：有 mode 欄時，非穩態的不評分窗原因是 nonsteady（先看非穩態，再看其他產品）
+    nonsteady_rows = (ds.frame["mode"].astype(str).to_numpy() != "steady") if "mode" in ds.frame.columns else None
 
     def region(s, e):
         if gm[s:e].all():
@@ -594,7 +627,9 @@ def score_timeline(
     for s in scores:
         if s.status == "not_applicable":  # 其他產品／跨換線／停機：不評分、不畫點、不進事件，依原因計數
             why = s.reasons[0] if s.reasons else "segment_boundary"
-            if why != "different_product":
+            if why == "different_product" and nonsteady_rows is not None and nonsteady_rows[s.start:s.end].any():
+                why = "nonsteady"
+            elif why != "different_product":
                 why = gap_reason if (codes[s.start + 1:s.end] == SEG_STOP).any() else "product_change"
             excluded.append({"start": s.start, "end": s.end, "reason": why,
                              "ts": str(ts_col.iloc[s.start]) if ts_col is not None else None,
@@ -672,9 +707,9 @@ def score_timeline(
             run = run + 1 if pt.get("y_quality_raw") else 0
             pt["y_quality_persisted"] = bool(run >= k)
     all_points = points
-    by_reason = {k: 0 for k in _EXCLUDED_ORDER}
+    by_reason = {k: 0 for k in _EXCLUDED_ORDER if k != "nonsteady" or nonsteady_rows is not None}
     for e in excluded:
-        by_reason[str(e["reason"])] += 1
+        by_reason[str(e["reason"])] = by_reason.get(str(e["reason"]), 0) + 1
     last_row = {}
     for i, sid in enumerate(segs):
         last_row[int(sid)] = i
@@ -1181,9 +1216,75 @@ def _artifact_exists(process_id: str, stem: str) -> dict:
                        "請工程師執行 verify 查看，把該檔移到別處（不要刪除）後重試。"}
 
 
+def own_data_block(dataset: str, golden, *, window: int, features: list[str] | None = None,
+                   confirmation: dict | None = None) -> dict | None:
+    """自家資料（``ws-``）建模前的兩道關（2026-10 P1-7，監控設計 §5.2 ①②）：回傳擋下的結果（同
+    ``build_model_for_process`` 沒存檔時的格式，不含 process_id），可以建模回 None。不寫任何檔；精靈在建立產線之前
+    也呼叫它（不過就不留下空產線），``build_model_for_process`` 再判斷一次（權威）。
+
+    ① 選段先過 ``candidate_workspace.training_problems``（與資料管理「建立候選」同一套規則、訊息逐字相同；長度要
+    2×建模最少列數，因為前半訓練、後半檢查誤報）：整個選段都不能有無效值——不讓深處的英文錯誤
+    （holdout contains unavailable windows）浮到畫面。② 人工確認：穩態、產品合格、核對人、依據都要有
+    （自家資料沒有標準答案，正常基準段只能靠人確認）。golden＝UI 規格或已解析的引數（mask／(s,e)）。"""
+    from ..adapters.dataframe import _resolve_golden
+    from .candidate_workspace import training_problems
+    from . import workspace_datasets as _wsd
+
+    garg = golden if isinstance(golden, (np.ndarray, tuple)) else golden_arg_from_spec(dataset, golden, window=window)
+    ds, gt = registry.build(dataset)
+    fr = ds.frame
+    cols = [c for c in gt.x_columns if not features or c in features]
+    remedy = ("自家資料的正常基準段必須是同一產品、同一生產段、穩態、連續不中斷、沒有無效值的一段（和資料管理「建立候選」"
+              "同一套規則）；請改選範圍，或用自動建議。建模精靈用前半訓練、後半檢查誤報，所以選段要是建模最少列數的 2 倍。")
+    rows = np.flatnonzero(np.asarray(_resolve_golden(garg, len(fr)), dtype=bool))
+    if not rows.size or rows[-1] - rows[0] + 1 != rows.size:
+        problems = ["正常基準段必須是連續的一段（沒有選到資料，或選了好幾段不相連的資料）。"]
+    else:
+        info = _wsd.snapshot_info(dataset) or {}
+        problems = training_problems(fr.iloc[rows], product=str(fr[GRADE_LABEL].iloc[rows[0]]),
+                                     cadence=float(info.get("sample_seconds") or 0), columns=cols,
+                                     summary=info.get("summary"), minimum=2 * _wsd.minimum_rows(window, len(cols)),
+                                     positions=rows)  # P1-M4 收尾：無效值的建議用精靈滑桿的位置說
+    if problems:
+        reason = "選的正常基準段不符合規則：" + " ".join(problems)
+        return {"saved": False, "acceptance": {"available": False, "error": reason}, "block_reason": "baseline_invalid",
+                "block_message": {"reason": reason, "remedy": remedy}}
+    c = confirmation or {}
+    if (c.get("stable") is not True or c.get("qualified") is not True or not str(c.get("actor") or "").strip()
+            or not str(c.get("note") or "").strip()):
+        reason = ("請在第②關勾選「我確認這段期間是穩態正常生產」與「我確認這段期間的產品合格」，並填核對人與依據"
+                  "（自家資料沒有標準答案，正常基準段是否正常只能靠人確認）。")
+        return {"saved": False, "acceptance": {"available": False, "error": reason},
+                "block_reason": "confirmation_required",
+                "block_message": {"reason": reason, "remedy": "確認紀錄會隨模型保存（核對人、依據），之後可追溯。"}}
+    return None
+
+
+def _own_provenance(dataset: str, bundle, confirmation: dict) -> dict:
+    """自家資料模型的來源紀錄（T-W12）：資料版本、機台、單位、取樣、時區、人工確認、適用產品（訓練列的產品）。"""
+    from . import workspace_datasets as _wsd
+    from .data_workspace import _json
+
+    info = _wsd.snapshot_info(dataset) or {}
+    ds, _gt = registry.build(dataset)
+    rows = list(bundle.training_rows or [])
+    products = sorted({str(g) for g in ds.frame[GRADE_LABEL].iloc[rows]}) if rows else []
+    mapping = info.get("mapping") or {}
+    cols = list(bundle.x_columns)
+    return {"kind": "workspace_snapshot", "dataset": dataset, "snapshot_id": info.get("snapshot_id"),
+            "snapshot_title": info.get("title"), "machine": info.get("machine"), "data_sha256": info.get("data_sha256"),
+            "mapping_sha256": hashlib.sha256(_json(mapping).encode()).hexdigest(), "features": cols,
+            "units": {c: (mapping.get("units") or {}).get(c) for c in cols},
+            "sample_seconds": info.get("sample_seconds"), "timezone": info.get("timezone"),
+            "applicable_products": products,
+            "confirmation": {"stable": True, "qualified": True, "actor": str(confirmation["actor"]).strip(),
+                             "note": str(confirmation["note"]).strip()}}
+
+
 def build_model_for_process(registry_path: str, models_dir: str, process_id: str, *, golden, window: int,
                             by: str = "未具名", at: str, holdout_frac: float = 0.5,
-                            features: list[str] | None = None, policy: dict | None = None) -> dict:
+                            features: list[str] | None = None, policy: dict | None = None,
+                            confirmation: dict | None = None) -> dict:
     """為製程建立/更換模型（重建基準）：驗收 → 存版本化 bundle → 登錄成**待啟用版本**（不動現役）。
 
     2026-10 第三步 3c（使用者裁決 D2：建模與啟用分開）：誤報、Y 誤報、偵測力都**不再擋存檔**；驗收能跑完就存檔、
@@ -1194,6 +1295,11 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     features：監控特徵子集（None→全用）；驗收與建模同步用此子集。policy：建模當下的判斷規則快照
     （``policy.snapshot``；None→預設值），同時是本次回傳的啟用判定所用的「目前設定」。
     回傳 {saved, pending, acceptance, model, build, activation: {allowed, blockers, data_limited_note}}。
+
+    自家資料（``ws-`` 資料集，2026-10 P1-7，監控設計 §5.2）：先過 ``own_data_block``（正常基準段規則與人工確認
+    confirmation＝{stable, qualified, actor, note}），不過就不建模、``saved=False``、``block_reason``＝baseline_invalid／
+    confirmation_required、``block_message`` 寫真正原因；建模後模型檔與登錄紀錄一起存 ``applicable_products``、
+    ``provenance``（T-W12）。自家資料沒有標準答案：驗收必為前後各半（no_truth）、偵測力未驗證；本批啟用規則不變。
     """
     if policy is None:
         policy = _policy.snapshot(None, at=at, line=None)
@@ -1205,7 +1311,17 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
         # P1-0 §3.2：快照取的是另一條線（或同代號的舊線）的停機門檻，用它建模會讓驗收與這條線的上線口徑不同
         raise ValueError("建模用的設定快照屬於另一條線（或同代號的舊線），未建模。")
     dataset = p["dataset"]
-    garg = golden_arg_from_spec(dataset, golden)  # spec → build 引數（連續/勾選 mask/自動）
+    from . import workspace_datasets as _wsd
+    own = _wsd.is_own(dataset)
+    try:
+        garg = golden_arg_from_spec(dataset, golden, window=int(window))  # spec → build 引數（連續/勾選 mask/自動）
+        block = own_data_block(dataset, garg, window=int(window), features=features,
+                               confirmation=confirmation) if own else None
+    except _wsd.WorkspaceDataUnavailable as exc:  # 找不到資料版本：明講，不建模
+        return {"saved": False, "acceptance": {"available": False, "error": str(exc)}, "process_id": process_id,
+                "block_reason": "data_unavailable", "block_message": {"reason": str(exc), "remedy": ""}}
+    if block is not None:
+        return {**block, "process_id": process_id}
     version = int(p["next_version"])  # peek：build_and_save_model 不動 registry，record_build 會給同號（下方 assert）
     # 驗收對齊使用者選的 golden + 子集（非固定真值段）→ 季節性/時序資料圈平穩段即可過 FPR gate
     stem = f"{process_id}__v{version}"
@@ -1225,6 +1341,11 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     os.makedirs(models_dir, exist_ok=True)
     if os.path.exists(path):  # 驗收期間才出現的同名檔：同樣不覆寫
         return _artifact_exists(process_id, stem)
+    provenance = None
+    if own:  # P1-7（T-W12）：適用產品與來源紀錄隨模型檔與登錄紀錄保存（不入指紋）
+        provenance = _own_provenance(dataset, bundle, confirmation or {})
+        bundle.applicable_products = list(provenance["applicable_products"])
+        bundle.provenance = provenance
     save(bundle, path)  # Save the exact accepted artifact; never refit on holdout.
     rows = bundle.training_rows
     m = {"bundle_path": path, "product": stem, "golden_range": [rows[0], rows[-1] + 1],
@@ -1232,7 +1353,8 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
          "has_y_health": bundle.y_health is not None, "x_columns": list(bundle.x_columns), "window": bundle.window}
     rec = store.record_build(process_id, path=f"{stem}.joblib", dataset=dataset, golden_range=m["golden_range"],
                              fingerprint_hi=m["fingerprint_hi"], has_y_health=m["has_y_health"],
-                             acceptance=acc if acc.get("available") else None, by=by, at=at, activate=False)
+                             acceptance=acc if acc.get("available") else None, by=by, at=at, activate=False,
+                             provenance=provenance)
     if rec["version"] != version:  # fail-loud：版本 peek 與登錄不一致（registry 被並發改動）
         raise RuntimeError(f"版本不一致：peek v{version} vs 登錄 v{rec['version']}")
     gate = activation.describe(rec["acceptance"], activation.criteria_from_values(policy.get("values") or {}))
@@ -1343,7 +1465,15 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
     try:
         b = load(os.path.join(models_dir, model_rec["path"]))
         w = getattr(b, "window", None) or window  # A20：燈用該模型 bundle.window（單一真相），無則退回傳入
-        ds, _gt = registry.build(model_rec["dataset"])
+        try:
+            ds, _gt = registry.build(model_rec["dataset"])
+        except ValueError as exc:  # P1-7：自家資料的資料版本找不到 → 首頁明講（P0-3），不只是灰燈
+            from .workspace_datasets import WorkspaceDataUnavailable
+            if extra is not None and isinstance(exc, WorkspaceDataUnavailable):
+                # P1-M4 收尾：資料版本紀錄整筆找不到時用模型紀錄存的標題，不印內部代號
+                title = (model_rec.get("provenance") or {}).get("snapshot_title")
+                extra["unavailable_reason"] = exc.text(title).split("。")[0] + "。"
+            raise
         conflict = stop_gap_conflict(ds.frame, stop_gap_minutes=stop)
         if conflict is not None:  # 每一筆都會被判成停機：無法判斷，但原因要講對（不是停機）
             if extra is not None:

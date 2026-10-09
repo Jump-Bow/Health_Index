@@ -155,16 +155,36 @@ def register(name: str, builder: DatasetBuilder, *, overwrite: bool = False) -> 
 
 
 def available() -> list[str]:
-    """已註冊資料集名稱（排序）。"""
+    """已註冊資料集名稱（排序）。自家資料（``ws-`` 前綴）不列入：示範選單與既有清單不受影響。"""
     return sorted(_BUILDERS)
 
 
+# 2026-10 P1-7（監控設計 D-2、§3.3）：資料管理的資料版本以 ``ws-<快照 id>-m<k>`` 當成資料集，由
+# ``deploy.workspace_datasets`` 依環境變數自己找資料管理資料夾解析——不需要任何程式先註冊（「換一個程式就失聯」
+# 是附錄 A3 C2 的錯）。延遲 import：adapters 層不在載入時依賴 deploy 層。
+_OWN_PREFIX = "ws-"
+
+
+def exists(name: str) -> bool:
+    """已註冊，或是可解析的自家資料名稱（資料版本在目前的資料管理資料夾、機台序號在範圍內）。"""
+    if name in _BUILDERS:
+        return True
+    if isinstance(name, str) and name.startswith(_OWN_PREFIX):
+        from ..deploy import workspace_datasets
+        return workspace_datasets.exists(name)
+    return False
+
+
 def build(name: str, **kwargs) -> tuple[ProcessDataset, GroundTruth]:
-    """以統一入口建構任一已註冊資料集。
+    """以統一入口建構任一已註冊資料集；``ws-`` 開頭的名稱交給自家資料解析器（見上）。
 
     Raises:
-        KeyError: 未知資料集（附可用清單）。
+        KeyError: 未知資料集（附可用清單），或自家資料名稱格式不對。
+        ValueError: 自家資料找不到（``workspace_datasets.WorkspaceDataUnavailable``，白話、附資料夾路徑）。
     """
+    if name not in _BUILDERS and isinstance(name, str) and name.startswith(_OWN_PREFIX):
+        from ..deploy import workspace_datasets
+        return workspace_datasets.build(name, **kwargs)
     if name not in _BUILDERS:
         raise KeyError(f"未知資料集 '{name}'；可用: {available()}")
     return _BUILDERS[name](**kwargs)

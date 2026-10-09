@@ -626,7 +626,9 @@ def acceptance_from_dataset(
 
     y_health = y_hold = None
     y_available_rows = avail_all = None
-    if Y_VALUE in fr.columns:
+    # 2026-10 P1-7（監控設計 §5.4，根因修正）：Y 一筆觀測都沒有時不建 Y 時鐘。有時區的資料配全空的 y_timestamp 時，
+    # 全 NaT 的可得時間沒有時區，與有時區的取樣時間比較會拋 TypeError；沒有 Y 本來就不會建品質模型，結果不變。
+    if Y_VALUE in fr.columns and np.isfinite(fr[Y_VALUE].to_numpy(dtype=float)).any():
         ysrc = FrameSource(fr, cols, y_value=Y_VALUE, y_timestamp="y_timestamp" if "y_timestamp" in fr else None)
         yfit = ysrc.y_values_asof(int(fit_idx[-1]) + 1)[fit_idx]
         if ysrc._available is not None:

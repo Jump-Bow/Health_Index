@@ -77,6 +77,10 @@ class ModelBundle:
     # 不入指紋（判定不改變健康分數；compute_fwer 已是既有欄位）。
     fwer_rule: dict | None = None
     policy_snapshot: dict | None = None
+    # 2026-10 P1-7（自家資料建模）：模型適用的產品（訓練列的產品）與資料來源紀錄（資料版本、機台、單位、取樣、時區、
+    # 人工確認）。None＝示範資料或舊 bundle。不入指紋（不改變健康分數）；之後依資料流判斷適用產品靠它，不靠列號。
+    applicable_products: list[str] | None = None
+    provenance: dict | None = None
 
     def verify(self, *, rtol: float = 1e-6, atol: float = 1e-9) -> None:
         """重放黃金指紋，比對存檔輸出；不符即 ``BundleIntegrityError``（fail-loud）。"""

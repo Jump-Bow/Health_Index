@@ -130,7 +130,10 @@ class AssetStore:
 
         reserved：登錄外仍被使用的代號（事件、工作區使用版本、資料夾內模型檔；2026-10 P0-4），去重時一併避開。
         """
-        if dataset not in _ds_registry.available():
+        if not _ds_registry.exists(dataset):  # 2026-10 P1-7：已註冊或可解析的自家資料（ws-）名稱
+            if str(dataset).startswith("ws-"):
+                raise ValueError("找不到這份自家資料（資料管理的資料版本），不能用它建立產線；"
+                                 "請確認資料管理資料夾（HEALTH_INDEX_DATA_DIR）後重新選擇。")
             raise ValueError(f"未知資料集 '{dataset}'；可用: {_ds_registry.available()}")
         d = self._load()
         existing = {p["id"] for p in d["processes"]} | set(reserved)
@@ -150,11 +153,14 @@ class AssetStore:
 
     def record_build(self, process_id: str, *, path: str, dataset: str, golden_range, fingerprint_hi: float,
                      has_y_health: bool = False, acceptance: dict | None = None,
-                     by: str = _ANON, at: str | None = None, note: str = "", activate: bool = True) -> dict:
+                     by: str = _ANON, at: str | None = None, note: str = "", activate: bool = True,
+                     provenance: dict | None = None) -> dict:
         """登錄一個新模型版本（version 由單調計數器給）→ 設為現役。v1=build_model、v>1=swap_model（重建基準）。
 
         activate=False（2026-10 第三步 3c）：存成待啟用版本（``pending_activation=True``），不動現役、稽核 build_pending；
         之後由 ``activate_model`` 依啟用關卡設為現役。預設 True 維持舊行為（工具與既有呼叫端不變）。
+        provenance（2026-10 P1-7，自家資料才有）：資料版本、機台、單位、取樣、時區、人工確認等來源紀錄；加法欄位，
+        沒給就不寫（示範資料的紀錄與改動前相同）。
         """
         d = self._load()
         p = self._proc(d, process_id)
@@ -172,6 +178,8 @@ class AssetStore:
                "created_by": str(by or _ANON), "note": str(note)}
         if not activate:
             rec["pending_activation"] = True
+        if provenance is not None:
+            rec["provenance"] = provenance
         d["models"].append(rec)
         p["updated_at"] = now
         if activate:

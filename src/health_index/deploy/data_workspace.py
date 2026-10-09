@@ -733,6 +733,19 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
     return result
 
 
+def snapshot_frame(rec, data):
+    """資料版本的資料檔內容（已核對摘要）→ DataFrame。``DataWorkspace.read_snapshot`` 與自家資料的資料集解析器
+    （``workspace_datasets``，P1-7）共用同一段，兩邊讀出來的資料一定相同；不寫任何檔。"""
+    payload = json.loads(data)
+    if payload.get('schema_version') != 1:
+        raise ValueError('資料快照格式不支援。')
+    frame = pd.DataFrame(payload['columns'])
+    for column in rec['mapping']['features']:
+        frame[column] = pd.to_numeric(frame[column], errors='raise').astype(float)
+    frame['timestamp'] = pd.to_datetime(frame['timestamp'], utc=True)
+    return frame
+
+
 class DataWorkspace:
     """Small, independently persisted catalog; no legacy registry migration or dual write."""
 
@@ -911,14 +924,7 @@ class DataWorkspace:
     def read_snapshot(self, snapshot_id):
         rec = self._get('snapshots', snapshot_id)
         data = self._bytes(rec, 'data_path', 'data_sha256')
-        payload = json.loads(data)
-        if payload.get('schema_version') != 1:
-            raise ValueError('資料快照格式不支援。')
-        frame = pd.DataFrame(payload['columns'])
-        for column in rec['mapping']['features']:
-            frame[column] = pd.to_numeric(frame[column], errors='raise').astype(float)
-        frame['timestamp'] = pd.to_datetime(frame['timestamp'], utc=True)
-        return rec, frame
+        return rec, snapshot_frame(rec, data)
 
     def snapshots(self):
         return self._list('snapshots')

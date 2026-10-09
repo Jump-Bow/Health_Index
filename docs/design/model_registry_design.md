@@ -62,6 +62,9 @@
 2. `current_model_id` 必須指向**同製程、未刪**的 model，或為 `null`（placeholder / 全部已刪）。
 3. **version 來自單調計數器** `process.next_version`（只增不回收）→ 刪最高版後再建不會碰撞 id/path（紅隊 RT-1#2）。
 4. `dataset` 必須 ∈ `adapters.registry.available()`（create_process / build 前置檢查）→ 不讓總覽默默全紅（紅隊 RT-1#4）。
+   2026-10 P1-7 起改為 `adapters.registry.exists(dataset)`：已註冊，或是可解析的自家資料名稱 `ws-<資料版本代號>-m<機台序號>`
+   （資料管理的資料版本在目前的 `HEALTH_INDEX_DATA_DIR`、機台序號在範圍內；解析器依環境變數自己找，不靠各程式先註冊）。
+   `available()` 不列自家資料（示範選單不變）。
 5. **軟刪除絕不刪 .joblib**（歷史頁要能重放）→ 只翻 `deleted` 旗標（紅隊 RT-1#8）。
 6. **製程 id = ascii-slug(display_name) + 衝突時短 hash**；中文 display_name 僅供顯示，不入路徑（紅隊 RT-1#9）。
 7. **持久化原子**：寫 temp + `os.replace`（同卷原子）→ 寫一半不會損毀整個 registry（紅隊 RT-1#5）。

@@ -25,6 +25,7 @@ from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from flask import send_file
 
 from health_index.deploy import catalog, demo, policy, storage
+from health_index.deploy import workspace_datasets as _wsd
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.events import IncidentChanged, IncidentStore
 from health_index.deploy.filelock import LockBusy
@@ -264,7 +265,7 @@ def _asset_card(r):
              "borderRadius": "12px", "padding": "16px 18px", "background": "#fff"}
     return html.Div([
         html.Div(r["display_name"], style={"fontWeight": 500}),
-        html.Div(f"資料源 {r['dataset']}", style={"color": "#94a3b8", "fontSize": "11px"}),
+        html.Div(f"資料源 {wb.dataset_title(r['dataset'])}", style={"color": "#94a3b8", "fontSize": "11px"}),
         html.Div(txt, style={"color": col, "fontSize": "14px", "margin": "4px 0"}),
         html.Div(hp, style={"color": "#51607a", "fontSize": "12px"}),
         html.Div(f"未結事件 {ai}" if ai else "", style={"color": _BAD, "fontSize": "12px"}),
@@ -514,6 +515,20 @@ _DONE_PENDING_TEXT = ("待啟用版本已保存。啟用前，首頁顯示原本
                       "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
 
 
+# 2026-10 P1-7（監控設計 §5.2）：第①關資料來源三選一。API 由批次 7 實作，本批只顯示、不能選。
+_OWN_NOTE = ("自家資料沒有「標準答案」：系統不知道哪段真的正常、哪段真的偏移。這次能檢查的是「你確認正常的那段資料，"
+             "後半段會不會亂報」；抓不抓得到偏移，目前沒有辦法驗證，畫面會標「偵測力未驗證」。品質（Y）這一版不評估。")
+_OWN_RULE = ("自家資料的正常基準段必須是同一產品、同一生產段、穩態、連續不中斷、沒有無效值的一段（和資料管理「建立候選」"
+             "同一套規則），不提供勾選生產批次。自動建議只會在「沒有無效值、穩態、取樣不中斷、段內每個參數都有變化」的最早一段"
+             "夠長的資料裡找；建議段符合這些規則，但建模仍可能因其他原因失敗，畫面會照實說原因。")
+
+
+def _source_options():
+    return [{"label": " 示範資料（TEP 化工模擬，有標準答案，可以驗證抓不抓得到偏移）", "value": "demo"},
+            {"label": " 資料管理裡的資料版本（從 Excel／CSV 匯入的自家資料）", "value": "workspace"},
+            {"label": " 從 API 抓一段歷史資料（之後提供）", "value": "api", "disabled": True}]
+
+
 def _wizard_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
@@ -528,7 +543,12 @@ def _wizard_view():
                 html.Div(id="wiz-bind-info", style={"fontSize": "13px", "marginBottom": "8px", "color": _ACCENT}),
                 dcc.Input(id="wiz-name", type="text", placeholder="製程名稱（選填，預設用資料源標題）",
                           style={"width": "320px", "marginBottom": "8px", "display": "block"}),
-                dcc.Dropdown(id="dataset", clearable=False, value="tep_tp", style={"width": "380px"},
+                html.Div(id="wiz-source-box", children=[
+                    html.Div("資料從哪裡來？", style={"fontSize": "13px", "color": "#51607a", "marginBottom": "2px"}),
+                    dcc.RadioItems(id="wiz-source", value="demo", options=_source_options(),
+                                   labelStyle={"display": "block", "margin": "2px 0"},
+                                   style={"fontSize": "13px", "marginBottom": "8px"})]),
+                dcc.Dropdown(id="dataset", clearable=False, value="tep_tp", style={"width": "560px", "maxWidth": "100%"},
                              options=[{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]),
                 html.Div(id="overview", style={"marginTop": "10px", "fontSize": "14px", "color": "#51607a"}),
                 # P1-0（使用者裁決 Q2 (a)）：停機門檻不大於這份資料的取樣間隔時，才出現「這條線的停機門檻」欄位；
@@ -572,6 +592,21 @@ def _wizard_view():
                               "檢查（整段建模、段外驗收；沒有「基準段前半和後半是否一致」的檢查）；不足 2 段時沿用前後各半"
                               "（前半訓練、後半檢查誤報）。"], style={"marginTop": "4px"}),
                 ], style={"fontSize": "12px", "color": "#51607a", "marginBottom": "8px"}),
+                # 2026-10 P1-7（監控設計 §5.2 第②關）：自家資料沒有標準答案，正常基準段要人工確認並留下核對人與依據
+                html.Div(id="wiz-confirm-box", style={"display": "none"}, children=[
+                    html.Div(_OWN_RULE, style={"fontSize": "12px", "color": "#51607a", "marginBottom": "6px"}),
+                    dcc.Checklist(id="wiz-confirm", value=[], style={"fontSize": "13px"},
+                                  labelStyle={"display": "block", "margin": "2px 0"},
+                                  options=[{"label": " 我確認這段期間是穩態正常生產", "value": "stable"},
+                                           {"label": " 我確認這段期間的產品合格（有品質紀錄可查）", "value": "qualified"}]),
+                    html.Div([dcc.Input(id="wiz-confirm-actor", type="text", placeholder="核對人姓名／工號（必填）"),
+                              dcc.Input(id="wiz-confirm-note", type="text", style={"width": "360px"},
+                                        placeholder="依據（必填，例如：9 月品質月報、操作日誌第 12 頁）")],
+                             className="pg-toolbar"),
+                    # P1-M4 收尾：確認的是「這一段」，改選段會清空（_reset_wiz_confirm）——先講，免得到第④關才發現
+                    html.Div("改選段（換選段方式、拉滑桿、重新自動建議；用自動建議時改第③關的每段筆數）會清空這裡的確認，"
+                             "請對照新的那一段再確認。", style={"fontSize": "12px", "color": "#51607a", "marginTop": "4px"}),
+                ]),
                 html.Div(id="gm-range", children=[
                     dcc.RangeSlider(id="golden-range", min=0, max=1500, value=[0, 600], allowCross=False,
                                     tooltip={"placement": "bottom", "always_visible": True}),
@@ -600,6 +635,7 @@ def _wizard_view():
                          style={"fontSize": "13px", "color": "#51607a", "marginBottom": "10px"}),
                 html.Label("每窗資料筆數：", style={"marginRight": "8px"}),
                 dcc.Input(id="window", type="number", value=60, min=10, step=10, style={"width": "100px"}),
+                html.Span(id="window-time", style={"marginLeft": "8px", "fontSize": "13px", "color": "#51607a"}),
             ]),
             html.Div(id="wp4", style={"display": "none"}, children=[
                 html.Div("④ 建立模型並自動驗收", style={"fontWeight": 500, "marginBottom": "10px"}),
@@ -884,14 +920,21 @@ def _open_model(clicks):
 @app.callback(Output("wiz-proc", "data"), Output("screen", "data", allow_duplicate=True),
               Output("wstep", "data", allow_duplicate=True),
               Input("btn-new", "n_clicks"), Input({"type": "build-cta", "pid": ALL}, "n_clicks"),
+              Input("dm-build-first", "n_clicks"), State("dm-snapshot", "value"),
               prevent_initial_call=True)
-def _enter_wizard(_new, _cta):
-    """進精靈：btn-new＝全新製程（可命名/選源）；build-cta＝為既有製程建模/更換（資料源鎖定）。"""
+def _enter_wizard(_new, _cta, _first=None, snapshot_id=None):
+    """進精靈：btn-new＝全新製程（可命名/選源）；build-cta＝為既有製程建模/更換（資料源鎖定）；
+    dm-build-first（2026-10 P1-7）＝資料管理「用這份資料建第一個基準」：全新製程、第①關預先選好這份資料版本（第 1 個機台，
+    有多個機台時可在下拉選單改選）。"""
     t = ctx.triggered_id
     if not ctx.triggered or not ctx.triggered[0].get("value"):
         return no_update, no_update, no_update
     if t == "btn-new":
         return {"mode": "new"}, "wizard", 1
+    if t == "dm-build-first":
+        if not snapshot_id:
+            return no_update, no_update, no_update
+        return {"mode": "new", "preset": _wsd.dataset_name(snapshot_id, 1)}, "wizard", 1
     if not isinstance(t, dict) or not any(c for c in (_cta or []) if c):
         return no_update, no_update, no_update
     try:
@@ -926,27 +969,60 @@ def _wstep(_nx, _bk, cur, bundle=None, features=None):
 
 
 @app.callback(Output("dataset", "value"), Output("dataset", "disabled"), Output("wiz-name", "style"),
-              Output("wiz-bind-info", "children"), Input("wiz-proc", "data"), Input("wiz-created", "data"),
+              Output("wiz-bind-info", "children"), Output("wiz-source", "value"), Output("wiz-source-box", "style"),
+              Input("wiz-proc", "data"), Input("wiz-created", "data"),
               prevent_initial_call=True)
 def _wiz_bind(wp, created=None):
     """精靈綁定：全新製程→可命名/自選源；為既有製程建模/更換→資料源鎖定、隱藏命名（重建基準語意）。
 
     P0 收尾：全新製程在這次精靈裡已經建立過（wiz-created）時，同樣鎖定資料源、隱藏命名，並寫明再按「建立模型」會在
-    這條製程新增版本（不另開同名產線）。資料源只改 disabled、不重設值（重設會觸發重新載入、清掉已選的基準段）。"""
+    這條製程新增版本（不另開同名產線）。資料源只改 disabled、不重設值（重設會觸發重新載入、清掉已選的基準段）。
+
+    P1-7：資料源一律顯示標題（自家資料不印內部名稱）；資料來源選擇（示範／資料管理的資料版本）只在全新製程時出現，
+    從資料管理「用這份資料建第一個基準」進來時預先選「資料管理的資料版本」。"""
     name_show = {"width": "320px", "marginBottom": "8px", "display": "block"}
+    shown, hidden = {"display": "block"}, {"display": "none"}
     hits = storage.inspect(_storage_ctx()).blocks("registry_write")  # P0-3：第 1 關就說，不要走到第 4 關才失敗
     paused = html.Div("⛔ 系統已暫停新增與建模：" + "；".join(dict.fromkeys(i.title.rstrip("。") for i in hits)) + "。",
                       style={"color": _BAD, "fontWeight": 500, "marginBottom": "4px"}) if hits else None
     if (not wp or wp.get("mode") == "new") and (created or {}).get("process_id"):
-        info = (f"這次精靈已建立製程「{created['display_name']}」（資料源 {created['dataset']}，已鎖定）。"
+        info = (f"這次精靈已建立製程「{created['display_name']}」（資料源 {wb.dataset_title(created['dataset'])}，已鎖定）。"
                 "再按「建立模型」會在這條製程新增版本，不會另開一條；要建立另一條產線，請回首頁按「新增製程」。")
-        return no_update, True, {"display": "none"}, [paused, info] if paused else info
+        return no_update, True, {"display": "none"}, [paused, info] if paused else info, no_update, hidden
     if not wp or wp.get("mode") == "new":
         info = "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
-        return no_update, False, name_show, [paused, info] if paused else info
-    info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wp['dataset']}（鎖定）。"
+        source = "workspace" if _wsd.is_own((wp or {}).get("preset")) else no_update
+        return no_update, False, name_show, [paused, info] if paused else info, source, shown
+    info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wb.dataset_title(wp['dataset'])}（鎖定）。"
             "更換＝以新黃金段建立新的待啟用版本；啟用為現役之前，首頁仍用目前的版本，啟用後舊版轉為歷史版本。")
-    return wp["dataset"], True, {"display": "none"}, [paused, info] if paused else info
+    source = "workspace" if _wsd.is_own(wp["dataset"]) else "demo"
+    return wp["dataset"], True, {"display": "none"}, [paused, info] if paused else info, source, hidden
+
+
+@app.callback(Output("dataset", "options"), Output("dataset", "value", allow_duplicate=True),
+              Input("wiz-source", "value"), Input("wiz-proc", "data"), State("dataset", "value"),
+              prevent_initial_call=True)
+def _wiz_source(source, wp=None, current=None):
+    """第①關資料來源（P1-7，監控設計 §5.2）：示範資料＝目錄裡的示範資料集；資料管理的資料版本＝每份資料版本的每個機台
+    （標題、資料時間、參數數、筆數；不印內部名稱）。API 由批次 7 提供，本批不能選。
+
+    選中的值：從資料管理進來時（wiz-proc 的 preset）或為既有製程建模時用那份資料；原本選的仍在清單裡就不變；否則選第一項
+    （資料管理還沒有資料版本時清空，第①關會說明先去匯入）。"""
+    wp = wp or {}
+    bound = wp.get("dataset") if wp.get("mode") == "build" else wp.get("preset")
+    if source == "workspace":
+        options = _wsd.options(_DATA_DIR)
+    else:
+        options = [{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]
+    values = [o["value"] for o in options]
+    if bound and bound not in values and _wsd.is_own(bound) == (source == "workspace"):
+        options = [{"label": wb.dataset_title(bound), "value": bound}] + options  # 綁定的資料版本找不到時仍顯示（標題寫明）
+        values = [bound] + values
+    if bound in values:
+        return options, bound
+    if current in values:
+        return options, current
+    return options, (values[0] if values else None)
 
 
 @app.callback(Output("wiz-created", "data", allow_duplicate=True), Input("wiz-proc", "data"), prevent_initial_call=True)
@@ -1016,6 +1092,9 @@ def _nav_disabled(step):
               Output("feature-sel", "options"), Output("feature-sel", "value"),
               Input("dataset", "value"))
 def _on_dataset(name):
+    if not name:  # P1-7：資料管理還沒有任何資料版本
+        return (html.Span("資料管理裡還沒有資料版本：請先到「資料管理 → ① 加入另一份資料」匯入 Excel／CSV 並保存資料版本，"
+                          "或改選示範資料。", style={"color": "#946200"}), 1500, [0, 600], {}, 1500, 60, None, [], [], [], [])
     cat = catalog.describe(name)  # item3：人話說明 + 推薦窗長（讓使用者點下一關就看到對應結果）
     try:
         ov = demo.dataset_overview(name)
@@ -1034,12 +1113,105 @@ def _on_dataset(name):
         html.Div("分段：" + "、".join(f"{s['label']}[{s['start']}:{s['end']}]" for s in ov["segments"]),
                  style={"color": "#94a3b8", "fontSize": "12px"}),
     ], style={"background": "#f6f7f9", "borderRadius": "8px", "padding": "10px 12px"})
+    if _wsd.is_own(name):  # P1-7：自家資料的摘要（產品、取樣、時區、無效值）＋沒有標準答案的說明（藍框）
+        desc = _own_overview(name, cat, ov)
     seg_opts = [{"label": f"{s['label']} [{s['start']}:{s['end']}]", "value": s["id"]} for s in pv["segments"]]
     gs, ge = g[0], g[1]  # 預設勾選與建議 golden 重疊的 campaign
     seg_val = [s["id"] for s in pv["segments"] if s["start"] < ge and s["end"] > gs]
     feat_opts = [{"label": c, "value": c} for c in ov["x_columns"]]  # 精確 X 欄名（可勾選監控子集）
     feat_val = list(ov["x_columns"])  # 預設全選
+    try:  # P1-M4 收尾：第③關把每段筆數換算成時間用（讀不到就不換算）
+        pv = {**pv, "sample_seconds": demo.sample_seconds(name)}
+    except Exception:  # noqa: BLE001 - 只影響說明文字
+        pv = {**pv, "sample_seconds": None}
     return desc, n, g, marks, n, cat["default_window"], pv, seg_opts, seg_val, feat_opts, feat_val
+
+
+def _own_overview(name, cat, ov):
+    """第①關選了資料管理的資料版本時的摘要（P1-7，監控設計 §5.2；文字沿用 A 原稿 §6.1）。"""
+    from health_index.deploy.data_workspace import local_span
+    info = _wsd.snapshot_info(name, _DATA_DIR) or {}
+    summary, mapping = info.get("summary") or {}, info.get("mapping") or {}
+    zone = mapping.get("timezone")
+    every = (info.get("sample_seconds") or 0) / 60
+    declared = summary.get("declared_invalid") or {}
+    invalid = [f"{c} 有 {d.get('code', 0) + d.get('out_of_range', 0)} 筆無效值"
+               for c, d in declared.items() if d.get('code', 0) + d.get('out_of_range', 0)]
+    lines = [html.Div(cat["title"], style={"fontWeight": 500, "color": "#0f172a"}),
+             html.Div(f"資料時間 {local_span(summary, zone)}（時區 {zone or '未標'}，可在資料管理核對）｜這個機台 "
+                      f"{ov['n_rows']:,} 筆｜{ov['n_features']} 個參數｜取樣間隔 {every:g} 分鐘｜產品："
+                      + "、".join(summary.get("products") or []), style={"color": "#51607a"})]
+    if invalid:
+        lines.append(html.Div("🟧 " + "；".join(invalid) + "（整份資料版本）。這些時段不會評分，也不能選進正常基準段。",
+                              style={"color": "#946200"}))
+    lines.append(html.Div(_OWN_NOTE, style={"background": "#eef4ff", "border": "1px solid #c7d7f5", "borderRadius": "8px",
+                                            "padding": "8px 10px", "marginTop": "6px", "color": "#1e3a6e"}))
+    return html.Div(lines, style={"background": "#f6f7f9", "borderRadius": "8px", "padding": "10px 12px"})
+
+
+@app.callback(Output("golden-mode", "options"), Output("golden-mode", "value", allow_duplicate=True),
+              Output("wiz-confirm-box", "style"), Input("dataset", "value"), State("golden-mode", "value"),
+              prevent_initial_call=True)
+def _golden_modes(name, mode=None):
+    """第②關選段方式（P1-7，監控設計 §5.2）：自家資料不提供「勾選生產批次」（正常基準段必須連續），並顯示人工確認欄。"""
+    base = [{"label": " 自動建議：穩定優先（預設）", "value": "auto"},
+            {"label": " 自動建議：長度優先", "value": "auto_long"},
+            {"label": " 進階：自選連續區間", "value": "range"}]
+    if _wsd.is_own(name):
+        return base, ("auto" if mode == "segments" else no_update), {"display": "block", "border": "1px solid #c7d7f5",
+                                                                      "borderRadius": "8px", "padding": "8px 12px",
+                                                                      "margin": "0 0 8px", "background": "#f8fbff"}
+    return base + [{"label": " 進階：勾選生產批次", "value": "segments"}], no_update, {"display": "none"}
+
+
+@app.callback(Output("wiz-confirm", "value"), Output("wiz-confirm-actor", "value"), Output("wiz-confirm-note", "value"),
+              Input("wiz-proc", "data"), Input("dataset", "value"), Input("golden-mode", "value"),
+              Input("golden-range", "value"), Input("auto-runs", "data"), Input("window", "value"),
+              prevent_initial_call=True)
+def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=None):
+    """第②關的人工確認確認的是「這份資料的這一段」：進精靈、換資料、改選段時一律清空，不能沿用到另一段。
+
+    P1-M4 收尾：改選段包含換選段方式、自選區間時拉滑桿、重新自動建議、自動建議時改每段筆數（自家資料的建議段長度
+    依每段筆數，建議段會變）。與選段無關的觸發不清空：自動建議時被隱藏的滑桿被設值、自選區間時改每段筆數。"""
+    try:
+        fired = {str(t.get("prop_id", "")).split(".")[0] for t in (ctx.triggered or [])}
+    except Exception:  # noqa: BLE001 - 直接呼叫（沒有 callback context）：一律清空（偏安全）
+        fired = set()
+    auto = mode in ("auto", "auto_long")
+    keep = {"golden-range"} if auto else {"window"}  # 這兩種觸發不改變選到的段
+    if fired and fired <= keep:
+        return no_update, no_update, no_update
+    return [], "", ""
+
+
+def _duration_text(seconds: float) -> str:
+    """秒數 → 白話時間（秒／分鐘／小時／天；最多一位小數）。"""
+    if seconds < 60:
+        return f"{round(seconds, 1):g} 秒"
+    minutes = seconds / 60.0
+    if minutes < 60:
+        return f"{round(minutes, 1):g} 分鐘"
+    hours = minutes / 60.0
+    if hours < 72:
+        return f"{round(hours, 1):g} 小時"
+    return f"{round(hours / 24.0, 1):g} 天（{round(hours, 1):g} 小時）"
+
+
+@app.callback(Output("window-time", "children"), Input("window", "value"), Input("preview-store", "data"))
+def _window_time(window, pv):
+    """第③關每段筆數旁的時間換算（P1-M4 收尾）：依這份資料的取樣間隔（自家資料＝匯入時宣告；示範資料＝時間欄），
+    例如每小時一筆時 60 筆＝60 小時。窗長以筆數計，停機或掉筆時一段實際涵蓋的時間會更長。"""
+    every = (pv or {}).get("sample_seconds")
+    try:
+        n = int(window)
+    except (TypeError, ValueError):
+        return ""
+    if not every or n <= 0:
+        return ""
+    unit = _duration_text(float(every))
+    every_text = unit[2:] if unit.startswith("1 ") else unit  # 「每 1 小時一筆」→「每小時一筆」
+    return (f"＝約 {_duration_text(n * float(every))}（這份資料每{'' if every_text != unit else ' '}{every_text}一筆；"
+            "中間有停機或掉筆時，一段涵蓋的時間會更長）")
 
 
 @app.callback(Output("feature-readout", "children"), Input("feature-sel", "value"), State("feature-sel", "options"))
@@ -1226,21 +1398,25 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
         readout = f"已勾選 {len(runs)} 段 campaign，共 {n_sel} 筆作為 golden" if runs else "⚠ 尚未勾選 campaign"
     elif mode in ("auto", "auto_long"):
         stored = auto_runs or {}
-        runs = stored.get("runs", []) if stored.get("mode", "auto") == mode else []
+        own = _wsd.is_own(pv["name"])  # P1-7：自家資料的自動建議需要的長度依窗長；改了窗長就重算
+        same = stored.get("mode", "auto") == mode and (not own or stored.get("window") == int(window or 60))
+        runs = stored.get("runs", []) if same else []
         if not runs:  # 資料一載入就自動挑段並顯示綠框，不必等使用者按按鈕
             import warnings as _w
             try:
                 with _w.catch_warnings(record=True) as caught:
                     _w.simplefilter("always")
-                    runs = demo.resolve_golden_runs(pv["name"], mode)["runs"]
+                    runs = demo.resolve_golden_runs(pv["name"], mode, window=int(window or 60))["runs"]
                 if mode == "auto_long" and any("沒有可延長" in str(c.message) for c in caught):
                     note = "沒有可延長的平穩段，已退回穩定優先的結果。"
-            except Exception:
+            except Exception as exc:  # 自家資料找不到夠長的乾淨資料：講原因（Rule 12），不默默空白
                 runs = []
+                if own:
+                    note = f"無法自動建議：{exc}"
         spec, n_sel = mode, sum(e - s for s, e in runs)
         kind = "長度優先" if mode == "auto_long" else "穩定優先"
         readout = (f"已建議訓練候選段（{kind}）：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）"
-                   if runs else "系統會建議平穩訓練候選段")
+                   if runs else ("目前沒有自動建議的段（原因見下方）" if own and note else "系統會建議平穩訓練候選段"))
     else:  # range
         s, e = (rng or [0, 0])
         runs, spec = [[s, e]], {"range": [s, e]}
@@ -1274,15 +1450,16 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
 
 @app.callback(Output("auto-runs", "data"), Output("golden-mode", "value"),
               Input("btn-auto-golden", "n_clicks"), State("dataset", "value"), State("golden-mode", "value"),
-              prevent_initial_call=True)
-def _auto_golden(_n, name, mode="auto"):
-    """一鍵重新自動挑段（接後端變點切段；依目前選的穩定優先／長度優先）→ 疊圖 + 留在自動模式。"""
+              State("window", "value"), prevent_initial_call=True)
+def _auto_golden(_n, name, mode="auto", window=None):
+    """一鍵重新自動挑段（接後端變點切段；依目前選的穩定優先／長度優先）→ 疊圖 + 留在自動模式。
+    window：自家資料的自動建議需要的長度依窗長（P1-7；示範資料不看）。"""
     mode = mode if mode in ("auto", "auto_long") else "auto"
     try:
-        r = demo.resolve_golden_runs(name, mode)
+        r = demo.resolve_golden_runs(name, mode, window=int(window or 60))
     except Exception:
         r = {"runs": [], "n_selected": 0}
-    return {**r, "mode": mode}, mode
+    return {**r, "mode": mode, "window": int(window or 60)}, mode
 
 
 @app.callback(Output("fwer-preview-result", "children"),
@@ -1395,9 +1572,10 @@ def _build_scorecard(acc, blocked=False, line=None):
               State("window", "value"), State("feature-sel", "value"), State("feature-sel", "options"),
               State("wiz-created", "data"),
               State("wiz-sg-value", "value"), State("wiz-sg-actor", "value"), State("wiz-sg-reason", "value"),
+              State("wiz-confirm", "value"), State("wiz-confirm-actor", "value"), State("wiz-confirm-note", "value"),
               prevent_initial_call=True, running=wb.busy_controls("build"))
 def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, created=None, sg_value=None, sg_actor=None,
-           sg_reason=None):
+           sg_reason=None, confirm=None, confirm_actor=None, confirm_note=None):
     """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。
 
     2026-10 第三步 3c（D2）：建模一律存成待啟用版本，不再直接成為現役；能不能啟用由下方啟用區依目前設定判斷
@@ -1408,7 +1586,10 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
 
     P1-0（設計 §3.4、使用者裁決 Q2 (a)）：建模前先用目標線的停機門檻（全新線＝全系統預設）檢查「門檻不大於取樣間隔」。
     衝突且第①關沒填這條線的停機門檻（含修改人、理由）→ 在建立產線之前擋下、講對原因；有填 → 建立產線（全新線）後
-    先寫入這條線的設定（policy.update_line，稽核同判斷規則設定頁），再取這條線的快照建模。"""
+    先寫入這條線的設定（policy.update_line，稽核同判斷規則設定頁），再取這條線的快照建模。
+
+    P1-7（監控設計 §5.2）：自家資料（資料管理的資料版本）在建立產線之前先過正常基準段規則與第②關人工確認
+    （demo.own_data_block；不過就不留下空產線），建模時把確認（核對人、依據）一起存進模型紀錄。"""
     gap_note = None
     wp = wp or {"mode": "new"}
     created = created or None
@@ -1433,7 +1614,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             dataset = name
             reuse = _created_process(created)
             if reuse and reuse["dataset"] != dataset:
-                raise ValueError(f"這次精靈已建立製程「{reuse['display_name']}」（資料源 {reuse['dataset']}），"
+                raise ValueError(f"這次精靈已建立製程「{reuse['display_name']}」（資料源 {wb.dataset_title(reuse['dataset'])}），"
                                  "不能改用另一個資料源再建；要建立另一條產線，請回首頁按「新增製程」。")
             target = reuse
         # P1-0：停機門檻衝突在建立產線之前檢查（不留空線、不把原因說成段外太短）
@@ -1448,6 +1629,16 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                 raise ValueError(_wizard_gap_text(conflict, target) + nothing)
             if not str(sg_actor or "").strip() or not str(sg_reason or "").strip():
                 raise ValueError("請在第①關填寫修改人姓名與理由（寫入這條線的停機門檻要留修改紀錄）。" + nothing)
+        confirmation = None
+        if _wsd.is_own(dataset):  # P1-7：正常基準段規則與人工確認在建立產線之前檢查（不留空產線）
+            confirmation = {"stable": "stable" in (confirm or []), "qualified": "qualified" in (confirm or []),
+                            "actor": str(confirm_actor or "").strip(), "note": str(confirm_note or "").strip()}
+            block = demo.own_data_block(dataset, golden, window=int(window or 60), features=features,
+                                        confirmation=confirmation)
+            if block is not None:
+                nothing = "這次沒有建立產線，也沒有建模。" if target is None else "這次沒有建模。"
+                why = block["block_message"]
+                raise ValueError(why["reason"] + (why["remedy"] or "") + nothing)
         if target is not None:
             pid = target["id"]
         else:
@@ -1468,7 +1659,8 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                         f"（本線設定，修改人 {state['audit'][-1]['by']}；只影響這條線）。")
         snap = policy.snapshot(_DATA_DIR, at=at, line=policy.line_ref(AssetStore(_REGISTRY).get_process(pid)))
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
-                                         window=int(window or 60), at=at, features=features, policy=snap)
+                                         window=int(window or 60), at=at, features=features, policy=snap,
+                                         confirmation=confirmation)
     except Exception as e:
         failed = html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD})
         if gap_note:  # P1-0：這條線的停機門檻已寫入（有稽核）——照實列出，不讓人以為什麼都沒改
@@ -1505,9 +1697,11 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                  f"，指紋健康度 {m['fingerprint_hi']:.3f}" + ("，含軟測量 Ŷ" if m.get("has_y_health") else "")
                  + (f"｜{acc.get('verdict', '')}" if acc.get("available") else ""),
                  style={"fontSize": "12px", "color": "#888", "marginTop": "4px"})])
+    own_notice = wb.own_data_notice(acc, mod.get("provenance")) if _wsd.is_own(dataset) else None  # P1-7（T-W14）
     msg = html.Div([
         head,
         html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
+        own_notice,
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
         *_build_scorecard(acc, blocked=act_blocked, line=policy.line_ref(proc)),
         tech,
@@ -1804,7 +1998,12 @@ def _monitor_check_now(n_clicks, bundle):
     line = next(iter(rep.lines.values()), {})
     if line.get("failed"):
         return wb.notice("這條線檢查失敗", line.get("message") or "", "warning")
-    return wb.notice("已檢查這條線", (line.get("message") or "完成") + "。結果已寫入待辦清單。")
+    text = str(line.get("message") or "完成").rstrip("。")
+    if "created" not in line:  # P1-M4 收尾：沒有評分（沒有現役模型、這輪沒輪到等）就沒有寫待辦，不能說「已寫入」
+        return wb.notice("這條線這次沒有評分", text + "。", "unknown")
+    if line.get("switched"):  # 主代理（收尾驗證 minor）：這輪剛切換使用版本、本輪不寫待辦——同樣不能接「已寫入」
+        return wb.notice("這條線這次沒有寫待辦", text + "。", "unknown")
+    return wb.notice("已檢查這條線", text + "。結果已寫入待辦清單。")
 
 
 # ---------- 結果（進入 results 屏時評分）----------
@@ -2208,7 +2407,7 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
     pend = [m["version"] for m in h["models"] if m.get("pending_activation") and not m["deleted"]]
     none_text = f"（無現役，另有待啟用 v{max(pend)}）" if pend else "（無，待建模）"  # 3c：不寫成「待建模」
     head = [html.H3(f"製程歷史：{p['display_name']}", style={"margin": "0 0 4px"}),
-            html.Div(f"資料源 {p['dataset']}　·　狀態 {'已刪除' if p['deleted'] else '使用中'}"
+            html.Div(f"資料源 {wb.dataset_title(p['dataset'])}　·　狀態 {'已刪除' if p['deleted'] else '使用中'}"
                      f"　·　原登錄 {cur or none_text}", style={"color": "#51607a", "fontSize": "13px"})]
     if bound:
         if 'unresolved' in bound:  # P0-3：使用版本無法判斷時明講，不整頁錯誤、不假裝知道是哪一版

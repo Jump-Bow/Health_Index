@@ -61,7 +61,13 @@ _DEFAULT = {"title": "", "blurb": "（此資料集無導引說明）", "default_
 
 
 def describe(name: str) -> dict:
-    """回傳 {title, blurb, default_window, y_label, covert}；未收錄→中性預設（title 退回名稱）。"""
+    """回傳 {title, blurb, default_window, y_label, covert}；未收錄→中性預設（title 退回名稱）。
+
+    自家資料（``ws-`` 前綴，2026-10 P1-7）改問 ``workspace_datasets.describe``：標題＝資料版本標題·機台（畫面不印
+    內部名稱），找不到資料版本時標題寫明找不到，不拋錯。"""
+    if isinstance(name, str) and name.startswith("ws-"):
+        from . import workspace_datasets
+        return workspace_datasets.describe(name)
     d = dict(_DEFAULT)
     d.update(_CATALOG.get(name, {}))
     if not d["title"]:

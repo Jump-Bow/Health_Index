@@ -48,9 +48,12 @@ def _descriptor(frame):
                 rows=len(frame), source_rows=frame.source_row.astype(int).tolist())
 
 
-def _invalid_training_message(training, x, columns, summary):
+def _invalid_training_message(training, x, columns, summary, positions=None):
     """訓練範圍含無效值時的白話訊息（2026-10 P0-11）：指名儀表、筆數、原檔列；有宣告時附上整份資料的分類；
-    建議可以改從哪裡開始（範圍內最後一筆無效值的下一筆）。擋的條件不變。"""
+    建議可以改從哪裡開始（範圍內最後一筆無效值的下一筆）。擋的條件不變。
+
+    positions（P1-M4 收尾，建模精靈用）：每列在精靈第②關滑桿上的位置（這個機台的第幾筆，0 起算）。精靈沒有時間
+    輸入欄，建議改用滑桿位置說，並寫明原檔列號與滑桿位置的對應；沒給（資料管理「建立候選」）時原文不變。"""
     found = invalid_points(x, training.source_row.to_numpy(), columns, columns)
     declared = (summary or {}).get('declared_invalid') or {}
     parts = []
@@ -62,13 +65,44 @@ def _invalid_training_message(training, x, columns, summary):
                 [f"超出量測極限 {d['out_of_range']} 筆"] if d['out_of_range'] else [])
             text += f"；此資料版本依宣告標為無效：整份資料{'、'.join(kinds)}"
         parts.append(text + '）')
-    last = int(np.flatnonzero(~np.isfinite(x).all(axis=1))[-1])
+    bad_rows = np.flatnonzero(~np.isfinite(x).all(axis=1))
+    last = int(bad_rows[-1])
     advice = '請改選其他範圍。'
-    if last + 1 < len(training):
+    if positions is not None:
+        pos = np.asarray(positions)[bad_rows]
+        where = rows_text({'rows': int(pos.size), 'source_rows': [int(r) for r in pos[:5]], 'last_row': int(pos[-1])})
+        advice = (f"對照第②關的滑桿：這些無效值在滑桿位置 {where}（滑桿位置是這個機台資料的第幾筆，從 0 起算；"
+                  "原檔列號從檔案第 1 列表頭算起，兩者不同）。")
+        advice += (f"可把滑桿起點移到 {int(pos[-1]) + 1} 或之後重選，或改選其他範圍。" if last + 1 < len(training)
+                   else f"可把滑桿終點移到 {int(pos[0])} 或之前重選，或改選其他範圍。")
+    elif last + 1 < len(training):
         t = training.timestamp.iloc[last + 1]
         advice = (f"可改從 {t.tz_convert('Asia/Taipei').strftime('%Y-%m-%d %H:%M')}（台灣時間）開始（輸入欄填 {t.isoformat()}）"
                   '，或改選其他範圍。')
     return f"訓練範圍內有儀表無效值：{'、'.join(parts)}。系統不補值，也不刪列拼接。{advice}"
+
+
+def training_problems(training, *, product, cadence, columns, summary, minimum, positions=None):
+    """正常基準段（訓練範圍）的規則（2026-10 P1-7，監控設計 D-9：全系統一套）：資料管理「建立候選」與建模精靈的
+    自家資料共用。從 ``prepare`` 原樣搬出，訊息逐字不變、檢查順序不變；回傳全部不符的原因（空＝可以用），
+    ``prepare`` 只拋第一條（行為與搬出前相同）。
+
+    training＝選段的列（需有 timestamp、source_row、grade_label、mode、campaign_id 與 columns）；minimum＝最少列數
+    （候選＝max(3W, 每維最少樣本×p, 30)；精靈前後各半時是它的 2 倍）。整個選段都檢查（不是只有前半）。
+    positions＝每列在建模精靈滑桿上的位置（只有精靈傳；無效值的建議改用滑桿位置說，見 _invalid_training_message）。"""
+    problems = []
+    if len(training) < minimum:
+        problems.append(f'訓練資料不足：至少 {minimum} 列，目前 {len(training)} 列。這是可運算起點，非上線驗收標準。')
+    if not training.grade_label.eq(product).all() or not training['mode'].eq('steady').all():
+        problems.append('訓練範圍含其他產品或非穩態資料；不可刪除中間列後拼接訓練。')
+    if training.campaign_id.nunique() != 1 or not np.allclose(training.timestamp.diff().dt.total_seconds().iloc[1:], cadence, rtol=0, atol=1e-6):
+        problems.append('訓練須為同一生產段、固定取樣間隔的連續資料；不可跨缺口或 campaign。')
+    x = training[list(columns)].to_numpy(dtype=float)
+    if not np.isfinite(x).all():  # 2026-10 P0-11：條件不變，訊息指名儀表、原檔列與可改用的起點
+        problems.append(_invalid_training_message(training, x, list(columns), summary, positions))
+    if np.any(np.ptp(x, axis=0) == 0):
+        problems.append('訓練參數沒有變異，請確認感測器或改選資料範圍。')
+    return problems
 
 
 def _calibration(model, messages=()):
@@ -264,18 +298,12 @@ class CandidateWorkspace(DataWorkspace):
         if (comparison.timestamp.iloc[0] - training.timestamp.iloc[-1]).total_seconds() < (w + 1) * cadence - 1e-6:
             raise ValueError(f'比較資料須較晚，且與訓練段之間至少留 {w} 個採樣間隔的空白資料。此間隔不保證統計獨立。')
         minimum = max(3 * w, model.config.min_samples_per_dim * len(model.x_columns), 30)
-        if len(training) < minimum:
-            raise ValueError(f'訓練資料不足：至少 {minimum} 列，目前 {len(training)} 列。這是可運算起點，非上線驗收標準。')
-        if not training.grade_label.eq(d['product']).all() or not training['mode'].eq('steady').all():
-            raise ValueError('訓練範圍含其他產品或非穩態資料；不可刪除中間列後拼接訓練。')
-        if training.campaign_id.nunique() != 1 or not np.allclose(training.timestamp.diff().dt.total_seconds().iloc[1:], cadence, rtol=0, atol=1e-6):
-            raise ValueError('訓練須為同一生產段、固定取樣間隔的連續資料；不可跨缺口或 campaign。')
         columns = [d['feature_map'][c] for c in model.x_columns]
-        x = training[columns].to_numpy(dtype=float)
-        if not np.isfinite(x).all():  # 2026-10 P0-11：條件不變，訊息指名儀表、原檔列與可改用的起點
-            raise ValueError(_invalid_training_message(training, x, columns, rec.get('summary')))
-        if np.any(np.ptp(x, axis=0) == 0):
-            raise ValueError('訓練參數沒有變異，請確認感測器或改選資料範圍。')
+        # 2026-10 P1-7：規則抽成 training_problems（建模精靈的自家資料共用）；只拋第一條，與搬出前相同
+        problems = training_problems(training, product=d['product'], cadence=cadence, columns=columns,
+                                     summary=rec.get('summary'), minimum=minimum)
+        if problems:
+            raise ValueError(problems[0])
         # M1 used the identical frozen contract and anchor. Reuse only coverage,
         # never its outcomes to choose training rows or certify them as golden.
         coverage = [p for p in report['result']['points'] if _time(p['timestamp']) >= comparison.timestamp.iloc[0]

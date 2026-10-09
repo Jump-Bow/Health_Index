@@ -1,6 +1,6 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 from dash import dcc, html, Output
-from health_index.deploy import policy
+from health_index.deploy import catalog, policy
 from health_index.deploy.events import SEVERITY_ZH, IncidentStore, closed_by_text, history_lines
 
 BLUE = "#2457a7"
@@ -204,6 +204,62 @@ def shell(old_layout):
             html.Footer("ProcessGuard · 虛擬量測提供判讀證據，處置由工程師依現場程序確認。", className="pg-footer"),
         ], id="pg-main", className="pg-main"),
     ], id="pg-controls", className="pg-controls")], className="pg-app")
+
+
+def dataset_title(name):
+    """畫面顯示資料源一律用標題（2026-10 P1-7，監控設計 §5.1）：自家資料＝資料版本標題·機台，不印內部名稱
+    （ws-…）；示範資料＝目錄標題。讀不到時退回名稱，不拋錯。"""
+    try:
+        return str(catalog.describe(name)["title"] or name)
+    except Exception:  # noqa: BLE001 - 只影響顯示文字
+        return str(name)
+
+
+def own_data_notes(acc, provenance=None):
+    """自家資料（沒有標準答案）第④關驗收卡要醒目寫出的限制（2026-10 P1-7，監控設計 §5.2 第④關、T-W14）。
+
+    依實際的驗收紀錄寫：誤報只量了基準段後半（同一期間，偏樂觀）；段外未量測；加強檢查依 D1 的實際判定（沒開時
+    直說隱性偏移多半抓不到）；偵測力未驗證；品質（Y）未評估；基準段由誰依什麼確認（provenance）。回傳文字清單。"""
+    acc = acc or {}
+    plan = acc.get("fit_plan") or {}
+    outside = (acc.get("groups") or {}).get("outside") or {}
+    lines = []
+    if plan.get("mode") != "full":
+        lines.append("正常時段會不會亂報：只量了「你確認正常的基準段後半」——這段和建模資料是同一期間，量到的誤報偏樂觀。")
+    if outside.get("source") == "unavailable" or plan.get("reason_code") == "no_truth":
+        lines.append("基準段外的正常資料：未量測（自家資料沒有標記其他已確認正常的期間），所以建模固定用前後各半。")
+    rule = acc.get("fwer_rule") or {}
+    if rule.get("enabled"):
+        lines.append("加強檢查：已開（" + _FWER_OWN_REASON.get(rule.get("reason_code"), "依加強檢查規則判定") + "）。")
+    else:
+        why = _FWER_OWN_REASON.get(rule.get("reason_code"), "依加強檢查規則判定")
+        lines.append(f"加強檢查：這次沒有開（{why}）。本系統最主要的用途——抓「每支儀表都在規格內、但彼此關係變了」的"
+                     "隱性偏移——在這個模型上多半用不上；要用它，需要一段更長的已確認正常資料。")
+    if acc.get("drift_recall") is None:
+        lines.append("抓不抓得到偏移：未驗證（沒有已知偏移的期間）。")
+    lines.append("品質（Y）：這一版只用製程參數，未評估。")
+    confirmed = (provenance or {}).get("confirmation") or {}
+    if confirmed.get("actor"):
+        lines.append(f"基準段由 {confirmed['actor']} 確認（依據：{confirmed.get('note') or '未填'}）。")
+    return lines
+
+
+_FWER_OWN_REASON = {"block_short": "基準段只用前半，太短", "block_enough": "資料前後相依，比較樣本達到門檻",
+                    "iid_fast": "資料前後不相依，計算時間在上限內", "iid_slow": "資料前後不相依，但計算時間超過上限",
+                    "no_split": "訓練資料太短，切不出比較樣本"}
+
+OWN_DATA_ACTIVATION = ("這個版本已存成待啟用。就算誤報檢查都通過，目前也不能啟用：這份資料沒有已知偏移的時段，無法驗證抓不抓得到"
+                       "偏移。這一條是自家資料本身的限制，不是操作錯誤，換選段也不會改變（其他原因見下方啟用區）。因為沒有現役模型，自動監控不會評分這條線、也不會開待辦。"
+                       "標示「效能未驗證」的試用啟用（已決定採用的做法）會在下一版提供。")
+
+
+def own_data_notice(acc, provenance=None):
+    """第④關「這個模型好不好（自家資料）」醒目框：own_data_notes 加上目前不能啟用的原因。"""
+    lines = own_data_notes(acc, provenance)
+    return html.Div([html.Strong("這個模型好不好（自家資料，沒有標準答案）"),
+                     html.Ul([html.Li(t) for t in lines], style={"margin": "4px 0"}),
+                     html.Div(OWN_DATA_ACTIVATION, style={"fontWeight": 500})],
+                    className="pg-notice warning", role="status", style={"marginTop": "6px", "fontSize": "13px"})
 
 
 def storage_notices(state):
@@ -1138,7 +1194,8 @@ def overview(data, search="", status="all", *, summary=True):
             html.P("先到監控設定新增一條製程，建立正常基準。完成後，這裡會顯示該製程的狀態與待辦。"),
             button("前往監控設定", {"type": "ui-config", "pid": "", "source": "empty"}, primary=True)], className="pg-empty")])
     search = (search or "").strip().lower()
-    assets = [a for a in all_assets if (not search or search in (a["display_name"] + a["dataset"] + (a.get("area") or "")).lower())
+    assets = [a for a in all_assets if (not search or search in (a["display_name"] + a["dataset"] + dataset_title(a["dataset"])
+                                                                 + (a.get("area") or "")).lower())
               and (status == "all" or a["status"] == status or status == "attention" and
                    (a["status"] != "healthy" or a.get("active_incidents", 0)))]
     assets.sort(key=lambda a: ({"alarm": 0, "data_unavailable": 1, "placeholder": 2}.get(a["status"], 3), a["display_name"]))
@@ -1170,7 +1227,8 @@ def overview(data, search="", status="all", *, summary=True):
                                 className=f"pg-status {state}")
         if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
-        cells = [html.Div([html.Strong(a["display_name"]), html.Small(f"{a.get('area') or '未分區'} · {a['dataset']}")]),
+        cells = [html.Div([html.Strong(a["display_name"]),
+                           html.Small(f"{a.get('area') or '未分區'} · {dataset_title(a['dataset'])}")]),
                  status_cell,
                  hi3(a["health"]) if a.get("health") is not None else "尚無有效分數",
                  html.Div([_pending_next_step(pv) if pv else STOP_GAP_NEXT_STEP if conflict
@@ -1199,7 +1257,8 @@ def settings_list(items, search="", selected=None):
     for p, model in items:
         if selected and p["id"] != selected:
             continue
-        if search and search not in (p["display_name"] + p["dataset"] + (p.get("area") or "")).lower():
+        if search and search not in (p["display_name"] + p["dataset"] + dataset_title(p["dataset"])
+                                     + (p.get("area") or "")).lower():
             continue
         pid = p["id"]
         if p.get("deleted"):
@@ -1234,7 +1293,8 @@ def settings_list(items, search="", selected=None):
                                 html.Button("改", id={"type": "ui-config", "pid": pid, "source": stop_gap_button_source("list")}, n_clicks=0,
                                             className="pg-button", style={"fontSize": "12px", "padding": "1px 8px"})])
                     if gap else None)
-        rows.append(html.Tr([html.Td([html.Strong(p["display_name"]), html.Small(f"{p.get('area') or '未分區'} · {p['dataset']}")]),
+        rows.append(html.Tr([html.Td([html.Strong(p["display_name"]),
+                                      html.Small(f"{p.get('area') or '未分區'} · {dataset_title(p['dataset'])}")]),
                             html.Td([html.Strong(version), html.Small(state),
                                      html.Small(pending_note, style={"color": AMBER}) if pending_note else None,
                                      gap_note]),

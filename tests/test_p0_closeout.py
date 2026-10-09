@@ -63,8 +63,11 @@ def test_wizard_says_which_line_it_will_add_to_and_locks_source(monkeypatch):
     同一個精靈又會開出第二條線。新精靈（按「新增製程」或為既有製程建模）時要清掉，不能沿用上一次精靈的製程。"""
     from frontend import demo_app as ui
     created = {"process_id": "tep_tp", "dataset": "tep_tp", "display_name": "反應器甲線"}
-    value, disabled, name_style, info = ui._wiz_bind({"mode": "new"}, created)
+    # P1-7 期望改變的 WHY：_wiz_bind 多了兩個輸出（第①關「資料從哪裡來？」的選擇與它的外框）。這條線已建立、資料源已鎖定時，
+    # 來源選擇也要藏起來（否則可改選資料版本、再建出第二條線），選擇值不動。原本四個輸出的期望不變。
+    value, disabled, name_style, info, source, source_box = ui._wiz_bind({"mode": "new"}, created)
     assert value is no_update and disabled is True and name_style == {"display": "none"}
+    assert source is no_update and source_box == {"display": "none"}
     assert "反應器甲線" in str(info) and "新增版本" in str(info) and "不會另開" in str(info)
     assert ui._wiz_bind({"mode": "new"}, None)[1] is False
     cb = _callback(ui.app, "_reset_wiz_created")
