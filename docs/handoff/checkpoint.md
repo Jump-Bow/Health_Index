@@ -6,18 +6,18 @@
 - **更新者**：Claude
 - **當時本週用量**：84%（Claude Max「Weekly · all models」；下次重置 2026-10-13 20:00 台灣時間）
 - **分支**：`fix/p0-2026-10`（未上傳）
-- **最新程式 commit**：2849882（P1-UI-G1）；本檔之後的 commit 只有文件
-- **工作樹**：UI-G2 實作中（Claude 背景工作流程）。若本檔沒有再更新就中斷，工作樹裡未 commit 的 UI-G2 改動是半成品：先看 `git diff`，判斷要接著做還是 `git checkout -- .` 後重做（不要直接 commit）
+- **最新程式 commit**：22edeb2（P1-UI-G2）；本檔之後的 commit 只有文件
+- **工作樹**：乾淨
 
 ## 已完成到哪裡
 
-- P0 全部、P1 自動監控 8 批（M1–M7、4b）、P1-0 每線停機門檻、P1-6 A1、P1-UI-F0（2991f1c）、P1-UI-G1（2849882）。
+- P0 全部、P1 自動監控 8 批（M1–M7、4b）、P1-0 每線停機門檻、P1-6 A1、P1-UI-F0（2991f1c）、P1-UI-G2（22edeb2）、P1-UI-G1（2849882）。
 - P2：設計完成（`designs/p2/design_final.md` 第二版定稿），**尚未實作**；13 題等使用者決定。
 
 ## 下一批
 
-- **P1 UI-G2 畫面殘留**（🟨 進行中；`README.md` §2.2 第 3 列；設計 `designs/p1/uiflow_design_final.md` §5、§9 G2）。
-- 之後依 `README.md` §2.2 順序：P1-6 A2 → P1-6 C1 → UI-G3 → P1-6 D → …
+- **P1-6 A2 換線回來：畫面、CSV、移除 region**（`README.md` §2.2 第 4 列；設計 `designs/p1/reentry_design_final3.md` §10 A2＋`reentry_addendum.md`）。
+- 之後依 `README.md` §2.2 順序：P1-6 C1 → UI-G3 → P1-6 D → P1-6 A3 → …
 
 ## 等使用者的事
 
