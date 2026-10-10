@@ -1,0 +1,40 @@
+{
+ "n_golden_y": 150,
+ "golden_lag1_autocorr_normal_scores": 0.236,
+ "golden_y_sd": 0.4196,
+ "C8": {
+  "phi_used": [
+   0.326
+  ],
+  "h": 13.182,
+  "d": 0.887
+ },
+ "A_clean_3300_3600_shift0.0": {
+  "n_y": 15,
+  "C0_alarm": false,
+  "C0_first": null,
+  "C8_alarm": false,
+  "C8_first": null
+ },
+ "A_residual_drift_3900_4200_shift0.0": {
+  "n_y": 15,
+  "C0_alarm": false,
+  "C0_first": null,
+  "C8_alarm": false,
+  "C8_first": null
+ },
+ "A_clean_3300_3600_shift1.0": {
+  "n_y": 15,
+  "C0_alarm": true,
+  "C0_first": 5,
+  "C8_alarm": false,
+  "C8_first": null
+ },
+ "A_clean_3300_3600_shift2.0": {
+  "n_y": 15,
+  "C0_alarm": true,
+  "C0_first": 3,
+  "C8_alarm": true,
+  "C8_first": 5
+ }
+}

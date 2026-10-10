@@ -1,0 +1,51 @@
+{
+ "window": 60,
+ "n_windows_outside_golden": 95,
+ "sigma_y_golden": 16.661,
+ "current_rule_evaluations": 0,
+ "normal": {
+  "evaluations": 47,
+  "single_flag_frac": 0.0,
+  "persisted_count": 0,
+  "median_rows_span": 101.0
+ },
+ "resid_sd_train": 3.829,
+ "resid_sd_holdout": 4.325,
+ "band_half": 8.142,
+ "shift_1.0sigma_y": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": 0,
+  "first_persisted_eval": 1,
+  "flag_frac_after": 0.957
+ },
+ "shift_2.0sigma_y": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": 0,
+  "first_persisted_eval": 1,
+  "flag_frac_after": 1.0
+ },
+ "shift_1.0sigma_resid": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": null,
+  "first_persisted_eval": null,
+  "flag_frac_after": 0.0
+ },
+ "shift_2.0sigma_resid": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": 0,
+  "first_persisted_eval": null,
+  "flag_frac_after": 0.043
+ },
+ "shift_3.0sigma_resid": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": 0,
+  "first_persisted_eval": 1,
+  "flag_frac_after": 0.348
+ },
+ "shift_4.0sigma_resid": {
+  "evaluations_after_shift": 23,
+  "first_flag_eval": 0,
+  "first_persisted_eval": 1,
+  "flag_frac_after": 1.0
+ }
+}

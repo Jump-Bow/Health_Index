@@ -1,0 +1,37 @@
+[
+ {
+  "dataset": "ccpp",
+  "n_y": 3827,
+  "p": 4,
+  "blocked_cv_r2": 0.9287,
+  "elapsed_s": 0.02
+ },
+ {
+  "dataset": "ccpp_sparse20",
+  "n_y": 192,
+  "p": 4,
+  "blocked_cv_r2": 0.9386,
+  "elapsed_s": 0.19
+ },
+ {
+  "dataset": "tep_tp",
+  "n_y": 150,
+  "p": 22,
+  "blocked_cv_r2": -0.0008,
+  "elapsed_s": 0.36
+ },
+ {
+  "dataset": "tep",
+  "n_y": 30,
+  "p": 22,
+  "blocked_cv_r2": -0.0384,
+  "elapsed_s": 0.11
+ },
+ {
+  "dataset": "ccpp_sparse20（Y 打亂負對照）",
+  "n_y": 192,
+  "p": 4,
+  "blocked_cv_r2": -0.0288,
+  "elapsed_s": 0.45
+ }
+]

@@ -1,0 +1,20 @@
+{
+ "designer_seeds70000_C8A": {
+  "fa": 0.07,
+  "k": 7,
+  "n": 100,
+  "arma_selected": 91
+ },
+ "new_seeds90800_C8A": {
+  "fa": 0.06666666666666667,
+  "k": 10,
+  "n": 150,
+  "arma_selected": 134
+ },
+ "new_seeds90800_C8": {
+  "fa": 0.3933333333333333,
+  "k": 59,
+  "n": 150,
+  "arma_selected": 0
+ }
+}

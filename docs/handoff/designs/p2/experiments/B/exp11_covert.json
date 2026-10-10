@@ -1,0 +1,17 @@
+{
+ "covert_mirror(500)": {
+  "Q1": 469,
+  "Q2": 465,
+  "SPEX_loo": 463,
+  "Q1b": 499,
+  "Q2b": 499,
+  "SPEX_box": 499,
+  "Q1c": 500,
+  "Q2c": 500,
+  "SPEX_ins": 500,
+  "P0": 482,
+  "P1": 127,
+  "P2": 40
+ },
+ "univariate_all_within_3sd": 452
+}

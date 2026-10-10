@@ -1,0 +1,120 @@
+{
+ "S": 20,
+ "NSEG": 60,
+ "REPS": 4000,
+ "target": 0.05,
+ "beta_mu0.03_rho0.0": {
+  "pooled_pass": 0.9762,
+  "boot_pass": 0.9875,
+  "guard_pass": 0.9428,
+  "per_seed_fail_any": 0.038
+ },
+ "beta_mu0.03_rho0.05": {
+  "pooled_pass": 0.8402,
+  "boot_pass": 0.6565,
+  "guard_pass": 0.272,
+  "per_seed_fail_any": 0.7275
+ },
+ "beta_mu0.03_rho0.2": {
+  "pooled_pass": 0.7472,
+  "boot_pass": 0.4845,
+  "guard_pass": 0.1525,
+  "per_seed_fail_any": 0.8475
+ },
+ "beta_mu0.03_rho0.5": {
+  "pooled_pass": 0.6775,
+  "boot_pass": 0.4647,
+  "guard_pass": 0.2598,
+  "per_seed_fail_any": 0.7402
+ },
+ "beta_mu0.05_rho0.0": {
+  "pooled_pass": 0.0442,
+  "boot_pass": 0.0813,
+  "guard_pass": 0.0398,
+  "per_seed_fail_any": 0.4497
+ },
+ "beta_mu0.05_rho0.05": {
+  "pooled_pass": 0.2028,
+  "boot_pass": 0.1095,
+  "guard_pass": 0.0468,
+  "per_seed_fail_any": 0.9453
+ },
+ "beta_mu0.05_rho0.2": {
+  "pooled_pass": 0.363,
+  "boot_pass": 0.1673,
+  "guard_pass": 0.034,
+  "per_seed_fail_any": 0.966
+ },
+ "beta_mu0.05_rho0.5": {
+  "pooled_pass": 0.4345,
+  "boot_pass": 0.2477,
+  "guard_pass": 0.0938,
+  "per_seed_fail_any": 0.9062
+ },
+ "beta_mu0.06_rho0.0": {
+  "pooled_pass": 0.0005,
+  "boot_pass": 0.0008,
+  "guard_pass": 0.0005,
+  "per_seed_fail_any": 0.754
+ },
+ "beta_mu0.06_rho0.05": {
+  "pooled_pass": 0.0565,
+  "boot_pass": 0.032,
+  "guard_pass": 0.0112,
+  "per_seed_fail_any": 0.9815
+ },
+ "beta_mu0.06_rho0.2": {
+  "pooled_pass": 0.216,
+  "boot_pass": 0.0805,
+  "guard_pass": 0.0152,
+  "per_seed_fail_any": 0.9848
+ },
+ "beta_mu0.06_rho0.5": {
+  "pooled_pass": 0.3362,
+  "boot_pass": 0.1797,
+  "guard_pass": 0.0648,
+  "per_seed_fail_any": 0.9353
+ },
+ "beta_mu0.08_rho0.0": {
+  "pooled_pass": 0.0,
+  "boot_pass": 0.0,
+  "guard_pass": 0.0,
+  "per_seed_fail_any": 0.9892
+ },
+ "beta_mu0.08_rho0.05": {
+  "pooled_pass": 0.0015,
+  "boot_pass": 0.001,
+  "guard_pass": 0.0008,
+  "per_seed_fail_any": 0.9982
+ },
+ "beta_mu0.08_rho0.2": {
+  "pooled_pass": 0.0598,
+  "boot_pass": 0.0217,
+  "guard_pass": 0.004,
+  "per_seed_fail_any": 0.9958
+ },
+ "beta_mu0.08_rho0.5": {
+  "pooled_pass": 0.1798,
+  "boot_pass": 0.0805,
+  "guard_pass": 0.0175,
+  "per_seed_fail_any": 0.9825
+ },
+ "one_bad_seed_p0.2": {
+  "pooled_pass": 1.0,
+  "boot_pass": 0.9798,
+  "guard_pass": 0.0302,
+  "per_seed_fail_any": 0.9698
+ },
+ "one_bad_seed_p0.3": {
+  "pooled_pass": 1.0,
+  "boot_pass": 0.5827,
+  "guard_pass": 0.0,
+  "per_seed_fail_any": 1.0
+ },
+ "one_bad_seed_p0.5": {
+  "pooled_pass": 0.9942,
+  "boot_pass": 0.0047,
+  "guard_pass": 0.0,
+  "per_seed_fail_any": 1.0
+ }
+}

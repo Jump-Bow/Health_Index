@@ -1,0 +1,160 @@
+{
+ "iid_step1": {
+  "C8": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 13.0
+  },
+  "C8P": {
+   "pre": 2,
+   "miss": 0,
+   "median_delay": 13.0
+  },
+  "C8A": {
+   "pre": 2,
+   "miss": 1,
+   "median_delay": 13.0
+  }
+ },
+ "iid_step2": {
+  "C8": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 5.0
+  },
+  "C8P": {
+   "pre": 2,
+   "miss": 0,
+   "median_delay": 5.0
+  },
+  "C8A": {
+   "pre": 2,
+   "miss": 1,
+   "median_delay": 5.0
+  }
+ },
+ "iid_drift1.5": {
+  "C8": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 77.0
+  },
+  "C8P": {
+   "pre": 2,
+   "miss": 0,
+   "median_delay": 77.5
+  },
+  "C8A": {
+   "pre": 2,
+   "miss": 1,
+   "median_delay": 77.0
+  }
+ },
+ "0.6_step1": {
+  "C8": {
+   "pre": 0,
+   "miss": 3,
+   "median_delay": 58.0
+  },
+  "C8P": {
+   "pre": 1,
+   "miss": 2,
+   "median_delay": 58.0
+  },
+  "C8A": {
+   "pre": 0,
+   "miss": 3,
+   "median_delay": 58.0
+  }
+ },
+ "0.6_step2": {
+  "C8": {
+   "pre": 0,
+   "miss": 0,
+   "median_delay": 15.0
+  },
+  "C8P": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 15.0
+  },
+  "C8A": {
+   "pre": 0,
+   "miss": 0,
+   "median_delay": 15.0
+  }
+ },
+ "0.6_drift1.5": {
+  "C8": {
+   "pre": 0,
+   "miss": 7,
+   "median_delay": 110.0
+  },
+  "C8P": {
+   "pre": 1,
+   "miss": 7,
+   "median_delay": 109.5
+  },
+  "C8A": {
+   "pre": 0,
+   "miss": 8,
+   "median_delay": 109.5
+  }
+ },
+ "arma0.95_step1": {
+  "C8": {
+   "pre": 7,
+   "miss": 22,
+   "median_delay": 56.0
+  },
+  "C8P": {
+   "pre": 5,
+   "miss": 44,
+   "median_delay": 58.0
+  },
+  "C8A": {
+   "pre": 3,
+   "miss": 64,
+   "median_delay": 82.0
+  }
+ },
+ "arma0.95_step2": {
+  "C8": {
+   "pre": 7,
+   "miss": 0,
+   "median_delay": 23.0
+  },
+  "C8P": {
+   "pre": 5,
+   "miss": 9,
+   "median_delay": 29.5
+  },
+  "C8A": {
+   "pre": 3,
+   "miss": 29,
+   "median_delay": 58.5
+  }
+ },
+ "arma0.95_drift1.5": {
+  "C8": {
+   "pre": 7,
+   "miss": 26,
+   "median_delay": 99.0
+  },
+  "C8P": {
+   "pre": 5,
+   "miss": 47,
+   "median_delay": 105.0
+  },
+  "C8A": {
+   "pre": 3,
+   "miss": 69,
+   "median_delay": 124.5
+  }
+ },
+ "_meta": {
+  "NS": 100,
+  "alpha": 0.09516258196404048,
+  "seconds": 567.2
+ }
+}

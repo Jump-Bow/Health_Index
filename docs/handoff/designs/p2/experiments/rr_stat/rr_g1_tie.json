@@ -1,0 +1,66 @@
+{
+ "fa_q0.5_iid_left": {
+  "fa": 48,
+  "n": 200
+ },
+ "fa_q0.5_iid_mid": {
+  "fa": 11,
+  "n": 200
+ },
+ "fa_q1_iid_left": {
+  "fa": 168,
+  "n": 200
+ },
+ "fa_q1_iid_mid": {
+  "fa": 29,
+  "n": 200
+ },
+ "fa_q0.5_ar0.6_left": {
+  "fa": 44,
+  "n": 200
+ },
+ "fa_q0.5_ar0.6_mid": {
+  "fa": 14,
+  "n": 200
+ },
+ "fa_q0.25_iid_left": {
+  "fa": 20,
+  "n": 200
+ },
+ "fa_q0.25_iid_mid": {
+  "fa": 13,
+  "n": 200
+ },
+ "fa_iid_left": {
+  "fa": 13,
+  "n": 200
+ },
+ "fa_iid_mid": {
+  "fa": 13,
+  "n": 200
+ },
+ "det_q0.5_iid_step1.0_left": {
+  "pre": 8,
+  "miss": 2,
+  "n": 100,
+  "median_delay": 26.0
+ },
+ "det_q0.5_iid_step2.0_left": {
+  "pre": 8,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 6.0
+ },
+ "det_q0.5_iid_step1.0_mid": {
+  "pre": 1,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 16.0
+ },
+ "det_q0.5_iid_step2.0_mid": {
+  "pre": 1,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 5.0
+ }
+}

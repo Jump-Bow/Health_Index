@@ -1,0 +1,32 @@
+{
+ "arma_slow_plus_noise_m200_H200": {
+  "P_any_alarm": 0.36,
+  "P_alarm_in_first200": 0.36,
+  "claimed_if_every2000": 0.095,
+  "n": 100
+ },
+ "ar1_095_m200_H200": {
+  "P_any_alarm": 0.14,
+  "P_alarm_in_first200": 0.14,
+  "claimed_if_every2000": 0.095,
+  "n": 100
+ },
+ "iid_m200_H2000": {
+  "P_any_alarm": 0.35,
+  "P_alarm_in_first200": 0.08,
+  "claimed_if_every2000": 0.632,
+  "n": 100
+ },
+ "ar1_06_m200_H2000": {
+  "P_any_alarm": 0.4,
+  "P_alarm_in_first200": 0.1,
+  "claimed_if_every2000": 0.632,
+  "n": 100
+ },
+ "arma_slow_plus_noise_m200_H2000": {
+  "P_any_alarm": 0.85,
+  "P_alarm_in_first200": 0.37,
+  "claimed_if_every2000": 0.632,
+  "n": 100
+ }
+}

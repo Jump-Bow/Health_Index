@@ -1,0 +1,28 @@
+{
+ "n_golden": 30,
+ "p": 44,
+ "n_test": 15,
+ "limits": {
+  "ins": 14.465138783512092,
+  "loo": 57.42294542964377,
+  "box": 17.283282078964778
+ },
+ "loo_seconds_incl_full_refits": 0.2,
+ "flags": {
+  "Q1": 2,
+  "Q2": 2,
+  "SPEX_loo": 0,
+  "Q1b": 15,
+  "Q2b": 15,
+  "SPEX_box": 15,
+  "Q1c": 15,
+  "Q2c": 15,
+  "SPEX_ins": 15,
+  "P0": 10,
+  "P1": 2,
+  "P2": 2
+ },
+ "loo_svd_only_n20_p44_s": 0.002,
+ "loo_svd_only_n100_p200_s": 1.664,
+ "loo_svd_only_n300_p400_s": 11.768
+}

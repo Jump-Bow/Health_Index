@@ -1,0 +1,12 @@
+iid step1 {'C8G': {'pre': 1, 'miss': 0, 'median_delay': 13.0}} 17
+iid step2 {'C8G': {'pre': 1, 'miss': 0, 'median_delay': 5.0}} 35
+iid drift1.5 {'C8G': {'pre': 1, 'miss': 0, 'median_delay': 77.0}} 52
+0.6 step1 {'C8G': {'pre': 0, 'miss': 3, 'median_delay': 58.0}} 68
+0.6 step2 {'C8G': {'pre': 0, 'miss': 0, 'median_delay': 15.0}} 83
+0.6 drift1.5 {'C8G': {'pre': 0, 'miss': 7, 'median_delay': 110.0}} 99
+arma0.95 step1 {'C8G': {'pre': 6, 'miss': 45, 'median_delay': 62.0}} 129
+arma0.95 step2 {'C8G': {'pre': 6, 'miss': 17, 'median_delay': 25.0}} 158
+arma0.95 drift1.5 {'C8G': {'pre': 6, 'miss': 46, 'median_delay': 103.5}} 187
+arma0.9 step1 {'C8G': {'pre': 3, 'miss': 37, 'median_delay': 60.0}} 218
+arma0.9 step2 {'C8G': {'pre': 3, 'miss': 4, 'median_delay': 26.0}} 251
+arma0.9 drift1.5 {'C8G': {'pre': 3, 'miss': 40, 'median_delay': 110.0}} 282

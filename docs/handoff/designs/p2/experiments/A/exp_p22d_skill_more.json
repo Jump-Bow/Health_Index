@@ -1,0 +1,35 @@
+[
+ {
+  "dataset": "synthetic",
+  "kw": {
+   "seed": 5,
+   "drift_strength": 1.2
+  },
+  "n_y": 15,
+  "p": 10,
+  "blocked_cv_r2": 0.224
+ },
+ {
+  "dataset": "synthetic",
+  "kw": {
+   "seed": 0
+  },
+  "n_y": 15,
+  "p": 10,
+  "blocked_cv_r2": 0.8667
+ },
+ {
+  "dataset": "steel",
+  "kw": {},
+  "n_y": 14016,
+  "p": 4,
+  "blocked_cv_r2": 0.9096
+ },
+ {
+  "dataset": "ccpp_covert",
+  "kw": {},
+  "n_y": 3827,
+  "p": 4,
+  "blocked_cv_r2": 0.9287
+ }
+]

@@ -1,0 +1,5 @@
+{"phi": 0.0, "m": 200, "marginal": "gauss", "drift": "none", "C0": {"P_any_alarm_in_200": 0.367}, "C3": {"P_any_alarm_in_200": 0.087}, "C3b": {"P_any_alarm_in_200": 0.087}}
+{"phi": 0.3, "m": 200, "marginal": "gauss", "drift": "none", "C0": {"P_any_alarm_in_200": 0.87}, "C3": {"P_any_alarm_in_200": 0.193}, "C3b": {"P_any_alarm_in_200": 0.16}}
+{"phi": 0.6, "m": 200, "marginal": "gauss", "drift": "none", "C0": {"P_any_alarm_in_200": 0.993}, "C3": {"P_any_alarm_in_200": 0.173}, "C3b": {"P_any_alarm_in_200": 0.123}}
+{"phi": 0.8, "m": 200, "marginal": "gauss", "drift": "none", "C0": {"P_any_alarm_in_200": 1.0}, "C3": {"P_any_alarm_in_200": 0.207}, "C3b": {"P_any_alarm_in_200": 0.113}}
+{"phi": 0.9, "m": 200, "marginal": "gauss", "drift": "none", "C0": {"P_any_alarm_in_200": 1.0}, "C3": {"P_any_alarm_in_200": 0.197}, "C3b": {"P_any_alarm_in_200": 0.11}}

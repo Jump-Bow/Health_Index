@@ -1,0 +1,224 @@
+{
+ "iid_step1_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 14.0
+ },
+ "iid_step1_C8A": {
+  "pre": 1,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 15.0
+ },
+ "iid_step2_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 5.0
+ },
+ "iid_step2_C8A": {
+  "pre": 1,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 5.0
+ },
+ "iid_drift1.5_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 76.0
+ },
+ "iid_drift1.5_C8A": {
+  "pre": 1,
+  "miss": 3,
+  "n": 100,
+  "median_delay": 75.5
+ },
+ "slow0.95_1_step1_C8": {
+  "pre": 9,
+  "miss": 23,
+  "n": 100,
+  "median_delay": 48.0
+ },
+ "slow0.95_1_step1_C8A": {
+  "pre": 2,
+  "miss": 70,
+  "n": 100,
+  "median_delay": 95.0
+ },
+ "slow0.95_1_step2_C8": {
+  "pre": 9,
+  "miss": 4,
+  "n": 100,
+  "median_delay": 22.0
+ },
+ "slow0.95_1_step2_C8A": {
+  "pre": 2,
+  "miss": 25,
+  "n": 100,
+  "median_delay": 65.0
+ },
+ "slow0.95_1_drift1.5_C8": {
+  "pre": 9,
+  "miss": 26,
+  "n": 100,
+  "median_delay": 102.0
+ },
+ "slow0.95_1_drift1.5_C8A": {
+  "pre": 2,
+  "miss": 74,
+  "n": 100,
+  "median_delay": 101.5
+ },
+ "slow0.95_3_step1_C8": {
+  "pre": 4,
+  "miss": 46,
+  "n": 100,
+  "median_delay": 82.5
+ },
+ "slow0.95_3_step1_C8A": {
+  "pre": 0,
+  "miss": 73,
+  "n": 100,
+  "median_delay": 101.0
+ },
+ "slow0.95_3_step2_C8": {
+  "pre": 4,
+  "miss": 11,
+  "n": 100,
+  "median_delay": 56.0
+ },
+ "slow0.95_3_step2_C8A": {
+  "pre": 0,
+  "miss": 36,
+  "n": 100,
+  "median_delay": 89.5
+ },
+ "slow0.95_3_drift1.5_C8": {
+  "pre": 4,
+  "miss": 52,
+  "n": 100,
+  "median_delay": 100.5
+ },
+ "slow0.95_3_drift1.5_C8A": {
+  "pre": 0,
+  "miss": 74,
+  "n": 100,
+  "median_delay": 113.5
+ },
+ "lots40_step1_C8": {
+  "pre": 30,
+  "miss": 22,
+  "n": 100,
+  "median_delay": 30.0
+ },
+ "lots40_step1_C8A": {
+  "pre": 14,
+  "miss": 48,
+  "n": 100,
+  "median_delay": 53.5
+ },
+ "lots40_step2_C8": {
+  "pre": 30,
+  "miss": 3,
+  "n": 100,
+  "median_delay": 14.0
+ },
+ "lots40_step2_C8A": {
+  "pre": 14,
+  "miss": 17,
+  "n": 100,
+  "median_delay": 22.0
+ },
+ "lots40_drift1.5_C8": {
+  "pre": 30,
+  "miss": 26,
+  "n": 100,
+  "median_delay": 78.0
+ },
+ "lots40_drift1.5_C8A": {
+  "pre": 14,
+  "miss": 53,
+  "n": 100,
+  "median_delay": 108.0
+ },
+ "season6_step1_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 8.0
+ },
+ "season6_step1_C8A": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 8.0
+ },
+ "season6_step2_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 3.0
+ },
+ "season6_step2_C8A": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 3.0
+ },
+ "season6_drift1.5_C8": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 66.0
+ },
+ "season6_drift1.5_C8A": {
+  "pre": 0,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 66.0
+ },
+ "q0.5_iid_step1_C8": {
+  "pre": 9,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 26.0
+ },
+ "q0.5_iid_step1_C8A": {
+  "pre": 8,
+  "miss": 2,
+  "n": 100,
+  "median_delay": 26.0
+ },
+ "q0.5_iid_step2_C8": {
+  "pre": 9,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 6.0
+ },
+ "q0.5_iid_step2_C8A": {
+  "pre": 8,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 6.0
+ },
+ "q0.5_iid_drift1.5_C8": {
+  "pre": 9,
+  "miss": 0,
+  "n": 100,
+  "median_delay": 71.0
+ },
+ "q0.5_iid_drift1.5_C8A": {
+  "pre": 8,
+  "miss": 1,
+  "n": 100,
+  "median_delay": 71.0
+ },
+ "_meta": {
+  "NS": 100,
+  "alpha": 0.1,
+  "seconds": 95.7,
+  "seeds": "90000+ (fa), 91000+ (det)"
+ }
+}

@@ -1,0 +1,284 @@
+{
+ "n_seed": 20,
+ "H": 200,
+ "alpha_target": 0.1,
+ "rows": [
+  {
+   "phi": 0.0,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 0.35
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.05
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.05
+   }
+  },
+  {
+   "phi": 0.3,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 0.75
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.1
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.1
+   }
+  },
+  {
+   "phi": 0.6,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.1
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.15
+   }
+  },
+  {
+   "phi": 0.8,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.1
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.15
+   }
+  },
+  {
+   "phi": 0.9,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.1
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.2
+   }
+  },
+  {
+   "phi": 0.0,
+   "m": 60,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 0.4
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.05
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.05
+   }
+  },
+  {
+   "phi": 0.3,
+   "m": 60,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 0.7
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.2
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.2
+   }
+  },
+  {
+   "phi": 0.6,
+   "m": 60,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.2
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.15
+   }
+  },
+  {
+   "phi": 0.8,
+   "m": 60,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.2
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.3
+   }
+  },
+  {
+   "phi": 0.9,
+   "m": 60,
+   "marginal": "gauss",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.25
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.35
+   }
+  },
+  {
+   "phi": 0.6,
+   "m": 200,
+   "marginal": "gamma2",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 1.0
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.45
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.65
+   }
+  },
+  {
+   "phi": 0.0,
+   "m": 200,
+   "marginal": "gamma2",
+   "drift": "none",
+   "C0": {
+    "P_any_alarm_in_200": 0.4
+   },
+   "C1": {
+    "P_any_alarm_in_200": 0.75
+   },
+   "C2": {
+    "P_any_alarm_in_200": 0.75
+   }
+  },
+  {
+   "phi": 0.0,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "creep",
+   "C0": {
+    "pre_drift_alarm": 2,
+    "missed": 0,
+    "n_detected": 18,
+    "median_delay": 63.0
+   },
+   "C1": {
+    "pre_drift_alarm": 0,
+    "missed": 0,
+    "n_detected": 20,
+    "median_delay": 71.0
+   },
+   "C2": {
+    "pre_drift_alarm": 0,
+    "missed": 0,
+    "n_detected": 20,
+    "median_delay": 71.0
+   }
+  },
+  {
+   "phi": 0.6,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "creep",
+   "C0": {
+    "pre_drift_alarm": 16,
+    "missed": 0,
+    "n_detected": 4,
+    "median_delay": 10.0
+   },
+   "C1": {
+    "pre_drift_alarm": 0,
+    "missed": 3,
+    "n_detected": 17,
+    "median_delay": 93.0
+   },
+   "C2": {
+    "pre_drift_alarm": 0,
+    "missed": 6,
+    "n_detected": 14,
+    "median_delay": 78.0
+   }
+  },
+  {
+   "phi": 0.0,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "step",
+   "C0": {
+    "pre_drift_alarm": 2,
+    "missed": 0,
+    "n_detected": 18,
+    "median_delay": 7.0
+   },
+   "C1": {
+    "pre_drift_alarm": 0,
+    "missed": 0,
+    "n_detected": 20,
+    "median_delay": 12.5
+   },
+   "C2": {
+    "pre_drift_alarm": 0,
+    "missed": 0,
+    "n_detected": 20,
+    "median_delay": 12.5
+   }
+  },
+  {
+   "phi": 0.6,
+   "m": 200,
+   "marginal": "gauss",
+   "drift": "step",
+   "C0": {
+    "pre_drift_alarm": 16,
+    "missed": 0,
+    "n_detected": 4,
+    "median_delay": 7.0
+   },
+   "C1": {
+    "pre_drift_alarm": 0,
+    "missed": 3,
+    "n_detected": 17,
+    "median_delay": 39.0
+   },
+   "C2": {
+    "pre_drift_alarm": 0,
+    "missed": 5,
+    "n_detected": 15,
+    "median_delay": 25.0
+   }
+  }
+ ],
+ "elapsed_s": 50.2
+}

@@ -1,0 +1,340 @@
+{
+ "indpensim": {
+  "normal_21_30": {
+   "n": 10,
+   "P0": 8,
+   "P1": 2,
+   "P2": 1,
+   "meta": {
+    "n": 20,
+    "A": 5,
+    "lev_lim": 0.9,
+    "k": 8,
+    "Zdim": 8,
+    "spe_available": false,
+    "t2_lim_insample": 16.946995797340115,
+    "t2_lim_F": 59.841558235270846,
+    "reduced": true
+   }
+  },
+  "normal_detail": {
+   "batch_21": {
+    "t2": 2.8,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.123,
+    "lev_over": false,
+    "yhat": 23.53,
+    "yr_out": false,
+    "g3_top_current": null,
+    "lev_top_score_space": "Heating/cooling water flow rate(Fc:L/h)"
+   },
+   "batch_22": {
+    "t2": 9.2,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.229,
+    "lev_over": false,
+    "yhat": 32.89,
+    "yr_out": false,
+    "g3_top_current": "Oxygen Uptake Rate(OUR:(g min^{-1}))",
+    "lev_top_score_space": "Oxygen in percent in off-gas(O2:O2  (%))"
+   },
+   "batch_23": {
+    "t2": 15.4,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.541,
+    "lev_over": false,
+    "yhat": 34.97,
+    "yr_out": false,
+    "g3_top_current": "Oxygen in percent in off-gas(O2:O2  (%))",
+    "lev_top_score_space": "PAA flow(Fpaa:PAA flow (L/h))"
+   },
+   "batch_24": {
+    "t2": 2.3,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.127,
+    "lev_over": false,
+    "yhat": 15.5,
+    "yr_out": false,
+    "g3_top_current": "Acid flow rate(Fa:L/h)",
+    "lev_top_score_space": "Acid flow rate(Fa:L/h)"
+   },
+   "batch_25": {
+    "t2": 18.5,
+    "t2_insample_over": true,
+    "t2_F_over": false,
+    "spe_over_noise": true,
+    "lev_score": 0.517,
+    "lev_over": false,
+    "yhat": 12.5,
+    "yr_out": false,
+    "g3_top_current": null,
+    "lev_top_score_space": "PAA flow(Fpaa:PAA flow (L/h))"
+   },
+   "batch_26": {
+    "t2": 1.9,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.127,
+    "lev_over": false,
+    "yhat": 31.77,
+    "yr_out": false,
+    "g3_top_current": "Oxygen Uptake Rate(OUR:(g min^{-1}))",
+    "lev_top_score_space": "Oxygen in percent in off-gas(O2:O2  (%))"
+   },
+   "batch_27": {
+    "t2": 11.5,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.176,
+    "lev_over": false,
+    "yhat": 25.06,
+    "yr_out": false,
+    "g3_top_current": "Oxygen Uptake Rate(OUR:(g min^{-1}))",
+    "lev_top_score_space": "PAA flow(Fpaa:PAA flow (L/h))"
+   },
+   "batch_28": {
+    "t2": 4.3,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.269,
+    "lev_over": false,
+    "yhat": 22.99,
+    "yr_out": false,
+    "g3_top_current": "Acid flow rate(Fa:L/h)",
+    "lev_top_score_space": "Temperature(T:K)"
+   },
+   "batch_29": {
+    "t2": 19.8,
+    "t2_insample_over": true,
+    "t2_F_over": false,
+    "spe_over_noise": true,
+    "lev_score": 0.669,
+    "lev_over": false,
+    "yhat": 37.22,
+    "yr_out": true,
+    "g3_top_current": "Oxygen in percent in off-gas(O2:O2  (%))",
+    "lev_top_score_space": "PAA flow(Fpaa:PAA flow (L/h))"
+   },
+   "batch_30": {
+    "t2": 8.0,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.39,
+    "lev_over": false,
+    "yhat": 5.74,
+    "yr_out": false,
+    "g3_top_current": null,
+    "lev_top_score_space": "Acid flow rate(Fa:L/h)"
+   }
+  },
+  "operator_31_60": {
+   "n": 30,
+   "P0": 27,
+   "P1": 15,
+   "P2": 7,
+   "meta": {
+    "n": 20,
+    "A": 5,
+    "lev_lim": 0.9,
+    "k": 8,
+    "Zdim": 8,
+    "spe_available": false,
+    "t2_lim_insample": 16.946995797340115,
+    "t2_lim_F": 59.841558235270846,
+    "reduced": true
+   }
+  },
+  "apc_61_90": {
+   "n": 30,
+   "P0": 30,
+   "P1": 6,
+   "P2": 4,
+   "meta": {
+    "n": 20,
+    "A": 5,
+    "lev_lim": 0.9,
+    "k": 8,
+    "Zdim": 8,
+    "spe_available": false,
+    "t2_lim_insample": 16.946995797340115,
+    "t2_lim_F": 59.841558235270846,
+    "reduced": true
+   }
+  },
+  "fault_91_100": {
+   "n": 10,
+   "P0": 9,
+   "P1": 9,
+   "P2": 8,
+   "meta": {
+    "n": 20,
+    "A": 5,
+    "lev_lim": 0.9,
+    "k": 8,
+    "Zdim": 8,
+    "spe_available": false,
+    "t2_lim_insample": 16.946995797340115,
+    "t2_lim_F": 59.841558235270846,
+    "reduced": true
+   }
+  },
+  "fault_detail": {
+   "batch_91": {
+    "t2": 63.0,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 1.848,
+    "lev_over": true,
+    "yhat": -14.08,
+    "yr_out": true,
+    "g3_top_current": "Sugar feed rate(Fs:L/h)",
+    "lev_top_score_space": "Sugar feed rate(Fs:L/h)"
+   },
+   "batch_92": {
+    "t2": 23.6,
+    "t2_insample_over": true,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.639,
+    "lev_over": false,
+    "yhat": 7.53,
+    "yr_out": false,
+    "g3_top_current": "Acid flow rate(Fa:L/h)",
+    "lev_top_score_space": "Acid flow rate(Fa:L/h)"
+   },
+   "batch_93": {
+    "t2": 200.0,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 8.998,
+    "lev_over": true,
+    "yhat": 27.71,
+    "yr_out": false,
+    "g3_top_current": "Generated heat(Q:kJ)",
+    "lev_top_score_space": "Generated heat(Q:kJ)"
+   },
+   "batch_94": {
+    "t2": 321.6,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 13.134,
+    "lev_over": true,
+    "yhat": -11.25,
+    "yr_out": true,
+    "g3_top_current": "Oxygen in percent in off-gas(O2:O2  (%))",
+    "lev_top_score_space": "Generated heat(Q:kJ)"
+   },
+   "batch_95": {
+    "t2": 60.7,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 1.955,
+    "lev_over": true,
+    "yhat": -7.17,
+    "yr_out": true,
+    "g3_top_current": "Sugar feed rate(Fs:L/h)",
+    "lev_top_score_space": "Sugar feed rate(Fs:L/h)"
+   },
+   "batch_96": {
+    "t2": 133.5,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 5.099,
+    "lev_over": true,
+    "yhat": 21.84,
+    "yr_out": false,
+    "g3_top_current": "Generated heat(Q:kJ)",
+    "lev_top_score_space": "Generated heat(Q:kJ)"
+   },
+   "batch_97": {
+    "t2": 31.5,
+    "t2_insample_over": true,
+    "t2_F_over": false,
+    "spe_over_noise": true,
+    "lev_score": 1.893,
+    "lev_over": true,
+    "yhat": 6.24,
+    "yr_out": false,
+    "g3_top_current": "Sugar feed rate(Fs:L/h)",
+    "lev_top_score_space": "Sugar feed rate(Fs:L/h)"
+   },
+   "batch_98": {
+    "t2": 12.6,
+    "t2_insample_over": false,
+    "t2_F_over": false,
+    "spe_over_noise": false,
+    "lev_score": 0.143,
+    "lev_over": false,
+    "yhat": 31.27,
+    "yr_out": false,
+    "g3_top_current": null,
+    "lev_top_score_space": "pH(pH:pH)"
+   },
+   "batch_99": {
+    "t2": 105.5,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 6.183,
+    "lev_over": true,
+    "yhat": -14.01,
+    "yr_out": true,
+    "g3_top_current": "Oxygen in percent in off-gas(O2:O2  (%))",
+    "lev_top_score_space": "Oxygen in percent in off-gas(O2:O2  (%))"
+   },
+   "batch_100": {
+    "t2": 121.0,
+    "t2_insample_over": true,
+    "t2_F_over": true,
+    "spe_over_noise": true,
+    "lev_score": 3.804,
+    "lev_over": true,
+    "yhat": -12.63,
+    "yr_out": true,
+    "g3_top_current": "Oxygen in percent in off-gas(O2:O2  (%))",
+    "lev_top_score_space": "Oxygen in percent in off-gas(O2:O2  (%))"
+   }
+  },
+  "random30_splits_of_1_30": {
+   "n_tests": 300,
+   "P0": 187,
+   "P1": 80,
+   "P2": 44
+  }
+ },
+ "tep_quick_demo": {
+  "n": 15,
+  "P0": 10,
+  "P1": 2,
+  "P2": 2,
+  "meta": {
+   "n": 30,
+   "A": 5,
+   "lev_lim": 0.6,
+   "k": 11,
+   "Zdim": 12,
+   "spe_available": true,
+   "t2_lim_insample": 18.051864687357106,
+   "t2_lim_F": 58.28619873692355,
+   "reduced": true
+  },
+  "elapsed_s": 0.17
+ }
+}

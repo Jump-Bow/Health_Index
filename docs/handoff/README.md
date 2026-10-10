@@ -1,22 +1,60 @@
 # 交接說明：P0／P1／P2 修改計畫與進度（給接手的開發者或 Codex）
 
-本資料夾讓接手者**不靠先前的對話**就能照計畫繼續改程式與測試。內容：
+本資料夾讓接手者**不靠先前的對話**就能照計畫繼續改程式與測試。Claude 與 Codex 輪流接手時，**兩邊都只更新這裡的同一套檔案**（見 §0.3），這就是兩邊同步的方式。
+
+## 0. Codex（或任何接手者）從這裡開始
+
+### 0.1 第一步：看「目前停在哪裡」
+
+1. 開 `checkpoint.md`：最後一次更新時的分支、最新 commit、正在做哪一批、工作樹有沒有未存檔的改動（有的話 patch 放在哪裡）。
+2. `git log --oneline -5` 核對最新 commit 是否與 `checkpoint.md` 一致；不一致就以 git 為準，並先在 `progress_log.md` 補記差異。
+3. 確認使用者資料沒被動過（§4 的 sha256）。
+
+### 0.2 第二步：接著做下一批
+
+- 下一批＝§2 狀態表中**第一個 ⬜ 且「等裁決」欄已有答案**的批次。
+- 讀 `decisions_log.md`（使用者裁決，優先於設計）→ 該批的設計章節 → 照 `batch_protocol.md` 做。
+- 「等裁決」欄還沒有答案的批（P2 的 U1–U11 等，見 `pending_decisions.md`）：**先問使用者**，不要照建議自行決定；可以先做不等裁決的批。
+- 設計寫「需要另一輪設計」的情況：停下回報使用者，不要自行展開。
+
+### 0.3 每做完一批（兩邊同步的規則）
+
+1. 照 `batch_protocol.md` 驗證後 commit（每批獨立 commit）。
+2. 更新本檔 §2 狀態表（⬜→✅，填 commit）。
+3. 在 `progress_log.md` 最上面加一列：日期、誰（Claude／Codex）、批次、commit、測試數、備註。
+4. 改寫 `checkpoint.md`（目前停在哪裡、下一批是什麼）。
+5. 寫 `docs/devlog/YYYY-MM-DD.md` 一節（做了什麼／驗證／已知限制，照實寫）。
+6. 2～4 可以和該批程式放在同一個 commit，或緊接著一個 `docs(handoff)` commit。
+
+### 0.4 用量快用完時（Claude 端規則；Codex 也建議照做）
+
+- 每批開始前先看用量；**本週用量達 95% 時不再開新批**，把 `checkpoint.md` 寫成當下狀態：
+  - 正在做的批次、已做到哪一步（測試寫了沒、實作到哪、驗證結果）。
+  - 工作樹若有未完成的改動：`git diff > docs/handoff/wip/<批次>.patch`（新檔另列），連同 `checkpoint.md` 一起 commit（只 commit 文件與 patch，不 commit 半成品程式）。
+- 接手者看到 `wip/*.patch` 時：先讀 `checkpoint.md` 判斷要套用 patch 繼續，還是從頭重做該批。
+
+## 1. 本資料夾的檔案
 
 | 檔案 | 內容 |
 |---|---|
-| `README.md`（本檔） | 目前進度、剩下的批次順序、每批的做法與驗收、資料安全規則 |
-| `decisions_log.md` | 專案負責人（使用者）所有裁決的原始紀錄，**優先於任何設計文件中不同的地方** |
-| `review_report.txt` | 2026-10-06 審查報告（純文字版）；P0／P1／P2 編號、D1–D7 裁決題的出處 |
-| `batch_protocol.md` | 每一批的標準流程（先寫測試→實作→全套測試→型別比對→變異驗證→獨立複審→日誌→commit） |
-| `designs/` | 各項定稿設計（含紅隊處理表）；見下方「設計文件對照」 |
-| `tools/` | 型別檢查基線與比對腳本、變異測試腳本範本 |
+| `README.md`（本檔） | 起點、批次狀態表、每批做法摘要、資料安全、使用者偏好 |
+| `checkpoint.md` | **目前停在哪裡**（每批結束與用量達 95% 時更新） |
+| `progress_log.md` | Claude／Codex 共用的進度紀錄（每批一列，新的在上） |
+| `pending_decisions.md` | 還在等使用者決定的事（P2 的 U1–U11、外部資訊），附選項與建議 |
+| `post_p2_plan.md` | P2 之後的路線圖（尚未設計的項目、需要的輸入、建議順序） |
+| `decisions_log.md` | 使用者所有裁決的原始紀錄，**優先於任何設計文件中不同的地方** |
+| `review_report.txt` | 2026-10-06 審查報告（純文字）；P0／P1／P2 編號、D1–D7 的出處 |
+| `batch_protocol.md` | 每批標準流程（先寫測試→實作→全套測試→型別比對→變異驗證→獨立複審→日誌→commit） |
+| `designs/` | 各項定稿設計（含紅隊處理表）；P2 另附實驗腳本 `designs/p2/experiments/` |
+| `tools/` | 型別檢查基線與比對腳本、變異測試範例 |
 
-設計文件與裁決紀錄裡出現的 `scratchpad\...` 路徑，是當初在對話暫存區的位置；對應到本資料夾的檔案見下表。
+設計文件與裁決紀錄裡出現的 `scratchpad\...` 路徑，是當初在對話暫存區的位置；對應關係：`scratchpad\p0\step*\design_final.md`→`designs/p0/`，`scratchpad\p1\stopgap|monitor|reentry|uiflow\...`→`designs/p1/`，`scratchpad\p2design\...`→`designs/p2/`（`design_final.md` 為第二版定稿；`draft_*` 為原稿），`scratchpad\p0\p0_context.md`→`decisions_log.md`。
 
-## 1. 分支與已完成的工作
+## 2. 批次狀態表
 
-- 工作分支：`fix/p0-2026-10`（從 codex 新版 `a183377` 開出）。**尚未上傳（push）**，使用者指示「先不上傳」；要上傳時先問使用者推到哪個遠端（`jumpbow` 或 `origin`）。
-- 已完成並 commit（舊→新）：
+狀態：⬜ 未開始、🟨 進行中、✅ 完成。
+
+### 2.1 已完成（舊→新）
 
 | commit | 內容 | 設計 |
 |---|---|---|
@@ -39,74 +77,88 @@
 | 468f4ff | P1-M6 資料流評分、三處一致 | 同上（批次 6） |
 | f0d2ddf | P1-M7 API 資料來源 | 同上（批次 7） |
 | 3ea970c | P1-6 A1 換線回來判定核心 | designs/p1/reentry_design_final3.md＋reentry_addendum.md |
+| 92a666c | 交接資料第一版 | — |
+| （見 progress_log.md） | P1-UI-F0 資料流待辦證據不再用別的資料重算 | designs/p1/uiflow_design_final.md §9 F0 |
 
-每一批做了什麼、怎麼驗證、已知限制，寫在 `docs/devlog/2026-10-07.md`～`2026-10-10.md`。
+每批做了什麼、怎麼驗證、已知限制，寫在 `docs/devlog/2026-10-07.md` 起的各日。
 
-## 2. 剩下的批次（依序；每批獨立 commit）
+### 2.2 P1 剩餘（依序；每批獨立 commit）
 
-狀態欄：⬜ 未開始、🟨 進行中、✅ 完成（接手者每完成一批就更新本表與 devlog）。
+| 順序 | 批 | 範圍（細節見設計章節） | 設計 | 等裁決 | 狀態 |
+|---|---|---|---|---|---|
+| 1 | UI-F0 | 資料流待辦「查看異常證據」改讀已存欄位 | uiflow §9 F0 | — | ✅ |
+| 2 | UI-G1 | 全站共用：計算中鎖定、目前使用者（頁首填一次、30 分鐘閒置清除；11 月後改 Windows AD，來源集中一處）、危險動作紅色＋名義、自動捲動 | uiflow §1.1–§1.4、§9 G1 | 已裁決（Q1） | ⬜ |
+| 3 | UI-G2 | P0／P1 畫面殘留（V1–V3、V6–V11、V16） | uiflow §5、§9 G2 | — | ⬜ |
+| 4 | P1-6 A2 | 換線回來：畫面、CSV、移除 region | reentry §10 A2 | — | ⬜ |
+| 5 | P1-6 C1 | 首頁「換線回來觀察中」（static 線） | reentry §10 C1 | — | ⬜ |
+| 6 | UI-G3 | 首頁依嚴重度與未結件數排序；建模失敗不留空殼產線 | uiflow §4、§9 G3 | — | ⬜ |
+| 7 | P1-6 D | 舊畫面 :8050 退場（:8000 示範服務保留並標明僅示範）、文件 | reentry §7、§10 D | 已裁決（D7、Q-R4、Q-R6） | ⬜ |
+| 8 | P1-6 A3 | 換線回來區塊的待辦欄 | reentry §10 A3 | — | ⬜ |
+| 9 | UI-L1 | 產線明細與異常證據合併成一頁 | uiflow §2.2–§2.5、§2.8 | — | ⬜ |
+| 10 | UI-L2 | 網址與分頁（dcc.Location、上一頁、可分享連結） | uiflow §2.6 | — | ⬜ |
+| 11 | UI-L3 | 從待辦一步到儀表（偏高偏低、偏多少、單一儀表趨勢） | uiflow §3 | — | ⬜ |
+| 12 | UI-L4 | 版本時間軸（v 與 r 同一條）與步驟條 | uiflow §2.7 | — | ⬜ |
+| 13 | UI-G4 | 重選與下一步 | uiflow §6 | — | ⬜ |
+| 14 | P1-6 B | 監控寫入回歸段原因、待辦加註 | reentry §10 B | — | ⬜ |
+| 15 | P1-6 C2 | 首頁觀察中（資料流線） | reentry §10 C2 | — | ⬜ |
+| 16 | UI-G5a | 用語（英文與研究用語換白話；先盤點被程式比對、已存檔的字串） | uiflow §1.5 | — | ⬜ |
+| 17 | UI-G5b | 用語中文統一（監控對象一律叫「產線」） | uiflow §1.5 | 已裁決（Q3） | ⬜ |
+| 18 | UI-W | 8 個操作任務瀏覽器聯合走查，逐任務實數重算重選與死路 | uiflow §8.10 | — | ⬜ |
+| 19 | 清理 | 移除舊路徑（with_timeline=True、realtime_figure、"results" 舊名等） | uiflow §9 清理 | — | ⬜ |
+| 20 | T7 | 「兩段比較」能讀自家資料版本、從產線頁帶入這條線 | uiflow §0／Q2 | 已裁決（Q2：緊接著做）；**尚無細部設計，動工前先補設計** | ⬜ |
 
-### 2.1 P1 剩餘
+### 2.3 P2（預設在 P1 剩餘全部完成後開始；細節見 `designs/p2/design_final.md` §11）
 
-| 順序 | 批 | 範圍（細節見設計文件章節） | 設計 | 狀態 |
+| 順序 | 批 | 範圍 | 等裁決（見 pending_decisions.md） | 狀態 |
 |---|---|---|---|---|
-| 1 | UI-F0 | 資料流待辦「查看異常證據」改讀待辦已存欄位與資料流本身資料，不用登錄資料集重算 | uiflow §9 F0、§8.1 | ⬜ |
-| 2 | UI-G1 | 全站共用：計算中鎖定規則、目前使用者（頁首填一次、30 分鐘閒置清除；日後改 Windows AD）、危險動作紅色＋名義、做完一步自動捲動 | uiflow §1.1–§1.4、§9 G1 | ⬜ |
-| 3 | UI-G2 | P0／P1 畫面殘留（V1–V3、V6–V11、V16） | uiflow §5、§9 G2 | ⬜ |
-| 4 | P1-6 A2 | 換線回來：畫面（產線明細、證據時間線）、CSV、移除 region | reentry §10 A2 | ⬜ |
-| 5 | P1-6 C1 | 首頁「換線回來觀察中」（static 線） | reentry §10 C1 | ⬜ |
-| 6 | UI-G3 | 首頁依嚴重度與未結件數排序；建模失敗不留空殼產線 | uiflow §4、§9 G3 | ⬜ |
-| 7 | P1-6 D | 舊畫面 :8050 退場（:8000 示範服務保留並標明僅示範）、文件 | reentry §7、§10 D | ⬜ |
-| 8 | P1-6 A3 | 換線回來區塊的待辦欄 | reentry §10 A3 | ⬜ |
-| 9 | UI-L1 | 產線明細與異常證據合併成一頁 | uiflow §2.2–§2.5、§2.8 | ⬜ |
-| 10 | UI-L2 | 網址與分頁（dcc.Location、上一頁、可分享連結） | uiflow §2.6 | ⬜ |
-| 11 | UI-L3 | 從待辦一步到儀表（偏高偏低、偏多少、單一儀表趨勢） | uiflow §3 | ⬜ |
-| 12 | UI-L4 | 版本時間軸（v 與 r 同一條）與步驟條 | uiflow §2.7 | ⬜ |
-| 13 | UI-G4 | 重選與下一步 | uiflow §6 | ⬜ |
-| 14 | P1-6 B | 監控寫入回歸段原因、待辦加註 | reentry §10 B | ⬜ |
-| 15 | P1-6 C2 | 首頁觀察中（資料流線） | reentry §10 C2 | ⬜ |
-| 16 | UI-G5a | 用語（英文與研究用語換白話；先盤點被程式比對、已存檔的字串） | uiflow §1.5 | ⬜ |
-| 17 | UI-G5b | 用語中文統一（監控對象一律叫「產線」——使用者裁決 Q3） | uiflow §1.5 | ⬜ |
-| 18 | UI-W | 8 個操作任務瀏覽器聯合走查，逐任務實數重算重選與死路 | uiflow §8.10 | ⬜ |
-| 19 | 清理 | 移除舊路徑（with_timeline=True、realtime_figure、"results" 舊名等） | uiflow §9 清理 | ⬜ |
-| 20 | T7 | 「兩段比較」能讀自家資料版本、從產線頁帶入這條線（使用者裁決 Q2：緊接著做） | uiflow §0／Q2 | ⬜ |
+| 1 | P2-Q1 | 預測帶圖例照實寫（覆蓋率） | — | ⬜ |
+| 2 | P2-Q2 | 越域與其他產品收起預測、列出超出的參數 | U6 | ⬜ |
+| 3 | P2-Q3 | 預測力、覆蓋率、為什麼沒有預測 | U5、U6、U8 | ⬜ |
+| 4 | P2-Q4 | 稀疏化驗值累積比對 | U5 | ⬜ |
+| 5 | P2-K1 | 主管數字後端（含共用待辦種類表 KIND_ZH） | U11 | ⬜ |
+| 6 | P2-K2 | 主管數字畫面 | U11 | ⬜ |
+| 7 | P2-N1 | 通知內容與預覽（不寄信） | U11 | ⬜ |
+| 8 | P2-N2 | 品質待辦偏高偏低 | — | ⬜ |
+| 9 | P2-G1 | 化驗值偏移檢查（G1）門檻模擬校準 | U1、U2 | ⬜ |
+| 10 | P2-G2 | G1 接到連續製程 | U1、U3 | ⬜ |
+| 11 | P2-G3 | G1 待辦與重新累計 | U3、U4 | ⬜ |
+| 12 | P2-G4（選） | G1 誤報設定進判斷規則 | U2 | ⬜ |
+| 13 | P2-B1 | 批次三個計算修正 | U9 | ⬜ |
+| 14 | P2-B2 | IndPenSim＋依批號切批 | U10 | ⬜ |
+| 15 | P2-B3 | 批次報告指名參數、產品過濾、收起 Ŷ | U6、U10 | ⬜ |
+| 16 | P2-B4 | 批次用自家資料 | U8、U10 | ⬜ |
+| 17 | P2-B5 | 批次結果進首頁 | U10 | ⬜ |
+| 18 | P2-S1 | 成績單：沒用過的正常資料 | — | ⬜ |
+| 19 | P2-S2 | 連續製程成績卡 | U11 | ⬜ |
+| 20 | P2-S3 | G1 卡與 IndPenSim 卡 | U2 | ⬜ |
+| 21 | P2-S4 | 批次 AVM 成績卡 | — | ⬜ |
+| 22 | P2-S5 | 第一次完整成績單與文件 | — | ⬜ |
 
-### 2.2 P2
+算力不夠時的停點與「選了非建議選項時批次怎麼變」：`designs/p2/design_final.md` §11.2、§11.3。
 
-見 `designs/p2/design_final.md` 的「實作批次與順序」表（設計完成後補入本節）。
+### 2.4 P2 之後
 
-### 2.3 P2 之後（尚未設計）
+見 `post_p2_plan.md`。
 
-- 通知信實際寄送（SMTP；設計上一直暫緩，P2-6 只做內容與預覽）。
-- 11 月後「目前使用者」改從 Windows AD 讀取（UI-G1 已把姓名來源集中在一處）。
-- IT 回覆 API 規格後擴充（長表、PI Web API streamsets、品質旗標、分頁限流、Kerberos）——見 monitor 設計 §15 Q-M4。
-- 用工廠真實資料重新校正所有暫定值（停機門檻 30 分鐘、建議值 4 倍、加強檢查門檻 8 段、每段 2 秒、誤報 5%、疑似換檔 5% 等）。
-- 正式上線前改用完整 64 項需求驗收（審查報告 D5）。
-- 程式衛生（審查報告附錄 A2）：既有 116 個型別錯誤、死碼、示範 API 不讀 HEALTH_INDEX_*。
-- 最後：比照 P0 的「最終驗收」，請獨立檢查者把報告原問題逐一以修改前後對照，並在畫面走過 8 個任務；更新操作手冊；問使用者是否上傳。
+## 3. 每批怎麼做（摘要；完整見 batch_protocol.md）
 
-## 3. 每批怎麼做
-
-照 `batch_protocol.md`。重點：
-
-1. 先讀 `decisions_log.md`（裁決優先於設計）與該批的設計章節。
-2. **先寫測試**（每條 docstring 寫 WHY；拿掉功能要會紅），確認紅，再實作（Rule 9）。
+1. 先讀 `decisions_log.md` 與該批設計章節；設計沒涵蓋的取捨**停下問使用者**。
+2. **先寫測試**（docstring 寫 WHY；拿掉功能要會紅），確認紅，再實作（Rule 9）。
 3. `pytest tests/` 全綠；型別比對淨新增 0。
-4. 在程式複本做變異測試，確認新測試抓得到錯（注意 pythonpath 陷阱，見 batch_protocol）。
-5. commit 前做 ≥2 個視角的獨立複審（專案 CLAUDE.md「審核獨立性」）。
-6. 寫 devlog（`docs/devlog/YYYY-MM-DD.md`＋README 條目），更新本檔狀態表，再 commit。commit 訊息用中文、寫清楚做了什麼與驗證；**不加 [verified]**（專案型別關卡基線本身不是綠的）。
-7. 設計沒涵蓋、需要取捨的事，**停下來問使用者**（白話、附選項與建議），不要自行決定。
+4. 在程式複本做變異測試（注意 pythonpath 陷阱）。
+5. commit 前 ≥2 視角獨立複審（專案 CLAUDE.md「審核獨立性」）。
+6. devlog＋本檔狀態表＋progress_log＋checkpoint，再 commit；不加 [verified]（型別基線本身不是綠的）；不上傳。
 
 ## 4. 資料安全（一定要遵守）
 
-- 不得修改使用者資料：`data/workspace/`（目前 `catalog.sqlite3` 的 sha256 應為 `af899543cf1631d27ab7b55e4e46519ed3f3ed79819f6440d494c64e0f808f6e`）、`data/models/`（目前不存在）、`%TEMP%\health_index_demo_models`、`C:\Users\Asus\.health_index\`（使用者舊資料，第一次開新版前要照 `docs/guides/deploy_guide.md` §2.5a 用 import-legacy 搬）。
-- `tests/conftest.py` 只保護 `tests/` 底下的測試。**任何其他會 import `frontend.demo_app` 或建立工作區的腳本**，一定要先把 `HEALTH_INDEX_DATA_DIR`、`HEALTH_INDEX_MODELS_DIR` 設到自己的暫存目錄並 assert。
+- 不得修改使用者資料：`data/workspace/`（`catalog.sqlite3` 的 sha256 應為 `af899543cf1631d27ab7b55e4e46519ed3f3ed79819f6440d494c64e0f808f6e`）、`data/models/`（目前不存在）、`%TEMP%\health_index_demo_models`、`C:\Users\Asus\.health_index\`（使用者舊資料，第一次開新版前要照 `docs/guides/deploy_guide.md` §2.5a 用 import-legacy 搬）。
+- `tests/conftest.py` 只保護 `tests/`。**任何其他會 import `frontend.demo_app` 或建立工作區的腳本**，先把 `HEALTH_INDEX_DATA_DIR`、`HEALTH_INDEX_MODELS_DIR` 設到暫存目錄並 assert。
 - 不得建立指向 repo `data/` 的連結（junction／symlink）；要用示範資料就複製唯讀副本。
-- 啟動測試用的伺服器要用指定 port，結束時**只停自己的 PID**（這台電腦還跑著使用者其他的服務，例如 `D:\專案\股票資料` 的 MCP 伺服器）。
-- 偵測器數學（`src/health_index/detectors/`、`health.py`）與 benchmark 判定不改；要改先問使用者。
+- 測試伺服器用指定 port，結束時**只停自己的 PID**（這台電腦還跑著使用者其他服務，例如 `D:\專案\股票資料` 的 MCP 伺服器）。
+- 偵測器數學（`src/health_index/detectors/`、`health.py`）與 benchmark 判定不改；P2 設計中會動到判斷數學的項目（G1 門檻、批次三個計算修正）都列為等使用者裁決。
 
 ## 5. 使用者偏好
 
-- 跟使用者說明時一律**白話**、附理由，不用術語（例如 FWER 說「加強檢查」、golden 說「正常基準段」）。
-- 需要使用者決定的事用選項呈現並附建議。
-- 不上傳（push），除非使用者要求。
+- 跟使用者說明時一律**白話**、附理由，不用術語（例如 FWER 說「加強檢查」、golden 說「正常基準段」、G1 說「化驗值偏移檢查」）。
+- 需要使用者決定的事用選項呈現並附建議；使用者沒空回覆時，記進 `pending_decisions.md`，先做不等裁決的批。
+- 不上傳（push），除非使用者要求；要上傳時先問推到哪個遠端（`jumpbow` 或 `origin`）。

@@ -1,0 +1,2059 @@
+### phase2.json /result/map[0]/map/leaves[0]/evidence[6] 201
+批次路徑：frontend/batch_onboarding.py:248 批次分析存到 batch_analyses 資料夾，不進 AssetStore，產線總覽（fleet.py:25-27 → assets_overview）只列連續製程；docs/design/data_model_lifecycle.md:232『批次模型…不進連續 Binding』、:270 M3『批次仍不提供連續啟用』
+
+### phase2.json /result/map[0]/map/leaves[0]/missing 189
+(1) 廠→區→線→設備四層階層（現只有選填區域文字＋製程）；(2) 每線的製程型態（連續／批次）、資料連線設定（現只能選內建示範資料集）、評分週期、負責人、所屬班別與通知路由；(3) 固定上線步驟的正式狀態機（現只有 placeholder＝待建模）；(4) 停用時『有未結事件就擋下並列出、須逐件轉交或結案』——現行為相反：自動強制關案；(5) 批次產線無法登錄到產線總覽。
+
+### phase2.json /result/map[0]/map/leaves[0]/plain_zh 84
+系統現在只能登記「名稱＋示範資料＋區域」，沒有記錄這條線是誰負責、哪一班、多久評一次分，批次產線也進不了總覽。刪除產線時會把還沒處理完的告警自動關掉，而不是先要求交接。
+
+### phase2.json /result/map[0]/map/leaves[1]/evidence[6] 114
+Y：data_model_lifecycle.md:286『原檔可含 Y，但僅保留原檔，不拿來評分』→ 化驗方法／實驗室／分析儀完全沒有登記處；批次精靈 frontend/batch_wizard.py 選參數與 Y 皆無單位欄
+
+### phase2.json /result/map[0]/map/leaves[2]/evidence[5] 83
+全 src/frontend grep『產品族|配方|recipe|等級』無任何階層實作（僅 adapters/indpensim.py 註解提到 recipe 批）
+
+### phase2.json /result/map[0]/map/leaves[2]/missing 146
+沒有產品族→等級→配方版本的登錄；每條線無法宣告『哪一層切換算換線』與『參照建在哪一層』；模型卡沒有『等級合併、靈敏度較低』揭露；未登錄等級沒有明確的『範圍未定義』狀態（只在單次檢查時被排除）；回歸觀察期判定寫死在 grade 層且不含維修型。批次路徑（批次精靈／簡易流程）完全沒有產品維度。
+
+### phase2.json /result/map[0]/map/leaves[5]/evidence[1] 158
+notify.compose_notifications 唯一呼叫端是 src/health_index/batch_avm/lifecycle.py:148,179，而 batch_avm.lifecycle 在 frontend 與 deploy 皆無任何 import（grep 為 0）——連組信都沒接上畫面
+
+### phase2.json /result/map[0]/map/leaves[7]/evidence[5] 151
+hard-coded 色碼散佈：grep 計數 demo_app.py 69、batch_wizard.py 23、fleet.py 21、workbench.py 5、data_workspace.py 4、candidate_workspace.py 3、replay_workspace.py 3
+
+### phase2.json /result/map[0]/map/leaves[8]/evidence[0] 118
+步驟指示：frontend/batch_wizard.py:546-549 上一步／下一步與『本步要完成什麼』說明、:887-893『步驟 {step} / 9』；frontend/demo_app.py:680 舊精靈 stepper
+
+### phase2.json /result/map[0]/map/leaves[8]/evidence[5] 79
+就地說明：各工作區有 pg-help 與 wb.notice 說明（如 batch_wizard.py:546、replay_workspace.py:67）
+
+### phase2.json /result/map[0]/map/leaves[9]/evidence[2] 173
+批次路徑同樣散落：src/health_index/batch_avm/quality.py:93 y_bound_k=5.0、src/health_index/batch_avm/whiten.py:70 alpha=0.05、src/health_index/batch_avm/lifecycle.py:43 middle_frac=0.5
+
+### phase2.json /result/map[0]/verify/results[0]/extra_evidence[1] 77
+frontend/fleet.py:23-25 fleet_overview 直接沿用 demo.assets_overview，批次分析不進總覽（確認）
+
+### phase2.json /result/map[0]/verify/results[2]/reason 397
+結論成立，但實作很薄，接近 ABSENT：只有一層 GRADE_LABEL（interface.py:37），產品階層與每線宣告完全不存在。health.py:419-439 的 detect_reentry_campaigns 只有 api/server.py 在呼叫（:109,150,294,321,395），舊前端 frontend/app.py 才顯示回歸段。demo_app.py:52-53 的 clean_reentry 是依示範資料的真值區段上色，不是依產品階層判定。grep 配方／recipe 只命中 adapters/indpensim.py 與 deploy/lifecycle.py 的註解。因為『單一產品維度＋依產品切段＋grade 層回歸判定』確實存在，所以維持 PARTIAL。範圍：§3.1 Target 含『產品／配方』，§6.3 也有提，屬 M1–M3。
+
+### phase2.json /result/map[0]/verify/results[4]/reason 345
+我試著找被漏掉的實作，沒找到。我在 src、frontend、tools 搜尋 auth/token/login/permission/rbac/role/權限/核准/approve，命中的只有欄位角色（data_workspace.py:89-103、adapters/dataframe.py:243）、replay_workspace 的模型角色（reference/candidate），以及批次精靈的快取 token，都和授權無關。全系統沒有任何角色或動作檢查；套用與回退（replay_workspace.py:76-80）只要自填執行人。範圍：data_model_lifecycle.md:37 明確把權限排除在本 MECE 之外，判為 DECLARED_NOT_DONE。
+
+### phase2.json /result/map[0]/verify/results[5]/reason 358
+結論成立，但審查者漏了一個相關實作：src/health_index/deploy/alarms.py:127-163 有 AlarmSink 協定、ConsoleSink／FileSink 和 dispatch(only_persisted)，是一個通用的告警輸出出口。它沒有收件人、產線、班別、升級鏈或代理的概念，所以不改變 ABSENT 的判定，只能算未來接通知的掛點。notify.compose_notifications 只有 batch_avm/lifecycle.py:148,179 在呼叫，而 batch_avm.lifecycle 沒有被 frontend 或 deploy 匯入，這點我也確認了。範圍：§10 M4『通知串接另按既定優先序』加上 :37 的排除，判為 DEFERRED_M4。
+
+### phase2.json /result/map[1]/map/leaves[0]/evidence[6] 160
+批次路徑：frontend/batch_wizard.py:56-60、410-413 與 frontend/batch_onboarding.py:17 只能載入內建 tep_fleet/tep/tep_tp 示範資料，無任何外部匯入驗收；frontend/data_workspace.py:50 明說批次不在此流程
+
+### phase2.json /result/map[1]/map/leaves[0]/missing 151
+沒有變數字典（R0.1.2）：不檢查 tag 對應、物理量程、擷取設定、定義版本，所以單位換錯（×100）與 -9999 照收；缺欄與時間亂序的錯誤訊息沒指名欄／列；拒收時不留驗收紀錄（只有畫面錯誤字串），接收報告也沒有『剔除數與原因』；批次資料完全沒有匯入／驗收入口；PI/LIMS 自動接入不存在。
+
+### phase2.json /result/map[1]/map/leaves[0]/plain_zh 141
+匯入檔案時，系統會擋下缺欄、非數字、時間重複或倒序、空白標籤，同一個檔案重複匯入也不會重複算，寫到一半當機也不會留下殘檔。但系統沒有一份「儀表字典」，所以單位填錯（例如數值整個放大 100 倍）或出現 -9999 照樣收下、不會提醒；批次資料則根本沒有匯入檢查，只能用內建示範資料。
+
+### phase2.json /result/map[1]/map/leaves[1]/evidence[4] 128
+批次路徑：src/health_index/batch_avm/quality.py:1-10、167-181 僅為 advisory 每批視圖（x_nan_frac、批長異常、X* 的 DQI、Y 卡值／界限），不逐 tag 旗標、不剔除統計、不產生事件
+
+### phase2.json /result/map[1]/map/leaves[1]/missing 158
+凍結／平線、超量程、尖峰跳變、通訊碼（-9999）偵測未接到任何評分路徑；沒有以旗標形式存在資料上、只剔除壞變數而保留其他變數；沒有指名 tag 的『資料品質事件』；沒有人工宣告／解除已知故障與其紀錄；批次路徑只有建模前參考視圖。驗收條件『卡值 k 週期→資料品質事件且同期無製程事件』實測失敗（反而產生製程告警）。
+
+### phase2.json /result/map[1]/map/leaves[2]/evidence[4] 78
+批次路徑 src/health_index/batch_avm/selection.py:105-108 以 argsort 靜默重排時間，不偵測重複或亂序
+
+### phase2.json /result/map[1]/map/leaves[2]/missing 163
+重複、亂序、夏令時採『整份拒收』而非依宣告規則處理並在驗收報告列出筆數與處理方式；沒有逐筆『進系統時間』（只有快照層級 created_at）；不偵測 DCS／LIMS 時鐘不同步（Y 根本未接）；沒有可宣告、可凍結的重採樣規則（平均／最後值／插值），不同頻率來源無法對齊；只支援單一寬表，跨來源對齊不存在；批次路徑靜默重排。
+
+### phase2.json /result/map[1]/map/leaves[3]/evidence[4] 176
+批次：src/health_index/batch_avm/selection.py:129-141 每批 Y 取批內平均並記 y_available_at；frontend/batch_wizard.py:254-257、300-301 訓練截止含 Y 可得時間；但 314 monitor_y_channel 用測試區間全部 Y（不分是否當時已到）
+
+### phase2.json /result/map[1]/map/leaves[3]/missing 147
+新資料管理流程完全不處理 Y；UI 實際走的建模路徑沒有『設定時滯』參數，也未凍結於模型；沒有『待化驗』狀態讓 G2/G3 輸出『無法判斷（待化驗）』；沒有缺取樣時刻或配不到 X 的『未配對清單』；沒有『設定時滯 vs 時滯＝0』的建模誤差對照報告；批次測試段的 Y 監控仍用事後才可得的 Y。
+
+### phase2.json /result/map[1]/map/leaves[5]/plain_title 41
+每個樣本的產線、產品、運轉狀態、campaign 序號與批次 ID／階段／結局標記
+
+### phase2.json /result/map[1]/map/leaves[5]/evidence[4] 256
+批次：src/health_index/batch_avm/selection.py:111-125 以固定分鐘切 pseudo-batch（批號＝順序 P1..Pn），無真實批號、階段、結局；src/health_index/adapters/indpensim.py:95-98 有 batch_ids 與 normal/faulty 模擬真值，但 UI 批次精靈只接 TEP（frontend/batch_wizard.py:410-413、frontend/batch_onboarding.py:17）
+
+### phase2.json /result/map[1]/map/leaves[5]/missing 158
+沒有產品族→等級→配方階層（R0.1.3）；沒有『開停車』狀態；沒有自動 campaign 序號（新流程）；沒有逐樣本標籤來源；沒有由配方／工單 tag 自動帶入；標籤缺失時是整份退件，而非把該段標成『無法判斷（情境未知）』；批次缺真實批號、階段與『正常完成／中止／離規』結局欄位，IndPenSim 未接進 UI。
+
+### phase2.json /result/map[1]/map/leaves[5]/plain_zh 163
+匯入時可以指定機台、產品、運轉模式（穩定生產／轉換／維修），A→B→A 也會被切成三段、不會把兩段 A 硬接在一起。但沒有自動編生產段序號、沒有「產品族→等級→配方」的分層；批次資料只是「每 N 分鐘切一批」，沒有真正的批號、階段與「正常完成／中止／離規」結果。標籤空白時整份檔案退件，而不是把那段標成「情境不明、無法判斷」。
+
+### phase2.json /result/map[1]/map/leaves[6]/evidence[0] 116
+Grep intervention／干預／維修紀錄／換觸媒／supplier／供應商／原料批／工單 於 src、frontend：無任何生產程式（只有 indpensim.py 與 batch_dtw.py 的 recipe 註解）
+
+### phase2.json /result/map[1]/map/leaves[8]/evidence[4] 188
+舊路徑不用快照：src/health_index/deploy/demo.py:330、412 以 registry.build(資料集名) 建模／重放；frontend/batch_wizard.py:56-60 批次以資料集名快取；src/health_index/deploy/replay_workspace.py:174 回退基準 r0 snapshot_id=''
+
+### phase2.json /result/map[1]/map/leaves[8]/missing 111
+沒有保存期限（R0.5.1）與清除機制；沒有『被試用／現役／可回退版本或未結事件引用者不得刪除、並列出引用者』的保護；沒有刪除權限（R0.2.1）與清除稽核；舊建模、舊重放、批次精靈仍以資料集名稱而非快照 ID 引用資料。
+
+### phase2.json /result/map[1]/map/leaves[8]/plain_zh 133
+從新「資料管理」匯入的資料會封存成不可修改的版本，有指紋可以驗證，被偷改會被發現；內容改了會變成新版本，舊版仍可打開。但沒有保存期限、也沒有刪除或清理功能，所以談不上保護「正在被模型或事件引用的資料不能刪」；舊的建模流程和批次精靈也還是用資料集名稱，不是用封存版本。
+
+### phase2.json /result/map[1]/verify/results[0]/reason 447
+我在自己的暫存目錄 p2/R1v 重跑了 probe_import.py，結果全部重現：同一個檔案重新匯入得到同一個 snapshot ID，snapshots 表 1 筆、uploads 表 1 筆；少一個欄位會被拒收，但錯誤訊息只寫『缺少已指定的時間或資料欄位』，沒說是哪一欄；時間亂序或重複時也被拒收，訊息不指出是哪幾列；PI102 乘 100、含 -9999 都被接受，invalid_x 全為 0。引用的行號我已核對（data_workspace.py:76、114-115、133、138-139、281-296、343、414；frontend/batch_wizard.py:56-60、410-413；batch_onboarding.py:17），都正確。結構檢查、人工確認欄位對應、原子封存、相同內容去重確實做到了，但沒有變數字典的語意檢查、沒有剔除數與原因、拒收時也不留驗收紀錄，所以判 PARTIAL。範圍歸 M1（§10 M1 的結束條件寫明『快照／映射／去重』）。
+
+### phase2.json /result/map[1]/verify/results[3]/reason 384
+已核對：新流程把 Y 只當保留欄位（data_workspace.py:35 RESERVED、139 y_status='not_evaluated'；score_snapshot 的 capabilities 中 quality_y/g1/g2/g3 都是 not_evaluated）。舊示範路徑 demo.py:349-353 用同一列的 X/Y 擬合 YHealthIndex，沒有時滯；時滯估計只在 FastAPI 的 server.py:207-210；batch_wizard.py:314 monitor_y_channel 拿測試區間的全部 c['y']，沒有依可得時間過濾。零星片段散在舊路徑和批次路徑，所以判 PARTIAL。範圍：§10 M4 寫『X／Y 可得性與修訂』，§10.1:286 寫 Y／Ŷ 尚未接入，歸 DEFERRED_M4。
+
+### phase2.json /result/map[1]/verify/results[5]/reason 365
+重跑 probe_aba.py：A→B→A 切成 3 段（A 評、B 標 different_product、A 評），沒有 campaign 欄時 campaign_id 全為 'not_provided'。已核對：data_workspace.py:114-115 模式只接受 steady/transition/maintenance，沒有開停車；標籤空白時整份拒收（實測 blank_label REJECTED）。批次只有固定分鐘切出的 pseudo-batch；IndPenSim 有 batch_ids 和 normal/faulty，但 frontend 沒有任何地方引用 indpensim（grep 無結果）。範圍：M1 的『時間與對象分段』加上 §10.1:281 的機台／產品／模式，歸 IN_SCOPE。
+
+### phase2.json /result/map[1]/verify/results[5]/extra_evidence[0] 62
+grep 'indpensim' frontend/*.py 為 0 筆，批次結局（正常／中止／離規）在 UI 完全無法取得
+
+### phase2.json /result/map[2]/map/leaves[0]/plain_title 39
+每個基準版本要講清楚適用範圍（產線×產品×類型×連續/批次×變數），範圍外拒評
+
+### phase2.json /result/map[2]/map/leaves[0]/evidence[7] 114
+frontend/batch_wizard.py:283-284 G1 的 Y 歷史基準在評分當下臨時 fit，沒有自己的版本 ID；全 src 無 campaign 間距離分佈參照（grep 無結果）、無區域（夏冬/負載）版本
+
+### phase2.json /result/map[2]/map/leaves[0]/plain_zh 88
+現在系統只靠工程師自己勾『我確認這是同一產品』，若填錯產品，A 產品的模型照樣拿去評 B 產品，會亂叫或誤以為有在監控；而且還沒分清楚『這是哪種基準、連續還是批次、哪個季節』。
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[3] 106
+實測 probe_n.py：fit_batch_model(6批×50特徵) 未被拒，degraded_=True、r_=2，只有警告；batch_wizard.py:244-250 僅要求 ≥2 批合格且有 Y
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[4] 115
+src/health_index/batch_avm/selection.py:61-151 批次＝固定分鐘切成的 pseudo-batch，取每批摘要特徵 X*（非對齊整批軌跡）；selection.py:124 丟棄不完整尾批
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[5] 101
+frontend/batch_analysis.py:28-30,140 已保存的批次報告顯示限制『批次均值／標準差可能遺失批內關聯』『使用完整批次，不代表製程中途即時預警』（盲區有揭露，但僅在報告頁）
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[7] 100
+src/health_index/batch_avm/lifecycle.py:9-13 部分批評分標 partial_basis 未校準，但 frontend/src 無任何呼叫（grep 無結果）
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[8] 157
+src/health_index/detectors/batch_dtw.py:1-5 IndPenSim 整批軌跡（重採樣對齊）為樣本的 L5 偵測器存在，但未接入任何 UI 流程；batch_wizard.py:410-413 與 batch_onboarding.py:17 批次精靈只開放 TEP 三個來源
+
+### phase2.json /result/map[2]/map/leaves[1]/evidence[10] 65
+frontend/batch_wizard.py:785-787 Y 量測不足時只顯示『Ŷ 無可信帶，僅點預測』，不標『不可上線』
+
+### phase2.json /result/map[2]/map/leaves[1]/missing 210
+連續製程考慮自相關的有效樣本數（估算與顯示）；以有效樣本數而非原始列數做建模門檻，且核心 fit 與舊精靈路徑也要拒絕（60×50 目前會建成）；批次以對齊整批軌跡為樣本的建模路徑接入 UI（IndPenSim 目前到不了精靈）；摘要特徵盲區標籤需出現在模型卡與告警頁；『宣告盲區 vs 實測』可證偽測試；Y 校準筆數不足時存成『不可上線』；模型資訊卡缺製程型態、分析單位、n、有效 n、p、Y 筆數、未完成批是否評分。
+
+### phase2.json /result/map[2]/map/leaves[1]/plain_zh 95
+連續製程十萬筆資料可能只等於幾十筆真正獨立的資料，系統沒有算這個，資料太少時大多只給警告照樣建模，上線後容易亂報；批次只看每批平均和波動，批內參數之間關係變了會看不到，這點只寫在報告註記裡。
+
+### phase2.json /result/map[2]/map/leaves[2]/evidence[6] 191
+src/health_index/batch_avm/quality.py:23-43 golden_eligibility 逐批記錄排除原因（未選/未確認穩態/未確認品質/無 Y）；batch_wizard.py:241-261 保存 review、selection、baseline；但 batch_wizard.py:896-903 畫面只顯示可納入總批數，未列各原因排除數
+
+### phase2.json /result/map[2]/map/leaves[2]/evidence[7] 104
+批次結局（中止/離規）概念未進建模：adapters/indpensim.py:48 有 normal/faulty 標籤但無流程使用；batch_avm/quality.py 的 Y 界外/卡值旗標只供參考
+
+### phase2.json /result/map[2]/map/leaves[2]/evidence[8] 110
+同質性檢定：batch_avm/homogeneity.py 僅比較機台間差異且 batch_wizard.py:251 呼叫 fit_batch_model 未傳 cells → 不執行；連續路徑無前後段趨勢/階躍檢定
+
+### phase2.json /result/map[2]/map/leaves[2]/missing 214
+圈選畫面疊上干預紀錄與已知事件；『沒有未結事件』檢查；舊精靈路徑自動排除換線/維修/他產品並列出排除時數（目前整段照收）；工作區路徑是整段拒絕而非自動排除後列數；代表性摘要（占可用正常量比例、涵蓋 campaign 數、月份與負載範圍）與下限警示；連續與批次的前後段同質性檢定（趨勢、階躍、離群）及不過時強制填理由；批次依結局自動排除中止/離規批並列各原因排除數；版本保存擬合段與校準段的時間範圍；舊路徑須記錄選取人與確認依據。
+
+### phase2.json /result/map[2]/map/leaves[3]/evidence[4] 113
+frontend/demo_app.py:308-312,730-731 舊精靈變數清單只顯示原始欄名（如 xmeas01），無中文名、單位、設備；frontend/batch_wizard.py:575 批次精靈同樣只列欄名
+
+### phase2.json /result/map[2]/map/leaves[3]/missing 155
+變數字典（位號、中文名稱、單位、所屬設備、物理量程、X 子角色）並在選變數畫面呈現；依設備一鍵勾選；自動排除 ID/計數器/時間衍生欄、近常數欄與 Y 的直接代理，並在建模報告列出被排除變數與原因；與 Y 相關係數過高的 X 警示；舊精靈與批次精靈也要套用同一套阻擋規則（目前只有資料管理匯入擋 Y 當 X）。
+
+### phase2.json /result/map[2]/map/leaves[4]/evidence[0] 130
+frontend/demo_app.py:288,680-699 舊連續精靈 5 步（選資料→確認基準→窗長→建立驗收→完成）有『第 k 關／共 5 關』；frontend/batch_wizard.py:371-372,320-331 批次 9 步含步進守門
+
+### phase2.json /result/map[2]/map/leaves[4]/evidence[4] 140
+frontend/demo_app.py:97-105,579-582 精靈進度存在瀏覽器記憶體 dcc.Store（無 storage_type 持久化，grep 無結果）；frontend/batch_wizard.py:44-51 批次進度存在程序內模組快取，程序重啟即消失
+
+### phase2.json /result/map[2]/verify/results[0]/extra_evidence[4] 82
+frontend/batch_wizard.py:283-284 G1 在評分當下呼叫 YHistoryMonitor().fit(gy)，沒有版本 ID（已確認）
+
+### phase2.json /result/map[2]/verify/results[1]/reason 577
+我自己跑了探針（scratchpad/p2/R2a_verify/probe_n.py）。實際輸出：HealthIndex().fit(60×50) 成功，只出 DQIxGate degraded 警告（r=24）；fit_batch_model(6×50) 成功，degraded=True、r=2，也只有警告。在 src 與 frontend 用 grep 找『有效樣本|effective sample|n_eff』，結果為 0。候選路徑的最低列數是原始列數 max(3w, min_samples_per_dim×p, 30)（candidate_workspace.py:170、:190-192），沒有考慮自相關；codex 文件 §10.2 也自承這『不構成可靠性保證』。批次的盲區揭露只出現在 batch_analysis.py:29-30（已保存報告頁）。精靈的 _eligibility（batch_wizard.py:896-903）與模型資訊卡（fleet.py:164-181）都沒有揭露。batch_dtw 與 batch_avm.lifecycle 在 frontend 都沒有任何呼叫（grep 確認）。有部分實作：批次以每批為一個樣本、連續以時間列為樣本，所以判 PARTIAL。範圍判 M2：結束條件寫了『基準資格』。
+
+### phase2.json /result/map[2]/verify/results[1]/extra_evidence[2] 85
+src/health_index/batch_avm/selection.py:124 依中位數比例丟掉短批（含不完整尾批），只記 n_dropped，沒有宣告部分批評分
+
+### phase2.json /result/map[2]/verify/results[1]/extra_evidence[3] 86
+frontend/batch_wizard.py:244-251 只要求至少 2 批合格且有限 y 至少 2 筆，就呼叫 fit_batch_model（沒傳 cells）
+
+### phase2.json /result/map[2]/verify/results[2]/reason 526
+兩條路的狀況都重查過。舊路徑：golden_arg_from_spec（demo.py:108-131）把 range 原樣傳下去，dataframe.py:131-137 把區間整段設成 True，沒有排除換線或其他產品；build_model_for_process 的預設 by='未具名'（demo.py:892），demo_app.py:854-855 呼叫時也沒傳 by。工作區路徑：candidate_workspace.py:193-201 遇到跨產品、非穩態、跨 campaign、有缺口、缺值、常數欄會整段拒絕（不是自動排除），:221-222 要求勾選穩態與合格並填核對人與依據。候選預覽（frontend/candidate_workspace.py:204-226）只畫單一參數的灰線，加上訓練／比較兩個色框，沒有產品或狀態色帶，也沒有事件疊圖。批次 golden_eligibility 有逐批記錄排除原因（quality.py:23-43），但畫面只顯示可納入總數（batch_wizard.py:903）。代表性摘要與前後段同質性檢定都沒有實作。所以判 PARTIAL。範圍判 M2：結束條件寫了『基準資格、資料分工』。
+
+### phase2.json /result/map[2]/verify/results[3]/reason 472
+normalize_frame（data_workspace.py:84-94）會擋三件事：X 和時間／機台／產品／模式／campaign／Y 等角色欄重疊、X 和保留欄重疊、X 沒填單位。除此之外沒有其他排除規則：沒有近常數、ID 型、計數器、Y 代理的檢查。候選路徑只擋 ptp==0（candidate_workspace.py:200-201）。在 src 與 frontend grep『中文名|位號|設備別|字典|equipment』，都沒有找到任何變數字典的實作。所以判 PARTIAL。補充一點：舊精靈與批次精靈的 X 清單由 adapter 預先定義，Y 結構上本來就選不到；所以『舊路徑也要擋 Y 當 X』這項缺口，實際風險比 mapper 寫的小，但近常數與代理照樣擋不住。範圍判 IN_SCOPE_M1_M3：§10.1 宣稱已提供欄位角色與 X 單位。但字典、中文名、設備、一鍵勾選、代理與近常數排除，在 codex 文件裡都沒有提到（grep docs 的結果為 0），這些部分實際上是 NOT_MENTIONED。
+
+### phase2.json /result/map[2]/verify/results[4]/reason 647
+我確認了幾件事。舊精靈的建模走 build_model_for_process，最後呼叫 record_build，會直接把 current 改到新版（assets.py:123）；只有已綁工作區版本的製程會被擋（demo_app.py:848-849）。工作區的衍生入口只產生 status='candidate'（candidate_workspace.py:250-252），而且 plan 會記錄 reference 和 reference_report_id。在 src 與 frontend grep『新常態|new_normal』，結果為 0。批次的進度存在模組層級的 dict（batch_wizard.py:44-51），連續精靈的 dcc.Store 沒有設 storage_type。mapper 漏掉一點：有『同一工作階段內』的續做。demo_app.py:168『繼續上次的基準設定』按鈕，搭配 :579-582 與 wizard-bundle（:97），可以在去看別的製程後回到原進度；但 operator_manual.html:103 明說重新整理或重啟服務不保證保留。所以可中斷續做只有部分實作，判 PARTIAL 不變。範圍判 DECLARED_NOT_DONE：codex 明說中斷不自動續跑（§10.1 執行紀錄）、沒有從零外部建模（§10.1 能力邊界、§10.2 沿用契約）、不能回填九步繼續編輯（operator_manual.html:121）。
+
+### phase2.json /result/map[2]/verify/notes 748
+5 片葉我全部同意 mapper 的 status 與 scope；沒有找到能把 PARTIAL 改成 ABSENT 的反證，也沒有漏掉的完整實作。補強與修正：(1) R2.1.1 比 mapper 寫的更弱。連續固定模型檢查裡的『模型取樣間隔』與『模型單位』都取自操作者宣告（data_workspace.py:174-175、183-186），不是模型本身存的值，所以除了欄位對應以外，相容性檢查幾乎都是操作者自己宣告的。(2) R2.2.4 有一項 mapper 漏的實作：同一工作階段內的『繼續上次的基準設定』（demo_app.py:168,579-582）。這只是部分實作，無法跨過重新整理或重啟。(3) R2.2.3 的『舊精靈與批次精靈也要擋 Y 當 X』缺口被高估：這兩條路的 X 清單由 adapter 預先定義，Y 結構上選不到；但近常數與 Y 代理仍擋不住。(4) R2.2.3 的範圍：角色與單位部分屬 IN_SCOPE；字典、中文名、設備、代理與近常數排除在 codex 文件裡都沒有提到。自己跑的探針是 C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p2\R2a_verify\probe_n.py，實際輸出見 R2.2.1。product B 的拒評問題我只用讀碼確認（score_snapshot 完全沒用到 bundle.product），沒有重跑 mapper 的 probe_scope.py：NOT VERIFIED by execution。沒有修改 repo，也沒有啟動任何 server。
+
+### phase2.json /result/map[3]/map/leaves[0]/evidence[7] 128
+frontend/batch_wizard.py:301 批次測試區間必須晚於訓練（時間外推），frontend/batch_onboarding.py:47-54 標示『同段較晚資料（不代表換線回歸驗證）』或『較晚的同產品段』，但批次結果不計算任何誤報率
+
+### phase2.json /result/map[3]/map/leaves[0]/missing 244
+(1) 驗收段不是獨立、經確認正常且含『乾淨換線後回歸期』的資料，只是同一圈選段的後半，且只能用內建示範資料集（不能用匯入資料）；(2) 報告未並列選段內與驗收段誤報率及各自樣本數、時間範圍、時間外推/內插標示；(3) 未換算成每班/每週預期誤報次數，首屏沒有『正常運轉下每週約誤報幾次』；(4) 沒有驗收段時應顯示『代表性未驗證』——新工作區路徑只寫『未知』、批次路徑完全不算；(5) 首屏術語靜態檢查與可用性測試皆無；(6) 新工作區換版路徑（目前主要換版入口）完全沒有驗收段誤報率。
+
+### phase2.json /result/map[3]/map/leaves[0]/plain_zh 94
+舊的建模精靈會拿你圈的正常段後半段測一次誤報，太高就不准存；但新的『資料管理』換版流程完全不算誤報，批次流程也沒算。報告沒有換算成『每週大約會誤報幾次』，主管簽核時看不出上線後會被吵幾次。
+
+### phase2.json /result/map[3]/map/leaves[1]/evidence[6] 129
+src/health_index/deploy/replay_workspace.py:134 新工作區路徑 recall/early_warning=None；批次精靈（frontend/batch_wizard.py:290-318）無已知異常或注入評估
+
+### phase2.json /result/map[3]/map/leaves[1]/missing 222
+(1) 無共用注入產生器把『每支儀表都在規格內的多變量偏移』與『X→Y 映射偏移』注入到此版本自己的資料；(2) 與單變數 SPC 的比較不是誤報率對齊下的偵測延遲（只有 3σ 越界比例的粗略盲測旗標），無提前時間中位數；(3) 無最小可偵測偏移表（步階、0.5σ 緩慢斜坡的大小/時間/機率）；(4) 拿不出證據時沒有『偵測力未驗證』標示（舊精靈直接省略、模型卡不存在）；(5) 只對內建示範資料集有效，匯入資料、新工作區路徑、批次路徑皆無。
+
+### phase2.json /result/map[3]/map/leaves[2]/evidence[6] 38
+批次路徑無候選對現役比較（frontend/batch_*.py 無此功能）
+
+### phase2.json /result/map[3]/map/leaves[2]/missing 149
+(1) 只給『判斷不同的窗數』，沒有『換版後會消失或新增哪幾件告警、發生時間』的差異清單；(2) 沒有驗收段誤報率（資料未確認正常，只能稱告警比例）、沒有偵測提前量；可判時間比例僅以無法判讀窗數間接呈現；(3) 比較對象是原登錄模型而非目前現役（使用中）版本；(4) 批次模型完全沒有新舊並排比較。
+
+### phase2.json /result/map[3]/map/leaves[5]/evidence[7] 97
+docs/design/data_model_lifecycle.md:253（回退是新綁定，不刪新版）、:270（M3）、:311（§10.3 回退）；:232、:270 批次不提供啟用/回退
+
+### phase2.json /result/map[3]/map/leaves[5]/missing 180
+(1) 回退後沒有給模型負責人的複核待辦、沒有時限與逾時升級給主管；(2) 無角色權限（任何人填名字即可回退）；(3) 工件遺失/雜湊不符時只拋錯，不產生系統事件；遺失檔時拋的是原始 FileNotFoundError；(4) 『下一個評分週期生效』只對離線回播畫面成立；(5) 無退役/需重驗狀態可保留或檢查；(6) 舊精靈路徑沒有指定回退；批次模型無回退。
+
+### phase2.json /result/map[3]/map/leaves[5]/plain_zh 114
+新流程可以選歷史版本一鍵退回，不重新訓練、會先核對檔案沒被改過，歷史紀錄也不改寫；但任何人填個名字就能退，退完不會通知模型負責人去複核，也沒有逾時升級。舊精靈則是刪掉現役模型就自動跳回最高版，不是指定退回。批次模型沒有退回功能。
+
+### phase2.json /result/map[3]/map/leaves[6]/evidence[6] 99
+frontend/batch_wizard.py:298 批次測試前處理必須與建模完全相同；src/health_index/y_history.py:36-45 G1 只用基準期 Y 建立、不滾動
+
+### phase2.json /result/map[3]/verify/results[0]/reason 474
+我照每一行重新核對過，證據都對得上：acceptance.py:24-32 把圈選段切成前後兩半，:150-152 遇到無法判讀的窗就拒絕驗收，demo.py:918-921 只要誤報超標就硬擋不存檔，replay_workspace.py:134 的效能欄一律是 None。我想推翻成 ABSENT 但推不倒，因為舊精靈確實會在沒參與擬合、時間較晚的後半段量誤報，而且有一道會擋的關卡。不過這個證據比審查者描述的更弱。我實際跑 TEP，驗收段只有 300 列，切成 60 列一窗只有 5 個窗，0/5 就判定『PASS：可部署』。5 個窗的 0% 誤報，統計上撐不起『≤5%』的保證，畫面也沒顯示樣本數。另外驗收段不是『經確認為正常』的資料，只是使用者圈選段的後半，也不含換線回歸期。新的工作區換版路徑與批次路徑則完全不算誤報。範圍判定：§7.3（設計文件 :186-187）、§10.1（:286 真值驗收未接入）、§10.3（:309 FPR 一律 unknown、不給正式 PASS）都明說沒做，所以判 DECLARED_NOT_DONE。
+
+### phase2.json /result/map[3]/verify/results[2]/reason 427
+我重新核對：candidate_workspace.py:259-291 compare 用 plan 鎖定的同一快照、同一比較列評分，資料不符或設定不同就拒絕。_summary（:54-70）只給共同可判讀窗數、各自告警窗數與比例、判斷不同的窗數，沒有事件層級的差異清單，也沒有提前量。UI（frontend/candidate_workspace.py:88-140）多了一張兩條健康度曲線的疊圖，可以逐點 hover 看 X 觸發，但這不是『換版後會多報或少報哪幾件事件』的清單。比較對象方面：candidate_workspace.context 的參照模型一定來自 M1 報告所選的登錄模型（registry），候選不能再當參照，所以若首頁現役是工作區綁定的候選 r1，下一個候選仍是跟原登錄模型比，不是跟現役比。批次路徑沒有這個功能。範圍判定：§10 M2 的『與原版在同一比較集查看差異』屬於 M1–M3，判 IN_SCOPE_M1_M3。
+
+### phase2.json /result/map[3]/verify/results[7]/reason 525
+我試著找出被漏掉的實作，grep 了 coverage、覆蓋率、stale、過期、老化、currency、重驗、revalid、false_alarm、.stats(、roi，範圍含 src、frontend、batch_avm、api/server.py、tools。結果：events.stats()（:197-212）在 frontend 沒有呼叫者；roi.py 在 frontend 沒有被 import；assess_model_currency 沒有接線。唯一接近的畫面是 demo_app.py:1307-1331 歷史頁，它只顯示每個製程『服役期事件：N 件』與各版本的驗收快照，不分版本，也不換算誤報率或命中率。workbench.py:249 結案時能選『確認誤報』，但只是原料。batch_avm/lifecycle.py 是批次相位狀態機，跟模型可信度監測無關。所以找不到任何會執行到、產出本葉要求結果的路徑，維持 ABSENT。範圍判定：§10 M4（:271 現場持續監控、真實資料驗收）、§7.2（:182 CV+ 覆蓋保證 NOT VERIFIED），判 DEFERRED_M4；需重驗的觸發條件在設計文件中未提及。
+
+### phase2.json /result/map[4]/map/leaves[0]/evidence[3] 123
+批次：src/health_index/batch_avm/mapping.py:166-168 t2_over 與 spe_over 分開，anomaly 取 OR；frontend/batch_wizard.py:849-850 分別標示超限
+
+### phase2.json /result/map[4]/map/leaves[1]/evidence[2] 143
+批次：src/health_index/batch_avm/residual.py:40-102 以交叉驗證殘差當歷史基準，對殘差跑 CUSUM/KS，越域批排除；frontend/batch_wizard.py:271-287,314,385-387 在精靈第⑨步執行並顯示 G2 卡
+
+### phase2.json /result/map[4]/map/leaves[1]/evidence[5] 98
+批次 UI 只能選 TEP 衍生來源（frontend/batch_wizard.py:410-413）；IndPenSim 沒有在 adapters/registry.py:132-143 註冊
+
+### phase2.json /result/map[4]/map/leaves[1]/missing 155
+從「資料管理」匯入、綁定到首頁的產線完全不做這項偵測。連續路徑的可信帶用訓練資料自己校準，不是保留下來的校準段，判定也是逐窗看超出多少，不是對系統性偏移做累積檢定。另外缺斜率改變的測試、缺「T²/SPE 不報」的驗證、缺常駐背景流程（M4）；批次 UI 只跑 TEP 切出的假批次，IndPenSim 沒接上。
+
+### phase2.json /result/map[4]/map/leaves[1]/plain_zh 81
+「製程參數都正常、品質卻偏了」的情況，舊的建模流程和批次分析精靈抓得到，也會開品質事件。但從新的「資料管理」匯入的產線只看製程參數，不會比對品質量測和預測的落差。
+
+### phase2.json /result/map[4]/map/leaves[2]/evidence[1] 85
+本代理實測：batch_avm/lifecycle.py:156-180 在沒有 X 時仍能算出 G1（g1_alarm=True），但前端完全沒呼叫 run_phase
+
+### phase2.json /result/map[4]/map/leaves[2]/evidence[2] 128
+UI 唯一接線 frontend/batch_wizard.py:281-286：放在 score_test_interval（:290-314）裡，要等 X 特徵評分完才跑，X 失敗 G1 就沒有結果；至少要 20 筆歷史 Y（config.py:82）
+
+### phase2.json /result/map[4]/map/leaves[2]/evidence[3] 102
+沒有依產品分開：YHistoryMonitor 不帶產品鍵；簡易設定 batch_onboarding.py:33-38 只取第一段產品，逐步精靈 batch_wizard.py:63-75 不依產品過濾
+
+### phase2.json /result/map[4]/map/leaves[2]/plain_zh 97
+「只看品質量測自己有沒有慢慢偏掉」的功能已經寫好，批次分析精靈裡看得到。但連續產線還沒接上；製程參數那邊算不出來時，品質這邊也跟著沒有結果。換化驗方法時系統不會分段，可能把換方法誤報成品質漂移。
+
+### phase2.json /result/map[4]/map/leaves[3]/evidence[0] 131
+批次：src/health_index/batch_avm/mapping.py:169-172 Ŷ 附交叉驗證區間（不可用時區間為 None）；batch_avm/applicability.py:67-96 判斷是否越域，給 g3_alarm 和單一主因參數
+
+### phase2.json /result/map[4]/map/leaves[3]/evidence[1] 104
+批次 UI 越域時仍顯示數字：frontend/batch_wizard.py:847 Ŷ 一律顯示數值，:852 只加文字提醒；frontend/batch_analysis.py:136 保存的報告也一樣
+
+### phase2.json /result/map[4]/map/leaves[3]/missing 151
+越域時兩條路徑都照樣顯示 Ŷ 數字，連續路徑的區間還很窄，看起來很準。連續路徑沒有 G3 旗標，也沒有造成越域的 X 變數；批次只給一個主因參數，不是完整清單。批次的交叉驗證區間不可用時 Ŷ 就沒有區間；連續路徑的帶寬多半是模型標準差近似，不是校準過的區間。另外沒有可查的模型卡，新流程也完全不算 Ŷ。
+
+### phase2.json /result/map[4]/map/leaves[3]/plain_zh 83
+操作條件超出模型學過的範圍時，系統會加註「不可信」，但預測數字還是照樣顯示，現場可能照著錯的數字去調整。批次分析會指出主要是哪個參數跑出範圍，連續產線則沒有這個提示。
+
+### phase2.json /result/map[4]/verify/results[0]/reason 793
+每一處引用我都重新查過，行號正確：mspc.py:73-81 分別算 T² 與 SPE，:63-64 各有自己的控制限，但 :104-106 的 is_anomaly 把兩者用 OR 合併；health.py:142 融合的 L2 只用 SPE，:219 硬閘 L2 用合併後的 is_anomaly，:299-308 FWER 的 L2 也只用 SPE。alarms.py:91 和 :107 的層判定同樣只看 SPE 或合併結果。T² 和 SPE 在任何告警或事件裡都沒有各自的旗標，只在工程師下鑽時把數值分開列出（demo.py:614-618、demo_app.py:1160-1161），批次逐批卡片也分開列（batch_wizard.py:849-850）。和 SPC 的比較：benchmark.py:123-139 用固定 3σ 的越界比例增量，誤報率沒有對齊、沒量偵測延遲，全 repo 的 src/frontend 搜不到 EWMA 管制圖（只在 whiten.py 和 residual.py 的說明文字出現），replay_workspace.py:134 early_warning=None。我把探針複製到自己的目錄重跑，數字逐字吻合：golden 誤報 T²=0.0100、SPE=0.0100、合併=0.0200；誤報對齊後 k=2.85，漂移段 MSPC 0.923 對 Shewhart 0.010，第一次觸發的位置 MSPC=0、Shewhart=21。這個比較是審查方自己算的，codex 程式裡沒有。偵測數學是 2026-07 以前就有的核心程式（mspc.py 在 15cb246 已存在），codex 自述 §10.3（:309）把「早於 SPC」一律標成 unknown，所以範圍歸 CORE_DETECTOR，判 PARTIAL 正確。
+
+### phase2.json /result/map[4]/verify/results[1]/reason 786
+以下都已查證：y_health.py:52 用 calibrate_cp(X,y) 在訓練資料本身校準（in-sample，程式註解也這樣寫）；:73-88 的 map_health 逐窗計算殘差超出可信帶的平均量，不是累積檢定。批次路徑 residual.py 用交叉驗證殘差當基準，再跑 CUSUM/KS，在核心層算是較接近葉的要求。tests/test_residual_monitor.py:28-38 只測加性的緩慢偏差（creep），沒有斜率改變的情境，也沒驗證「T²/SPE 不報」。新流程 data_workspace.py:249 把 quality_y 與 g2 標成 not_evaluated，:477 寫明「未判定 Y 品質」。我另外找到比審查方所列更嚴重的一點：產線一旦經 codex 的 M3 流程提交使用版本（有 replay head），demo_app.py:942-943 與 :954-955 的 _run 就直接回傳 _workspace_result（純 X 報告），fleet.py:40-43 也改顯示 workspace_view。舊路徑原本會畫 Ŷ 對 Y、開品質事件（demo_app.py:983-993），在這種產線上整個消失。也就是說，在 codex 流程裡「啟用新版本」會把這條產線原有的 G2 偵測拿掉。批次 UI 的資料來源只有 TEP 衍生的三種（batch_wizard.py:410-413、batch_onboarding.py:17），IndPenSim 有 adapter 但沒有在 registry.py:132-143 註冊。偵測數學在 15cb246 已存在，屬核心；新流程沒接上的部分，codex 在 §10.1（:286）明說、§10 M4（:271）延後。判 PARTIAL 正確。
+
+### phase2.json /result/map[4]/verify/results[2]/reason 816
+y_history.py:36-60 的基準在 fit 時建一次就固定（不滾動，這一點符合葉的要求）。:66-123 的 CUSUM/KS 只讀 Y。UI 唯一的呼叫點是 batch_wizard.py:271-287（monitor_y_channel），在 score_test_interval（:290-314）裡第 314 行才呼叫，前面 :298-307 若前處理不一致、時間區間不對或 X* 欄位不同都會先 raise，G1 就沒有結果。我另外發現 G1 的歷史 Y 也綁在 X 模型上：G1 用的基準 gy，就是 batch_wizard.py:246-253 建 X→Y 映射模型時挑出的 golden 批 Y（yg[ok]，存進 _MODELS）；fit_batch_model 失敗的話 G1 連基準都沒有。而且 golden 批至少要 20 筆（config.py:82），否則顯示不可用。所以 G1 不是獨立的 Y 歷史參照。每次評分都在 :284 重新 fit，沒有可以保存或追版本的基準。全 repo 搜 method_version、化驗方法、assay、analyzer_version：0 筆。API、deploy、demo_app、fleet 都沒有 G1（data_workspace.py:249 g1=not_evaluated）。lifecycle.run_phase 在沒有 X 時可以算出 G1，審查方重跑也得到 g1_alarm=True，但 frontend 完全沒呼叫 run_phase。codex §8（:200）明說連續 runner 尚未整合，§8（:209）與 §10 M4（:271）把 G1 通道和亂序到達延到 M4。依產品分開、方法版本分段這兩項 codex 文件都沒提。範圍主要缺口是連續路徑，歸 DEFERRED_M4 可以接受；判 PARTIAL 正確。
+
+### phase2.json /result/map[4]/verify/results[2]/extra_evidence[0] 92
+frontend/batch_wizard.py:246-253 — G1 基準 gy 就是 X→Y 映射模型的 golden 批 Y，要等 fit_batch_model 成功才會存
+
+### phase2.json /result/map[4]/verify/results[2]/extra_evidence[1] 78
+frontend/batch_wizard.py:284 — 每次評分都重新執行 YHistoryMonitor().fit(gy)，基準沒有保存、沒有版本
+
+### phase2.json /result/map[4]/verify/results[3]/reason 690
+以下都已查證：mapping.py:169-172 只有在 cv_.available 時才有區間，否則 lo=hi=None，違反「Ŷ 一律附預測區間」。applicability.py:67-96 判定 g3_alarm，但 top_param 只取 argmax 的一個參數，不是造成越域的完整清單。batch_wizard.py:847 越域時仍用 f"{b['yhat']:.3f}" 顯示數字；batch_analysis.py:133-134 保存的報告表格也照樣列出 Ŷ。連續路徑 demo.py:480-507 每窗都算 yhat_mean 與 yhat_band，越域只多一個 prediction_status 標記；demo_app.py:1000-1007 照樣畫出 Ŷ 曲線和可信帶，沒有 G3 旗標，也沒有越域變數清單。審查方重跑探針，數字吻合：越域批 yhat=16.740，區間 (16.459, 17.006)，基準 Ŷ 範圍 [-4.24, 6.13]；連續越域窗 yhat_mean=6.4878、band=0.0888、conf=0.0，而且沒有任何 g3 或越域變數欄位。codex §3.3（:72）刻意採「Ŷ 標示不可信」而不是隱藏數字，§8（:202）也只要求「不可讓 Ŷ 數字看似正常掩蓋不可信」，和本葉「不顯示數值」是設計衝突，不是遺漏。另外，綁定版本的產線（新流程）完全不算 Ŷ（data_workspace.py:249）。偵測數學在 15cb246 已存在，範圍歸 CORE_DETECTOR，判 PARTIAL 正確。
+
+### phase2.json /result/map[4]/verify/results[3]/extra_evidence[0] 83
+src/health_index/batch_avm/mapping.py:169-172 — cv_.available 為假時 lo=hi=None，Ŷ 沒有區間
+
+### phase2.json /result/map[4]/verify/results[3]/extra_evidence[1] 74
+src/health_index/batch_avm/applicability.py:86 — 只取 argmax 單一主因參數，不是越域變數清單
+
+### phase2.json /result/map[4]/verify/notes 888
+5 片葉我都同意審查方的狀態與範圍判定。所有引用的行號都逐一查過；審查方的探針（probe.py、probe2.py）我複製到 C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p2\R3a_verify\ 用自己的資料目錄重跑，輸出逐字吻合。另外跑了 8 個相關測試檔：60 passed。沒有修改 repo（git status 乾淨），也沒有啟動任何伺服器。
+
+我額外找到兩項重要發現：
+(1) 產線一旦經 codex 的「驗證與使用版本」提交（有 replay head），demo_app.py:942-943、:954-955 和 fleet.py:40-43 就改成只顯示純 X 的工作區報告。原本的 Ŷ 曲線、品質事件（G2）、Y 對照圖在這條產線上全部消失。也就是說，「啟用新版本」會讓那條產線的品質監控倒退。這同時影響 R3.1.2 和 R3.1.4。
+(2) 批次的 G1 基準就是 X→Y 映射模型的 golden 批 Y（batch_wizard.py:246-253），每次評分都重新建立（:284），而且至少要 20 筆。所以 G1 在 UI 上不是獨立於 X 模型的參照。
+
+範圍標註的一致性提醒：R3.1.2（G2）和 R3.1.3（G1）的偵測數學都是 15cb246 以前就有的核心程式，連續路徑沒接上的部分 codex 都延到 M4（§10:271）。兩葉分別標成 CORE_DETECTOR 和 DEFERRED_M4，是依「各葉主要缺口落在哪裡」判斷的，不是兩者性質不同：R3.1.2 的主要缺口是核心數學（用訓練資料自己校準、逐窗判定、沒有斜率改變的測試）；R3.1.3 的主要缺口是連續路徑還沒整合。
+
+R3.1.5 判 PARTIAL 只是勉強成立：唯一做到的「整段和 A 基準比較」只在舊 API 上，而且只接受內建的合成資料與 TEP，判成 ABSENT 也說得通。
+
+### phase2.json /result/map[5]/map/leaves[0]/evidence[6] 204
+AcceptanceReport 欄位無 Ljung-Box／區塊長度（exp1 檢查印出 False）；Ljung-Box＋AR 白化只存在批次殘差監控 src/health_index/batch_avm/whiten.py:39-64、residual.py:69-77，且 frontend/batch_wizard.py:278 只把 summary+null_kind 帶到 UI，白化結果未呈現
+
+### phase2.json /result/map[5]/map/leaves[1]/evidence[7] 100
+全專案只有 frontend/demo_app.py:977,990 會開事件；批次路徑與 codex 新工作區路徑皆不開事件（replay_workspace.py:157 文案『不建立正式告警』）
+
+### phase2.json /result/map[5]/map/leaves[1]/missing 161
+同一產線上 T²/SPE/整段距離/G1/G2/G3 跨偵測器歸併為一件、事件下保留各子旗標與各自起訖；事件起訖與峰值持續更新；復發窗內再發生標『疑似復發、關聯事件#』；事件進行中換版不結案、歷程記錄『版本切換於 T』、誤報歸屬觸發版本；持續規則對誤報率/延遲的影響未在校準報告量測；批次路徑與新工作區路徑完全不產生事件。
+
+### phase2.json /result/map[5]/map/leaves[1]/plain_zh 93
+「連續兩段都異常才開案」與「同一條線同一類問題只開一件」有做到；但製程參數和品質量測同時出事會變成兩件，結案後再發生也看不出是舊問題復發，批次產線與新版「使用版本」流程則完全不會開事件。
+
+### phase2.json /result/map[5]/map/leaves[4]/evidence[5] 148
+不同性質分開計分：batch_avm 隔離（batch_avm/runner.py:7-10、tests/test_batch_avm_isolation.py）、G1 獨立通道（y_history.py:1-8）；全廠燈號為『任一告警即告警』（demo.py:1024-1027），未跨產線平均
+
+### phase2.json /result/map[5]/map/leaves[4]/plain_zh 116
+「健康度」是三個分數的加權平均；畫面建出的模型又關掉了另一道把關檢查，所以只有一小段時間明顯超線時，平均後仍顯示 0.8 左右的健康、不會告警——這正是隱性偏移最容易被藏起來的方式。批次、連續、品質各自計分沒有混在一起，這點是對的。
+
+### phase2.json /result/map[5]/map/leaves[5]/evidence[4] 203
+批次路徑：src/health_index/batch_avm/attribution.py:46-131 G2 敏感度×偏移、G3 T² 完整分解＋SPE RBC，_param_shares 把 a__mean/a__std 聚合回原始參數，離域時 reliable=False；frontend/batch_wizard.py:835-861 下鑽表只顯示 G2、G3 各自第一名（兩項，不是兩份清單）
+
+### phase2.json /result/map[5]/map/leaves[5]/plain_zh 106
+舊監控頁點告警可以看到「前五名可疑參數」，但排序用原始數值，平常就跳動大的儀表容易被排到前面；一旦改用新的「使用版本」，連這個下鑽都看不到。批次精靈有分開列「推動品質的參數」和「跑出範圍的參數」，但各只給第一名。
+
+### phase2.json /result/map[5]/map/leaves[6]/evidence[2] 152
+批次：frontend/batch_wizard.py:383-392 G1／G2(殘差)／G3 三張通道卡分開呈現；src/health_index/batch_avm/lifecycle.py（G1→G2 歸因→通知）只被 tests/test_lifecycle_batch.py 使用，未接 UI
+
+### phase2.json /result/map[5]/map/leaves[7]/evidence[0] 200
+src/health_index/deploy/runner.py:3-4 — 設計為『純函式＋外部排程器驅動…非常駐 daemon』，但專案內沒有附任何排程器；src/frontend 全域 grep『while True|time.sleep|sched|heartbeat|心跳』0 筆（唯一 thread 是 frontend/batch_wizard.py:133 的 UI 特徵轉換工作）
+
+### phase2.json /result/map[5]/verify/results[3]/reason 993
+I agree with PARTIAL and IN_SCOPE_M1_M3 (design doc §3.3 lines 64-68 and §5.3 line 121 explicitly bring 'can't judge plus reason' into scope). One evidence correction: window status is not evaluated/unavailable. The dataclass default is 'evaluated', but runner.py:156 actually emits healthy/pending/alarm/unavailable. Re-ran exp1 E4: one variable missing one value → the whole window status=unavailable, hi=None, reasons=['nonfinite_input']; the next window is healthy. So nothing borrows the previous value, but there is no per-tag degraded scoring. mspc.py:69-70 raises on non-finite input. The batch path only drops non-finite feature columns at fit time and discloses them (batch_avm/mapping.py:83-86), not at scoring time. Severity info/warning/critical (events.py:50-66) comes from hard-coded cut points at 0.45/0.6, is not calibrated against a false-alarm rate, and is not stored with the version. 'pending' (over the line but not yet persistent) is not a calibrated two-level severity.
+
+### phase2.json /result/map[5]/verify/results[3]/extra_evidence[2] 105
+src/health_index/batch_avm/mapping.py:83-86 fit-time dropped_columns (not degraded scoring at score time)
+
+### phase2.json /result/map[5]/verify/results[5]/reason 1348
+Confirmed that alarms.py:99-102 ranks variables by the window-average raw RBC. Re-ran exp3: normal RBC levels differ by up to 10.0× between variables; on healthy windows the raw rank-1 variable is most often xmeas01 (8/25). The claim that raw ranking 'favours instruments that normally fluctuate a lot' is only indirectly supported. exp3 does not show that xmeas01 has the highest normal RBC, and when ranked by multiple of normal, rank 1 also clusters on xmeas18 (11/25), so on healthy data it is noise either way. That claim should be labelled NOT VERIFIED. The 10× spread itself is a fact. On the codex workspace path, once a version is bound, demo_app.py:1095-1096 sends the user to the validation report. But grep for rbc/contribution/貢獻/肇因 in frontend/{replay,candidate,data}_workspace.py and the matching deploy modules returns 0 hits, so the place the user is sent has no variable drill-down either. That is a regression the design doc does not declare (§10.3 only says the evidence is the same). The batch wizard's G3 column actually shows g3_ad_top (leverage plus declared Ŷ range, batch_wizard.py:842-847), not the T² decomposition. Scope: G2/G3 not wired is declared (design doc line 286), so I keep DECLARED_NOT_DONE. Note that raw-value ranking belongs to CORE_DETECTOR, and the missing drill-down under a bound version is undeclared.
+
+### phase2.json /result/map[5]/verify/results[5]/extra_evidence[2] 66
+frontend/batch_wizard.py:842-847 G3 column uses g3_ad_top/leverage
+
+### phase2.json /result/map[5]/verify/results[6]/reason 738
+Re-grep for onset|起漂|intervention|干預|原料|setpoint|疑似儀表|sensor_fault|instrument in deploy/frontend/batch_avm: the only hit is the fixed hint text for L4 in alarms.py:25, '檢查 setpoint / 進料 / 換批'. There is no data model or time-gap calculation for setpoint, feed or definition-version changes. Events only split into process/quality (events.py:35); the quality incident wording separates X→Y residual vs Ŷ level (demo_app.py:986-988). These are coarse type labels, so I keep PARTIAL (not ABSENT). Scope: G1/G2/G3 channels are M4 (design doc line 271); onset estimation, intervention correlation and suspected-instrument are not mentioned anywhere in the doc. I keep DEFERRED_M4 as the main label, with that sub-item effectively NOT_MENTIONED.
+
+### phase2.json /result/map[6]/map/leaves[0]/evidence[0] 82
+frontend/demo_app.py:144-157 首頁「製程監控」：搜尋＋狀態篩選（全部/需要處理/製程告警/資料無法判斷/待建模），沒有連續／批次類型篩選
+
+### phase2.json /result/map[6]/map/leaves[0]/evidence[8] 133
+frontend/batch_analysis.py:28-30 批次結果標明『歷史分析，尚未發布現場』，不進總覽；docs/design/data_model_lifecycle.md:232『批次模型…不進連續 Binding』、:270『批次仍不提供連續啟用』
+
+### phase2.json /result/map[6]/map/leaves[0]/missing 285
+(1) 批次產線不在總覽、沒有連續／批次並列與類型篩選；(2) 排序不是『待處理嚴重度→持續時間』，有未結事件但末窗健康的線會排在待建模與資料不可得之後（實測確認）；(3) 卡片不顯示產品（只顯示區域與資料源名稱）；(4) 完全沒有附加徽章（回歸觀察期、需重驗、靜音中、維修窗中、追趕中）；(5) 最後資料時間只有工作區綁定的線才有，舊 registry 線沒有，也沒有『資料中斷』這個主狀態（只有籠統的 data_unavailable）；(6) 沒有『注意』這一級，只有需要確認／未觸發。另：主代理 F4 已證實搬移資料目錄後首頁會無聲退回舊模型且無任何徽章或警告。
+
+### phase2.json /result/map[6]/map/leaves[0]/plain_zh 96
+首頁有列出每條線的狀態、健康度和未結案件數，點一下就能進去；但批次產線看不到，排序只看燈號顏色，有案子還沒處理的線反而會排到最下面，也看不到「最後一筆資料是幾點」和維修中、需重新驗證這類標記。
+
+### phase2.json /result/map[6]/map/leaves[3]/evidence[0] 206
+src/health_index/notify.py:1-13,36-74 compose_notifications 只組裝 G1/G3 信件內容（無收件人、無連結、無傳送），呼叫端只有 src/health_index/batch_avm/lifecycle.py:148,179，而 lifecycle 只被 tests/test_lifecycle_batch.py 使用，UI 與任何常駐流程都沒有呼叫
+
+### phase2.json /result/map[6]/map/leaves[8]/evidence[3] 101
+批次路徑 frontend/batch_wizard.py:835-857 第⑨步點選某批可看到『G2 哪個參數推動 Ŷ』與『G3 哪個參數推出域』兩列（各只有第一名），但這是離線分析精靈，不會產生事件
+
+### phase2.json /result/map[6]/map/leaves[8]/missing 134
+G2 歸因與 G3 越域分成兩份清單（連續路徑沒有，批次只在離線精靈列第一名）；Y 類以工程單位表示的偏離量與方向；點變數看趨勢疊基準正常範圍；回歸觀察期／前段內容／干預與時間差的情境並陳；一鍵與上一段乾淨 A 疊圖；從事件一鍵到模型卡；證據應固定在當時資料而非重算。
+
+### phase2.json /result/map[6]/verify/results[3]/reason 561
+I looked for any wiring that the mapper might have missed and found none. compose_notifications is called only from batch_avm/lifecycle.py:148,179, and nothing in src or frontend imports lifecycle. ConsoleSink, FileSink and operator_view are referenced only from tests/test_alarms.py. Inside alarms.py, operator_view is called only by ConsoleSink (line 141), and ConsoleSink is used only in tests. There is no routing, no shift owner and no escalation. Scope: the §10 M4 row says 工程師接收處置訊號／通知串接另按既定優先序, and §3 (:37) puts notification under support capabilities.
+
+### phase2.json /result/map[6]/verify/results[3]/extra_evidence[0] 76
+grep 'lifecycle' import in frontend/src/tools: none outside batch_avm itself
+
+### phase2.json /result/map[6]/verify/results[8]/reason 719
+Confirmed. demo_app.py:1447-1474 expands, in one step on the events page, the top-8 X contributions plus the model version. Quality events also get mean Y, Ŷ and band half-width (workbench.py:68-84), but no direction and no engineering-unit deviation. Searching G2|G3|attribution|歸因 in demo.py, demo_app.py, workbench.py and fleet.py found nothing. The separate G2 and G3 lists exist only in the offline batch wizard (batch_wizard.py:835-857), which shows only the top parameter for each and never creates events. The evidence is recomputed against the current p['dataset'] (demo_app.py:1462-1463), which design doc §4:86 itself admits must be fixed. The design doc declares G1/G2/G3 not wired into the continuous path.
+
+### phase2.json /result/map[7]/map/leaves[0]/plain_title 31
+管理報表：反應績效與回歸結果（附分母、可下鑽、批次與連續分開）
+
+### phase2.json /result/map[7]/map/leaves[0]/evidence[5] 114
+批次路徑：在 frontend/batch_*.py 與 src/health_index/batch_avm grep open_incident|IncidentStore 為 0 筆，批次不開事件，所以批次完全沒有 KPI
+
+### phase2.json /result/map[7]/map/leaves[0]/missing 201
+兩類報表都沒有。(a) 缺：分母欄、平均認領時間、靜音次數與時數、維修窗時數、未監控／無法判斷時數占比、依班別與月份檢視、數字下鑽與加總一致，以及引用 R2.5.2 的各版本誤報率、命中率、覆蓋率。已經在算的 MTTR 也沒顯示（比舊版退步）。(b) 回歸結果報表（產線×產品×前段類型、乾淨回歸與殘留比例、殘留持續時間、主要變數）完全沒有。批次與連續沒有分開統計（批次根本不產生事件）。沒有匯出報表。
+
+### phase2.json /result/map[7]/map/leaves[1]/evidence[6] 129
+批次路徑：frontend/batch_analysis.py:58-92 保存的 zip 只有資料集名稱、transform、selection、review_note，沒有資料或工件雜湊；:95-100 讀回只檢查 schema_version 與 id
+
+### phase2.json /result/map[7]/map/leaves[1]/missing 254
+結論沒有記錄 Y 版本、情境版本、參數表版本、程式版本（只有函式庫版本）。唯一會開事件的舊路徑，事件只用 created_at 字串連到模型，模型只連到資料集名稱與 golden 範圍、沒有快照雜湊，所以「事件→模型→訓練快照→來源檔」這條鏈斷了；事件下鑽是用現在的資料重算。沒有從快照或模型反查所有下游事件的影響分析。沒有符合 R2.5.1 清單的中文模型卡，也沒有「缺欄就建模失敗」。雜湊不符只在畫面顯示錯誤，不產生系統事件；沒有具名的「血緣斷裂」狀態，也沒有正式的完整性檢查工具。批次路徑完全沒有雜湊。
+
+### phase2.json /result/map[7]/map/leaves[2]/missing 184
+沒有「T 時點系統已知資料」的查詢（X 沒有進系統時間或修訂版本，快照只有 created_at，沒有 as-of 解析）。沒有情境版本。不能針對某條線回放 T 時點的分數、事件、通知並和存檔比對、列出差異。沒有「當時版本／最新版本」切換。沒有在套件升級後用固定基準回放每個現役版本、產出分數差報告並標需重驗（現行指紋重放只會拒載）。沒有資料庫遷移程序。批次路徑全無。
+
+### phase2.json /result/map[7]/verify/results[1]/reason 899
+審查者引用的行號我逐一核對過，全部正確。新工作區有一段實在的血緣：上傳記錄 sha256（data_workspace.py:341），快照記錄 data_sha256 與 upload_id（:409-412），每次讀取都驗摘要（:298-305），報告封存模型 sha256 與函式庫版本（:471-477），重開時用 _evidence 重新驗證（replay_workspace.py:144-151）。所以不是 ABSENT。但核心驗收條件沒達到：(a) 沒有程式版本。bundle.py:29-38 只記 python/numpy/sklearn/joblib，src/health_index/__init__.py:7 雖有 __version__，卻沒有任何地方寫入。(b) 唯一會開正式事件的舊路徑，事件只用 model_version＝created_at 字串對回模型（demo_app.py:1455-1459），下鑽時用目前的 p['dataset'] 重算（:1459）。設計文件 :86 自己把它列為缺口，標「舊事件必須固定原資料證據」。(c) 沒有從快照或模型反查下游的功能：deploy/*.py 內沒有 lineage/downstream 函式，只有 candidate_workspace.py:159-161 依快照過濾報告與候選。(d) 模型資訊頁（fleet.py:164-182）沒有凍結參數清單。(e) 批次路徑的 make_report／read_report（batch_analysis.py:58-100）只檢查 schema_version 與 id，沒有任何雜湊。(f) 雜湊不符時，只在畫面顯示 workspace_error（fleet.py:189-191、workbench.py:221），不產生系統事件。範圍判定同意 IN_SCOPE_M1_M3：設計原則 4（:29）要求可回答「哪個模型、哪份資料」；§10 M3 的結束條件包含「歷史證據固定」，§9.3（:260）也要求報告與事件保存模型 UUID、快照與轉換契約。
+
+### phase2.json /result/redteam[0]/gaps[13]/scenario 23
+N14 批次重工（不合格批退回重新投料）或混批
+
+### phase2.json /result/redteam[0]/gaps[13]/why_no_leaf 67
+R1.1.3.1 的批次結局只有『正常完成／中止／離規』三種，重工批與混批不在列舉內。R2.2.2 排除不合格批時，依的就是這個列舉。
+
+### phase2.json /result/redteam[0]/gaps[13]/proposed 37
+把批次結局改為可擴充的列舉，並增加『重工／混批』；R2.2.2 預設排除。
+
+### phase2.json /result/redteam[0]/untestable_or_vague_leaves[9] 93
+R6.1.1 用『Simpson 悖論』說明批次與連續不能混算：這裡的問題其實是密度不同、平均值不可比，不是 Simpson 悖論（分組與合併後方向相反）。理由用錯，但需求本身仍可驗收。
+
+### phase2.json /result/redteam[1]/lens 298
+industry-simplicity（產業落地與簡單性，CLAUDE.md Rule 2）。重推方式：逐葉讀完整葉文與驗收（final_tree.md 的葉文被截斷，所以改用同目錄 p2/mece/tree_full.txt 的完整版），再對照 CLAUDE.md 的北極星與 DoD 1–3、codex 設計文件 §10 的 M1–M4 範圍表，以及 repo 現況（benchmark.py、test_benchmark.py）。判準是：這片葉不成立時，原型能不能在 TEP、IndPenSim 與合成 G1 上證明 DoD 1–3，並讓工程師在儀表板上點產線、看告警、下鑽到 X 或 Y。
+
+### phase2.json /result/redteam[1]/gaps[1]/scenario 101
+GAP-B：要判斷「專案是否完成」，必須在專案指定的基準資料上產出一份 DoD 1–3 成績單。基準資料包括連續製程 TEP、批次製程 IndPenSim，以及 G1 用的合成儀器漂移 adapter。
+
+### phase2.json /result/redteam[1]/gaps[1]/why_no_leaf 287
+樹的驗收都是寫成通用的「注入偏移」，沒有一片葉要求在 CLAUDE.md 指定的三個基準上逐項過 DoD。實查 src/health_index/validation/benchmark.py:156 的 _DEFAULT_SPECS，只有 synthetic、synthetic_pgn、tep、tep_tp，沒有 IndPenSim。tests/test_indpensim.py 只驗 L5 能抓故障批，沒驗 DoD2（早於 SPC）或 DoD3（乾淨回歸與殘留偏移的區分）。G1 的合成漂移也沒有進統一成績單。R3.5.2 只是「收錄所有葉的情境」，沒有綁定資料集。
+
+### phase2.json /result/redteam[1]/gaps[1]/proposed 195
+新增一片 must 葉（歸 R3.5.2 或獨立一片）：一鍵產出 DoD 成績單，橫軸是 TEP、IndPenSim、合成 G1 漂移三個資料集，縱軸是 DoD1（正常期不誤報）、DoD2（每支儀表都在規格內的飄移被抓到，而且比單變數 SPC 早，比較時兩邊誤報率對齊）、DoD3（乾淨回歸與殘留偏移判得不同）。任一格不是 PASS 就不得宣稱完成。可以的話再加一行：工廠自己的已知事故段。
+
+### phase2.json /result/redteam[1]/gaps[2]/proposed 148
+新增一片 must 葉：以匯入的歷史檔依時間順序回放，走完整條判定鏈，產出和線上相同的總覽、線詳情、事件與下鑽，每個畫面都標示「回放」。回放事件不進正式統計。驗收：用 TEP 與 IndPenSim 的 A→B→A 檔案回放，總覽排序、事件數、下鑽變數和離線批算結果一致。R0.1.4 併入本葉。
+
+### phase2.json /result/redteam[1]/gaps[4]/scenario 154
+GAP-E：CLAUDE.md 寫明「當前最優先＝9 步 batch-AVM 精靈」，但樹裡批次只以屬性的形式散在 R1.1.3.1（批次結局）、R2.2.1（分析單位）、R2.2.2（排除離規批）、R4.1.1（並列），沒有任何一片葉擁有「批次從精靈建模、逐批評分、上總覽、下鑽到 tag」這條端到端路徑。
+
+### phase2.json /result/redteam[1]/gaps[4]/why_no_leaf 64
+頂層軸是資訊流位置，批次被切碎到各環，優先序也看不出來。60 片 must 之間沒有排序，所以當前最優先的工作在樹裡反而隱形了。
+
+### phase2.json /result/redteam[1]/gaps[4]/proposed 120
+在 R2.2.4 的驗收加一條批次專屬的 must 情境：用 IndPenSim 走完批次精靈 → 建立批次參照 → 回放（GAP-C）→ 故障批在總覽變紅，下鑽到原始 tag，正常批不變紅。同時在樹頂加一個優先序欄，把批次路徑標成 P0。
+
+### phase2.json /result/redteam[1]/overbuilt_leaves[0]/why 73
+廠→區→線→設備階層、上線步驟狀態機、停用時逐件轉交未結事件，都是多產線上線之後的營運需求。原型只有 TEP 與 IndPenSim 幾條示範線。
+
+### phase2.json /result/redteam[1]/overbuilt_leaves[0]/downgrade_to 48
+later。原型 must-lite 只要一份產線清單設定：名稱、連續或批次、資料來源、負責人。
+
+### phase2.json /result/redteam[1]/overbuilt_leaves[2]/why 48
+產品族→等級→配方版本三層階層，以及雙重宣告，對 TEP 與 IndPenSim 沒有對應資料。
+
+### phase2.json /result/redteam[1]/minimum_viable_set[36] 49
+GAP-B（新增：TEP、IndPenSim、合成 G1 三資料集 × DoD1–3 一鍵成績單）
+
+### phase2.json /result/redteam[1]/verdict 545
+這棵需求樹的覆蓋面完整，用來規劃正式上線的工廠監控系統是合格的。但拿它當「原型專案完成了沒」的量尺，刻度是錯的。64 片葉中 60 片是 must、0 片是 could，治理與維運葉（雜湊鏈、四眼核准、夏令時、異地還原、獨立看門狗、角色矩陣）和 DoD 核心葉同等權重。25 片葉的驗收依賴待裁定的政策數值，永遠是 BLOCKED。另外 final_tree.md 本身大約 44 片葉的葉文被截斷、沒有驗收欄。建議以上面 35 片既有葉（多數只取精簡版）加上 3 片新增葉作為「原型完整」的判準。新增的是：GAP-A 可搬移的持久儲存（F3/F4 已實際發生）、GAP-B 三資料集 DoD 成績單（實查 benchmark.py 的預設清單沒有 IndPenSim）、GAP-C 歷史檔回放模式。以這把尺衡量，codex 的 a183377 主要缺的不是治理功能，而是「偵測效果證明」與「Y 路徑」：它自己的 §10.3 寫明 FPR、recall、早於 SPC、回歸辨識都是 unknown，§10.1 寫明 Y/Ŷ、G1/G2/G3 未接入。另外儲存位置與綁定可搬移性也有已實證的缺陷。其餘 29 片葉應降為 should、could 或 later，等進入 M4 現場試點時再開。
+
+### phase2.json /result/redteam[2]/gaps[2]/scenario 71
+批次製程只有約 20 批正常批（R2.2.1 自己的例子），卻要依 R2.2.2 和 R2.3.1 切成擬合、校準、驗收三段，而且彼此不重疊。
+
+### phase2.json /result/redteam[2]/unverified_claims_in_tree[1] 188
+R2.2.1 first_principle「批次 MPCA：Nomikos & MacGregor 1994/1995」用來支撐「整批為一樣本」：書目存在（crossref:53），crossref:53 也提到 MPCA「軌跡展開」與 COW 對齊，方向一致。但「樣本數＝批數」的具體內容 crossref 沒有記載，屬內容層 NOT VERIFIED（只查證到書目層）。
+
+### phase2.json /result/functional[0]/run/title 86
+DoD 三條成功判準實測（codex 版 a183377 對照舊版 15cb246；TEP、合成、CCPP、Steel、UCI、IndPenSim；含 UI 後端建模路徑）
+
+### phase2.json /result/functional[0]/run/commands[9] 78
+python scripts/s7_indpensim.py   (batch L5 DTW vs simple univariate batch SPC)
+
+### phase2.json /result/functional[0]/run/observed[14] 318
+IndPenSim batch (L5 DTW, refs 1-20): normal hold-out 21-90 false alarms 2/70 (2.9%), faulty 91-100 caught 7/10 (96,97,98 missed). Univariate batch-mean 3-sigma: false alarms 67.1%, faulty 9/10 (unusable). Univariate trajectory envelope: false alarms 7.1%, faulty 4/10. No batch DoD harness exists; DoD3 not applicable.
+
+### phase2.json /result/functional[0]/verify/notes 2076
+I re-ran FX1's key conclusions with my own scripts on the codex version (repo src, a183377). I did not use FX1's scripts. All scripts and logs are in C:/Users/Asus/AppData/Local/Temp/claude/D-----PIMS----/fcdaf3fa-7881-43aa-a42e-49d5faedac0b/scratchpad/p2/FX1_verify/ (v1.py/v1.log/out1/v1.json, v2_steel.py/log, v3_covert_ramp.py/log/json, v4_tep_clean.py).
+
+(1) evaluate_dataset tep/tep_tp/steel_covert: numbers identical to FX1. steel_covert took 1187.9 s in my run.
+(2) UI backend path tep_tp (0,3000) and auto, plus the full-golden refit comparison and the compute_fwer comparison: all numbers identical to FX1 (28/50 vs 20/50, 3/5 vs 1/5, 0/5 vs 5/5).
+(3) acceptance_from_dataset tep_tp with and without FWER: both FPR 0.12, recall 0.0.
+(4) TEP clean re-entry with the FWER leg: identical to FX1.
+(5) My own in-scope covert ramp test, which corrects FX1's single-tag ramp: with the FWER leg on, the core is earlier than univariate SPC; under the UI rule it is late or blind.
+
+Not reproduced (NOT VERIFIED by me): tep 20/20 and tep_tp 15/15 sweep, ccpp/ccpp_covert/uci, IndPenSim, side-by-side extraction of the old source (I used the codex build_and_save_model, which the old version called, as the equivalent of the old full refit), and the catalog.sqlite3 mtime note. I did not start a UI or server. All my processes ended on their own, so none needed to be stopped. HEALTH_INDEX_DATA_DIR/MODELS_DIR pointed to scratch; registry and models were written only to scratch. git status --short is empty.
+
+Overall verdict: WORKS_WITH_ISSUES. The core offline numbers are as claimed. The UI path fails DoD1, DoD2 and DoD3 on tep_tp.
+
+plain_zh_summary: 我用自己寫的程式重跑了關鍵結論，數字和另一位審查者完全一樣。codex 版沒有改動健康度的計算核心。官方測試在模擬資料和 TEP 上都顯示通過，但那是拿建模用過的資料回頭自己考自己。改走畫面上實際建模的流程，用 TEP 時序資料測試：用整段正常資料建模會被上線檢查擋下，系統接著建議改用「自動挑選平穩段」。照做之後雖然過關，正常期 50 段中卻有 28 段亮燈。原因是上線檢查只看了 6 段資料就放行，而且 codex 版只用一半資料建模。畫面上的模型都關掉了補強偵測，所以儀表之間關係慢慢變調的飄移在畫面上看不到。我另外做了「兩支本來同步變化的儀表慢慢往反方向走」的隱性飄移測試：打開補強偵測時，系統確實比傳統單一儀表管制圖早發現；照畫面目前的設定，就晚發現或完全沒發現。另一位審查者用「單一儀表慢慢偏掉」來說系統比管制圖晚，那種情況本來就該由管制圖抓，不算數。鋼廠資料被判成「乾淨回來也誤報」，但那段其實是不同季節的真實資料，不能確定是誤報。
+
+### phase2.json /result/functional[4]/run/title 37
+批次 AVM（IndPenSim）9 步流程與 G1/G2/G3 功能實測
+
+### phase2.json /result/functional[4]/run/commands[0] 122
+cd scratchpad/p2/FX5 && .venv/Scripts/python.exe explore.py   # 讀 IndPenSim：100 批、批長 835–1450 點、故障批 91–100、候選 Y＝批末離線盤尼西林濃度
+
+### phase2.json /result/functional[4]/run/commands[1] 380
+PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe fx5_run.py A 20 > run_A_20.log   # 設定 A：24 個 X 參數（不含線上 P）× mean/std、trim 5%、基準＝第 1–20 批；依序呼叫 frontend/batch_wizard.py 的 load_dataset→machines_in_interval→do_cut→overlay_figure→suggest_stable_batches→start_convert_job(輪詢)→quality_view_for→fit_from_job→score_test_interval×4→attribute_batch→result_summary→batch_analysis.save_analysis
+
+### phase2.json /result/functional[4]/run/observed[0] 519
+前置事實：repo 內沒有任何路徑把 IndPenSim 送進 batch-AVM。adapters/registry.py 的 _BUILDERS 沒有 indpensim；adapters/indpensim.py 回傳 BatchDataset（只有軌跡，沒有 timestamp/y_value/machine_id），不符合 ProcessDataset 契約；精靈 bw-dataset 與簡易訓練 bq-source 都只列 tep_fleet/tep/tep_tp（在 8065 實機以 /_dash-layout 確認）。因此另寫 scratch 橋接 fx5_bridge.py（只在 process 內以 registry.register 註冊，不改 repo）：每批放進 300 h 時槽，batch_minutes=18000，campaign_id＝批號；Y＝每批最後一筆離線盤尼西林濃度 P_offline；X＝adapter 的 25 欄扣掉線上『Penicillin concentration(P:g/L)』（它就是產物本身，與批末 P_offline 的相關係數 0.99997，留著會洩漏答案）。
+
+### phase2.json /result/functional[4]/run/observed[10] 103
+已存報告畫面：表格欄位只有 批次/開始時間/實際品質 Y/預測品質 Ŷ/X／適用域狀態，不顯示每批是哪個參數造成的（g3_ad_top 只在 JSON 裡）；G1/G2 卡片只有三態標籤，沒有起始批與方向。
+
+### phase2.json /result/functional[4]/run/observed[11] 192
+首頁與多產線總覽：8065 首頁在已存 2 份批次分析（含 G1 告警與 9 批 G3）的情況下仍顯示『還沒有可監看的製程』，告警/事件/待確認/待建模皆為 0，頁面文字不含 IndPenSim/PEN-1/批次；DOM 裡沒有 nav-fleet 按鈕。批次分析只出現在『歷史分析』，報告本身寫著『尚未接入現場監控』。結論：批次 AVM 目前是離線分析工具，不在首頁的多產線總覽裡。
+
+### phase2.json /result/functional[4]/run/issues[0]/description 57
+IndPenSim（以及任何自有批次資料）沒有路徑進入批次 9 步精靈或簡易批次訓練；後端要靠另寫橋接程式才能跑。
+
+### phase2.json /result/functional[4]/run/issues[0]/evidence 490
+frontend/batch_wizard.py:410-413 的 bw-dataset 選項只有 tep_fleet/tep/tep_tp；frontend/batch_onboarding.py:17 寫死 _SOURCES=('tep_fleet','tep','tep_tp')，prepare() 遇到其他來源直接拒絕；adapters/registry.py 的 _BUILDERS 沒有 indpensim；adapters/indpensim.py 回傳 BatchDataset（沒有 timestamp/y_value/machine_id），不符合 ProcessDataset；frontend/data_workspace.py 沒有任何 batch 字樣（匯入的 CSV 不能拿來做批次訓練）。8065 實機以 /_dash-layout 確認兩個下拉都只有 3 個 TEP 選項。本次是另寫 scratch/p2/FX5/fx5_bridge.py（約 110 行，含 300 h 時槽與 batch_minutes=18000 的假設）才跑得動。
+
+### phase2.json /result/functional[4]/run/issues[0]/plain_zh 67
+畫面上只能選 TEP 示範資料。盤尼西林發酵這種真正的批次資料，或工廠自己的批次資料，都放不進 9 步流程，必須另外寫程式轉檔才能跑。
+
+### phase2.json /result/functional[4]/run/issues[1]/evidence 335
+設定 A 乾淨批 21–30：G3 7/10（其中 6 批只因 leverage），MAE 1.64 g/L，可信帶覆蓋 10/10；summary 寫 leverage_informative=False、lev_limit=3.15，但新批的 leverage 介於 1.251 和 15.486 之間。src/health_index/batch_avm/applicability.py 第 7–8 行的 docstring 寫『p≥n 時 lev_limit>1、leverage 幾乎不觸發』，與實測不符。設定 B（10 特徵）為 3/10。前提：golden 只有 20 批，IndPenSim 配方批本身的 Y 就很分散（6.71–36.18 g/L）。
+
+### phase2.json /result/functional[4]/run/issues[1]/plain_zh 74
+用全部參數建模時，10 批正常批次有 7 批被標成「預測不可信」，但預測和實際只差不到 2 g/L。現場工程師會被這種假警示淹沒，慢慢就不信系統了。
+
+### phase2.json /result/functional[4]/run/issues[2]/evidence 261
+frontend/workbench.py:39-44 的 channel_status 只回傳『需確認/未觸發/資料不足』與固定說明；batch_wizard.py 與 batch_analysis.py 都沒有讀取 onset_idx/first_alarm_idx/direction/note。故障段 residual summary 為 n_measured=1、n_off_domain=9、alarm=False，8065 報告卡片顯示『X→Y 關係是否改變 · G2　未觸發　目前可判讀範圍內未觸發告警』。
+
+### phase2.json /result/functional[4]/run/issues[3]/evidence 265
+report.json 的 results.batches 有 g3_ad_top（例如 Sugar feed rate、Oxygen in percent in off-gas）；但 batch_analysis.report_view 的表格只有 批次/開始時間/Y/Ŷ/狀態 五欄。fx5_reportview_check.py 檢查結果是 Pre 區只有 transform 的參數清單，沒有 g3_ad_top；attribute_batch（G2/G3 下鑽）只在精靈點擊時即時算，save_analysis 沒有存。
+
+### phase2.json /result/functional[4]/run/issues[4]/description 91
+批次製程不會出現在首頁或多產線總覽；即使報告裡有 G1 告警與 9 批 G3，首頁仍是空的，也不會產生告警待辦。（畫面有誠實寫『尚未接入現場監控』，但與北極星的多產線儀表板有落差。）
+
+### phase2.json /result/functional[4]/run/issues[4]/evidence 223
+8065 實機首頁：『還沒有可監看的製程』，製程告警/未結事件/資料待確認/待建立模型皆為 0，頁面文字不含 IndPenSim/PEN-1/批次；DOM 沒有 nav-fleet。frontend/fleet.py 的 fleet_overview 只讀 demo.assets_overview(registry)；batch_analyses 只在 batch_onboarding 的『歷史分析』列出（demo_app.py:1530）。
+
+### phase2.json /result/functional[4]/run/issues[4]/plain_zh 48
+批次分析目前只是事後查看的工具。報告裡就算有警示，首頁的製程總覽完全看不到，也不會跑到告警待辦。
+
+### phase2.json /result/functional[4]/run/issues[5]/description 74
+批次分析存檔預設放在系統暫存資料夾（與主代理 F3 同一個根因）；這次讀回成功，是因為我自己設定了 HEALTH_INDEX_MODELS_DIR。
+
+### phase2.json /result/functional[4]/run/issues[5]/plain_zh 34
+存好的批次報告預設放在電腦的暫存資料夾，系統自動清理時可能整批不見。
+
+### phase2.json /result/functional[4]/run/issues[6]/evidence 190
+設定 B：CV+ 殘差 20 筆，Ljung-Box p=0.0394，套 AR(2) 後剩 18 筆，低於 20，訊息為『歷史 Y 僅 18 筆（< g1_min_golden=20），G1 不評』，卻出現在 G2 通道；畫面只顯示『資料不足 · 補足有效量測後重新判讀』。IndPenSim 各批是獨立模擬，n=20 時被判為有自相關可能只是巧合（NOT VERIFIED）。
+
+### phase2.json /result/functional[4]/run/issues[7]/description 48
+PLS 對超出範圍的批次預測出負的盤尼西林濃度（物理上不可能），畫面照樣顯示數字，沒有任何說明。
+
+### phase2.json /result/functional[4]/run/issues[9]/description 53
+『自動建議穩定批次』與必填的『穩態確認』是連續製程的概念，套到真正的批次發酵上會把所有正常批都判成不穩定。
+
+### phase2.json /result/functional[4]/run/issues[9]/plain_zh 53
+發酵批次本來就會隨時間變化，系統的自動判斷卻把 20 批正常批全說成不穩定，容易讓人誤以為基準資料有問題。
+
+### phase2.json /result/functional[4]/run/issues[10]/description 83
+（潛在風險）IndPenSim adapter 的 X 欄包含線上盤尼西林濃度，也就是產物本身。日後若直接把這組欄位接進 AVM、拿來預測產量，會變成用答案預測答案。
+
+### phase2.json /result/functional[4]/run/issues[10]/evidence 140
+adapters/indpensim.py 的 _EXCLUDE_TOKENS 沒排除『Penicillin concentration(P:g/L)』；explore.py 實測批末線上 P 與批末離線 P_offline 的相關係數為 0.9999725。本次橋接已手動排除。
+
+### phase2.json /result/functional[4]/run/plain_zh_summary 254
+畫面上的批次訓練只能選 TEP 示範資料，盤尼西林發酵這類真正的批次資料放不進去。我另外寫了轉檔程式，才讓 9 個步驟在後端整套跑完，每種設定約 11 秒。故障批大多抓得到：10 批故障中有 9 批被標出，Y 往下偏的警示（G1）在第 6 批故障時響起，指出的可疑參數多半和故障變數相關。但用全部參數建模時，10 批正常批有 7 批被誤標「預測不可信」；結果卡片也不說偏移從哪一批開始，存檔報告更看不到是哪個參數出問題。存檔可以在新程式中完整讀回，但批次分析不會出現在首頁的製程總覽，目前只是離線查看的工具。
+
+### phase2.json /result/functional[4]/verify/confirmed_issues[0] 380
+[blocker，但屬 codex 自己已聲明的限制] IndPenSim 和自有批次資料都沒有路徑進入 9 步精靈或簡易批次訓練。自行實測：adapters/registry.py 的 _BUILDERS 沒有 indpensim；batch_onboarding.py:17 寫死 _SOURCES=('tep_fleet','tep','tep_tp')；8075 實機讀 /_dash-layout，bw-dataset 與 bq-source 都只有 3 個 TEP 選項。補充：codex 設計文件 data_model_lifecycle.md 第 82 行自己寫了『外部上傳 UI 尚缺』，所以這是已揭露的缺口，不是暗藏的錯，但對這次審查的目的仍然是擋路的問題。plain_zh：畫面上只能選 TEP 示範資料，發酵這類真正的批次資料放不進去。
+
+### phase2.json /result/functional[4]/verify/confirmed_issues[3] 159
+[major] 已存報告看不到參數歸因。我自己存的 zip 裡，report.json 每批都有 g3_ad_top 與 rbc_top，但 batch_analysis.report_view（第 134–152 行）的表格只有 批次/開始時間/Y/Ŷ/狀態 五欄；results 裡沒有任何 G2 歸因的 key。
+
+### phase2.json /result/functional[4]/verify/confirmed_issues[4] 135
+[major，屬聲明範圍外] 批次分析不進首頁：8075 首頁存了 2 份含 G1 告警的批次分析，頁面仍顯示『還沒有可監看的製程』，各計數皆為 0。歷史分析頁本身寫明『不會自動更新監控基準或建立告警待辦』『尚未接入現場監控』，屬於已揭露的範圍，但與北極星的落差是真的。
+
+### phase2.json /result/functional[4]/verify/confirmed_issues[5] 134
+[major] demo_app.py:46 的 _MODELS_DIR 預設是 tempfile.gettempdir()/health_index_demo_models，批次存檔放在其下的 batch_analyses（第 1530 行），與 F3 同一個根因。
+
+### phase2.json /result/functional[4]/verify/disputed_issues[1]/description 38
+blocker 的定性：把『IndPenSim 進不了精靈』當成未揭露的缺陷
+
+### phase2.json /result/functional[4]/verify/disputed_issues[1]/why 157
+問題本身是真的，但 codex 設計文件 data_model_lifecycle.md 第 82 行明寫『外部上傳 UI 尚缺』，§10 也標了 Y/批次重用未接入。準確的定性是『已聲明的範圍缺口，阻擋實際使用』，不是 codex 隱瞞或誤報。嚴重度維持 blocker（對現場使用而言），但應註明是自我揭露的。
+
+### phase2.json /result/functional[4]/verify/disputed_issues[2]/description 55
+『IndPenSim 配方批本身的 Y 就很分散（6.71–36.18 g/L）』被當成 golden 的範圍
+
+### phase2.json /result/functional[4]/verify/notes 1247
+我寫了自己的腳本做獨立重現，沒有 import FX5 的 fx5_bridge.py。
+- 橋接改用以 Time 重置切批（原檔 'Batch ID' 欄不是批號：有 47361 個不同值，已實查）。
+- X 用 process_only.csv 前 26 欄中的線上變數，排除 offline 欄與線上 P，共 22 參數，比 FX5 少 CER 和 Ammonia shots。
+- 機台名 PEN-V，基準日期也不同。
+- 呼叫的是 frontend/batch_wizard.py 裡和 UI callback 相同的後端函式（do_cut、start_convert_job、fit_from_job、score_test_interval、attribute_batch、result_summary），再加上 batch_analysis 的 save_analysis、make_report、report_view。
+- FX5 腳本沒有拿測試夾具冒充正式路徑。它的橋接是 runtime 註冊、自己聲明的假設，跟我的獨立版本結果一致（A 與 B 的告警數、G1 觸發位置與方向、白化 20→18 都相同），所以不是因為選了哪組 X 才出現的假象。
+
+重跑的三個關鍵結論全部成立：
+- (1) 乾淨保留批的 G3 誤標 7/10，而且只因 leverage；改 pinv 截斷重算結果不變。
+- (2) 故障段 G2 只有 1/10 可判讀，卡片仍顯示綠色『未觸發』。
+- (3) 報告看不到參數歸因；畫面下拉只有 TEP（8075 實機確認）。
+
+另外核對了：首頁在有 2 份報告時仍空白（Browser pane 實測）；fit_from_job 不勾穩態時拒絕建模；report.json 的欄位。G3 首要參數與故障變數的對照，FX5 用的是自推的參考答案，我沒有重做，維持 NOT VERIFIED。Ljung-Box p 值我沒有重算，只確認了『18 筆』的訊息與 AR 白化後少 2 筆的結果一致。
+
+清理與環境：
+- 伺服器用 PORT 8075、HEALTH_INDEX_DATA_DIR/MODELS_DIR 指向 scratchpad/p2/FX5_verify，PID 36220。結束時只用 Stop-Process -Id 36220 停止，8075 已釋放。
+- git status --short 為空，repo 沒有變更。
+
+腳本與 log：C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p2\FX5_verify\（vbridge.py、v0_explore.py、v1_run.py、v2_ad.py、run_A22.log、run_B5.log、saved/*.zip）。
+
+### phase2.json /result/functional[5]/run/observed[0] 364
+UX 說法查核，第一句『預設 22 個參數建出的模型都沒有品質模型』屬實。tep_tp 自動選段 735 筆，精靈只用前一半 367 列建模，其中只有 18 筆 Y，但門檻要 ≥ p+1=23 筆，所以 has_y_health=False（FPR 0.0、recall 1.0）。tep 自動選段：訓練 300 列、15 筆 Y，has_y=False。tep 勾選預設批次：has_y=False。tep_tp 勾選預設批次 [0,3000]：FPR 0.12，被擋下沒存檔。門檻程式在 acceptance.py:273 與 demo.py:351，即 `np.isfinite(y).sum() >= max(2, p+1)`；TEP adapter 每 20 列才有 1 筆 Y（tep.py y_every=20）。
+
+### phase2.json /result/functional[5]/run/observed[1] 234
+UX 說法查核，第二句『砍到 14 個以下才有』只對 tep（iid）精確：p=17 時 15 筆 Y 不夠，沒有品質模型；p=14 才有。在精靈預設資料 tep_tp（自動選段）上：p=21 無；p=20 因 FPR 0.1667 被擋；p=18 就有品質模型，因為砍參數後自動選段換成 1245 列訓練、62 筆 Y。p=18～12 都有；p≤10 全被 FPR 擋（1.0/0.6/0.25/0.25）。tep_tp 勾選批次時 p=17 就有（75 筆 Y）。
+
+### phase2.json /result/functional[5]/run/observed[2] 277
+UX 說法查核，第三句『此時 recall=0.0』要看留哪些參數。留前 k 個時屬實：tep p14/p10 都是 0.0；tep_tp 自動 p18～12 都是 0.0；tep_tp 勾選批次 p17/p14 都是 0.0。tep_tp 留後 k 個時，p17=0.0、p14=0.0。tep（iid）留後 14／12／10 個時，recall 是 1.0／1.0／0.8，且同時有品質模型，所以不一定是 0。精靈完全沒告訴使用者要留哪些參數。drift 段被打亂的 15 欄是 xmeas01-05,07,09-11,13,16,18,20-22。
+
+### phase2.json /result/functional[5]/run/observed[6] 373
+預測區間：每一窗都有 yhat_band，例如 tep_tp 在 golden 段是 0.7752、越域段是 0.7863。但 cp_available=False，因為 conformal 至少要 200 筆校準 Y，這裡只有 15～75 筆，所以實際用的是 2 倍 GPR 標準差。結果頁 Ŷ 圖的圖例卻寫『conformal 帶（近似覆蓋）』（瀏覽器讀 plotly trace 名稱確認），單窗詳情反而寫『模型標準差近似；不是 conformal 校準帶』。tep p14 在訓練窗 [0:60] 的 Ŷ=實際 Y=48.8264、帶寬只有 0.0026：背下來的點看起來異常地準。專為小樣本做的 CV+（conformal_cv.py）只有 batch_avm/mapping.py 與 validation 有用到，連續路徑完全沒接。
+
+### phase2.json /result/functional[5]/run/observed[9] 263
+G1 純 Y 模組本身可用，但連續路徑沒接上：demo.py、runner.py、demo_app.py、fleet.py、workbench.py 裡 y_history／YHistoryMonitor 出現 0 次，只有 frontend/batch_wizard.py 與 batch_avm 用到。把同一份資料丟給 YHistoryMonitor 單獨跑：平移 2σ 時，第 3340 列報警（同段單獨跑則在第 3360 列），起漂點估在第 3120 列，偏移段內 13 筆報警、平移前 0 筆；平移 0σ 時不報警。
+
+### phase2.json /result/functional[5]/run/observed[11] 189
+G2（Y 偏移 → 找出是哪個 X 造成）連續路徑沒有：品質事件的 top_cause 是寫死的字串，例如『品質飄移：X→Y 殘差超界…』；歸因程式 attribution.py 只被 batch_avm/lifecycle.py 與 frontend/batch_wizard.py 引用。通知 notify.py 也只被 batch_avm/lifecycle.py 引用。
+
+### phase2.json /result/functional[5]/run/issues[0]/evidence 220
+s1：tep_tp 自動 p22 時，訓練 367 列只有 18 筆 Y，低於所需的 23 筆，has_y=False；tep 自動 p22 時 15 筆 Y，has_y=False；tep_tp 勾選批次 p22 因 FPR 0.12 根本沒存檔。門檻在 acceptance.py:273 與 demo.py:351，即 n_Y ≥ p+1；TEP 每 20 列才 1 筆 Y。UI 第①步與 p22 結果頁的文字都已在瀏覽器讀取確認。
+
+### phase2.json /result/functional[5]/run/issues[1]/description 225
+UX 走查那句話只對一部分：『砍到 14 個以下才有』在 tep（iid）上精確；在精靈預設資料 tep_tp 上，p=18 就有，勾選批次時 p=17 就有。『此時 recall=0.0』在保留前面參數時成立；但 tep 保留後 14／12／10 個參數時，recall 是 1.0／1.0／0.8，而且同時有品質模型。結果完全取決於留下哪幾個參數，而精靈沒有任何指引。在 tep_tp 上，所有實測到的有品質模型組合，recall 都是 0.0。
+
+### phase2.json /result/functional[5]/run/issues[4]/description 61
+G1（只看品質量測自己有沒有慢慢偏）的模組已經寫好、單獨跑也抓得到，但連續製程的畫面與評分完全沒有接上，只有批次精靈在用。
+
+### phase2.json /result/functional[5]/run/issues[6]/description 59
+G2（品質偏了，是哪個製程參數造成的）在連續路徑沒有。品質事件的原因是一句寫死的固定文字；參數歸因功能只存在批次精靈。
+
+### phase2.json /result/functional[5]/run/issues[6]/evidence 106
+demo_app.py:986-988 的 qcause 是固定字串；attribution.py 只被 batch_avm/lifecycle.py 與 frontend/batch_wizard.py 引用。
+
+### phase2.json /result/functional[5]/run/plain_zh_summary 299
+連續製程照系統預設的步驟建模，永遠不會產生「品質預測」。原因是示範資料每 20 筆才有 1 筆化驗值，筆數比參數還少，系統就自動略過了。要讓它出現就得砍參數；在預設示範資料上，砍完以後幾乎都抓不到真正的偏移。「砍到 14 個以下」只在另一份示範資料上精確，而且結果要看留下哪些參數。就算建得出來，那條「預測品質」線其實只是過去的平均值，完全沒有預測力；在預設設定下，化驗值明顯跑掉也不會發出品質警示。「只看化驗值自己有沒有慢慢偏」「品質偏了是哪個參數造成」「操作條件超出經驗範圍時說預測不可信」這三項功能，連續製程都沒有真正接上；第一項的模組其實已經寫好、單獨測試也抓得到，但目前只有批次精靈在用。
+
+### phase2.json /result/functional[5]/verify/confirmed_issues[6] 381
+[重現/程式碼] G1／G2／通知／CV+ 都沒接到連續路徑：git grep 結果，y_history 只出現在 frontend/batch_wizard.py 與 batch_avm/residual.py；YHistoryMonitor 只在 batch_wizard.py 與 batch_avm/{lifecycle,residual,whiten}.py；attribution／domain_exit 只在 batch_wizard.py 與 batch_avm；notify 只在 batch_avm/lifecycle.py；conformal_cv 只在 batch_avm/mapping.py 與 validation/cv_harness.py。demo.py／demo_app.py／fleet.py／runner.py 全為 0。
+
+### phase2.json /result/functional[6]/run/commands[10] 123
+grep -rn "threading\.|Thread(|apscheduler|BackgroundScheduler|lifespan" frontend src   # 僅 batch_wizard.py:133 的單次工作 thread
+
+### phase2.json /result/ux[4]/sub_points[1]/point 24
+批次「簡易設定」精靈的資料來源只能選內建示範資料
+
+### phase2.json /result/ux[4]/sub_points[2]/point 28
+批次「逐步設定」（九步）精靈的資料來源只能選內建示範資料
+
+### phase2.json /result/ux[4]/sub_points[2]/evidence 331
+frontend/batch_wizard.py:410-413 把 options 寫死成 tep_fleet / tep / tep_tp；:56-60 load_dataset 只呼叫 registry.build(name)。沒有任何 callback 改寫 bw-dataset 的 options（grep 已確認）。實測 bw.load_dataset(<快照ID>) → KeyError「未知資料集…；可用: ['ccpp',…,'uci_gas_drift']」。舊版 15cb246:frontend/batch_wizard.py:259-262 就已經是同一組寫死選項，所以這不是 codex 造成的退步，而是新加的資料管理沒有接進來。
+
+### phase2.json /result/ux[4]/correction 876
+走查者的描述在 a183377 上全部成立，以下補充精確範圍與脈絡。(1) 白名單有兩組：連續建模精靈、時段比較與「只登記製程」用 demo.available_datasets()＝tep_tp/tep（demo.py:36）；批次簡易與逐步精靈則是 tep_fleet/tep/tep_tp（batch_onboarding.py:17、batch_wizard.py:410-413）。(2) 白名單在舊版 15cb246 就已存在（demo.py:35、batch_wizard.py:259-262），所以不是 codex 改壞的；真正的問題是 codex 新增的資料管理（data_workspace/candidate_workspace/replay_workspace 三個後端都是 a183377 才出現）沒有把快照接進這些精靈。adapter registry 的 register() 沒有任何呼叫者；分岔線的 csv_source.register_csv_source 原本可以補上這條路，但沒有併入。(3) 「死路」要稍微修正：頁面有說明原因（data_workspace.py:303），只是沒有提供出路，這違反自家設計 §5.2（:111）。技術上存在一條繞路，已實測可行：先用 TEP 示範資料建 12 參數模型（3、6 參數被誤報閘擋下），把它的參數硬對到自家欄位並勾選核對，就能檢查快照（25 窗中 24 窗持續告警）並建立候選。但這需要不實的核對聲明，參數數量受示範模型限制，候選的參數名稱也仍是 xmeas01–12，不能視為可用入口。(4) codex 在 §10.1／§10.2 已自我揭露「外部候選訓練未接入、未提供從零外部建模」，所以這是已揭露但未完成的範圍，不是隱瞞；不過操作手冊的「第一次建立：監控設定→新增監控製程→選資料源」沒有提醒使用者這裡選不到自家資料。實驗只寫入 scratchpad\p2\U5\（自己的 data_ws、models），repo 的 git status 保持乾淨。
+
+### phase2.json /result/ux[4]/user_impact_plain_zh 310
+工程師把自家產線的 CSV 或 Excel 匯進「資料管理」後，只能看曲線。想用這份資料建立監控基準、訓練批次品質模型，或比較兩個時段的差異時，每個下拉選單裡都只有 TEP 示範模擬資料，選不到自己的檔案。全新安裝、系統裡還沒有任何模型時，資料管理頁只會顯示「目前沒有可選的連續模型」，沒有任何按鈕帶你去建立第一個基準。結果是主管在首頁永遠看不到自家產線，所有「建立／比較」功能都只能拿示範資料練習。唯一能硬湊出來的做法，是先用示範資料建一個模型，再把示範的參數代號硬對到自家欄位，然後勾選「已核對」。這等於要人簽一份不實的核對紀錄，做出來的模型參數名稱也還是示範代號（xmeas01 之類），不能拿去跟品保或主管交代。
+
+### phase2.json /result/ux[4]/suggested_fix_plain_zh 103
+建議讓「資料管理」保存的資料版本直接出現在連續建模精靈、批次精靈和時段比較的資料來源清單裡，並在「目前沒有可選的連續模型」提示旁邊加一顆「用這份資料建立第一個監控基準」按鈕，按下後帶著這份資料進入建模精靈。
+
+### phase2.json /result/ux[6]/sub_points[0]/evidence 803
+程式碼：workbench.py:31-32 `button()` 輸出 className pg-button[ primary]；CSS 在 workbench.css:8 與 :26（radius 5px、13px/550、min-height 42px、次要鈕灰框 #c5d0dd）。demo_app.py:77-80 `_btn` 是無 className 的行內樣式（radius 9px、padding 9px 18px、weight 500、次要鈕藍框藍字 #2457a7）。fleet.py:96-98（fleet-open：radius 7px、12px）與 fleet.py:224-226（btn-fleet-home：數值和 _btn 完全相同）也是行內樣式。另有 batch_wizard.py:367-368 `_bbtn`，是 class 版的重複 helper，畫面上和 pg-button 一樣。實測（隔離環境，enum_buttons.py 走訪已掛載的 layout）：靜態 60 顆按鈕，其中 pg-button 41 顆（主要 22、次要 19）、_btn 系行內 14 顆、導覽 5 顆。瀏覽器 getComputedStyle（port 8087，scratch 資料夾）：同一個「告警待辦」畫面上，『匯出事件 CSV』『← 製程監控』是 radius 9px、14px/500、藍框藍字，『顯示全部產線』是 radius 5px、13px/550、灰框深藍字。舊版對照：15cb246 的 demo_app/fleet/batch_wizard 都沒有 pg-button（grep 計數 0），全部是 radius 9px 的單一行內樣式。所以混用是 a183377 只遷移一半造成的：_bbtn 改成 class，_btn 和 fleet 的兩顆沒改。
+
+### phase2.json /result/ux[6]/correction 547
+這段主張的事實面大致正確，有三處要修正。(1) 『3 套』在畫面上成立：pg-button 類別、_btn 大圓角行內樣式、fleet-open 小卡行內樣式。但 fleet.py 不是自成一套：它 6 顆按鈕裡 4 顆用 pg-button，只有 2 顆是行內樣式，其中 btn-fleet-home 照抄 _btn。另外 batch_wizard._bbtn 是 class 版的重複 helper。混用是 a183377 只遷移一半造成的，15cb246 原本統一是行內樣式。(2) 死碼除了 _mini_btn／_asset_card（demo_app.py:213-247），還有被 wb.shell() 丟掉的舊頁首 demo_app.py:108-124（_btn 導覽列與 role-sel）。(3) 『移除此製程沒有視覺區分』只對了一半：按鈕本身和一般次要鈕完全同款，但已收進『移除…』摺疊，展開後是米黃底加警語。真正的風險在流程，不在顏色：沒有二次確認、操作者可以空白（記成『未具名』）、會強制關閉未結事件，而且還原製程後事件不會恢復。rv-commit 共用屬實，但這是設計文件 §10 的刻意統一，預覽文字已寫明『這是回退／這是啟用』，只是按鈕和勾選框的文字不會跟著改。
+
+### phase2.json /result/ux[8]/sub_points[1]/evidence 589
+光是連續精靈就有：步驟列「確認正常基準」(demo_app.py:288)、②標題「挑一段『正常』的資料當健康樣板」(315)、圖說「綠框＝已選 golden」(340)、勾選時的讀數「共 N 筆作為 golden」(779)、自動模式的讀數「已建議訓練候選段」(788)、資料源說明「建議基準段」(721)、重建時的提示「以新黃金段重建基準」(660；probe 有實際輸出)。結果頁時間線滑鼠停留標籤「黃金基準」(demo_app.py:53 _REGION_ZH，用在 909-914 的 hovertemplate)、品質圖「golden Ŷ 基準」(1014)、版本紀錄表頭「golden」(1319；fleet.py:175 同)。批次流程：「確認合格基準」(batch_onboarding.py:129；batch_wizard.py:372 ⑥)、「基準批次」(batch_wizard.py:499)、「golden 批」(784-790)、「基準候選」(batch_onboarding.py:102)。候選建立叫「訓練段」(candidate_workspace.py:39)。合計超過 10 種叫法。手冊詞彙表只對應了「基準／Golden」(operator_manual.html:193)，沒有涵蓋健康樣板、黃金基準/黃金段、合格基準、訓練候選段。
+
+### phase2.json /result/ux[8]/sub_points[2]/point 33
+U9-3a 連續精靈與批次精靈的「建立模型」按鈕同名，但做的事不同
+
+### phase2.json /result/ux[8]/sub_points[2]/evidence 471
+連續精靈 demo_app.py:353 _btn("建立模型","btn-build") → _build(829-857)：新製程會先寫入名冊，再呼叫 demo.build_model_for_process；通過驗收門檻後存檔、登錄新版本，並把現役版本指向新版（demo.py:891-935 docstring「current 指新版」）。也就是說，按下去首頁立刻改用新模型。批次精靈 batch_wizard.py:501 _bbtn("建立模型","bw-fit") → fit_from_job(227-262)：模型只存在記憶體 _MODELS[tok]，沒有存檔也不驗證，畫面說明寫「這裡的批次模型供分析測試，尚未發布到現場」(377)；要到第 9 步按「保存分析並完成」才會保存（batch_onboarding.py:225-249），而且不會替換監控模型（batch_wizard.py:537）。舊製程卡上的「建立模型 →」(demo_app.py:232, _asset_card) 是沒在用的程式，畫面上看不到。
+
+### phase2.json /result/ux[8]/sub_points[3]/point 25
+U9-3b 批次快速流程也有同名的「建立模型」按鈕
+
+### phase2.json /result/ux[8]/sub_points[3]/evidence 200
+快速流程的按鈕文字其實是「建立模型並驗證」(batch_onboarding.py:156, id bq-run)，不是一模一樣的「建立模型」。它一鍵完成「訓練＋用較晚資料驗證」（_bq_action 191-207 呼叫 run()），但不保存，另外要按「保存分析並完成」(162)。所以是「近似同名、步驟範圍不同」：同一條批次管線，在逐步流程中驗證是另一步（⑧「評分」），在快速流程則合併在一起。
+
+### phase2.json /result/ux[8]/sub_points[4]/point 39
+U9-4 「需要確認」在首頁、資料管理報告、批次 G1/G2/G3 的意思不同
+
+### phase2.json /result/ux[8]/sub_points[4]/evidence 715
+首頁 workbench.py:169 狀態 alarm 會顯示「需要確認」。一般製程的判斷是 demo.py:975-976「最後一個時間窗單次超標」(raw_alarm)；但已綁定工作區版本的製程改用「最後一窗持續告警」(persisted_alarm)（deploy/replay_workspace.py:290-292）。所以同一個首頁欄位，就有兩種觸發規則（走查者沒提到）。資料管理報告 frontend/data_workspace.py:169「X 需要確認」，條件是整份檔案只要有任一窗超標就算（deploy/data_workspace.py:243-244），不限最後一窗，也不要求持續。批次 G1/G2 卡片 workbench.py:43 channel_status 顯示「需確認」（看品質量測本身，或 X→Y 關係）；G3 卡片「N 批需確認」(batch_wizard.py:390) 看的是預測適用範圍；逐批清單的「需要確認」(batch_wizard.py:910) 與存檔報告的「需確認」(batch_analysis.py:137) 則是 X 異常或 G3，不含 G1/G2。同一畫面還互相矛盾：result_summary 的 risky 名單只算 anomaly/G3 (batch_wizard.py:394-398)。probe2 實測只有 G1 告警時，畫面同時出現「量測品質是否偏移 · G1 | 需確認」和「下一步：確認量測覆蓋與驗證限制 | 未觸發告警不代表量測已全部驗證」。手冊 operator_manual.html 只給一個定義：「需要確認／告警：已出現偏移訊號」。
+
+### phase2.json /result/ux[8]/sub_points[5]/evidence 725
+資料管理頁（同一個 scr-data）有 4 個各自獨立的姓名欄：dm-actor「核對人姓名／工號」(data_workspace.py:127)、cw-actor (candidate_workspace.py:60)、rv-v-actor (replay_workspace.py:50)、rv-actor「執行人姓名／工號」(replay_workspace.py:77)。probe 確認 scr-data 內確實有這 4 個欄位。後端每一步都要求必填（deploy/data_workspace.py:172；deploy/candidate_workspace.py:220；deploy/replay_workspace.py:76,234）。沒有任何 callback 會把姓名帶到下一欄，欄位也沒設 persistence。「用原模型檢查→驗證→套用新資料」至少要打 3 次，經過候選要打 4 次。不成立的部分：告警待辦只有一個 event-actor (demo_app.py:412)，認領和關案多個事件都共用它 (1193)，那邊只輸入一次。走查者漏掉的反面問題：最重要的連續精靈「建立模型」（會直接換現役版本）完全不問姓名，_build 呼叫 build_model_for_process 時沒傳 by，預設記成「未具名」(demo.py:892)；「登記製程」也一樣（probe 稽核紀錄：create_process actor=未具名）。批次流程則沒有獨立的姓名欄，姓名混在「確認依據／紀錄編號與確認人」這種自由文字裡 (batch_onboarding.py:155; batch_wizard.py:492)。
+
+### phase2.json /result/ux[8]/correction 957
+走查者的主張大致成立，要修正和補充的有：(1) 批次快速流程的按鈕是「建立模型並驗證」(batch_onboarding.py:156)，不是一字不差同名，應改為「近似同名、範圍不同」。(2) codex 的操作手冊 docs/operator_manual.html:193 已把「製程／產線」「基準／Golden」宣告為同義詞，所以產線／製程是用語不統一，不是意思衝突。但這個說明只在外部手冊，畫面上沒有；也沒涵蓋健康樣板、黃金基準/黃金段、合格基準、訓練候選段，也沒說明「需要確認」各處的觸發條件不同。(3) event-actor 問題是 15cb246 就有的舊問題，不是 a183377 新增，分岔線也沒修。(4) 走查者漏掉的：a) 首頁「需要確認」本身就有兩種規則（一般製程看最後一窗單次超標 demo.py:975；工作區綁定的製程看持續告警 deploy/replay_workspace.py:290-292）；b) 批次結果頁同一畫面，G1 卡片寫「需確認」，下一步卻寫「未觸發告警…」（probe2 實測）；c) 姓名的反面問題：連續精靈「建立模型」會直接換現役版本，卻完全不記名，登記製程也一樣，都記成「未具名」；d) 刪除只要按一下，沒有確認視窗，還會用那個看不到的名字強制關閉所有未結事件。行號全部核對無誤。程序揭露：我第一次在共用瀏覽器分頁 tab-15 下的 JS，執行時該分頁已被其他代理切到 port 8075。那次只在對方頁面輸入了一個姓名、點了「監控設定」導覽，沒有做任何刪除或寫入，事後已改用新分頁，並在每一步先確認 port=8089 才操作。這次查核的結論沒有用到那次的結果。我自己的伺服器（PID 49672，啟動器 PID 34296）已用指定 PID 停止；repo 的 git status 乾淨。另外注意到專案 data/workspace/catalog.sqlite3 的修改時間是 03:25:18，早於我第一次執行（03:32:41），不是我寫的，來源 NOT VERIFIED。暫存與輸出都在 scratchpad/p2/U9/（probe.py、probe_out.txt、probe2.py、serve.py、serve_err.txt）。
+
+### phase2.json /result/ux[8]/user_impact_plain_zh 597
+1. 同一件事有好幾個名字。畫面上一下叫「製程」、一下叫「產線」；「正常資料」有健康樣板、黃金基準、golden、合格基準、訓練候選段等十幾種說法。新進人員和主管會以為是不同東西，切換連續和批次流程時，也搞不清楚要不要用同樣的放行標準。
+2. 同樣寫「建立模型」，後果差很多。在連續監控設定按下去，首頁會立刻改用新模型；在批次分析按下去，只是試算，不會保存，也不會上線。容易誤以為批次模型已經上線，或是沒想到自己剛剛換掉了現役模型。
+3. 同樣寫「需要確認」，標準卻不同。首頁看的是最近一段時間（有的製程看單次超標，有的看連續超標）；資料管理報告是整份檔案只要有一段超標就算；批次頁看的是品質量測或預測可信範圍。主管看到同一個詞，會以為嚴重程度一樣。首頁可能亮「需要確認」，但告警待辦裡沒有案件；批次頁同一畫面還會一邊寫「需確認」、一邊寫「未觸發告警」，讓人無所適從。
+4. 姓名紀錄該有的地方沒有，不該重複的地方一直要打。資料管理換一次版本要打 3 到 4 次姓名；最關鍵的「建立模型（直接換掉現役版本）」和「登記製程」卻完全不記名，紀錄上都是「未具名」。
+5. 刪除會記錯人。在監控設定按「移除此製程」，一按就刪，不會再問一次，還會順便把該製程所有未結案件關掉。紀錄上的操作者，是先前某人在告警待辦頁打的名字，或是「未具名」。共用電腦交班時，稽核紀錄可能記到別人頭上，事後追查責任會追錯人。
+
+### phase2.json /result/ux[9]/sub_points[0]/evidence 670
+我在程式碼裡找到 6 種做法：(1) 全頁鎖定加頂部橫幅「計算中，請稍候。完成後即可繼續操作。」，共 17 個操作：workbench.py:47 BUSY_OPERATIONS、demo_app.py:1518-1525（pg-controls 設為 inert）、workbench.css:20（#ui-busy-message 固定在頂部）。(2) 全頁鎖定再加按鈕文字變化：batch_wizard.py:774-777（「建模中…」以及「正在建立映射模型…」）。(3) 只停用自己的按鈕或欄位，沒有全頁橫幅：data_workspace.py:218-219（dm-parse 變灰並顯示「正在接收檔案…」）、data_workspace.py:273（dm-import-fields 變灰）。(4) 背景執行緒加百分比輪詢，沒有鎖定：batch_wizard.py:694-704、706-718（「計算中… N%」）、118-134（每按一次就開一個新執行緒）。(5) 只有局部轉圈（dcc.Loading），沒有鎖定：時段比較 demo_app.py:494-496、1359-1362。(6) 完全沒有回饋：「讀取欄位與預覽」parse_file 在 data_workspace.py:232-234，它的輸出 dm-parse-message／dm-preview（:65-66）沒有包在 Loading 裡、也沒有 running=；_auto_golden 在 demo_app.py:797-798 也一樣。
+
+### phase2.json /result/ux[9]/correction 673
+原主張的主體成立，行號 1147 也準確。需要修正或補充的地方：(a) 沒有上鎖的是整個時段比較 callback（demo_app.py:1359-1362），trim／ssd／wavelet 三種方法都一樣。只是 wavelet 在預設設定下單次要 351.61 秒，重複送出的傷害最大；ssd 11.89 秒，trim 0.16 秒。(b) 時段比較並非完全沒有回饋，它有 dcc.Loading 局部轉圈，缺的是全頁鎖定、頂部橫幅和停用按鈕。(c) 重複送出時，前面的結果會被前端丟掉，但伺服器照樣同時算完，實測 3 次點擊產生 3 筆 200 回應、每筆約 16 秒。(d) 錯誤提示不是舊版遺留，而是 a183377 把開關移進收合區時同時改寫錯的；舊版 15cb246 的提示「右上『工程師』」原本是正確的。「工程師指標」這個選項名稱存在，錯的是「導覽列」這個位置。(e) 不一致的情況比原主張說的還多：批次精靈的「轉換計算」（batch_wizard.py:694-704）也沒有鎖，可以重複送出，每按一次就開一個新的背景執行緒；「讀取欄位與預覽」（data_workspace.py:232-234）執行時畫面完全沒有回饋。(f) 現有測試 test_workbench_ui.py:106-123 只檢查寫死的輸出清單，擋不住這類遺漏。實測環境：isolated server PID 15840（啟動器 38192），已只用這兩個 PID 停止；git status 乾淨；暫存檔都在 scratchpad\p2\U10\。
+
+### phase2.json /result/ux[9]/suggested_fix_plain_zh 102
+把時段比較（以及批次「轉換計算」、檔案「讀取欄位與預覽」）都納入同一套「計算中，請稍候」整頁鎖定，選小波法時先提示大約要等幾分鐘；並把那句提示改成「展開上方『判讀顯示與門檻試算』，切換到『工程師指標』」。
+
+### phase2.json /result/critic/missing[3]/why_matters 238
+CLAUDE.md 指定 G1 的 ground truth 是『合成儀器漂移 adapter』。這個 adapter 存在，但沒有註冊進 adapters/registry.py 的 _BUILDERS，只被 tests/test_y_history.py 使用。FX5 用 IndPenSim、FX6 用 TEP 平移 Y 來驗 G1，都不是指定基準。所以『G1 有效』這個結論缺正常期誤報率與偵測延遲的數字，產業紅隊的 GAP-B（三資料集 DoD 成績單）也還是空白。
+
+### phase2.json /result/critic/missing[9]/how_to_check 115
+用 FX5 的 IndPenSim 橋接結果呼叫 batch_avm.lifecycle.run_phase，把 compose_notifications 的輸出完整印出來，檢查是否含時間、產線、方向、起漂批，以及是否夾帶術語。
+
+### phase2.json /result/critic/weak_claims[1]/claim 46
+R3.1.2 判 PARTIAL，理由是『舊的建模流程和批次分析精靈抓得到，也會開品質事件』
+
+### phase2.json /result/critic/weak_claims[1]/why 177
+FX6 實測：預設窗長 60 時每窗只有 3 筆 Y，低於 y_map_min_obs=5，map_health 計算 0/70，y_holdout_fpr 全是 null。Y 平移 4σ、窗長 60 時品質告警 0 件。連續路徑上 G2 在預設設定下結構上不會執行，只剩批次精靈這一條。連續部分應視為實質 ABSENT，PARTIAL 只能靠批次撐住。
+
+### phase2.json /result/critic/overall 1026
+第二輪的覆蓋面算廣：64 片葉都有 mapper 加 verify，7 個功能實測都有獨立重跑，10 個 UX 走查也有實測。大部分數字在不同代理之間重現得一致，例如 tep_tp auto 的 28/50、23/50 persisted、38 個告警窗、驗收只用 6 窗。但要交給使用者做判斷之前，還有四類問題得先補。
+
+(1) 有一處事實讀錯，已經查證：R3.2.2 驗證者把 runner 的 `st > w`（步長大於窗長）誤讀成「時間缺口會重設 persistence」。實際上 poll_once 不讀時間，也不讀產品，換線或停機後的告警計數會一路帶進回歸段，FX7_verify 的結論才對。
+
+(2) 需求對照的 PARTIAL 判定，有幾處被功能實測推翻或削弱，對照表卻沒回頭修正：
+- 誤報關卡（R2.3.1、R2.4.2）實際上是反向篩選。
+- 連續路徑的 G2（R3.1.2）在預設窗長下結構上不會執行。
+- R3.1.1、R3.5.2 的白話敘述和 UI 路徑的實測相反。
+- R6.1.1 的判定沒有收斂。
+- R4.1.2 漏了「兩頁窗長不一致」的實證缺陷。
+
+(3) 有幾種模態完全沒跑：
+- 資料管理在瀏覽器上的端到端操作與 XLSX 匯入。
+- 型別關卡 mypy（DoD 的必要條件）。
+- G1 在專案指定的 instrument_drift ground truth 上的誤報與延遲。
+- 儲存失效矩陣（只搬一半目錄這兩格沒測）。
+- 手機寬度與灰階。
+- 乾淨環境下的效能量測，包括 ccpp 自動選段超過 900 秒的根因。
+
+(4) 判定標準與建議修法不一致：
+- FX1 和 FX6 對 DoD 失效的判定規則不同。
+- U5 與 recon C2 對 csv_source 的看法衝突。
+- 「選段外 49%」其實來自 recon B1 的錯誤量測，卻還留在需求樹裡。
+
+另外，專案 data/workspace/catalog.sqlite3 在 03:25:18 被碰過，資料仍是 0 筆，來源還沒查出來，需要確認沒有代理違反隔離。
+
+建議先補三件事：在 instrument_drift／IndPenSim／tep_tp 上產出一份 DoD 成績單；在 UI 上走完一次資料管理全流程（含 XLSX）；修正上述對照表的判定與白話敘述。之後再依 CLAUDE.md 的審核獨立性規則交給獨立複審。
+
+### phase2.json /workflowProgress[7]/resultPreview 401
+{"group":"R2a","leaves":[{"id":"R2.1.1","priority":"must","plain_title":"每個基準版本要講清楚適用範圍（產線×產品×類型×連續/批次×變數），範圍外拒評","status":"PARTIAL","codex_scope":"IN_SCOPE_M1_M3","evidence":["src/health_index/deploy/assets.py:107,123 record_build 以 current_model_id 保證每個製程同時只有一個現役模型（舊名冊路徑）","src/health_index/deploy/replay_workspace.py:23-26 replay_heads PRIMARY KEY(namespace,process_id)：工作區每製程一個使用版本","src/health_…
+
+### phase2.json /workflowProgress[11]/resultPreview 401
+{"group":"R45","leaves":[{"id":"R4.1.1","priority":"must","plain_title":"全廠總覽：以產線為單位、有事的線排最前","status":"PARTIAL","codex_scope":"IN_SCOPE_M1_M3","evidence":["frontend/demo_app.py:144-157 首頁「製程監控」：搜尋＋狀態篩選（全部/需要處理/製程告警/資料無法判斷/待建模），沒有連續／批次類型篩選","frontend/demo_app.py:250-260 _home_metrics 呼叫 demo.assets_overview → wb.overview，每 60 秒 tick 刷新","src/health_index/deploy/demo.py:981-1035 assets_overview 只列 …
+
+### phase2.json /workflowProgress[12]/resultPreview 401
+{"group":"R6","leaves":[{"id":"R6.1.1","priority":"should","plain_title":"管理報表：反應績效與回歸結果（附分母、可下鑽、批次與連續分開）","status":"PARTIAL","codex_scope":"NOT_MENTIONED","evidence":["src/health_index/deploy/events.py:197-213 stats() 只算 total/open/ack/closed/false_alarm/active/mean_mttr；沒有分母（監控時數、批數、有效評分比例），沒有平均認領時間，也不分產線、班別、月份","src/health_index/deploy/demo.py:798-803 event_overview 有算 stats 與 roi，但 frontend/de…
+
+### phase2.json /workflowProgress[14]/resultPreview 401
+{"lens":"industry-simplicity（產業落地與簡單性，CLAUDE.md Rule 2）。重推方式：逐葉讀完整葉文與驗收（final_tree.md 的葉文被截斷，所以改用同目錄 p2/mece/tree_full.txt 的完整版），再對照 CLAUDE.md 的北極星與 DoD 1–3、codex 設計文件 §10 的 M1–M4 範圍表，以及 repo 現況（benchmark.py、test_benchmark.py）。判準是：這片葉不成立時，原型能不能在 TEP、IndPenSim 與合成 G1 上證明 DoD 1–3，並讓工程師在儀表板上點產線、看告警、下鑽到 X 或 Y。","overlaps":[{"leaves":"R2.3.3 / R2.5.2(d) / R6.2.2（以固定基準資料回放每個現役版本）/ R3.5.2（非退化套件一鍵重跑）","pr…
+
+### phase2.json /workflowProgress[16]/resultPreview 401
+{"id":"FX1","title":"DoD 三條成功判準實測（codex 版 a183377 對照舊版 15cb246；TEP、合成、CCPP、Steel、UCI、IndPenSim；含 UI 後端建模路徑）","verdict":"WORKS_WITH_ISSUES","commands":["git diff 15cb246 a183377 -- src/health_index/detectors src/health_index/health.py   (also --stat over validation/interface/preprocess/deploy)","git archive 15cb246 src | tar -x -C <FX1>/old_15cb246   (read-only extraction of old src for side-by-sid…
+
+### phase2.json /workflowProgress[20]/resultPreview 401
+{"id":"FX5","title":"批次 AVM（IndPenSim）9 步流程與 G1/G2/G3 功能實測","verdict":"WORKS_WITH_ISSUES","commands":["cd scratchpad/p2/FX5 && .venv/Scripts/python.exe explore.py   # 讀 IndPenSim：100 批、批長 835–1450 點、故障批 91–100、候選 Y＝批末離線盤尼西林濃度","PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe fx5_run.py A 20 > run_A_20.log   # 設定 A：24 個 X 參數（不含線上 P）× mean/std、trim 5%、基準＝第 1–20 批；依序呼叫 frontend/batch_wizard.py 的 load…
+
+### phase2.json /workflowProgress[32]/resultPreview 401
+{"id":"U10","verdict":"CONFIRMED","sub_points":[{"point":"長任務的等待回饋有多種不一致的方式","verdict":"CONFIRMED","evidence":"我在程式碼裡找到 6 種做法：(1) 全頁鎖定加頂部橫幅「計算中，請稍候。完成後即可繼續操作。」，共 17 個操作：workbench.py:47 BUSY_OPERATIONS、demo_app.py:1518-1525（pg-controls 設為 inert）、workbench.css:20（#ui-busy-message 固定在頂部）。(2) 全頁鎖定再加按鈕文字變化：batch_wizard.py:774-777（「建模中…」以及「正在建立映射模型…」）。(3) 只停用自己的按鈕或欄位，沒有全頁橫幅：data_workspace.py:218-219（dm-…
+
+### phase2.json /workflowProgress[40]/resultPreview 401
+{"id":"FX5","reproduced":true,"verdict_agree":true,"corrected_verdict":"WORKS_WITH_ISSUES","confirmed_issues":["[blocker，但屬 codex 自己已聲明的限制] IndPenSim 和自有批次資料都沒有路徑進入 9 步精靈或簡易批次訓練。自行實測：adapters/registry.py 的 _BUILDERS 沒有 indpensim；batch_onboarding.py:17 寫死 _SOURCES=('tep_fleet','tep','tep_tp')；8075 實機讀 /_dash-layout，bw-dataset 與 bq-source 都只有 3 個 TEP 選項。補充：codex 設計文件 data_model_lifecycle.md 第 82 行自己…
+
+### phase3.json /results[0]/result/findings[13]/claim 70
+伺服器從專案根目錄以外的資料夾啟動時，頁面一載入就有一個批次畫面的 callback 出錯（TEP 資料路徑寫成相對於目前工作目錄的路徑）。
+
+### phase3.json /results[1]/result/verdict 475
+G1 能抓到合成儀器漂移：1σ 以上的緩漂約 55–85 點後告警，1σ 以上的步階約 4–11 點後告警。問題有四個。(1) Y 完全沒有漂移時，每 200 點就有約 43% 的機率誤報，這和最普通的單點 3σ 管制圖一樣高。(2) 把誤報率調到相同後，G1 並沒有比教科書的 EWMA(λ=0.2) 更早，反而略晚約 3–4 點。(3) 「平穩不誤報」這條單元測試只用了一個剛好會過的 seed，換其他 seed 只有 60.5% 會通過。(4) 一鍵批次示範裡，G1 會在真值標為「乾淨回歸」的那一段亮「需確認」。接線方面：instrument_drift 沒有註冊進 registry；連續路徑和首頁都沒有呼叫 y_history；UI 只有在「歷史分析」的批次精靈與批次快速設定中出現一張狀態卡。G1 偵測器本身（y_history.py、instrument_drift.py、測試、g1_* 參數）從 2026-07-06 的 commit 4d4a68b 到 a183377 都沒改過，所以上述問題是舊有的，不是 codex 引入的。
+
+### phase3.json /results[1]/result/findings[3]/claim 58
+一鍵批次示範（tep_fleet 機台 A）中，G1 在真值為「乾淨回歸」的測試段亮「需確認」，G2 殘差也同時告警
+
+### phase3.json /results[1]/result/findings[3]/plain_zh 73
+按「示範」跑出來的批次分析，品質漂移卡會顯示「需確認」，但那段資料其實是乾淨換線回來的正常生產。第一次試用的工程師會以為系統抓到問題，其實是誤報。
+
+### phase3.json /results[1]/result/findings[4]/claim 108
+G1 只出現在批次離線分析的一張狀態卡上：連續路徑、首頁、告警待辦都沒有 G1；instrument_drift 沒有註冊進 registry；run_phase（G1 通知鏈）沒有任何 production 呼叫者
+
+### phase3.json /results[1]/result/findings[4]/evidence 588
+registry.py:132-143 的 _BUILDERS 共 10 項，沒有 instrument_drift；instrument_drift 只在 tests/test_y_history.py 用到。grep y_history／YHistoryMonitor 的結果：src/health_index/deploy/* 都是 0；唯一 UI 呼叫鏈是 frontend/batch_wizard.py:284 monitor_y_channel ← score_test_interval:314 ← 批次精靈第 9 步（:808）與 batch_onboarding.py:78（批次快速設定），存檔後由 batch_analysis.py:149 重繪。data_workspace.py:249 寫死 g1='not_evaluated'，candidate_workspace.py:253 寫「G1/G2/G3 未評」。lifecycle.run_phase 只有 tests 呼叫。UI 只呈現 channel_status 的三態，不顯示 onset、首警點、方向（frontend 中 grep onset_idx 為 0）。codex 在 data_model_lifecycle.md:200 已自我揭露「連續通用 runner 尚未整合」。
+
+### phase3.json /results[1]/result/findings[4]/plain_zh 92
+「只看品質量測有沒有慢慢偏掉」這個功能，現在只能在「歷史分析」裡跑批次分析時看到一張卡片，製程監控首頁和連續產線都還沒有。卡片也只寫「需確認」，不會告訴你從哪一批開始偏、往哪個方向偏。
+
+### phase3.json /results[1]/result/findings[5]/evidence 294
+ar1_null.txt（每組 500 次，golden 200／線上 200，無漂移）：φ=0 為 0.426、φ=0.3 為 0.872、φ=0.6 為 0.996。grep whiten：只有 batch_avm/residual.py:61-90 使用；batch_wizard.py:284 直接把原始 Y 交給 YHistoryMonitor。whiten.py:4 自己寫明 h 校準只吸收尺度，不吸收相依結構。注意：這是我在 adapter 之外自行模擬的情境，instrument_drift 本身是 iid 雜訊，所以專案的 ground truth 測不到這個問題。
+
+### phase3.json /results[1]/result/findings[9]/evidence 356
+pytest tests/test_y_history.py：6 passed。y_history.py 只 import numpy、scipy、config，API 沒有 X 參數。git diff 15cb246..a183377 時 y_history.py、instrument_drift.py、test_y_history.py、config.py 的 g1_* 都沒有變更（只改了 frontend/batch_wizard.py）；最後修改是 4d4a68b（2026-07-06）。repo 與預設資料目錄沒有被寫入：git status 乾淨，catalog.sqlite3 修改時間仍是 03:25:18，%TEMP%\health_index_demo_models 仍是 04:29。
+
+### phase3.json /results[1]/result/not_verified[0] 145
+沒有在 port 8092 啟動 server、也沒有開瀏覽器看畫面；UI 結論來自直接呼叫後端函式（batch_onboarding.run_demo → batch_wizard.score_test_interval → workbench.channel_status）加上讀程式碼
+
+### phase3.json /results[1]/result/not_verified[4] 130
+示範段 G1 告警之所以算誤報，是依據 tep.py 的 iid 重抽設計（golden 與 clean 取自同一 pool）加上 drift_mask=0 推定；沒有另外確認 batch_wizard 的批內 Y 彙整（trim 等）會不會讓兩段分佈產生差異
+
+### phase3.json /results[1]/result/plain_zh_summary 550
+G1 是專案的「品質量測本身有沒有慢慢偏掉」偵測，只看化驗值、不看製程參數。我用專案指定的合成儀器漂移資料，跑了 20 組亂數，再補 1000 組確認。
+
+**抓得到的部分：**偏移累積到 1 到 2 個標準差的慢漂，大約在開始偏後 55 到 85 筆會叫；突然跳 1 個標準差以上的情況，4 到 11 筆內就會叫。這比「單點超過 3σ 才叫」的傳統管制圖早很多。
+
+**要注意的地方：**
+- **太吵：**品質完全沒偏時，每 200 筆就有大約四成的機率亂叫一次，和最陽春的 3σ 管制圖一樣吵。如果化驗值前後彼此相關（現場很常見），幾乎一定會誤報。
+- **沒有比 EWMA 快：**在誤報一樣多的條件下，它和工廠常用的 EWMA 管制圖速度差不多，甚至略慢。
+- **起漂時間估得偏晚：**慢漂時，系統估的「開始偏的時間」會晚好幾十筆。
+- **測試不可靠：**單元測試只挑了會過的亂數，換一組就有四成會失敗。
+
+**現在用得到的地方：**只有在「歷史分析」裡跑批次分析時，會出現一張「需確認／未觸發」卡片。製程監控首頁和連續產線都還沒有接上。按「示範」時，這張卡會在其實是正常回歸的那段亮「需確認」，容易誤導第一次試用的人。
+
+這些都是 7 月就有的舊問題，不是這次 codex 改出來的。
+
+### phase3.json /results[1]/verify/confirmed[4] 315
+F5 接線：registry.py:132-143 的 _BUILDERS 裡沒有 instrument_drift；src 和 frontend 中 YHistoryMonitor 的 production 呼叫只有 frontend/batch_wizard.py:284 和 batch_avm/residual.py:67；deploy/data_workspace.py:249 寫死 g1='not_evaluated'；run_phase 只在 lifecycle.py:102 定義，src 和 frontend 沒有呼叫者；workbench.channel_status 只回傳三態，不呈現 onset 與方向
+
+### phase3.json /results[1]/verify/confirmed[6] 249
+F9 確定性與純 Y：y_history.py 只 import numpy、scipy.stats、config，沒有 RNG。git log 顯示 y_history.py、instrument_drift.py、test_y_history.py 最後修改都是 4d4a68b（2026-07-06）；15cb246..a183377 之間，y_history.py、config.py、residual.py 都沒有 diff，只有 frontend/batch_wizard.py 有變更
+
+### phase3.json /results[1]/verify/disputed[2]/why 152
+G1 目前只在批次分析的路徑上運作，每批一筆 Y。示範的規模是 golden 30 批、測試 15 批，這時同分佈下的誤報率約 9–10%（原審查自己的 small_n_null 結果），不是 43%。「每天幾十筆、連續監看」的情境現在還沒有接上，是假設性推論，要註明前提，否則會誇大目前已上線部分的影響
+
+### phase3.json /results[1]/verify/new_findings[0] 270
+漏掉：G2 的殘差偵測線（batch_avm/residual.py:27,67）直接用同一個 YHistoryMonitor（同樣的 KS 5 筆滑窗、alpha=0.01、persistence=2，同樣的 CUSUM 與經驗 h）。殘差在 iid 情況下的基礎誤報率，在數學上和 G1 相同，約 43%／200 點。AR 白化只處理自相關，處理不到這個基礎誤報率。示範中 G1 和 G2 殘差在同一點（第 7 點）一起告警，就是這種共用機制的表現。這一點是從程式碼推得；用真實批次模型殘差量測的 G2 誤報率：NOT VERIFIED
+
+### phase3.json /results[3]/result/findings[6]/plain_zh 82
+信件會把「其實不太可靠的嫌疑參數」寫得像定論；批次跑到一半的早期預警也沒標「僅供參考」。同一批先後寄出的兩封信，後一封也沒提到前一封，收件人可能以為是兩件無關的事。
+
+### phase3.json /results[3]/result/findings[8]/evidence 1168
+呼叫鏈（讀碼）：demo_app.py:1531 在模組層呼叫 _dw.register(...)，接著 data_workspace.py:205 呼叫 rw.register，再到 frontend/replay_workspace.py:169 註冊時立刻執行 store = ReplayWorkspace(data_dir)，最後 deploy/data_workspace.py:255-269 依序做 root.mkdir、sqlite3.connect、executescript（CREATE TABLE IF NOT EXISTS…; PRAGMA user_version=1），candidate_workspace.py:74-77 與 replay_workspace.py:21-26 再各建一張表。暫存目錄實測（c_import_probe.py；sys.addaudithook 記錄，並把預設兩個路徑設為禁區，BLOCKED=0）：第 1 次 import 前 cdata 不存在，import 後出現 os.mkdir(cdata) 與 sqlite3.connect(cdata\catalog.sqlite3) 事件，產生 57344 bytes、user_version=1、6 張表 [candidate_records, jobs, replay_heads, reports, snapshots, uploads]。第 2 次 import（DB 已存在）：SHA256 從 76FAAE85…C048 變成 0D86B037…08D7，修改時間從 04:36:31 變成 04:36:40，表示每次 import 都會改寫檔案。demo_app.py:49 在沒設 HEALTH_INDEX_DATA_DIR 時，_DATA_DIR 為 <repo>/data/workspace。測試端：tests/ 下 test_batch_onboarding、test_batch_review_ui、test_batch_wizard、test_fleet、test_monitoring_safety、test_navigation_ui（:8 模組層匯入）、test_replay_workspace、test_workbench_ui 等檔都直接匯入 demo_app，只有 test_direct_ui_startup.py:19-20 有設兩個環境變數，tests/ 底下也沒有 conftest.py。因此推論 `pytest tests/` 會建立或改寫專案的 data/workspace/catalog.sqlite3（未對預設路徑實跑，見 not_verified）。
+
+### phase3.json /results[3]/result/plain_zh_summary 505
+一、舊版展示頁（8050）跑得起來，也確實會把「換線後回來的 A 段」標上星號，並分出乾淨回來（綠）和殘留飄移（紅）。但操作手冊和 README 完全沒提到這一頁；要用它還得另外開後端，也只能看 4 組示範資料，不能放工廠自己的資料。對現場來說等於沒有這個功能。新版主畫面沒有任何地方告訴你「這是換線後的第一段 A」。唯一相關的是結果圖上滑鼠停留時的「乾淨回歸」，那是示範資料自帶的答案；拿從沒換過線的鋼廠資料試，系統也在 351 個時段寫「乾淨回歸」，等於沒根據就報平安。
+
+二、通知信目前只做到「組內容」。信裡沒有時間、產線、產品，沒有偏高或偏低，也沒有從哪一批開始偏，雖然系統其實都算出來了。嫌疑參數不可靠時照樣寫成定論，批次跑到一半的早期預警也沒標「僅供參考」，同一批先後兩封信也沒互相提到。用詞像「Ŷ 越出模型適用域」「leverage」，現場看不懂；行動建議只有一句「請確認製程」。
+
+三、只要載入新版主程式（包括跑測試），就會在專案的 data/workspace 建一個空資料庫，之後每次載入還會再寫一次。主代理看到的「6 張表都是空的」很可能就是這樣來的。模型資料夾不會因為載入程式而被碰到。
+
+### phase3.json /results[3]/verify/corrected_verdict 793
+大方向成立，但有三處要修正。(1) steel 那 351 窗被標「乾淨回歸」的數字是真的：我不建模，直接重現 region() 規則，結果 golden 233／clean_reentry 351，完全一致。可是新版畫面的資料下拉選單只有 tep_tp 和 tep（demo.py:36 _DEMO_DATASETS、available_datasets()），使用者在介面上選不到 steel。所以這是潛在缺陷：哪天接上沒有換線、也沒有漂移真值的資料就會誤標，不是使用者今天就會看到的錯誤。在 tep 和 tep_tp 上，「乾淨回歸」是依示範情境設計的標記，圖例也寫了「資料情境標記」。(2) 通知信的缺陷都成立，但 batch_avm/lifecycle.run_phase 在 src/ 和 frontend/ 底下沒有任何呼叫端，只有 tests/test_lifecycle_batch.py 會呼叫。信件在產品中是休眠的，嚴重度應算「上線 SMTP 前必修」，不是現行使用者會碰到的問題。(3) 「import 會改寫 catalog.sqlite3」成立，但改的只是 SQLite 檔頭的兩個計數欄位（位移 27 與 95），資料頁沒有變。另一方面，原本列為推論的「主代理看到的 6 張空表是 import 建的」，我把它補強成強證據：專案裡的 data/workspace/catalog.sqlite3 和全新 import 建出的 DB 相比，只差檔頭計數 4 個 bytes，change_counter 是 638 對 7（每 import 一次 +1）。另外補一個漏報：產線總覽（fleet.py:69）的滑鼠提示也會顯示 region，而且是原樣英文代碼（clean_reentry 等）；匯出的 CSV（demo.py:861）也有 region 欄。
+
+### phase3.json /results[3]/verify/disputed[1]/why 250
+內容缺陷全部成立。但 grep 顯示 batch_avm.lifecycle.run_phase 和 compose_notifications 在 src/ 與 frontend/ 底下沒有任何產品呼叫端，只有 tests/test_lifecycle_batch.py 會呼叫；SMTP 也還沒串。目前沒有任何人會收到這些信，嚴重度應改為『串接 SMTP 前必修的設計缺陷』。另外，原審查者寫『唯一呼叫端 lifecycle.run_phase』，漏了一點：run_phase 本身也沒接進產品。
+
+### phase3.json /results[4]/result/findings[8]/claim 148
+R3.1.3：G1 在專案指定的 ground truth（instrument_drift）上偵測得到，但無漂移時誤報偏高。repo 測試 test_no_alarm_on_stationary_y 只用 seed 11，剛好不會誤報。UI 只在批次離線精靈裡跑，而且要 X 那邊先成功才會跑。
+
+### phase3.json /results[4]/result/findings[8]/evidence 252
+本輪 t7（out/t7.txt，預設參數，seed 0–19，每個 seed 線上 200 點）：drift 0σ 時 9/20 個 seed 報警，全部是誤報；drift 1.5σ 時 20/20 報警，其中 3 個在漂移開始前報，其餘延遲中位數 61 點。平行代理 G2-g1-drift 的初步 sweep 為 drift_0 any_alarm 0.45，本代理未驗證其完整結果。R3a verify：batch_wizard.py:298-314 在 X 前處理或評分失敗時，G1 沒有結果。
+
+### phase3.json /results[4]/result/findings[11]/evidence 120
+docs/design/data_model_lifecycle.md:72、:202。FX6：越域窗（可信度 0.0）仍顯示「預測 Ŷ 48.8461／可信帶半寬 0.7863」。FX5：批次越域批出現負 Ŷ（−15.46～−7.12）。
+
+### phase3.json /results[4]/result/table[1]/ui_default_path 86
+舊精靈：recall 有值才顯示「抓到 x%」，None 時整列省略；只在 recall 偏低時才顯示「偵測力未過關」。匯入資料、工作區換版、批次路徑都沒有任何偵測力證據。
+
+### phase3.json /results[4]/result/table[3]/core_layer 253
+連續 YHealthIndex.map_health：每窗要 ≥5 筆 Y 才算。t2：synthetic/tep/tep_tp 每窗 3 筆，可算窗 0/25、0/30、0/70；ccpp/steel 全部可算。t6（ccpp，PLS，保留段 R²=0.932）：X 不動時 T²/SPE 0/20；Y＋3σ殘差 → 20/20 旗標、第 1 窗即持續告警；≤2σ 殘差 → 0/20；斜率 ×1.1～×1.5 → 0/20。批次 residual CUSUM/KS：FX5 APC 段觸發（方向向下）。
+
+### phase3.json /results[4]/result/table[3]/ui_default_path 169
+精靈預設（TEP，22 參數）連品質模型都建不出（FX6：n_Y 18<23）；就算建出，窗長 60 時 map_health 0/70，Y 平移 4σ 品質告警 0 件。Ŷ 水準 z 只由 X 算，對純 Y 偏移失明。綁定工作區版本後 g2=not_evaluated，品質通道整個消失。批次只在離線精靈，資料來源只能選 TEP 衍生。
+
+### phase3.json /results[4]/result/table[3]/acceptance_met[1] 44
+批次離線：G2 殘差在 IndPenSim APC 段觸發（FX5 及其 verify）
+
+### phase3.json /results[4]/result/table[3]/corrected_status 55
+核心 PARTIAL；連續 UI 預設在化工資料上實質 ABSENT；綜合 PARTIAL-弱（只剩批次離線）
+
+### phase3.json /results[4]/result/table[3]/plain_zh 132
+化工示範資料每 20 筆才有 1 筆化驗值，預設每段 60 筆只有 3 筆，系統要 5 筆才比對，所以連續產線的品質比對從來沒跑過。化驗值密的電廠資料上，核心只抓得到很大的偏差（約 13 MW），中等偏差和「關係斜率變了」都沒抓到。批次分析精靈這條離線路徑抓得到。
+
+### phase3.json /results[4]/result/table[4]/ui_default_path 89
+連續路徑完全沒接（FX6）。批次精靈第⑨步才跑：X 前處理或評分失敗就沒有 G1；G1 基準取自 X→Y 模型挑出的 golden 批 Y。FX5：換 X 設定，G1 結果不變。
+
+### phase3.json /results[4]/result/table[4]/corrected_status 63
+核心 PARTIAL（偵測成立但誤報 9/20）；UI 預設 PARTIAL-弱（只限批次離線、需要 X）；連續 ABSENT
+
+### phase3.json /results[4]/result/table[4]/plain_zh 133
+「只看化驗值自己有沒有慢慢偏」的功能抓得到儀器漂移（20 次全抓到），但沒有漂移時 20 次裡也有 9 次報警，而程式內附的測試剛好挑了一個不會誤報的亂數種子。畫面上只有批次分析精靈用到它，而且要先把製程參數那邊算成功才會跑。連續產線看不到，換化驗方法時也不會分段。
+
+### phase3.json /results[4]/result/table[5]/core_layer 185
+批次 applicability 會判 g3_alarm，但只給 argmax 單一主因；越域時仍輸出 Ŷ 與區間（R3a：16.740、(16.459,17.006)；FX5：負 Ŷ −15.46～−7.12）；CV+ 不可用時沒有區間。連續路徑越域只多一個 prediction_status 標記。codex §3.3 刻意採「標不可信、不隱藏」，與本葉直接衝突。
+
+### phase3.json /results[4]/result/table[5]/ui_default_path 135
+連續結果頁越域窗（可信度 0.0）仍顯示「預測 Ŷ 48.8461／可信帶半寬 0.7863」，沒有「不可信（越域）」字樣，沒有 G3 旗標，也沒有越域變數清單；圖例寫「conformal 帶」，實際是 GPR 標準差（FX6）。批次第⑨步顯示一名主因，存檔報告不顯示。
+
+### phase3.json /results[4]/result/table[5]/acceptance_met[0] 63
+（部分）域內樣本照常顯示 Ŷ 並附區間：連續路徑每窗都有帶寬（但標籤誤稱 conformal）；批次在 CV+ 可用時才有區間
+
+### phase3.json /results[4]/result/table[5]/acceptance_unmet[1] 27
+列出主要越域變數：連續沒有；批次只有第一名，存檔後消失
+
+### phase3.json /results[4]/result/table[5]/plain_zh 120
+操作條件超出模型經驗範圍時，規格要求不顯示預測數字、只寫「不可信」，並指出是哪個參數跑出去。現在兩條路徑都照樣顯示數字，批次甚至出現負的濃度；連續產線也不指出是哪個參數。設計文件刻意選「標不可信但不隱藏」，跟需求相反，要由你們決定採哪一種。
+
+### phase3.json /results[4]/result/table[7]/core_layer 202
+T²/SPE 控制限是擬合段自身的 99% 分位：擬合段超限 1.0%，同產品未參與擬合的段 T² 3.8%、SPE 6.9%（R3b/R3bv）。HI 門檻寫死 0.6。唯一獨立校準的是 FWER 腿：自相關資料用時間連續 2/3 擬合＋1/3 校準（health.py:56-116）；iid 資料則用隨機排列切分。Ljung-Box/AR 白化只在批次殘差（FX5：p=0.0394→AR(2)）。
+
+### phase3.json /results[4]/result/table[9]/ui_default_path 112
+UI 預設不開 FWER，只剩會被平均掉的那條路徑（R3b exp2：6/60 點約 10 倍上限，HI 0.827 不告警）。全廠燈號＝任一告警即告警（plant_status），沒有跨線平均。批次、連續、G1 各自計分。
+
+### phase3.json /results[4]/result/table[9]/plain_zh 141
+健康度是三個分數的加權平均。實測一段資料裡將近四分之一的時間點「關係走樣」，其他正常，畫面預設仍顯示 0.7 以上、不告警。「單一指標破表就直接告警」那道保險要超過一半時間點超線才會動，連整段隱性偏移的資料也只到 41%，等於碰不到。不同產線、批次和連續沒有混在一起算，這點是對的。
+
+### phase3.json /results[4]/result/table[10]/ui_default_path 180
+t3（直接呼叫首頁表格產生器 wb.overview，共 20 條線）：第 18 條設 alarm → 排第 1；第 18 條健康但有 3 件未結 → 排 18/20；兩條告警時依名稱排（Line-03 HI 0.58、0 件，排在 Line-18 HI 0.1、5 件之前）。只有改選「需要處理」篩選，有未結事件的線才會被拉上來。批次產線不在總覽（FX5）。
+
+### phase3.json /results[4]/result/table[10]/acceptance_unmet[1] 22
+連續與批次卡片同時出現且可篩選：批次不進總覽
+
+### phase3.json /results[4]/result/table[10]/plain_zh 119
+一條線亮紅燈時會排最上面，點一下就能進去。但「綠燈、卻還有 3 件事件沒處理」的線排到第 18 名；兩條紅燈時照名字排，不照嚴重程度排。批次產線看不到，也沒有維修中、需重新驗證、回歸觀察期這類標記；舊方式登錄的線看不到最後一筆資料是幾點。
+
+### phase3.json /results[4]/result/table[12]/core_layer 68
+後端 window_detail 給出 RBC 前 8 名貢獻；批次精靈的 G2/G3 主因各有一名，但屬離線分析、不開事件（FX5）。
+
+### phase3.json /results[4]/result/table[12]/acceptance_unmet[5] 38
+G2 與 G3 的變數清單分開顯示：連續路徑沒有（批次離線精靈只各列第一名）
+
+### phase3.json /results[4]/result/table[14]/acceptance_unmet[1] 9
+批次與連續預設分欄
+
+### phase1_by_label.json /recon:B7/symptom_evidence 1913
+Run on the codex version (a183377, local main). I called the step-④ cut callback through the Dash test_client at /_dash-update-component with tep_fleet, machine A, 60-minute batches. HTTP 200. msg4 read "✓ 切出 30 批…先預選前 60% 作候選…". It offered 30 batches and pre-checked 18 (P1–P18). The checkbox labels show only the time, e.g. P11 = " P11（2026-03-01T10:00）" and P16 = " P16（2026-03-01T15:00）", with no product (frontend/batch_wizard.py:677, 681-682).
+
+The true product sequence is AAAAAAAAAABBBBBAAAAACCCCCAAAAA. The 18 pre-checked batches are AAAAAAAAAABBBBBAAA: 10 A, then 5 product-B batches (P11–15), then 3 batches from the return to A.
+
+I then followed the step-⑥ path a user would take. The automatic stable-batch check (SSD) suggested all 18. "Confirm quality" takes selected ∩ stable, so golden_eligibility passed all 18 into the model. Confirming by time range also gave 18. The step-⑥ dropdown labels (batch_wizard.py:593) only show "P{i}｜start～end｜有 Y", also with no product, so the human sign-off cannot see which batches are B.
+
+Impact, with the same test window P19–P30:
+- Model trained on the codex default (including B) flagged 3/5 product-C batches.
+- Model trained on A only (P1–10) flagged 5/5.
+So including B widens what the model treats as normal.
+
+The "already drifted batches" half of the symptom is gone. The data's own drift answer marks only P26–30 as drifted, and those fall outside the 60% default.
+
+Note (Rule 12): all three training sets flagged 0/5 of the drifted P26–30 batches (X* mean/std features are blunt). So B7 does not restore drift detection in this setup.
+
+The quick flow is fixed by redesign. batch_onboarding.prepare (frontend/batch_onboarding.py:30-33) cuts by grade_label/mode/campaign_id and takes segments[0]. Measured with 60 min: product=A, 10 batches, baseline grades = ['A'], test window 2026-03-01T15:00–19:59 ("較晚的同產品／同模式生產段"). With 20 min: 30 batches, all A.
+
+### phase1_by_label.json /recon:B7/codex_approach 1147
+Codex handled this in three places, none of which adds a product label to the advanced 9-step wizard.
+
+(1) Splitting: selection.py:113-119 now also cuts batches at grade_label/mode/campaign_id boundaries, so no batch spans a changeover. Measured: the A90+B30 case is split into (60,90) and (90,120).
+
+(2) Advanced 9-step wizard, step ④ (batch_wizard.py:681-682): the default changed from "all checked" to "first 60%", which keeps the later batches as test data. Step ⑥ adds an explicit gate: stable ∩ quality-approved ∩ has Y, plus a sign-off note (quality.py golden_eligibility; batch_wizard.py:620-640, 873). But the labels in ④ and ⑥ still have no product, and the cut does not return per-batch grade.
+
+(3) Quick flow (home "訓練批次品質模型" → batchquick): batch_onboarding.prepare uses only the first product/mode/campaign segment as the baseline, shows "產品 A", and tests on the next segment with the same product. This is the same rule as B7's default and is locked by tests/test_batch_onboarding.py:22,29.
+
+The advanced wizard is still reachable from the header button "批次精靈", and the quick page itself says "若只有部分時段合格，請用…逐步設定" to send users there.
+
+### phase1_by_label.json /recon:B7/merge_plan 1787
+Do not cherry-pick 75315e4. It conflicts textually with codex in selection.py (the same import line and return dict) and fails at runtime because it depends on B6's constants. Port the idea onto codex's structure instead:
+
+(1) src/health_index/batch_avm/selection.py cut_batches. After codex's boundary split, add batch_grades (or batch_context: grade/mode/campaign). Since every batch now holds one product, read the label from the batch's first row; return None when the column is missing. Drop the '/' join logic.
+
+(2) Move the "first context segment" rule into one shared helper, so the step-④ default in batch_wizard.py and batch_onboarding.prepare cannot drift apart (Rule 11, one source of truth).
+
+(3) frontend/batch_wizard.py _bw_cut (673-683):
+- With labels: default = first contiguous context run, and put the product on each checkbox label.
+- Without labels: keep codex's 60% default. Do not use B7's check-everything fallback.
+- msg4 should state the product and how many batches were pre-selected.
+
+(4) Add the product to the step-⑥ labels in _bw_review_options (590-594) and _bw_review_controls. That is where the human sign-off happens.
+
+(5) Batch-count warning: do not import B6's constants (unless B6 is ported first). Compute the warning on the selected or eligible count, and merge it into the existing _eligibility summary (batch_wizard.py ~873-880) so the same number is not checked by two different rules.
+
+(6) Tests:
+- Rewrite B7's fixture to include Y_TIMESTAMP.
+- Replace the mixed-product test with "no batch spans a changeover".
+- Add a WHY test for the default selection on tep_fleet/A at 60 min: the pre-selection must contain no B/C batches and no batches after the return to A, and with no product column it must still hold back later batches for testing.
+
+### phase1_by_label.json /recon:C1/symptom_evidence 1475
+【讀碼】codex 版 frontend/demo_app.py:46 `_MODELS_DIR = os.environ.get("HEALTH_INDEX_MODELS_DIR") or os.path.join(tempfile.gettempdir(), "health_index_demo_models")`。registry.json（:48）、incidents.json（:47）、模型 .joblib，以及 codex 新增、保存批次模型的 batch_analyses/（:1530 `_bq.register(app, os.path.join(_MODELS_DIR,'batch_analyses'))`）預設都在 OS 暫存區。只有新工作區（:49，data/workspace 或 HEALTH_INDEX_DATA_DIR）是持久目錄。assets.py:45-50 `_load` 遇到 FileNotFoundError 或 JSONDecodeError 時都回傳空名冊。
+
+【實測 A｜codex 程式碼，TEMP 指向 scratch，未設 MODELS_DIR】_MODELS_DIR 在 OS temp 下＝True。建 1 條線＋1 顆模型（saved=True）＋1 筆事件 INC-0001 後，overview 為 (n_assets=1, plant_status='alarm')。模擬 OS 刪掉 temp 內檔案後，overview 變成 (0, 'empty')，warnings=[]，list_processes=[]，incidents=[]。`overview(清除後) == overview(全新首次啟動)` 為 True，兩者分不出來。把 registry 改成損毀內容，list_processes 同樣是 []。用同名重建後，ID 'line-a' 被重用（True）。
+
+【實測 B｜codex 自己的 fixture，走真實 validate→preview→commit】B1：registry 被清掉後，工作區 asset 為 status=data_unavailable，錯誤是「製程登錄無法核對：No such file」。同名重建 P 之後，錯誤變成「製程身分已變更或重建；不得沿用舊綁定。」，同時 legacy_write_guard 回 may_write=False，新化身的舊回播告警開案被殘留的舊 head 擋掉，畫面卡在無法使用的狀態。原因是持久的工作區用暫存區 registry 的絕對路徑當命名空間。
+
+【本機現況｜非模擬】%TEMP%\health_index_demo_models 建於 2026-09-04 13:23，現在只剩一個空的 batch_analyses/（建於 2026-09-16）。分岔線 commit 145eb96 當時記錄並複製出去的 8 個檔已不在 temp。唯一存活的副本在 C:\Users\Asus\.health_index\models（分岔線遷移的產物：6 製程、5 模型、3 事件，已唯讀查驗），而 codex 版不讀這個位置。Storage Sense 機碼 StoragePolicy 01=1、04=1（已啟用，並開啟暫存檔清理）；%TEMP% 根目錄最舊的檔是 2026-09-28，但目錄可追溯到 2025 年，符合定期自動清理的樣子。究竟是誰刪的：NOT VERIFIED。
+
+### phase1_by_label.json /recon:C1/my_fix_assessment 1506
+方向正確：預設移出 temp、自動複製（不搬移）、在畫面上顯示橫幅，也鎖住了「預設不得在 temp」這條不變式（在分岔線上 3 passed；同一檔拿到 codex 上跑，3 條全部 FAILED，正好證明症狀還在）。但用 codex 設計原則加實測檢驗，找到五個問題：
+
+(1) 部分失敗後永久靜音（實測，與 commit 自己批評的 self-silencing 是同一類問題）。第一次啟動時模擬 .joblib 複製失敗：_MIGRATION.copied=[incidents.json, registry.json]、failed=[line-a__v1.joblib]。第二次正常啟動：_MIGRATION=None、橫幅不再出現、該檔永不重試，registry 指向的 line-a__v1.joblib 在新目錄不存在。原因是 demo_app.py 的 `if os.path.exists(_REGISTRY): return None`，加上遷移結果只存在模組級、只在當次啟動有效。
+
+(2) 子目錄被靜默略過（實測）。舊目錄的 batch_analyses/BA-0001.zip 既不在 copied 也不在 failed，因為程式寫的是 `if not os.path.isfile(src): continue`。到了 codex 版，這個子目錄正是保存的批次模型。
+
+(3) 沒有核對數量與 SHA256、沒有完成標記，違反 codex §9.3。上面的部分失敗情況下，仍然直接把新目錄當成唯一真相。
+
+(4) 原樣移植會打壞 codex 的命名空間（實測 B2，用 codex fixture）。已提交綁定 r1：head 存在、asset.status=healthy、history=[1,0]、may_write=False。照分岔線的方式把頂層檔複製到新目錄後：head=None、asset=None（首頁回落成舊模型）、history=[]、may_write=True（舊回播又能開正式事件）。拿已存的驗證報告重新套用時被拒：「驗證報告的製程身分不同或已重建」。這違反 §10.3 與 deploy_guide:200。這是分岔線寫在 codex 之前的時代錯置，在分岔線自己的基準上不算錯。
+
+(5) 環境變數名稱衝突（實測）。分岔線用 HEALTH_INDEX_DATA_DIR 指模型目錄，codex 用同一個名字指工作區。照 codex 手冊同時設定 MODELS_DIR=X、DATA_DIR=Y 再啟動分岔線版，結果 _MODELS_DIR=Y：模型被寫進工作區目錄，MODELS_DIR 被忽略。
+
+次要問題：
+- 分岔線測試沒有任何一條測遷移（違反 Rule 9），而遷移是風險最高的部分。
+- teardown_module 不帶環境變數重新 import demo_app，會在使用者真實 home 建立 ~/.health_index/models，並觸發真實的 temp→home 遷移（實測：fake home 被建出 .health_index/models）。
+- 解析邏輯在 cli.py:143 另有一份重複實作（C4），日後容易分岔。
+- 預設 ~/.health_index/models 與 codex 的 data/workspace 是兩個不同的根目錄，「複製一個資料夾即可備份」這個契約在 codex 版不成立。
+- 只搬目錄，沒有讓 AssetStore 分辨「遺失／損毀」與「空」，§9.3 要求的這一點仍未做到。
+
+### phase1_by_label.json /recon:C1/plain_summary 162
+新版（codex）的產線清單、模型和告警紀錄預設仍放在 Windows 會自動清理的暫存資料夾。這台電腦裡原本那 6 條產線的資料已經從那裡消失，畫面看起來就像第一次啟動。我先前的修正方向對，但有漏洞：搬檔失敗後不會再重試，也不會再提醒；批次模型的子資料夾會被略過；原樣搬進新版還會讓已套用的版本紀錄斷鏈。所以要改寫後再併。
+
+### phase1_by_label.json /recon:B8/symptom_evidence 1462
+【codex a183377，模擬重啟的實測：用兩個獨立的 Python 行程，第二個行程等於伺服器重開】
+腳本在 scratchpad/b8/codex_p1_build_save.py 與 codex_p2_after_restart.py，HEALTH_INDEX_MODELS_DIR／DATA_DIR 都指到 scratchpad。
+- 行程 1 透過真正的 Dash callback `_batch_finish` 存檔，輸出：`_batch_finish returned screen = analysis | saved id = 66cd317a2e6c4a3abdf0977e8b064210`，資料夾中有 `['66cd317a2e6c4a3abdf0977e8b064210.zip']`。
+- 行程 2（記憶體全空）：
+  - `[restart] _MODELS size = 0 | _SCORES size = 0`
+  - UI 的 `_batch_history('analysis',…)` 回傳 options = `['B8 restart probe · 2026-10-05 · A']`
+  - `_batch_open` 回傳 `err = '' | view has title: True`
+  - `load_analysis` 可還原 → `model type = BatchAvmModel | yhat identical = True | t2 identical = True`
+  - metadata.transform 內含 params/stats/trim_pct=5.0/batch_minutes=20/dataset/machine
+  - 結論：「關機即失」這一半已經解決。
+- 仍然存在的部分：
+  (1) 沒有任何 UI 能重用已存的模型：`callbacks calling load_analysis = []`；load_analysis 只有 tests/test_batch_onboarding.py:61 在用。
+  (2) 總覽看不到批次模型：`'batch_analys' in fleet source: False | in deploy.demo source: False`。
+  (3) 未保存的進行中工作在重啟後，第 ⑧ 步仍回傳看不懂的錯誤代號：`[codex step8 stale token] msg = '評分未完成：4'`（batch_wizard.py:293 的 `_MODELS[model_tok]` 發生 KeyError）；第 ⑨ 步 `_bw_detail` 回傳 `''`，點圖沒有反應。
+  (4) 預設存放位置在 OS 暫存區：demo_app.py:46 `_MODELS_DIR = HEALTH_INDEX_MODELS_DIR or tempfile.gettempdir()/health_index_demo_models`，demo_app.py:1530 存到 `<_MODELS_DIR>/batch_analyses`。operator_manual.html:181 自己寫明「可能被清理」。
+- 測試：tests/test_batch_onboarding.py＋test_batch_avm_isolation.py 共 16 passed。
+
+### phase1_by_label.json /recon:B8/codex_approach 925
+codex 的做法是把整次分析存成一份不可變的報告，沒有另做模型登錄檔。
+- 存檔：batch_analysis.py:74-92 `save_analysis` 寫出 zip（report.json＋model.joblib）。編號用 uuid4，先寫 temp 檔再 `os.replace` 原子換名（:84-91），同一份評分重存會沿用同一個 id（:77）。
+- 讀檔：read_report（:95-100）只讀 JSON；`load_analysis`（:103-107）供本機可信程式還原模型。
+- 清單：list_reports（:110-122）逐檔 glob，壞檔只進 errors，不會讓其他報告一起消失。
+- 存什麼：`_MODEL_META`（batch_wizard.py:256-263），內容有完整轉換契約（dataset/machine/params/stats/trim_pct/batch_minutes）、基準選取、穩態與品質合格的人工確認、review_note、training_end、baseline 時段、source_window，再加上全部驗證結果。
+- 存檔時機：只能在第 ⑨ 步驗證完成後按「保存分析並完成」（batch_wizard.py:890-895：未評分時按鈕停用），由 batch_onboarding.py:225-252 `_batch_finish` 處理，並以 `validate_current`（batch_analysis.py:53-55）確認設定沒被改過。
+- 重看：batch_onboarding.py:254-281 處理歷史清單與開啟報告。
+- 定位刻意誠實：
+  - batch_analysis.py:28 LIMITATIONS 與 :160 寫「尚未接入現場監控」。
+  - manual:121 寫「不會變成『製程監控』清單的現役模型」。
+  - 設計文件 §9「批次模型…不進連續 Binding」、§10 M3「批次仍不提供連續啟用」。
+  - §10.1 明說「批次模型重用」未接入；§4 表列缺口「提供已存批次模型選取」，排在 M1。
+
+### phase1_by_label.json /recon:B8/my_fix_assessment 1643
+方向對：要把模型落到磁碟，也不碰 deploy.bundle（隔離）。單看檔案層也成立：分岔線的 test_batch_store＋isolation 共 11 passed，重啟後 load 回來的 T² 逐位元相同。但用 codex 的原則檢驗並實測後，有以下缺陷（腳本 scratchpad/b8/fork_p*.py，在分岔線的 detached worktree 上執行）：
+
+1. 沒有修到它自己宣稱的症狀。整個 app 沒有任何 callback 呼叫 load/list/current_batch_model（`callbacks using store load/list = []`），重啟後在 UI 拿不回模型。commit 自己列的症狀照舊：第 ⑧ 步 `KeyError(3)`；第 ⑦ 步儲存回「⛔ 請先在上方按『建立模型』」。test_batch_store 只測 store 層，所以「使用者拿不回模型」時測試照樣會過，違反 Rule 9。
+2. 「儲存並上線」放在第 ⑦ 步，在驗證之前。實測 `scores computed before save: 0` 時就回「✓ 已儲存並上線」。可是沒有任何地方消費這個「上線」（總覽看不到，也沒有評分路徑），所以這是假承諾。這違反 codex §2.6「建模、驗證、啟用分開記錄」與 M3「批次仍不提供連續啟用」，也正好讓一個沒經過驗證的模型被標成上線，跟決策一（誤報 49% 的模型能不能上線）的顧慮相反。
+3. 登錄檔損毀時被當成空清單，下一次存檔會覆蓋舊資料。實測先存 v1–v3，把 batch_models.json 截半後：
+   - `list_batch_models = [] (no error raised)`
+   - 下一次存檔得到 `version = 1`，直接覆寫原本的 v1.joblib
+   - 登錄檔只剩 `['batch__A__ABS-1__v1']`，v2、v3 的檔案變成孤兒
+   這正是 codex §9.3「損毀登錄檔應停止寫入…不能視為空名冊」以及 §4 點名的缺陷。
+4. 並發存檔沒有保護。用 barrier 強制兩次存檔交錯（模擬最壞的時序）：
+   - 兩次都回傳 `batch__A__ABS-1__v1`，都顯示成功
+   - 登錄檔只剩 eng2 一筆，eng1 被靜默吃掉
+   - 3 次中有 1 次存活的檔案本身已損毀：`BatchModelIntegrityError … KeyError: 223`
+   這違反 §9.1「staging → 驗證 → 換名 → 短交易登錄」。
+5. 紀錄缺轉換契約。實測紀錄中沒有 `['dataset','params','stats','trim_pct','batch_minutes','source_window','golden_batches','review_note','training_end']`。只靠 feature_columns 分不出不同的 trim 或批長，要重用時無法擋下「前處理不一致」。違反 §2.4「哪份資料、什麼前處理」。
+6. 切批 token 失效時會靜默改寫機台。實測回「✓ 已儲存並上線：M0 · ABS-1」，但 tep_fleet 只有 A/B 兩台，等於寫入錯誤的來源資訊而沒有報錯。
+7. WHY 有一部分診斷錯誤。「兩人同時操作互相覆寫」不成立：`_token = itertools.count(1)` 是全域唯一計數，各 session 的 key 不會撞。「只增不減」這點屬實，但沒有修（codex 也沒修）。
+8. 小瑕疵：html.Div 內的 `**不可**` 會把星號原樣顯示在畫面上。
+
+結論：持久化是必要的，但這版實作在一致性、語意（上線）、可重用性三方面都不如 codex 的 save_analysis。
+
+### phase1_by_label.json /recon:B8/merge_plan 1071
+不併 1f2444a（store.py、bw-save、test_batch_store.py）。理由：
+- 套不上去：`git apply --check` 在 frontend/batch_wizard.py:332（bwp7 版面已被 codex 重寫）與 frontend/demo_app.py:1463（codex 改為 :1529-1530，`_bw.register(app)`＋`_bq.register(app, …/batch_analyses)`）失敗。
+- 就算硬套 store.py 這個新檔，同一個物件會有兩種持久化格式（batch_models.json 與 batch_analyses/*.zip），變成兩套真相，違反 Rule 3/11 與 §9.3「不雙寫」。
+
+要改寫後移進 codex 的小項目（全部在 codex 架構內，不另立格式）：
+(a) batch_wizard.py:293 score_test_interval 與 fit_from_job：model 或 cut token 不在快取時，改丟「伺服器已重啟或此模型已失效，請回第 ⑦ 步重建；已保存的分析在『歷史分析』」，取代現在的「評分未完成：4」。
+(b) 進階九步的 `_MODEL_META` 要記錄產品：比照 batch_onboarding.py:34/80，由基準批的 grade_label 推出，不用分岔線的自由文字欄位。這是 M1「選已存批次模型」做產品相容性檢查的前提，目前 analysis_context 只有簡易路徑會寫。
+(c) 預設存在 %TEMP% 的問題在 C1 對帳時一起處理。注意環境變數撞名：codex 的 HEALTH_INDEX_DATA_DIR 是 workspace（demo_app.py:49），分岔線 C1 卻用同名變數指 models dir，語意衝突。
+(d) 批次模型重用照 codex §4 與 §10 M1 做：load_analysis＋transform 契約全等檢查（score_test_interval 已有這段比對可沿用），再把 dataset 名稱和資料版本拆開。不要從 store.py 起步。
+(e) 「批次模型進總覽」要更正上一輪的說法：codex 沒有批次的即時評分路徑，總覽最多只能放一個「最近批次分析」的唯讀連結區，不能做成健康卡片。這仍是要使用者決定的產品問題，不是「零風險、不需裁決」。
+(f) 兩版的模組級快取都只增不減，另案處理。
+
+### phase1_by_label.json /recon:B8/plain_summary 130
+「批次模型關機就不見」在新版已經解決：第九步按「保存分析並完成」，重開機後仍能在「歷史分析」看到並還原。我之前那版修法有會丟資料、而且沒驗證就標「上線」的問題，不要併。剩下兩件事要另外排：已存的批次模型還不能拿來評新資料；預設存檔在系統暫存資料夾，可能被清掉。
+
+### phase1_by_label.json /derive:lifecycle/branches[0]/children[2]/partition_rule 115
+按情境資訊的來源切：從資料本身推得（產品／模式／campaign／批次切段）／由外部事件提供（維修、停機、儀表校正、改造）／由跨來源配對產生（Y 對回 X）。注意：「哪段算 golden 基準」是規範判斷，歸 R2.2，不在這裡。
+
+### phase1_by_label.json /derive:lifecycle/branches[0]/children[2]/leaves[0]/statement 85
+每筆樣本要標出產品（grade）、運轉模式（穩態／轉換／維修）和 campaign 序號，批次製程另外要有批次 ID 與階段；自動判定的標記可以由人修正，修正時保留原值。
+
+### phase1_by_label.json /derive:lifecycle/branches[0]/children[3]/leaves[2]/first_principle 55
+磁碟一定會滿（光 IndPenSim 就 2.5GB）。但刪掉現役模型的訓練資料，等於讓它無法重建、無法稽核。
+
+### phase1_by_label.json /derive:lifecycle/branches[1]/children[0]/leaves[0]/statement 98
+每個模型都要宣告適用範圍＝（產線 × 產品 × 監控目標 G1/G2/G3 × 資料型態 連續/批次 × 變數集合），範圍是唯一鍵：同一範圍同時最多一個現役版本；不屬於該範圍的資料，不得用它評分。
+
+### phase1_by_label.json /derive:lifecycle/branches[2]/children[1]/leaves[1]/statement 67
+不同型別的模型（連續逐時、批次逐批、純 Y 監控 G1）各自計分、各自告警，不加權融合成單一健康分數，但可以在同一產線畫面上並列呈現。
+
+### phase1_by_label.json /derive:lifecycle/branches[2]/children[1]/leaves[1]/first_principle 65
+批次摘要統計會丟掉批內變數之間的關係，和靈敏的連續訊號平均會把後者稀釋掉；並列顯示則不損失資訊，使用者也需要在同一處看到所有模型。
+
+### phase1_by_label.json /derive:lifecycle/branches[2]/children[1]/leaves[1]/acceptance 46
+產線總覽同時顯示連續與批次模型的狀態；所有彙總分數的計算都不含跨型別加權（以單元測試鎖定）。
+
+### phase1_by_label.json /derive:lifecycle/branches[3]/children[2]/leaves[0]/statement 64
+主管可以依產線、期間查詢處置績效：告警數、確認時間、處置時間、處置分類分佈、未結案件、未監控時數；連續與批次分開統計，可以切換。
+
+### phase1_by_label.json /derive:lifecycle/branches[3]/children[2]/leaves[0]/acceptance 54
+選定產線與月份 → 每個數字都能回溯到逐案清單，且加總一致；切換連續／批次時，數字隨之改變，且各自加總一致。
+
+### phase1_by_label.json /derive:lifecycle/scenarios_checked[11] 36
+主管要看績效：R4.3.1（依產線／期間，連續與批次分開，可回溯到逐案）
+
+### phase1_by_label.json /derive:lifecycle/scenarios_checked[24] 57
+同一產線同時有連續與批次模型：R3.2.2（各自計分、不融合、並列呈現）、R2.1.1（資料型態是範圍鍵的一部分）
+
+### phase1_by_label.json /derive:lifecycle/known_gaps_in_my_tree[9] 69
+批次製程特有的資料生命週期只在 R1.3.1 以「批次 ID 與階段」帶過，沒有展開，例如「進行中、軌跡未完成的批次」能否評分、怎麼標示。
+
+### phase1_by_label.json /derive:operations/branches[3]/children[0]/partition_rule 59
+依總覽要回答的三個問題切分：每條線是什麼狀態（狀態語意）／先看哪條（排序）／不同製程型態怎麼並列（連續 vs 批次）。
+
+### phase1_by_label.json /derive:operations/branches[3]/children[0]/leaves[2]/statement 42
+批次製程與連續製程的產線出現在同一個總覽，各自計分，不產生跨兩類合成的單一全廠分數。
+
+### phase1_by_label.json /derive:operations/branches[3]/children[0]/leaves[2]/first_principle 73
+使用者以「產線」為單位思考，不以演算法分類。批次模型建好了卻在總覽看不到，會以為系統壞了。但兩者的分數靈敏度與節拍不同，加總平均會稀釋靈敏的訊號。
+
+### phase1_by_label.json /derive:operations/branches[5]/children[1]/leaves[0]/statement 72
+反應績效指標包括：未結事件數、平均確認時間、平均處理時間、靜音次數與總時數，可依產線、班別、月份檢視。批次與連續預設分開統計，可切換為合併檢視。
+
+### phase1_by_label.json /derive:operations/branches[5]/children[1]/leaves[0]/first_principle 64
+主管要管的是「告警有沒有人處理、多快」。批次製程一批一次告警、連續製程每週期一次，密度天生不同，混在一起的平均處理時間沒有意義。
+
+### phase1_by_label.json /derive:operations/scenarios_checked[11] 61
+主管要看績效：反應 KPI，批次與連續分開統計（R6.2.1）；回歸結果統計（R6.1.1）；偵測器可信度（R6.3.1）
+
+### phase1_by_label.json /derive:operations/scenarios_checked[21] 65
+批次製程線（penicillin）建好模型後：與連續線並列在總覽、各自計分不融合（R4.1.3）；KPI 分開統計（R6.2.1）
+
+### phase1_by_label.json /recon:B6/symptom_evidence 1380
+B6 有兩個症狀，在 codex 版的結果不同。以下是在 codex 版（a183377，工作樹）與分岔線（d150747，以 detached worktree 執行，跑完已移除）實際跑出來的輸出。
+
+【症狀 1：崩潰】codex 版已修好。
+- codex 版：fit_batch_model 給 2、3、4 批（合成資料 p=60）都正常建模，r=1，spe_lim_=0.0（剛好為零）。MSPCModel 只給 1 欄（p=1, n=50）也正常。
+- 分岔線：用同樣條件，且繞過它的護欄，仍然丟出 LinAlgError「0-dimensional array given」。
+- 分岔線另有反證：精靈選 1 個參數 × 1 個統計量（tep_fleet A，48 批，其中 24 批有 Y），仍然崩，錯誤是「FIT RAISES LinAlgError 0-dimensional array given」。
+
+【症狀 2：SPE 是浮點雜訊卻顯示超限】codex 版仍存在。
+- 合成資料 p=60：n=5 到 24 時 k_ 等於 r，spe_lim_ 落在 1.5e-31 到 1.4e-29。要到 n=25（r=10、k=9）才有真的 spe_lim=4.09。
+- 精靈實測（tep_fleet A，每批 30 分鐘，10 批 golden），直接呼叫 codex 的 callback：
+  - _bw_fit 的結果面板沒有出現「SPE 殘差監控限制」提示，因為 spe_lim_=1.05e-30，不是剛好等於 0。
+  - score_figure 仍畫出「SPE/限」那條線，比值最大 3086.9，圖上沒有任何不可用註記。
+  - _bw_detail 的 P1 那一列輸出原文是 Td('0.00 / 0.00　⚠ 超限')。
+- 掃描 golden n=5 到 20：每一種都有 20/40 個測試批顯示「0.00 / 0.00 ⚠ 超限」。改用每批 10 分鐘、n=6 到 24：12/24。
+- 這些假的 SPE 超限，100% 落在本來就 T² 超限的批上（spe_only_over=0；合成資料 800 批也是 0）。SPE 雜訊比值會跟著 T² 一起放大（兩者都到 1e4）。所以實際害處是「讓人以為 T² 和 SPE 兩者都超限」，誤導成相關結構被破壞；不是分岔線 commit 說的「隨機亮紅」。
+- codex 已處理的部分：n=2 到 4（r=1）時 spe_lim_ 剛好是 0，提示會出現，圖上有註記，下鑽顯示「0.00 / 0.00」且不帶 ⚠。
+- 附帶發現（codex 放行 2 批）：只用 2 批 golden 時，乾淨回歸的 A 被判異常 10/10；n=3、10、20 時都是 0/10。
+
+【測試】
+- 分岔線的 tests/test_batch_guardrails.py 拿到 codex 版上跑：5 failed、2 passed。通過的其中一條 test_anomaly_falls_back_to_t2_when_spe_unavailable 在沒有修正的 codex 版也會過，所以這條測試分辨不出修正有沒有生效。
+- codex 的批次相關測試：29 passed。
+
+### phase1_by_label.json /recon:B6/codex_approach 1034
+一、崩潰：codex 從根源修。
+- src/health_index/detectors/mspc.py:43-44 改成 `cov = np.atleast_2d(np.cov(Xs, rowvar=False))`。這同時涵蓋「批數少導致降到 1 維」和「只有 1 個特徵、批數不限」兩種情況。
+- 理由寫在 docs/devlog/2026-09-16.md:42-43：使用者回報 2／3／4 批時按了建模沒反應。codex 刻意決定放行 2 批以上，並如實揭露限制。
+- 精靈的護欄維持「至少 2 批合格」：frontend/batch_wizard.py:244、:249。
+- 有測試鎖住這個行為：
+  - tests/test_batch_review_ui.py:73-88，(n,p)=(2,44)(3,44)(4,44)(6,1) 都必須能建模、評分、畫圖，而且圖必須有 2 條線。
+  - tests/test_batch_review_ui.py:113，2 批建模的 callback 必須成功。
+  - tests/test_mspc.py:95，單一特徵時 spe_lim_ 必須是 0。
+
+二、SPE 退化：codex 只處理「控制限剛好等於 0」。
+- batch_wizard.py:792 用 `m.mspc_.spe_lim_ == 0` 決定要不要出提示。
+- score_figure 在 :338-341 用 `np.isfinite(limit) and limit > 0` 判斷，不成立時比值給 None，:351-353 再加註記。
+- 1e-30 量級的雜訊控制限會通過 `> 0`，所以漏網。
+
+三、沒有處理的地方：
+- mapping.py:167-168 仍用原始的 spe_over 參與 anomaly 判定。
+- batch_wizard.py:850 的下鑽直接格式化 SPE 數值。
+- 下游兩個判斷沒有排除雜訊 SPE：residual.py:83、attribution.py:77 都直接呼叫 mspc_.is_anomaly；attribution.py:103-105 未降維的路徑也直接用 spe_lim_。
+- tests/test_batch_wizard.py:80 在 n=24、SPE 只是雜訊的情況下仍斷言 len(fig.data)==2，等於把雜訊線鎖成正確行為。
+
+### phase1_by_label.json /recon:B6/merge_plan 2111
+以 codex 版為底，只把「SPE 不可用」這半段搬過去，「至少 5 批」的護欄不搬。
+
+一、保留 codex 的 mspc.py:43-44 atleast_2d，這是根因修正。分岔線的護欄與它的「崩潰」理由都捨棄。
+
+二、不搬 mapping 的 _MIN_GOLDEN_BATCHES=5 硬擋，也不搬 test_too_few_golden_batches_fails_loud_in_domain_terms[2,3,4]。
+- 這兩者會直接打破 codex 的 tests/test_batch_review_ui.py:73-88（2/3/4 批，p=44）與 :113（2 批建模 callback）。
+- 也會推翻 devlog 2026-09-16:42 依使用者回報做的裁決。
+
+三、搬 spe_available_，但要改寫：
+- 3a. src/health_index/batch_avm/mapping.py：
+  - 在 fit_batch_model 的 `mspc = MSPCModel(config).fit(Z)`（約 :147）之後計算 spe_available_ = k_ < Z.shape[1]，並在 BatchAvmModel 加這個欄位。
+  - score_batches（:167-168、:186、:207）在不可用時：spe、spe_over、spe_lim 給 None，加 spe_unavailable=True，anomaly 改等於 t2_over。
+  - codex 的 mapping.py 與 15cb246 完全相同，這部分可以乾淨套上；只要去掉護欄區塊。
+  - 警告文字不要寫死「建議 ≥20」。改由 config 推出實際需要的批數：降維模式要 floor(hd_reduce_max_frac·n)≥10 才有殘差空間，預設約 n≥25；CV+ 則是 cv_plus_min_obs=20。
+- 3b. 補上分岔線漏掉的下游判斷：
+  - residual.py:83、attribution.py:77 不再直接呼叫 mspc_.is_anomaly，改走一個尊重 spe_available_ 的單一入口，例如在 mapping 新增 _domain_anomaly(model, Z)。
+  - attribution.py:103-105（未降維、p 很小）在不可用時，spe_over 固定為 False，歸因排名只用 T²。
+  - runner.py:84 與 lifecycle.py:138 會傳出 spe=None，BatchRunResult.spe 的型別改成 Optional。
+- 3c. 前端依 codex 的慣例來做，不要照搬分岔線的「拿掉那條線」：
+  - frontend/batch_wizard.py:792 的 `m.mspc_.spe_lim_ == 0` 改成 `not m.spe_available_`。
+  - score_figure :338-341 的 ratios，在 summary.spe_unavailable 時對 SPE 給 None。保留 2 條線加註記，因為 codex 測試要求 len(fig.data)==2。
+  - :850 的下鑽在 spe 為 None 時改印「不可用（基準批數不足，殘差空間為空）」。搬過去之後這一行一定要改，否則對 None 做 f-string 格式化會丟 TypeError。
+
+四、測試：
+- 搬分岔線的 test_spe_marked_unavailable_when_residual_space_collapses 與 test_spe_available_when_residual_space_is_real。
+- test_anomaly_falls_back_to_t2 要改寫成有鑑別力的版本，例如 monkeypatch 讓雜訊 SPE 超限，確認 anomaly 不受影響。
+- 補 codex 缺的情境：tep_fleet、p=44、n=5 到 24 時，下鑽不得出現「0.00 / 0.00 ⚠ 超限」。
+- codex 的 test_batch_review_ui.py:84 把 `spe_lim == 0` 改成 `spe_unavailable`；test_batch_wizard.py:80 保留 2 條線，但要加斷言 SPE 那條全為 None。
+
+五、待使用者裁決（Rule 7）：n=2 是否要擋。
+- 實測 n=2 時，乾淨回歸的 A 誤報 10/10。
+- 依 codex §7.3，建議不要硬擋，而是把 n=2（或 n 小於某門檻）的模型標成「實驗候選、告警不可採信」。
+
+六、範圍外：MSPCModel 本身也可能出現 k_==p，例如使用者匯入只有 2、3 欄的連續資料。內建的連續資料集實測都沒有退化，但若要一併防護，需改 L2 骨架（Rule 3），屬另案。
+
+### phase1_by_label.json /recon:B6/plain_summary 172
+批次模型只有十來批時，codex 版已經不會當機，但畫面仍會在 SPE 欄假報「0.00 / 0.00 超限」，讓人誤以為參數之間的關係被破壞了。分岔線把這一欄誠實標成「不可用」是對的，應該搬過去；但「少於 5 批不給建」的擋法不該搬，因為 codex 已從根源修好當機。另外，只用 2 批建的模型會把正常回歸全判成異常，要不要擋需要主管拍板。
+
+### phase1_by_label.json /derive:physics/branches[1]/children[0]/leaves[0]/statement 103
+分析單位依製程型態決定：連續製程以時間樣本（需處理動態與自相關），批次製程以「整批軌跡」為一個樣本（批長不同須先對齊到同一進程軸）；批次若只用摘要特徵（平均、標準差），須揭露其看不見批內變數關係變化的盲區。
+
+### phase1_by_label.json /derive:physics/branches[1]/children[0]/leaves[0]/first_principle 152
+「一個正常樣本」的定義決定統計量比的是什麼。批次的正常是隨批內時間變化的軌跡，拿穩態分佈比會把正常的批內動態判成異常；壓成摘要則丟掉批內相關結構，而隱性飄移正藏在這裡（批次 MPCA：Nomikos & MacGregor 1994/1995，literature_crossref VERIFIED）。
+
+### phase1_by_label.json /derive:physics/branches[1]/children[0]/leaves[0]/acceptance 101
+模型資訊顯示製程型態、分析單位與（批次）對齊方法；採摘要特徵的批次模型在模型資訊與告警頁標示「不監看批內相關結構」；「批內兩變數相關改變、摘要統計不變」的合成情境測試結果被記錄（偵測到，或明列為盲區）。
+
+### phase1_by_label.json /derive:physics/branches[1]/children[1]/leaves[0]/statement 100
+樣本量以有效樣本數判定：考慮自相關後的有效樣本數（不是原始列數；批次為批數）相對變數數須足以估計共變異與界限；軟測量校準集的 Y 筆數須足以支撐宣告的區間覆蓋。不足時不得啟用該偵測器，或須降維並揭露。
+
+### phase1_by_label.json /derive:physics/branches[1]/children[1]/leaves[0]/first_principle 104
+連續製程秒/分級資料高度自相關，十萬列可能只等於數十個獨立樣本；批次 20 批 × 50 特徵是 p>n。有效樣本相對變數數太小時共變異奇異、界限嚴重低估，上線即誤報；Y 每班數筆時，區間覆蓋保證本身就很粗。
+
+### phase1_by_label.json /derive:physics/branches[2]/children[3]/leaves[2]/statement 105
+多個統計量融合為 Health Index 時，任一子統計量的明確超限不得被其他正常統計量平均掉（融合後狀態反映最嚴重者或保留子旗標）；性質不同的判決（批次逐批 vs 連續逐時刻、不同產線）不得平均成單一分數。
+
+### phase1_by_label.json /derive:physics/branches[2]/children[3]/leaves[2]/first_principle 60
+加權平均會稀釋局部強訊號；批次摘要特徵是鈍的、連續殘差是靈敏的，混算讓靈敏訊號被稀釋，正是隱性飄移最容易被藏起來的方式。
+
+### phase1_by_label.json /derive:physics/branches[2]/children[3]/leaves[2]/acceptance 65
+合成「只有 SPE 超限、其他正常」情境，融合後狀態為偏移或帶 SPE 旗標；程式與測試確認不存在把批次與連續分數平均的計算路徑。
+
+### phase1_by_label.json /derive:physics/branches[3]/children[0]/leaves[0]/statement 99
+每個告警要下鑽到具體變數：X 類告警以「相對正常貢獻分佈的倍數」排序貢獻變數（不是原始貢獻值），衍生特徵（時滯項、批次特徵）聚合回原始 tag；Y 類告警指出是哪個 Y、偏離方向與工程單位的偏離量。
+
+### phase1_by_label.json /derive:physics/branches[4]/children[2]/leaves[1]/statement 82
+績效指標要附分母（監控時數、批數、有效評分比例），以產線×模型版本為單位；批次與連續、不同節拍的告警統計分開計算，合併檢視時明確標示；「無法判斷」時數占比單獨列出。
+
+### phase1_by_label.json /derive:physics/branches[4]/children[2]/leaves[1]/acceptance 34
+KPI 表每列有分母欄；批次與連續分欄；「無法判斷」占比為獨立欄位。
+
+### phase1_by_label.json /derive:physics/scenarios_checked[11] 85
+主管要看績效：KPI 附分母、批次連續分開、棄權占比單列（R5.3.2）；本系統對逐變數 SPC 的優勢在同誤報率下量化（R3.3.1）；綠燈代表多大保證（R3.3.2）
+
+### phase1_by_label.json /derive:physics/scenarios_checked[20] 77
+批次製程批長不一、批次樣本少：分析單位為對齊後的整批軌跡、摘要特徵揭露盲區（R2.1.1）；20 批×50 特徵的 p>n 被樣本資格攔下（R2.2.1）
+
+### phase1_by_label.json /recon:B3/codex_approach 1221
+Inside the 5-step wizard, codex did not touch any of B3's three sub-symptoms. It only rewrote the copy around auto mode, at demo_app.py:316-339 and :785-794. Examples: 「✓ 自動建議平穩候選段」, 「本流程的自動選段不等於品質放行」, 「已建議訓練候選段…（請對照紀錄確認）」. These follow design doc §2.3 and §7.2 ("統計推薦不能自動代替品質批准"). The 「建議基準段」 label (:721), the slider default (:716, which sets g=golden_suggested), and the segments panel with no warning (:328-333) all remain.
+
+Codex does handle the same class of problem structurally, but only in the new candidate flow:
+- src/health_index/deploy/candidate_workspace.py:163-179 suggest() proposes the earliest contiguous segment with matching product, steady mode and a single campaign, as an operating starting point only.
+- :192-195 prepare() hard-rejects training that spans products, non-steady data, more than one campaign, or a gap. Its message: 「不可刪除中間列後拼接訓練」 / 「不可跨缺口或 campaign」.
+- frontend/candidate_workspace.py:52-58 requires a human to tick "stable" and "qualified" separately and fill in name/ID and evidence.
+
+This guard does not cover the wizard's 「進階：勾選生產批次」, which still allows ticking several non-contiguous campaigns. That conflicts with codex's own §10.2 rule: 「訓練只允許單一連續產品／campaign／steady 段…不刪列拼接」.
+
+### phase1_by_label.json /verify:B7/what_i_reran 920
+我在 codex 版 a183377 上重跑了所有檢查，資料目錄用自己的暫存目錄，沒有改動 repo。腳本放在 C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\b7_refute\（repro.py、impact.py、holdout.py）。
+(1) 用 demo_app 的 Flask test_client 讀 /_dash-layout，確認實際送出的畫面裡有哪些入口按鈕。
+(2) 對第④步切批 callback 打 POST /_dash-update-component，參數 tep_fleet、機台 A，批長分別試 60、90、20 分鐘。拿 gt 的 segments、drift_mask 與 golden_mask 對每一批的產品和飄移狀態。
+(3) 對預設勾選跑 suggest_stable_batches（第⑥步的自動平穩檢查）。
+(4) 用 fit_from_job 加 score_test_interval，比較四種訓練集：codex 預設 P1–18、只用 A 的 P1–10（也就是 B7 的預設）、P1–10 加 P16–18，以及「依各模型 training_end 自動帶入的最早測試起點」。anomaly 與 G3 兩個旗標分開計算。
+(5) 把 B7 的 4 條測試（git show 75315e4:tests/test_batch_grade_labels.py）拿到 codex 程式碼上跑。
+(6) grep codex 的 mapping.py，看有沒有 B6 的常數。
+(7) 用 codex 的 cut_batches 跑 A90+B30 的情境。
+(8) 讀 data_model_lifecycle.md 的 §2、§6.3、§7.1–7.3、§10.2、§11，以及 batch_onboarding.prepare、batch_analysis.py:145、batch_wizard.py:905-926。
+
+### phase1_by_label.json /verify:B7/evidence 1828
+症狀本身我重現了。批長 60 分鐘時回 HTTP 200，msg4 寫「✓ 切出 30 批…先預選前 60% 作候選…」，共 30 個選項、預設勾 18 個。這 18 批的產品序列是 AAAAAAAAAABBBBBAAA，P11–15 是 B。勾選框標籤只有時間，例如 ' P11（2026-03-01T10:00）'。另外兩種批長同樣混進 B：90 分鐘預設 12 批，序列 AAAAAAABBBAA；20 分鐘預設 54 批，其中 15 批是 B。第⑥步自動平穩檢查把這 18 批全部建議為穩定（suggested 18/18，excluded 為空），下拉選單標籤是「P11｜2026-03-01 10:00:00 ～ …」，同樣沒有產品。gt 的 drift_mask 只有 P26–30 為 1.0，P16–20 是 0，所以「已飄移批」這一半已不在 60% 預設裡。部分仍存在（PARTIALLY_PRESENT）這個判定成立。
+
+「新流程已經繞過舊路徑」這個說法推不翻。served layout 裡 bq-advanced=True、home-build-batch=True，進階精靈仍走得到；而且簡易頁（batch_onboarding.py:106、123）和分析頁（batch_analysis.py:150）都主動叫使用者在「部分合格」或「重新訓練」時改用逐步設定。
+
+原證據有三處需要更正。
+
+(a) 入口路徑寫錯。原結論說進階精靈可從頁首按鈕「批次精靈」進入，但 served layout 裡 nav-batchwiz=False：wb.shell（workbench.py:117-119）只保留 scr-* 畫面和有 id 的 store，舊頁首被丟掉；_route 也沒有 nav-batchwiz 的路由。實際路徑是：歷史分析 → 訓練批次品質模型（簡易頁）→ 逐步設定批次品質模型。
+
+(b) 影響被高估。原結論說含 B 的模型抓到 3/5 個 C 批、只用 A 的模型抓到 5/5，這只算了 T²/SPE 的 anomaly。UI 的「需要確認」是 anomaly 或 G3 任一成立（batch_wizard.py:343、394、906）。以這個口徑兩個模型都是 C 5/5，旗標序列分別為 ..XXXggg.... 與 ..XXXXX.....。對已飄移的 P26–30，codex 預設反而因 G3 標到 1/5（P26），只用 A 的是 0/5。所以「模型會漏掉 C 的 2/5」在使用者實際看到的結果上不成立。這筆資料上量不到偵測力損失，真正的傷害在適用範圍被污染（§3 的 Target 含產品、§7.2(1) 要求同一適用範圍）。
+
+(c) 漏掉一個 B7 實際有量到的好處：保留給測試的資料覆蓋範圍。codex 預設的 training_end 是 17:59，最早只能從 P19 開始測，12 批裡乾淨回到 A 的只剩 2 批（P19–20），也測不到 B。B7 預設的 training_end 是 09:59，可以從 P11 測起，20 批依序是 B×5、乾淨回 A×5（全部未告警）、C×5、已飄移回 A×5。這正是 §7.2(4)「分別報告…乾淨回歸及已知偏移情境」與 DoD(3) 需要的資料。
+
+B7 修正有缺陷（FLAWED）這部分我逐條重驗，結果與原結論一致：
+- codex 的 mapping.py grep 不到 _MIN_GOLDEN_BATCHES 與 _RECOMMENDED_GOLDEN_BATCHES，fork 的 mapping.py:32-33 才有。
+- B7 的 4 條測試在 codex 上全部 FAIL，錯誤是 selection.py:140 的 'observed batch Y requires availability/sample time'。
+- codex 對 A90+B30 切出 [(0,60),(60,90),(90,120)]，對應 [A]、[A]、[B]，所以混產品的 '/' 併列分支不可能再觸發。
+- B7 測試檔的 docstring 寫「刻意不在此改預設勾選」，跟 commit 內容矛盾。
+- 全勾時 training_end 落在資料末端，batch_wizard.py:925 會回「沒有較晚資料可測試」。
+
+### phase1_by_label.json /verify:B7/notes 1246
+結論欄（PARTIALLY_PRESENT、ADAPT_THEN_PORT、FLAWED）我推不翻，但證據和移植計畫需要以下修正與補充。
+
+1. 入口寫錯。頁首的「批次精靈」按鈕在 codex 版根本沒有送出（wb.shell 丟掉了舊頁首，nav-batchwiz 也沒有路由）。進階精靈仍然走得到，路徑是：歷史分析 → 訓練批次品質模型 → 逐步設定批次品質模型。這是死碼，可另案清理。
+
+2. 白話摘要裡「漏抓 C 的 2/5」要改。這是 T²/SPE 單一通道的數字；UI 的「需要確認」（anomaly 或 G3）在兩種訓練集都是 5/5。應改寫成：把 B 教成正常，是違反適用範圍（§3、§7.2(1)）的污染。在這組資料上量不到使用者可見的偵測損失，但多變量域被撐寬了，T²/SPE 對 C 從 5/5 降到 3/5。另外依 §7.3，這是合成挑戰，不能當作現場效能的證明。
+
+3. 補一個 B7 有量到的好處。codex 的 60% 預設把 P16–18（乾淨回到 A）吃進訓練，保留的測試資料只剩 2 批乾淨回歸、0 批 B。B7 的「第一段同產品」預設則保留完整的 B、乾淨回歸 A、C、飄移回歸 A，正好支撐 DoD(3) 與 §7.2(4)。這比 C 的偵測數更能說明為什麼要移植。
+
+4. 移植計畫要補兩點：
+   (a) 第(3)步「有標記時預設＝第一段連續同情境批」若直接照做，當整個區間只有單一產品時會全選、不留測試。共用 helper 必須連同 batch_onboarding.prepare 在 later is None 時的 60% 段內保留一起帶上，不能只抽 segments[0]。
+   (b) 用進階精靈建的模型不會寫入 _MODEL_META['analysis_context']，因為只有簡易流程會設定，所以 batch_analysis.py:145 保存的報告不顯示產品範圍。移植時應記錄基準批實際含有的產品／模式；若是混合，要明示「混合 A/B」，否則混了產品的模型存檔後看不出來。
+
+5. 第一段當預設本身有弱點，codex 的 prepare 也一樣：若使用者選的起點剛好落在 B 段尾端，第一段可能是只有 1 批的 B。是否改成「第一段長度 ≥2 的同產品段」，或讓使用者指定目標產品，屬於產品決策，標為待裁決，我沒有實作或驗證。
+
+6. 第⑥步人工確認擋不住這個問題，原結論是對的。golden_eligibility 只檢查已選、穩定、品質合格、有 Y，不檢查產品。B 批在自己的規格內可能合格，簽核的人在畫面上看不到它是 B。
+
+7. 合併路線不會跟 codex 架構打架。對 cut_batches 增加一個欄位只是加欄位，不影響既有輸出；共用 helper 也避免了第④步與 prepare 各自一套規則。
+
+8. 環境沒有變動：只在記憶體中跑 test_client，沒有啟動 server，也沒有寫 repo。
+
+### phase1_by_label.json /ux:T3/issues[4]/description 168
+連續監控精靈還在用舊的行內樣式按鈕（_btn，圓角 9px、padding 9px 18px），沒有用新外殼的 pg-button。「下一關 →」是次要樣式，所以第 ①～③ 步整個畫面沒有主要按鈕。批次精靈卻用 pg-stepper 側欄、pg-wizard-footer 固定底部列，而且「下一步」是主要按鈕。兩個精靈外觀與操作不一致
+
+### phase1_by_label.json /ux:T3/issues[4]/evidence 257
+layout 實測：btn-next / btn-back / btn-build / go-results / btn-results-home / btn-auto-golden / btn-np-create 的 className 都是 None 且帶行內 style；_btn 在 demo_app.py:76-80；批次精靈在 batch_wizard.py:545-549；workbench.css 第 11 行定義了 .pg-wizard-footer/.pg-stepper，但連續精靈沒有用到
+
+### phase1_by_label.json /ux:T3/issues[4]/suggestion 91
+連續精靈改用 wb.button 與 pg-stepper／pg-wizard-footer 版型，和批次精靈共用同一個精靈元件；「下一步」設為主要按鈕，每個畫面只保留一顆主要按鈕。
+
+### phase1_by_label.json /ux:T3/issues[5]/description 150
+同一功能出現不同名稱與樣式：精靈的上下步驟，連續版叫「上一關/下一關」（「關」是遊戲用語），批次版叫「上一步/下一步」。回首頁的按鈕，異常證據頁叫「← 製程監控」，製程明細頁叫「← 全部製程」。首頁同一畫面有兩顆都會進設定頁的按鈕，文字和樣式都不同：「設定監控製程」（次要）與「前往監控設定」（主要）
+
+### phase1_by_label.json /ux:T3/issues[5]/evidence 128
+demo_app.py:365 vs batch_wizard.py:548-549；demo_app.py:375 vs fleet.py:224；demo_app.py:148 與 workbench.py:162 都接到 _open_settings
+
+### phase1_by_label.json /ux:T6/path[1]/action 43
+點批次工具卡的主按鈕，固定進入簡易設定(scr-batchquick)，不會進九步精靈
+
+### phase1_by_label.json /ux:T6/path[1]/button_label 8
+訓練批次品質模型
+
+### phase1_by_label.json /ux:T6/path[2]/screen 23
+批次品質模型・簡易設定(batchquick)
+
+### phase1_by_label.json /ux:T6/path[5]/evidence 149
+bq-run；frontend/batch_onboarding.py:156,200-208；報告元件 frontend/batch_analysis.py:125-155（表格欄位只有 批次/時間/Y/Ŷ/狀態）；實測報告文字（去掉設定 JSON 後）用 /xmeas\d+/ 比對＝false
+
+### phase1_by_label.json /ux:T6/path[6]/action 43
+捲回頁首，點「逐步設定批次品質模型」，整頁切到九步精靈。簡易設定填過的內容一律不帶過去
+
+### phase1_by_label.json /ux:T6/path[6]/button_label 10
+逐步設定批次品質模型
+
+### phase1_by_label.json /ux:T6/path[7]/evidence 75
+bw-load；frontend/batch_wizard.py:410-416,561；實測 bw-msg1＝「已載入 2 台機台…下一步選機台。」
+
+### phase1_by_label.json /ux:T6/path[8]/evidence 48
+bw-next；frontend/batch_wizard.py:549,867 _bw_nav
+
+### phase1_by_label.json /ux:T6/path[9]/evidence 36
+bw-next；frontend/batch_wizard.py:867
+
+### phase1_by_label.json /ux:T6/path[11]/screen 16
+batchwiz ④設定批次範圍
+
+### phase1_by_label.json /ux:T6/path[11]/evidence 110
+bw-cut；frontend/batch_wizard.py:440,673-682（標籤 P{i+1}（時間），n_reference=60%）；實測 P11–P15＝產品 B、P16–P18＝回歸的 A，全部被預選
+
+### phase1_by_label.json /ux:T6/path[13]/evidence 72
+bw-convert；frontend/batch_wizard.py:456,696-735（shown=cells[:12] 在 :720）
+
+### phase1_by_label.json /ux:T6/path[14]/evidence 63
+bw-next；guard_next frontend/batch_wizard.py:331 附近；實測 bw-navmsg
+
+### phase1_by_label.json /ux:T6/path[15]/evidence 47
+bw-dqi-btn；frontend/batch_wizard.py:471,737-769
+
+### phase1_by_label.json /ux:T6/path[16]/evidence 82
+bw-apply-auto；frontend/batch_wizard.py:474；實測 bw-selection-message＝「已選取 18 批為確認穩態」
+
+### phase1_by_label.json /ux:T6/path[17]/evidence 46
+bw-review-note；frontend/batch_wizard.py:492 附近
+
+### phase1_by_label.json /ux:T6/path[18]/button_label 18
+已核對紀錄：確認所選穩態批次品質合格
+
+### phase1_by_label.json /ux:T6/path[18]/evidence 71
+bw-confirm-quality；frontend/batch_wizard.py:493；實測「已依你填寫的紀錄確認 18 批品質合格」
+
+### phase1_by_label.json /ux:T6/path[19]/evidence 51
+bw-next；_bw_panels frontend/batch_wizard.py:884-895
+
+### phase1_by_label.json /ux:T6/path[20]/action 79
+點「建立模型」。回饋訊息寫「⚠ X* 高維小 n：已預投影至 7 維（批次下鑽歸因暫不可用）」，並夾雜 PLS、CV+、golden、degraded 等術語
+
+### phase1_by_label.json /ux:T6/path[20]/evidence 53
+bw-fit；frontend/batch_wizard.py:501,778-795（訊息在 :789）
+
+### phase1_by_label.json /ux:T6/path[21]/evidence 36
+bw-next；frontend/batch_wizard.py:892
+
+### phase1_by_label.json /ux:T6/path[22]/evidence 105
+bw-score-btn；frontend/batch_wizard.py:510,806-814；_test_start :916；實測 bw-score-summary 位於第 9 步面板，第 8 步看不到
+
+### phase1_by_label.json /ux:T6/path[23]/action 120
+點「下一步」。摘要顯示「G3 6 批需確認：P3、P4…P8」，並自動展開第一個需確認批次 P3：「G3 哪個參數推出域 ⚠ xmeas20（leverage；leverage 10.422）」。這個 P3 其實是第 4 步清單裡的 P21
+
+### phase1_by_label.json /ux:T6/path[23]/evidence 80
+bw-next；_inspection_choices frontend/batch_wizard.py:906-914；_bw_detail :819-856
+
+### phase1_by_label.json /ux:T6/path[24]/action 55
+用「選擇批次查看證據」下拉選單一批一批切換（P4–P8，共 5 次，每次 2 下點擊），才能逐一讀出每批的參數
+
+### phase1_by_label.json /ux:T6/path[24]/evidence 76
+bw-inspect；frontend/batch_wizard.py:523,819；實測選 P7 後顯示 G2 xmeas20、G3 xmeas20
+
+### phase1_by_label.json /ux:T6/path[26]/action 34
+想再看是哪個參數，只能再點「訓練批次品質模型」，但又會先落在簡易設定
+
+### phase1_by_label.json /ux:T6/path[27]/action 57
+再點「逐步設定批次品質模型」，回到精靈第 9 步。只有同一個伺服器行程內狀態還在；重新整理或重啟伺服器後要整個重做
+
+### phase1_by_label.json /ux:T6/path[27]/evidence 98
+bq-advanced；實測回到「9 查看結果並保存」，bw-detail 還在；狀態放在模組級快取 _MODELS/_SCORES（frontend/batch_wizard.py:46-52）
+
+### phase1_by_label.json /ux:T6/issues[0]/description 153
+能選的批次資料只有 3 個 TEP 示範來源。這裡的「批次」是把連續製程按固定分鐘數切段。專案自己的批次基準資料 IndPenSim／penicillin 選不到；在「資料管理」匯入的 CSV／XLSX 也接不進兩個批次工具。所以真正的批次製程（有真實批號與批次邊界）做不了這個任務，只能拿示範資料練操作。
+
+### phase1_by_label.json /ux:T6/issues[0]/evidence 321
+frontend/batch_onboarding.py:17 _SOURCES=('tep_fleet','tep','tep_tp')；frontend/batch_wizard.py:410-414 bw-dataset 選項寫死；src/health_index/adapters/registry.py:132-143 _BUILDERS 沒有 indpensim；frontend/data_workspace.py 與批次工具之間沒有任何連結（grep 'batch' 0 筆）；docs/design/data_model_lifecycle.md:149「有真實 batch ID 與邊界時優先採其定義」在 UI 上沒有實作
+
+### phase1_by_label.json /ux:T6/issues[0]/suggestion 102
+在「選擇訓練資料」的來源下拉選單，直接列出資料管理中已匯入的快照，以及 IndPenSim 這類真實批次來源。資料有批號欄位時，用批號切批；沒有批號時，才退回固定分鐘切批，並在畫面上標明目前用的是哪一種。
+
+### phase1_by_label.json /ux:T6/issues[1]/description 127
+系統建議先用簡易設定，但簡易設定的結果和保存後的報告都只寫「哪幾批需確認」，看不到是哪個參數造成的。畫面上還寫著「查看超出適用域的批次與參數」，卻沒有參數可看，也沒有可以點的地方。參數歸因只出現在九步精靈第 9 步、保存之前，而且保存時沒有一起存進報告。
+
+### phase1_by_label.json /ux:T6/issues[1]/evidence 214
+frontend/batch_analysis.py:125-155 report_view 表格只有 批次/開始時間/Y/Ŷ/狀態；frontend/batch_wizard.py:391 文案「查看超出適用域的批次與參數」；實測簡易結果與保存報告 reportHasParam=false；但 results.batches 其實有 g3_ad_top（後端 probe 印出 P2→xmeas07、P5→xmeas09…）
+
+### phase1_by_label.json /ux:T6/issues[2]/description 142
+九步精靈第 4 步會自動預選前 60% 的批次當基準候選，但勾選清單只顯示 P 編號和時間，看不出是哪個產品。照預設走完，基準會混進換線生產的產品 B 和回歸段。結果是真正有飄移的 A 批（真值 drift）大多沒被標出來，反而是產品 C 被標成離域。使用者沒辦法從畫面上察覺這件事。
+
+### phase1_by_label.json /ux:T6/issues[2]/evidence 171
+frontend/batch_wizard.py:677（標籤只有 P#+時間）、:681 n_reference=60%；probe：P11–P15=產品 B、P16–P18=回歸 A 都被預選；評分結果是測試 P3–P7（20:00–00:59，產品 C）被標，真值 drift 的 P8–P12（01:00–05:59）只有 P8 被標
+
+### phase1_by_label.json /ux:T6/issues[2]/suggestion 84
+批次清單和疊圖要標出產品／牌號／campaign，預設只預選第一段同產品的批次（簡易設定的 prepare() 已經這樣做）。基準候選一旦跨產品，就要求使用者明確確認。
+
+### phase1_by_label.json /ux:T6/issues[3]/description 105
+測試結果的批次編號從 P1 重新算起，跟第 4、6 步基準清單的編號是同一套名字、指的卻是不同批次。例如第 9 步的「P3」其實是第 4 步清單裡的 P21。使用者拿 P 編號去對照前面的曲線或紀錄，會對錯批。
+
+### phase1_by_label.json /ux:T6/issues[3]/evidence 186
+frontend/batch_wizard.py:677（整段資料編 P1–P30）vs :906-914 _inspection_choices、score_figure x=1..n、frontend/batch_analysis.py:135（測試段重新編 P1–P12）；實測第 9 步「批 P3」的時間 2026-03-01T20:00＝第 4 步清單的 P21
+
+### phase1_by_label.json /ux:T6/issues[3]/suggestion 46
+全程使用同一個批次編號（整段資料的序號，或真實批號），測試段沿用原編號，並一律附上開始時間。
+
+### phase1_by_label.json /ux:T6/issues[4]/description 108
+前後訊息互相矛盾。第 7 步說「批次下鑽歸因暫不可用」，第 9 步卻列出了參數。同一張細節表裡，「X 參數範圍（T²/SPE）」寫域內，下一行「G3 哪個參數推出域」又打警示（例如 P7）。使用者無從判斷該信哪一個。
+
+### phase1_by_label.json /ux:T6/issues[4]/evidence 191
+frontend/batch_wizard.py:789（暫不可用文案）、:852 與 :854（兩種適用域判定並排）；實測 P7 細節「域內；預測仍須對照…」＋「⚠ xmeas20（leverage）」；attribution.domain_exit_attribution 降維時 available=False，但 score_batches 的 g3_ad_top 仍然有值
+
+### phase1_by_label.json /ux:T6/issues[5]/description 85
+從簡易設定切到九步精靈時，來源、機台、批長、基準批次、確認依據都不會帶過去，要全部重選、重填。批長還從 20 分鐘變成 60 分鐘，使用者不注意就會在不同設定下比較結果。
+
+### phase1_by_label.json /ux:T6/issues[5]/evidence 170
+frontend/batch_onboarding.py:126 附近說明「切換設定方式不會自動帶入另一種方式尚未保存的設定」；bw-batchmin 預設 60（frontend/batch_wizard.py:436 附近）vs bq-minutes 預設 20（frontend/batch_onboarding.py:140 附近）
+
+### phase1_by_label.json /ux:T6/issues[5]/suggestion 74
+「改用逐步設定」時，把簡易設定的 proposal（來源／機台／批長／基準批次／確認依據）帶進精靈，直接從第 4 或第 6 步繼續，只讓使用者微調。
+
+### phase1_by_label.json /ux:T6/issues[6]/description 140
+想看參數的人會這樣走：歷史分析 → 簡易設定（看不到參數）→ 九步精靈（看到）→ 保存後回到歷史分析（又看不到）→ 想再看就得再繞「訓練批次品質模型 → 簡易設定 → 逐步設定」才回得去。入口按鈕永遠先落在簡易設定，沒辦法直接回到進行中的精靈；已保存的分析也不能在精靈裡重新打開。
+
+### phase1_by_label.json /ux:T6/issues[7]/evidence 132
+frontend/batch_wizard.py:764-795（建模訊息）、:846-854（細節表欄位名稱）、:456/:440/:510（按鈕文字）；實測細節表「T² / 限 13.95 / 11.72」「GSI 1.99」「leverage 10.422」
+
+### phase1_by_label.json /ux:T6/issues[8]/description 105
+簡易設定的示範是用乾淨的 A 回歸段（真值沒有飄移）做驗證，結果 15 批中有 10 批被標「需確認」，G1、G2 也都顯示「需確認」。使用者要回答「哪幾批離域」時，會看到大部分批次都在報警，卻沒有參數可以追。
+
+### phase1_by_label.json /ux:T6/issues[8]/suggestion 72
+誤報率明顯過高（例如超過目標的 3 倍）時，結果頁直接說明「基準可能不具代表性」，並建議調整基準段，不要只列出一長串需確認的批次（呼應決策一）。
+
+### phase1_by_label.json /ux:T6/issues[9]/evidence 208
+實測 primVisible()：batchquick 進入時 2 顆、準備後 3 顆（bq-demo, bq-prepare, bq-run）；batchwiz 每步 2 顆（如 bw-dqi-btn＋bw-next）；frontend/batch_onboarding.py:115,144,156,162；frontend/batch_wizard.py:416,440,456,471,501,510,549
+
+### phase1_by_label.json /ux:T6/issues[10]/evidence 130
+frontend/batch_wizard.py:806-814 _bw_score（輸出 bw-score-summary／bw-scoregraph 在第 9 步面板 :520-527）；實測第 8 步的 scoreSummaryVisible=false
+
+### phase1_by_label.json /ux:T6/issues[11]/evidence 114
+frontend/batch_wizard.py:720 shown=cells[:12]；:704 bw-chart-stat 選項是 stats；實測文字「共 44 張…此頁顯示 mean 前 12 張，其餘以上方下拉切換」
+
+### phase1_by_label.json /ux:T6/issues[11]/suggestion 31
+加參數篩選或分頁，或者改成所有參數一張熱圖（批次 × 參數）。
+
+### phase1_by_label.json /ux:T6/issues[12]/description 59
+第 9 步沒有一張總表直接列出「需確認批次 → 主要參數」，只能用下拉選單一批一批切換。6 批需確認就要操作 6 次。
+
+### phase1_by_label.json /ux:T6/issues[12]/evidence 67
+frontend/batch_wizard.py:523 bw-inspect、:819-856 _bw_detail 一次只顯示一批
+
+### phase1_by_label.json /ux:T6/issues[12]/suggestion 52
+結果頁先放一張需確認批次的表格（批號、時間、Ŷ、實際 Y、主要參數、原因），點一列就在右側抽屜展開細節。
+
+### phase1_by_label.json /ux:T6/issues[13]/evidence 164
+frontend/batch_wizard.py:761 mark=lambda f:…'✓'；bw-start／bw-end／bw-tstart／bw-tend／bw-select-start／bw-select-end 都是 dcc.Input type=text（:411-412, :482-483, :508-509）
+
+### phase1_by_label.json /ux:T6/issues[14]/description 75
+批次分析的結論不會出現在「製程監控」，也不能轉成「告警待辦」，看不到是哪條產線／製程。工程師找到需確認的批次與參數後，畫面沒有下一步可以交辦或留紀錄。
+
+### phase1_by_label.json /ux:T6/issues[14]/evidence 121
+tests/test_navigation_ui.py:28 斷言首頁不導向批次；frontend/batch_analysis.py:30-33 LIMITATIONS「尚未發布現場」；result_summary 的「下一步」只寫核對紀錄
+
+### phase1_by_label.json /ux:T6/issues[14]/suggestion 57
+依決策二，總覽加一個「批次製程」區塊，與連續製程分開計分。報告中的需確認批次可以一鍵建立事件，帶入批號和主要參數。
+
+### phase1_by_label.json /ux:T6/button_inventory[1]/function 27
+進入批次訓練，固定落在簡易設定(batchquick)
+
+### phase1_by_label.json /ux:T6/button_inventory[8]/label 8
+改用簡易批次訓練
+
+### phase1_by_label.json /ux:T6/button_inventory[12]/function 27
+精靈第 6 步：資料品質檢查(DQI)，並建議平穩批次
+
+### phase1_by_label.json /ux:T6/button_inventory[14]/label 11
+確認此時間內批次為穩態
+
+### phase1_by_label.json /ux:T6/button_inventory[14]/function 18
+用起訖時間批次選穩態（本任務沒用到）
+
+### phase1_by_label.json /ux:T7/path[1]/action 47
+在「這段資料與基準差在哪裡？」卡片按次要按鈕。同頁的主要按鈕是另一張卡片的「訓練批次品質模型」
+
+### phase1_by_label.json /ux:T7/issues[5]/description 122
+看完結果後沒有下一步：不能保存，不能匯出，也沒有「帶回該製程／事件核對」的按鈕。歷史分析首頁寫著「保存報告留在同一區回看」，實際上「已保存的分析」只收批次分析。操作手冊第 4 步要工程師「把發現帶回原紀錄核對」，但只能自己再從導覽繞回製程監控。
+
+### phase1_by_label.json /ux:T7/button_inventory[7]/function 47
+歷史分析首頁的主要按鈕：進批次品質簡易設定（screen=batchquick）；本任務沒用到
+
+### phase1_by_label.json /ux:T7/button_inventory[9]/function 23
+只能重開已保存的批次分析；時段比較結果不在這裡
+
+### phase1_by_label.json /verify:B8/what_i_reran 1028
+我沒有沿用原本的腳本。腳本都放在 scratchpad/b8_rebut/，MODELS_DIR／DATA_DIR 都指向 scratchpad，沒有改動 repo。
+(1) r1_ninestep_save.py：原結論只測了「簡易設定」那條路（觸發 bq-save），所以我改走進階九步。依序呼叫真正的 callback：_bw_load → _bw_cut → _bw_convert（等 thread 跑完）→ _bw_fit → _bw_score → _bw_panels(9) → _batch_finish（觸發 bw-next，values 用 UI 值自己組，不是拿 snapshot 反推）。分兩個案例：A＝參數依預設順序；B＝把第一個參數取消後再勾回。
+(2) r2_restart.py：另開一個新行程，等於伺服器重啟、但瀏覽器分頁沒關（demo_app 用 debug=False，不會自動重載；dcc.Store 存在記憶體裡，舊 token 還在）。內容：歷史清單、開報告、load_analysis 重算、用舊 token 打第 ⑧ 步、第 ⑨ 步、存檔按鈕。
+(3) r3_alias.py：重啟後換「另一位工程師」先按簡易準備，再用不同的基準（少 10 批、不同的確認依據）跑九步。接著用舊分頁的 int token 去打 _bw_panels、_bw_detail、_bw_score、_batch_finish。
+(4) r4_mixed_product.py：九步的 fit_from_job 能不能把跨兩個產品的批次當成同一組基準。
+(5) 分岔線 store.py：用 git show 抽出來，加一層 import shim，跑原本的缺陷探針 4 次（原 worktree 目錄已不存在，我也沒有新建 worktree）。
+(6) 讀 Dash 4.4.1 的 dcc 打包檔，確認 Checklist 勾選時新值的順序。
+(7) pytest tests/test_batch_onboarding.py tests/test_batch_avm_isolation.py。
+(8) 重讀 data_model_lifecycle.md §2、§4、§9、§9.1–9.3、§10，operator_manual.html:119-121／147／176／181，以及兩邊 demo_app 的環境變數。
+
+### phase1_by_label.json /verify:B8/evidence 2338
+【原結論成立的部分（我重跑後一致）】
+- 九步預設順序（案例 A）：fit → mtok=6；⑧ 回 '✓ 評分完成'；⑨ 保存鈕 disabled=False；_batch_finish 回 screen='analysis'，saved='33f953e9…'。
+- 重啟後：_MODELS／_SCORES 都是 0；history 回 ['A-default-order · 2026-10-05 · A']；open 的 err=''；load_analysis 重算 yhat identical=True。所以「關機即失」在預設路徑上確實解決了。
+- 舊分頁、token 還沒被重配時：⑧ 回 '評分未完成：6'（看不懂的錯誤代號，原結論說的現象屬實）；⑨ detail 回 ''；保存 disabled=True。
+- 九步存下的報告，metadata keys 只有 ['baseline','review','review_note','selection','source_window','training_end','transform']，沒有 analysis_context，report_view 不會顯示產品。原結論 (b) 屬實。
+- 分岔線 store.py 跑 4 次：
+  - (a) 登錄檔截半後，list 回 [] 不報錯；下一次存檔得到 v1、覆寫 v1；v2、v3 變孤兒。4/4 次重現。
+  - (b) 兩次存檔都回 v1，登錄檔只剩 eng1；倖存檔損毀（KeyError: 194）出現在 run1、run4，2/4 次。原結論寫 1/3，量級一致。
+  - (c) 紀錄缺 dataset/params/stats/trim_pct/batch_minutes/source_window/golden_batches/review_note/training_end。
+- 測試：16 passed。
+- 環境變數撞名屬實：分岔線 demo_app:39-47 用 HEALTH_INDEX_DATA_DIR 當 models dir；codex demo_app:46/49 的 HEALTH_INDEX_DATA_DIR＝workspace。
+- load_analysis 只有 tests 在呼叫。
+- 只有一個九步入口（demo_app.py:1529），frontend/app.py 不引用 batch，沒有舊路徑可以繞過。
+
+【原結論漏掉、我推翻或補強的部分】
+1. 九步的持久化路徑有一個可走到的阻斷（codex 新引入，15cb246 與分岔線都沒有這段比對）。
+   - convert_cells（batch_wizard.py:101,113）把 transform.params 依 x_columns 重新排序；score_test_interval:295-297 卻拿 UI 順序的 params 做嚴格 != 比對。
+   - Dash 4.4.1 的 Checklist 勾選走 ramda append（dcc 模組 8379＝concat(e,[t])），重新勾回的參數會被排到最後。
+   - 案例 B 實測：⑧ 回 '評分未完成：測試前處理與建模時不一致（來源、機台、批長、參數、統計、trim 必須相同）'，⑨ 保存 disabled=True。使用者其實什麼都沒改，卻永遠存不了；唯一的出路是重按「載入資料」，但訊息完全沒提示。這等於在這條路徑上「關機即失」仍然存在。
+   - codex 的 test_ninth_step_saves… 用 current_snapshot 反推 values，是循環驗證，抓不到這個問題（違反 Rule 9）。
+2. 舊 token 的問題比「看不懂的代號」更嚴重：會互相錯接（alias）。_token=itertools.count(1) 重啟後從 1 重新計數。r3 實測：另一位工程師重啟後的操作配到 model 6、score 8，正好等於舊分頁持有的 6、8。結果舊分頁：
+   - ⑨ 保存 disabled=False（按鈕可按）。
+   - 點 P1 顯示的是別人的結果：yhat 48.732，而舊分頁自己的是 48.625。
+   - ⑧ 重評回 '✓ 評分完成'，實際用的是別人的模型（n_golden=35）。
+   只有保存被 validate_current 擋下（'目前設定或基準已變更'）。這違反 §9.3「跨頁遲到回傳…不能把 A 的結果覆蓋到 B」的精神。所以原 plan (a)「只換 KeyError 訊息」不夠，因為錯接時根本不會發生 KeyError。
+3. 原結論對分岔線的第 7 點「兩人同時操作互相覆寫不成立」只對了一半：同一個行程內確實不撞；跨重啟後會出現讀取側的跨 session 錯接（不是寫入覆寫）。兩版都沒修。
+4. 原 plan (b)「由基準批 grade_label 推出產品」有歧義。r4 實測：九步可以把產品 A 與 B 的批次（[0,1,2,3,30,31,32,33]）一起當基準，fit 成功、不擋，meta 也沒有產品。cut_batches 雖然在換產品處切開批次，但不擋跨產品的基準。
+5. 原結論 (e) 正確，而且有更直接的出處：manual:121「不會變成『製程監控』清單的現役模型」，manual:176「做完批次九步，為什麼產線還是待建模？…兩條管線沒有自動轉換入口」。所以「不進總覽」是 codex 刻意的產品定位，不是遺漏。
+
+### phase1_by_label.json /verify:B6/evidence 2006
+【我試著推翻、但推不翻的部分】
+- 崩潰確實被 codex 修好了。
+  - e2 精靈路徑：44 特徵時 n=2/3/4 都能建模、評分、下鑽，r=1，spe_lim=0.0。
+  - 1 參數 × 1 統計量、n=2/3/4/10/24 同樣都過，attribute_batch 沒有出錯。
+  - 分岔線的 mspc.py:43 仍是 `cov = np.cov(Xs, rowvar=False)`。numpy 實測 (24,1) 的 cov 是 ndim=0，eigh 丟出「LinAlgError 0-dimensional array given」。所以分岔線的「≥5 批」護欄擋不住單一特徵的崩潰，原結論正確。
+- SPE 雜訊症狀確實還在，codex 新流程也沒有繞過它。
+  - 精靈（tep_fleet A、30 分鐘）：n=5/10/15/20 時，下鑽都出現 20 列「0.00 / 0.00　⚠ 超限」，spe_lim 分別是 8.84e-42、2.14e-30、6.88e-30、3.94e-30；n=24 出現 2 列；n=25 時 r=10、k=9，spe_lim=5.43，才變成真的限。fit 提示只有 n≤4 會出現（因為判斷式是 spe_lim==0）。
+  - 新的「簡易設定」：示範預設 20 分鐘有 30 批 golden（r=12、k=11），剛好不會中。但使用者自己選 30 分鐘或 60 分鐘時，golden 只有 20/10 批，spe_lim 是 3.94e-30 / 2.57e-30。report_view 共用 score_figure，照樣畫出 SPE 雜訊比值線，存檔後的歷史報告也會帶著這條線。
+  - 兩個入口都還能走到：home-build-batch 進 batchquick，bq-advanced 進 batchwiz。
+- 分岔線的測試在 codex 上跑：5 failed、2 passed，與原結論相同。test_anomaly_falls_back_to_t2 沒有修正也會過，所以它分辨不出修正有沒有生效，原結論也對。
+- codex 的批次與 MSPC 測試：50 passed。
+
+【原結論需要更正的部分】
+1. 「雜訊 SPE 超限 100% 與 T² 重疊」只在 tep_fleet 成立，不能推廣，所以原結論的「錯誤 5」判錯了。
+   - e4 是乾淨回歸：測試批與 golden 同分佈，模型落在 k_=Z 維度的退化狀態。在這種情況下，「T² 沒超限、只有雜訊 SPE 超限」的批數如下：
+     - n=5–9：88/14100，0.62%
+     - n=10–14：336/13200，2.55%
+     - n=15–19：519/18900，2.75%
+     - n=20–24：277/10800，2.56%
+   - e3 的混合情境：735/39400。
+   - 也就是說，雜訊會自己製造異常，分岔線 commit 說的「隨機亮紅」有一部分是對的。
+   - 這也代表 residual.py:83 與 attribution.py:77 在實務上真的可能分歧（原結論說「實測沒有分歧」），3b 是實際的 bug，不只是讓說法和程式一致。
+2. 「n=2 時乾淨回歸 10/10、n=3 時 0/10」只是某一組 golden 窗的結果。在 seg3（drift_mask=0）把起點滑過所有連續窗：
+   - 30 分鐘、n=2：0/10 到 10/10，19 窗中有 13 窗 ≥7/10。
+   - 30 分鐘、n=3：0–3/10，不是全部 0/10。
+   - n=4、n=5：0–2/10。
+   - n=10、n=20：0/10。
+   - 60 分鐘、n=2：1/5 到 5/5。
+   - 方向與原結論一致（n=2 嚴重失準），但 n=3 也稍微偏高。
+3. 合併計畫沒有涵蓋 codex 新架構的持久化。
+   - codex 會把 BatchAvmModel 用 joblib 存進 batch_analyses/*.zip，tests/test_batch_onboarding.py:59-62 會把它還原後重新跑 score_batches。
+   - e7 實測：存檔裡的舊模型 r=4、k=4、spe_lim=3.26e-30。若照計畫把 spe_available_ 加成 dataclass 欄位（預設 True），舊模型反序列化後讀到的會是類別預設值 True，但依 k<Z 維度實際應為 False。也就是說，舊存檔重新評分時雜訊 SPE 會回來。
+   - 舊的 report.json 也沒有 spe_unavailable 這個鍵。
+
+### phase1_by_label.json /verify:B6/notes 1477
+結論：同意原結論的 PARTIALLY_PRESENT 與 ADAPT_THEN_PORT，也同意不搬「≥5 批」硬擋、保留 codex 的 atleast_2d、搬 spe_available_，以及 n=2 交使用者裁決。但合併計畫需要以下修正。
+
+一、spe_available 不要存成欄位，改成評分時推出來。
+- 用 helper 或 property 計算 `model.mspc_.k_ < model.mspc_.P_.shape[0]`。
+- 這樣 codex 已存的 batch_analyses/*.zip 舊模型重新評分時也會正確，不會因為類別預設值 True 而讓雜訊 SPE 回來。
+- 這同時可以取代 batch_wizard.py:792 的 `spe_lim_ == 0`。r=1 時 k=1=Z 維度，本來就涵蓋在內，只留一套判斷。
+
+二、依 codex 的慣例，保留原始統計，不要改成 None。
+- codex 的 devlog 2026-09-16:43 寫明「保留原始統計與告警判定，顯示不可用說明及空比值」。
+- 建議 spe 與 spe_lim 保留原始浮點數，另加 spe_unavailable 旗標；score_figure 沿用 codex 既有的「比值給 None 加註記」機制。
+- 這樣不必改 runner.BatchRunResult 的型別、lifecycle 的 detail、report.json 的 schema，也不必改 test_batch_mapping.py:76-78 的 isfinite 斷言。原計畫把 spe 改成 None，影響面比較大，也與 codex 慣例衝突（Rule 11）。
+
+三、告警判定還是要改，這點要明說（Rule 7）。
+- 規則：spe_over 設 False（或標成不可評），anomaly 改等於 t2_over。
+- 原因：雜訊在乾淨資料上會多造成 0.6–2.8% 的假異常。
+- codex 說「保留告警判定」是針對 r=1、SPE 剛好為 0 的情況，在那裡改不改都沒差，所以這個修改不違背它的裁決。
+- residual.py:83 與 attribution.py:77/105 要走同一個入口，這是實際的 bug，不只是讓說法一致。
+
+四、補上原計畫漏掉的新流程畫面。
+- batch_analysis.report_view 的表格欄「X／適用域狀態」，以及 result_summary 的「未觸發」：SPE 不可用時應寫成「T² 未觸發；SPE 不可評」。這是設計文件 §3.3／§7.3 的三態：通過／未通過／尚未驗證。
+- 舊的 report.json 沒有 spe_unavailable 鍵，畫面應註明「此報告產生時未檢核 SPE 可用性」，不要回頭改寫已保存的證據（§2 第 4 條）。
+
+五、與 codex 設計原則逐條對照，沒有衝突。
+- §9.2：批次模型不進 Binding。
+- §6.3：不適用。
+- §7.3：反而支持「不可啟用的實驗候選」這條路。
+
+六、兩個小地方。
+- mapping.py 的 MSPC fit 在 :123，不是「約 :147」。
+- 原結論說分岔線是用 detached worktree 執行的。這屬於 git 寫入操作，與 context.md 的絕對限制有出入。我這次的分岔線證據改用 git show 加 numpy 的確定性驗證，沒有建 worktree。
+
+### phase1_by_label.json /verify:C4/evidence 2579
+【症狀確實還在（STILL_PRESENT），推不翻】
+- `python -m health_index` 仍報 "No module named health_index.__main__"。
+- `import health_index.deploy.cli` 報 ModuleNotFoundError。__pycache__ 只剩 cli.cpython-310.pyc 這個殘檔。
+- console_scripts 是 []；.venv/Scripts 沒有 health 開頭的執行檔；schtasks 只有微軟自己的 AccountHealth。
+- api/server.py 沒有 poll 端點，也沒有 lifespan/startup 排程。全 repo 唯一的 Thread 在 batch_wizard（是精靈內的計算）。
+- tick 是唯讀的：assets_overview 只呼叫 _score_current，每次用全新的 RunnerState() 評最後一窗（demo.py:972），IncidentStore 只做 list。
+- 有綁定的製程直接回傳封存報告的最後一點（replay_workspace.py:279-300，標「離線回播」）。
+- 開案只在回播頁、且 legacy_write_guard 為真時發生（demo_app.py:972）。
+- 「使用者已不會走到舊路徑」這個反駁不成立：新流程裡任何路徑都沒有持續評分。
+- 補充：舊版 15cb246 的 _score_current 也只評 X[-w:]、不保存狀態。所以 C4 commit 的前提「瀏覽器開著就有在算」在兩個版本都不成立。真正的缺口是「完全沒有累積式的監控迴圈」，這正好是 codex 的 M4（design:234、271、273 原文核對無誤）。
+
+【FLAWED 成立，原結論的缺陷我都重現到了】
+- test_headless_poll.py 7 passed（76.6 秒）。
+- H2：資料檔滾動（長度同為 600、後 300 列是新的且已飄移）→ status ok、0 窗、cursor 600。截短到 300 列 → 同樣 ok、0 窗。
+- H1：v1 跑 0:720 後 state={cursor:720, consecutive_alarm:3}。重建 v2 再跑 → n_persisted_alarms=3；同樣的資料用 v2 從零狀態從 720 開始評 → 2。
+- H4：`--data-dir` 指到不存在的目錄 → rc 0、stdout ''；registry.json 損毀 → rc 0、stdout ''。
+- H3：incidents 的 detected_at 是傳入的 `at`，不是窗的資料時間，違反 events.py:27「detected_at：資料時間」。
+- import 失敗已確認：compute_fwer_of、product_grades_of、classify_score_failure 在 a183377 的 git grep 都是 0 筆。
+- 路徑衝突已確認：codex 的 _REGISTRY 放在 HEALTH_INDEX_MODELS_DIR 底下（demo_app.py:46-48）。
+- pyproject 衝突已確認：codex 的 api extras 多了 openpyxl。
+
+【原結論漏掉的兩個缺陷】
+1. **違反 §6.3／§11 第 2 列（換線分段），已實測。** design:149 原文寫明「不能先濾掉 B，再把前後 A 拼成連續窗…重新累積有效窗與連續告警證據」，§11 也要求「不串接 persistence」。分岔線的 FrameSource(grades=) 卻是把非 A 列刪掉、再 reset_index（branch sources.py）。
+   在內建 synthetic 上實跑：
+   - 保留 900 列、略過 600 列。
+   - 換線後第一個 A 窗（過濾後的 600-660）：consecutive=2、persisted=True。原因是 C 段之前、上一段 A 的最後一窗（540-600）raw=True，連續計數被帶過來了。
+   - 同一段 A3 單獨、從零狀態評分：前三窗 persisted=[False, True, True]。
+   - 換線後第一窗會被提早升成持續告警，而這正好落在本專案最在意的 re-entry 期。這是 C3 的程式，但會透過 C4 的 CLI 開成正式案件。
+2. **可信度是寫死的 0.0，嚴重度因此永遠到不了 critical。** cli.py 用 `getattr(worst, "confidence", 0.0)`，但 WindowScore 根本沒有 confidence 欄位，所以永遠是 0.0。severity_of 一看到 confidence 小於 0.6 就固定回 "warning"。實測開出的案：health 0.4888、confidence 0.0、severity warning。CLI 開的案因此永遠進不了 critical KPI，又是一個杜撰出來的值。
+
+【對原結論的修正】
+- **H1 的「假持續告警」用詞過頭。** 我的重現裡，多出來的那 1 個持續告警落在真實飄移的資料上（ground truth drift）。缺陷的本質是「跨模型混用證據」，違反 §9.2，不一定是誤報。
+- **ADAPT 備案第 1 步有矛盾。** 「有 head 就以 Binding 為準」走不通：Binding 的來源是封存的快照與報告（replay_workspace.py:65-74、279-300；§9.2「不隱含讀該來源最新檔案」），根本沒有會長大的資料可以輪詢。這樣做要嘛什麼都沒評到，要嘛另外寫一份回播分數，等於第二
+
+### phase1_by_label.json /ux-consistency/same_function_different_labels[7]/labels[1] 15
+上一步／下一步 →（批次精靈）
+
+### phase1_by_label.json /ux-consistency/same_function_different_labels[7]/where 43
+demo_app.py:365；batch_wizard.py:548-549、892
+
+### phase1_by_label.json /ux-consistency/same_function_different_labels[12]/where 51
+連續精靈第 ② 步、批次精靈第 ⑥ 步、候選面板、時段比較、製程明細模型資訊（T3/T6/T7/T8）
+
+### phase1_by_label.json /ux-consistency/same_label_different_functions[1]/functions[1] 40
+bw-fit（批次精靈第 7 步）：只建 PLS 品質模型，不進監控、不產生告警
+
+### phase1_by_label.json /ux-consistency/same_label_different_functions[5]/functions[2] 18
+批次「G3 需確認」：預測超出適用域
+
+### phase1_by_label.json /ux-consistency/same_label_different_functions[5]/functions[3] 21
+批次「G1／G2 需確認」：Y 漂移或歸因
+
+### phase1_by_label.json /ux-consistency/same_label_different_functions[8]/label 8
+P3（批次編號）
+
+### phase1_by_label.json /ux-consistency/same_label_different_functions[10]/functions[0] 25
+NAV「歷史分析」：離線分析工具（批次、時段比較）
+
+### phase1_by_label.json /ux-consistency/style_inconsistencies[2] 148
+流程骨架有 3 種：連續精靈是橫向圓點步驟條，寫「第 n 關／共 5 關」，按鈕在內文；批次精靈是 pg-stepper 側欄加 pg-wizard-footer 固定底列；資料管理則是單一長頁（空白時 4144px，選完參數 5157px），①–⑤ 編號隨模式重排，做完一步不會自動捲到下一步。
+
+### phase1_by_label.json /ux-consistency/style_inconsistencies[4] 154
+長任務的回饋有 4 種：(1) dcc.Loading 只轉圈、不鎖畫面（製程明細 13.8–17.2 秒、自動選段 14 秒）；(2) 全域鎖住並顯示「計算中，請稍候」（建模、回播、資料檢查）；(3) 百分比進度（批次轉換）；(4) 不鎖也沒提示（時段比較 wavelet 206 秒，期間還能重複送出）。
+
+### phase1_by_label.json /ux-consistency/style_inconsistencies[7] 125
+參數名稱與數值格式不一致：事件標題與結果頁的主因透過 tag_map_for 轉成 DCS 位號；時段比較、批次、資料管理、操作員視圖只顯示 xmeas16 原名。貢獻值也有兩種：工程師視圖正規化為 11.56，事件證據是原始的 95145.574。
+
+### phase1_by_label.json /ux-consistency/information_architecture_verdict 1521
+結論：五個 NAV 項不是 MECE，切分方式也和使用者的心智模型對不上。
+
+(1) 切分軸混用。分組按角色（日常工作／工程工具），項目卻按工具類型（設定／資料／分析）。可是三種使用者心裡想的單位都是「對象」，也就是某一條產線。結果是一個意圖要跨好幾個 NAV 項：
+- 值班處理一筆告警：製程監控（明細、證據兩個整頁）→ 告警待辦。
+- 工程師用新資料換基準：監控設定 ↔ 資料管理，側欄反白也跟著跳。
+- 主管看本線治理：製程監控 → 監控設定 → 版本紀錄 → 回首頁重選 → 告警待辦 → 系統外 Excel。
+
+(2) 有重疊，不互斥。
+- 模型生命週期分在兩個 NAV 項，而且是兩套版本系統：監控設定管 registry 的 v 系列（建立、重建、版本紀錄），資料管理管 workspace 的 r 系列（候選、驗證、啟用、回退）。設計文件 §5.1 原本把「候選與現役比較、啟用、換來源、回退」放在監控設定，實作偏離了自家的設計。
+- 「建模」出現在三個地方：監控設定（連續精靈）、資料管理（候選）、歷史分析（批次品質模型，明明是建模卻放在「分析」底下）。
+- 「告警」分在兩個項目，而且互相耦合：製程監控持有告警狀態和證據頁，告警待辦持有事件，事件卻要等有人看過證據頁才會開立。
+- 「報告」散在三個地方：資料管理（檢查、比較、驗證報告）、歷史分析（只收批次報告，時段比較存不下來）、監控設定的版本紀錄（驗收與稽核）。設計文件說歷史分析要收「已保存評估報告」，實作沒有做到。
+
+(3) 有缺口，不周延。
+- 主管的 KPI 與治理資訊（MTTR、本月件數、誤報、關案人、驗收的侷限）沒有地方放，而且比 15cb246 退步了：舊版的 MTTR 磚塊和 ROI 卡被拿掉，roi-loss 輸入框變成沒有作用的控制項。
+- 批次製程不在監控總覽裡（決策二）。
+- 沒有一個產線頁把即時、事件、模型、資料整合在一起。
+- 沒有全站共用的使用者身分。
+- 「用真實資料從零建第一個模型」沒有入口。
+
+(4) 對照三種角色。
+- 作業員：只需要「製程監控＋告警待辦」，方向是對的，但被「看過才開事件」的副作用和兩個整頁拆散了。
+- 工程師：工作都圍繞單一產線，在目前按工具切分的架構下，平均每個任務換 4.6 次畫面、重選 1.5 次。
+- 生產主管：沒有任何對應的入口。
+
+(5) 建議改成「全廠清單 × 產線頁」的切分：
+- 全廠總覽：連續與批次分區，分開計分。
+- 產線頁：同頁分頁，包含「即時與證據」「事件與 KPI」「模型與版本」「資料」「時段比較」。「模型與版本」合併 v／r 時間軸，用步驟條走「檢查 → 候選 → 驗證 → 啟用／回退」；「時段比較」自動帶入本線。
+- 告警待辦：全廠收件匣加 KPI 列，給值班與主管用。
+- 資料版本庫：所有建模與分析工具共用的資料來源。
+- 分析工具：不綁產線的離線探索，保存的報告也收在這裡。
+
+監控設定不再是獨立工作區，縮成「新增產線」這個動作，加上產線頁的「模型與版本」分頁。
+
+查證範圍：以下幾點我讀過程式碼確認——_route 寫死的返回目標、_run 裡開事件、IncidentStore.close 沒記錄關案人、columns() 把 features 重設為空、rv-role 預設 reference、ui-validation 一律跳到 data/validate、_asset_card 是死碼、按鈕的 3 套實作、過時的「導覽列工程師指標」提示。其他數字（秒數、頁高、步數）沿用各任務的實測回報，我沒有重跑，標為 NOT VERIFIED by me。
+
+### phase1_by_label.json /ux-consistency/top_fixes[2]/fix 156
+統一資料來源：連續精靈、批次簡易／逐步設定、時段比較的來源下拉，全部改讀「內建示範資料＋資料管理已保存的快照」。資料管理沒有相容模型時，原地提供主要按鈕「用這份資料建立第一個監控基準」，帶入快照，並沿用已確認的時間、X、單位、取樣間隔。資料有批號欄時用批號切批，沒有才退回固定分鐘數，並在畫面上標明用的是哪一種。
+
+### phase1_by_label.json /ux-consistency/top_fixes[5]/fix 174
+每個結果都給下一步和歸因：窗明細加「認領此事件」；「最嚴重窗」做成可點的按鈕；資料檢查報告加同頁抽屜（點窗看參數貢獻，重用 RBC 排序），並依結論給「建立候選」或「比較時段」；批次報告加「主要偏移參數」欄，保存時存入 g3_ad_top，需確認批次先列成一張總表；時段比較加「保存這次比較」「匯出差異表」「回到此產線」，並併入歷史分析的保存清單。
+
+### phase1_by_label.json /ux-consistency/top_fixes[5]/expected_effect 60
+15 個死路估計可消掉 10 個以上（P7）；北極星要求的「告警下鑽到偏移的 X 參數」在資料管理與批次路徑上也能成立。
+
+### phase1_by_label.json /verify:B2/evidence 5024
+[Codex re-run, my own numbers, matching the original]
+- S1: saved=True, fpr=0.0, recall=0.2, passed=False, current=s1__v1.
+- S2: saved=True, fpr=0.0, recall=0.0, passed=False, current=s2__v1. Home page shows healthy, 0.711.
+- S3 (auto): recall=1.0, passed=True. Home page shows alarm, 0.52.
+- S4: recall=1.0. Home page shows alarm, 0.514.
+- No home-page card carries any recall or acceptance field.
+- The history page (demo_app.py:1313–1316) prints "驗收 FAIL（FPR 0.0，recall 0.0）← 現役". Codex itself labels a failed model as the active one.
+
+[New finding 1: the cause of the 0% is wrong. The original and the branch both get it wrong.]
+- tep_tp segments: 0 A [0,3000), 1 B, 2 A [3300,3600), 3 C, 4 A [3900,4200). drift_mask = 3900–4200 (300 rows, 5 windows).
+- S2's golden is 3600 rows, so the fit half is [0,1800) and the holdout half is [1800,4200). All 300 drift rows land in the holdout; none land in the fit half. So "the model learned the drift as normal" is false.
+- S5 ticks only the clean A segments [0,2] and never circles the drifted segment. Result: fpr=0.037, recall=0.0, saved=True, current=v1, home page healthy 0.696.
+- Other goldens:
+  - seg 0 alone, i.e. the wizard's suggested [0,3000]: fpr 0.12, so the FPR gate blocks it (S6 saved=False, block=fpr).
+  - segments [2,4]: fpr 1.0, recall 1.0, also blocked by FPR.
+  - (0,1300): recall 0.8, passes.
+  - (510,3000): fpr 0.05, recall 0.
+- What actually drives it: a long golden spanning segment 0 produces an insensitive model. And when the drifted segment sits in the holdout, the FPR gate rejects exactly the models sensitive enough to flag it. Only the recall gate catches the insensitive one.
+
+[UI reachability]
+- The wizard's dataset list is _DEMO_DATASETS=("tep_tp","tep"); both have a 300-row drift_mask.
+- S1 (synthetic) cannot be reached from the UI; S2 and S5 can.
+- The default golden mode is auto, which gives S3 and passes. The symptom needs the advanced modes "勾選生產批次" or "自選連續區間".
+- Entry points:
+  - 監控設定 → 新增監控製程 (btn-new; the operator manual documents this path).
+  - 重建基準 (build-cta). Only processes that already have a _workspace_head are redirected away.
+  - legacy_next only checks that bundle_path exists.
+- candidate_workspace.context/prepare needs a check report for the same data version plus a reference model, and build_candidate needs stable/qualified/actor/note. So a process's first model can still only come from the old path. **STILL_PRESENT holds, and the trigger is more general than the original says.
+
+### phase1_by_label.json /merge/branches[0]/children[2]/leaves[0]/statement 165
+每個樣本都標記產線、產品（牌號）、運轉狀態（生產中／換線中／開停車／維修）與 campaign 序號；批次製程另外要有批次 ID 與階段。標記優先由配方或工單 tag 自動帶入，無法自動時由人工登錄，並記錄標籤來源；人工修正時保留原值與修改者。標籤缺失或衝突的樣本，不進任何基準，也不產出健康分數。製程告警只在「生產中」狀態發出。
+
+### phase1_by_label.json /merge/branches[1]/children[0]/leaves[0]/statement 258
+每個參照都要宣告適用範圍：產線 × 產品 × 監控目標（G1/G2/G3）× 資料型態（連續/批次）× 變數集合；必要時加上運轉區域（夏/冬、高/低負載），並宣告依可觀測變數自動選用的規則。同一範圍同時最多只有一個現役版本；範圍外的資料拒絕評分，不得跨產品或跨產線借用參照。全廠綁定清單可以查詢，重啟後不會遺失。兩人同時變更同一範圍時，後送出的人收到衝突提示，不會被靜默覆蓋。沒有合格參照的範圍，要明示「未監控／建立基準中（已累積 a/b）」，只做不需基準的效度檢查；累積達標時，待辦出現「可建模」，並預填穩定時段。
+
+### phase1_by_label.json /merge/branches[1]/children[1]/leaves[0]/statement 169
+分析單位依製程型態決定。連續製程以時間樣本為單位，並計算考慮自相關後的有效樣本數。批次製程以「對齊到同一進程軸的整批軌跡」為一個樣本（樣本數＝批數）；只用摘要特徵時，必須揭露「不監看批內變數關係變化」這個盲區，並宣告尚未完成的批次能不能評分。有效樣本數相對變數數、或 Y 校準筆數不足時，拒絕建立，或只能存成「不可上線」，並說明還缺多少。
+
+### phase1_by_label.json /merge/branches[1]/children[1]/leaves[0]/first_principle 190
+「一個正常樣本」的定義，決定了統計量比較的是什麼。把批次壓成摘要，會丟掉批內的相關結構，而隱性飄移正藏在這裡（批次 MPCA：Nomikos & MacGregor 1994/1995，已列載於 docs/literature_crossref.md）。連續製程的十萬列，可能只等於數十個獨立樣本；20 批 × 50 特徵則是 p>n。這時共變異數奇異、界限嚴重低估，上線就誤報。
+
+### phase1_by_label.json /merge/branches[1]/children[1]/leaves[0]/acceptance 174
+模型資訊顯示：製程型態、分析單位、（批次）對齊方法、原始 n、有效樣本數及其估算方法、變數數 p、Y 校準筆數。用 60 列 × 50 變數建模：被拒，並顯示最少需要的量。只用摘要特徵的批次模型，在模型資訊與告警頁標示盲區。「批內兩變數相關改變、摘要統計不變」的合成情境，結果有記錄（偵測到，或明列為盲區）。門檻值待裁定，NOT VERIFIED。
+
+### phase1_by_label.json /merge/branches[2]/children[3]/leaves[1]/statement 124
+多個統計量融合成 Health Index 時，任一子統計量的明確超限，不得被其他正常的統計量平均掉：融合後的狀態要反映最嚴重者，或保留子旗標。性質不同的判決（批次逐批、連續逐時刻、G1 純 Y、不同產線）各自計分、各自告警，不加權融合成單一分數。
+
+### phase1_by_label.json /merge/branches[2]/children[3]/leaves[1]/first_principle 66
+加權平均會稀釋局部的強訊號。批次摘要特徵是鈍的，連續殘差是靈敏的；兩者混算，靈敏的訊號就被稀釋，這正是隱性飄移最容易被藏起來的方式。
+
+### phase1_by_label.json /merge/branches[2]/children[4]/leaves[0]/statement 246
+每個告警都要下鑽到具體變數。X 類告警以「相對正常貢獻分佈的倍數」排序（不用原始貢獻值）；時滯項與批次特徵要聚合回原始 tag；高度相關的變數以群組呈現。G2（哪個 X 解釋了 Y 的變化）與 G3（哪個 X 跑出訓練域）的歸因分開呈現。Y 類告警要指出是哪個 Y、偏離方向，以及以工程單位表示的偏離量。用語是「主要貢獻變數」，不是「根因」；沒有明顯主導變數時，明說「無法定位，可能源自未量測因素（原料、環境）」。由操作變數（閥位、流量設定）主導時，附註「可能是被控變數的擾動經控制器轉移」。
+
+### phase1_by_label.json /merge/branches[3]/children[0]/leaves[1]/statement 116
+總覽以產線為單位，連續製程與批次製程的產線並列（可依類型篩選，各自計分）。排序依「待處理嚴重度 → 持續時間」，有事的線永遠在首屏。每張卡片顯示產品、主狀態、回歸期／試用／靜音／維修徽章、最後資料時間、未結事件數；點一次即進入該線。
+
+### phase1_by_label.json /merge/branches[3]/children[0]/leaves[1]/first_principle 83
+使用者以「產線」為單位思考，不以演算法分類；批次模型建好了卻在總覽上看不到，會以為系統壞了。產線有 20 條時，人只看第一屏；依線號排序，第 18 條的異常就會沉底。
+
+### phase1_by_label.json /merge/branches[3]/children[0]/leaves[1]/acceptance 72
+20 條線中，把第 18 條設為異常：它出現在首屏第一位。連續與批次的卡片同時出現，且可以篩選。每張卡都看得到上述資訊。點卡片一次即進入線詳情。
+
+### phase1_by_label.json /merge/branches[5]/children[0]/partition_rule 39
+單一節點：給主管看的彙總量測，共用同一組原則：附分母、可下鑽、批次與連續分開。
+
+### phase1_by_label.json /merge/branches[5]/children[0]/leaves[0]/statement 215
+提供兩類管理報表，每個數字都附分母（監控時數、批數、有效評分比例），並可下鑽到組成它的事件或回歸段。(a) 反應績效：未結事件數、平均確認時間、平均處理時間、靜音次數與時數、未監控或無法判斷的時數占比；可依產線、班別、月份、模型版本檢視。(b) 回歸結果：依「產線 × 產品 × 前段類型（換成哪個產品、哪類維修）」統計乾淨回歸與殘留飄移的比例、殘留的持續時間，以及主要變數。批次與連續預設分開統計，可切換為合併檢視，並明確標示。
+
+### phase1_by_label.json /merge/branches[5]/children[0]/leaves[0]/first_principle 154
+主管要管的是兩件事：「告警有沒有人處理、多快處理」，以及「哪種換線或維修之後最容易留下問題」，後者是本系統獨有的管理資訊。批次製程一批一次告警、連續製程每週期一次，密度天生不同；混在一起算平均處理時間沒有意義（Simpson 悖論）。不把棄權與靜音占比列出來，就能靠多判「無法判斷」或多用靜音來美化 KPI。
+
+### phase1_by_label.json /merge/branches[5]/children[0]/leaves[0]/acceptance 81
+KPI 頁每一列都有分母欄。批次與連續預設分欄。「無法判斷」占比與靜音時數是獨立欄位。每個數字都能點入看組成清單，且加總一致。回歸報表可依上述三個維度篩選與匯出。
+
+### phase1_by_label.json /merge/merge_decisions[6] 112
+批次與連續：三棵樹都要求「不融合，但可並列」。拆成三處：不融合的計算規則放 R3.4.2（判定）；同一總覽並列、各自計分放 R4.1.2（畫面）；KPI 分開統計並可切換放 R6.1.1（組織量測）。三處各管一環，互不重疊。
+
+### phase1_by_label.json /merge/merge_decisions[15] 209
+從各樹 known_gaps 補進的內容（不是任何原葉，屬新增）：全系統一致的按鈕位置、命名與確認樣式（營運樹缺口）併入 R4.1.1，用來承接使用者第三步「操作簡單一致」；進行中、尚未完成的批次能否評分（治理樹缺口）併入 R2.2.1；G2 與 G3 歸因分開呈現（統計樹缺口）併入 R3.5.1；處置標記可抽樣複核（統計樹缺口）併入 R5.3.1；線上評分延遲（治理樹刪掉的 R3.1.2）由 R3.6.1 恢復。
+
+### phase1_by_label.json /merge/dropped_or_merged[8] 36
+S-R2.1.1 分析單位（連續 vs 批次軌跡）→ 併入 R2.2.1
+
+### phase1_by_label.json /merge/dropped_or_merged[46] 40
+S-R5.3.2 KPI 附分母、批次連續分開、棄權占比 → 併入 R6.1.1
+
+### phase1_by_label.json /merge/dropped_or_merged[73] 49
+O-R4.1.3 批次與連續同一總覽 → 拆入 R4.1.2（並列顯示）＋ R3.4.2（不融合）
+
+### phase1_by_label.json /merge/dropped_or_merged[97] 41
+G-R1.3.1 產品、模式、campaign、批次 ID → 併入 R1.3.1
+
+### phase1_by_label.json /mece-critic/gaps[9]/scenario 22
+切換原料批次或供應商（最常見的未量測擾動）。
+
+### phase1_by_label.json /mece-critic/gaps[9]/missing_requirement 81
+R1.3.2 的干預類型沒有原料批次或供應商變更，R3.5.2 的「伴隨操作變更」也不會列出原料切換。R3.5.1 只能在沒有主導變數時，籠統說「可能源自原料」。
+
+### phase1_by_label.json /mece-critic/gaps[11]/scenario 78
+品保或客戶稽核要求「某期間、某批的監控證據」；若是製藥批次（例如 penicillin），還會碰到 21 CFR Part 11 電子簽章與電腦化系統驗證。
+
+### phase1_by_label.json /mece-critic/gaps[20]/scenario 31
+批次製程挑 golden 基準：要排除中止批、離規批、偏差批。
+
+### phase1_by_label.json /verify:C5/what_i_reran 863
+我把所有輸出寫在自己的目錄 scratchpad/c5_refute，沒有動 repo，也沒有切分支。重跑了以下項目：
+1. 用 codex a183377 重跑 c5/repro_codex.py，輸出放 run_r1 與 run_r2（run_r2 加了 UTF-8 才印得出畫面文字）。
+2. 新寫 c5_refute/replay_path.py：把同一份有故障的 CSV 走 codex 首頁實際使用的路徑，也就是 ReplayWorkspace.validate → window_rows／report_view，看「逐窗判定」和「資料段落」兩張表會顯示什麼。原同事沒有測這條路徑。
+3. 新寫 c5_refute/fp_check.py：用 git show 取出分岔線的 data_health.py，在 steel、ccpp、tep_tp 的 golden 段上，以 20 筆和 60 筆兩種窗長算誤報。另外驗證 steel 的 lead_react=0 是否和 lead_pf=100 同時出現。
+4. 新寫 c5_refute/edge.py：檢查分母、單一 NaN 窗、重複／對調時間戳、斷檔這幾種情況。
+5. 重跑 c5/stuck_detect.py，資料集為 steel、ccpp、tep_tp、tep。
+6. 讀程式碼與 grep：codex 的 data_workspace（前端與後端）、replay_workspace（前端與後端）、runner.poll_once、demo.window_detail 及其呼叫端、workbench.window_guidance、dqi_x.sanity_check、batch_avm/quality.py、health.py 的 _golden_、create_snapshot 的 identity，以及設計文件 §3.3、§5.2、§6.3、§7.3。也在分岔線上 grep 了 timeline_diagnostics 有哪些地方呼叫。
+
+### phase1_by_label.json /verify:C5/evidence 1887
+【症狀：全部重現，數字與原結論一致】
+- 快照摘要：invalid_x={TI-101:30, 其他:0}，cadence_breaks=1。存檔後畫面只寫「時間間隔不連續 1 處 · 無效 X 儲存格 30 個」（frontend/data_workspace.py:320-322）。
+- 報告結果：status=partial、可評窗 27、無法判讀 2、觸發 0。FT-203 卡住的 5 個窗（20:00–21:20）HI 為 0.808/0.808/0.797/0.734/0.814，全部 healthy。
+- 時間戳重複或兩列對調：畫面顯示「尚未保存 | timestamp: timestamp must be non-null, unique and increasing」，是英文，沒有附原列號。來源是 temporal.py:18，在 data_workspace.py:118 呼叫，這一處沒有包在 _clock 的中文訊息裡。
+
+【我補測的新路徑：codex 首頁走的是 replay，不是 demo.window_detail】
+- 首頁「逐窗判定」表（bound_panel → window_rows）中，兩個無法判讀窗的「原因」欄顯示英文代碼 'nonfinite_input'，沒有欄名。
+- 「資料段落與未評分原因」表列出 16:00–00:19 和 00:40–01:59 兩段，兩段的原因都寫「已評分完整窗；邊界不足窗排除」。所以斷檔的起訖時間在報告裡推得出來，但系統沒有標明那是斷檔。原結論說「說不出斷檔在哪」講得略重：報告階段推得出來，只有快照階段完全看不到。
+- 另一個減輕因素：曲線圖（dm-curve）和 replay 的單窗圖會畫出每支儀表的曲線，卡住的那支看得到一條平線、缺值看得到斷口。但系統沒有任何旗標，使用者要逐支自己點開看。
+
+【分岔線的問題（a）至（f）：全部重現】
+- (a) steel 誤報：60 筆窗 233 窗中 232 窗被判卡住；20 筆窗 700 窗中 611 窗。ccpp 和 tep_tp 都是 0 誤報。steel golden 段 lead_react==0 共 9665 列，全部同時 lead_pf==100（反例 0 筆），這是物理上的閒置值，不是儀表壞。
+- (b) 卡住偵測：tep_tp 22/22 欄沉默（告警率 0.04–0.16，基線 0.12）；steel 4/4 沉默；tep 10/22 沉默；ccpp 0/4 沉默（AT、V 告警率 1.00）。
+- (c) timeline_diagnostics 在分岔線的 src 和 frontend 裡沒有任何呼叫端。遇到重複時間戳時回 monotonic=True、n_gaps=0，抓不到。
+- (d) 分母錯誤：n=3000 缺 61 時顯示「61/3005」，缺 100 時顯示「100/3003」。
+- (e) 缺值門檻：20 筆窗缺 1 格判 missing；60 筆窗缺 1 格是 1.67%，低於 2%，依程式判 ok。
+- (f) bounds：分岔線的 demo.py:668 呼叫 column_diagnostics(X, _names) 時沒有傳 bounds。
+
+【原結論的事實錯誤或遺漏】
+- 「全 repo 只有 dqi_x.sanity_check 會判凍結」不對。codex 的 batch_avm/quality.py:63 `_y_stuck_flags` 已經在做連續相同值判定（批次 Y，NaN 會中斷計數），而且在 batch_wizard.py:766 顯示出來。adapters/dataframe.py:40 選基準段時也會排除 std 近零的段。
+- demo.window_detail（demo.py:557）會呼叫 registry.build(name)，只服務內建資料集，也就是 ccpp、steel、tep 等 10 個 registry 名稱。外部 CSV 的下鑽走的是 frontend/replay_workspace.py:232 的 window_detail 和 bound_panel。
+- create_snapshot（data_workspace.py:410-415）的 identity 不含 summary，並且用 INSERT OR IGNORE。所以同一份檔案重新匯入時會拿回舊的 summary，裡面不會有新欄位。
+
+### phase1_by_label.json /verify:C2/evidence 3152
+我的預設立場是推翻原結論。重跑後，原結論的三個判定（PARTIALLY_PRESENT／FLAWED／DROP_CODEX_BETTER）都推不翻，但有 5 處需要修正。
+
+【A. 分岔線 C2 的缺陷：用我自己的資料，全部重現】
+
+1) 基準段自動挑，跨產品，還給 PASS，並直接設為現役。
+- B 在我的資料裡統計上確實和 A 不同（+0.4σ），自動挑段仍選了 [0,2500]，其中含 B 共 300 列。
+- 原因：_auto_select_golden 只吃 x_arr，產品欄完全沒被當成邊界。
+- registry.json 的結果：
+  - verdict「PASS：可部署（此 FPR 由 20 個窗量測…≤12%…）」
+  - holdout_golden_fpr 0.0、drift_recall None、recall_ok None、reliable False、passed True
+  - current_model_id = plant_x__v1
+- 違反 §7.3「無真值不能驗 recall，結論須分 通過／未通過／尚未驗證」，以及 §9.2「建模≠啟用」。
+- 補充：verdict 本身附有 p-hacking 與 ≤12% 的揭露文字，原結論沒提到，但前綴仍是「可部署」。
+
+2) 重開即失聯。開新直譯器後：
+- 'plant_x' in available() → False
+- poll_process → data_unavailable，KeyError「未知資料集 'plant_x'」
+- assets_overview → plant_status degraded、n_unavailable 1
+- cli.main → rc=1
+
+3) 套在 codex 基底上（codex_plus）會出現的靜默 fallback：
+- 不給產品欄 → grades ['A']
+- 不給時間欄 → 捏造 2026-01-01 00:00 起的時鐘
+- dd/mm 格式 → 2026-08-01 被解成 2026-01-08
+- xlsx 不指定工作表 → 讀到第一張「說明_舊資料」，50 列，mean 100.0
+- impute='median' → ValueError「median requires impute_reference…」
+- 同名來源的檔案被覆寫 → 內容雜湊 178d5357a348 → 8c42a3f9c4c8，無任何警告
+
+4) 合併相容性：git apply 可乾淨套用，7 條測試全綠。codex 沒動 registry.py，`git diff 15cb246 a183377` 的 adapters 只動了 base、dataframe、indpensim、steel。
+
+5) 設計文件 §4 第 1 列早已點名：from_frame 缺時間會合成、缺產品預設 A、缺 golden 取前 30%，「這些 fallback 不能當現場事實；UI 匯入需另設嚴格邊界」。C2 正好就是 from_frame 的薄包裝。
+
+【B. codex 已修好的部分：全部重現】
+- 斜線時間、缺時區、缺單位、缺產品、缺模式，五項全部被擋（REJECTED）。
+- 欄位填完整 → 建立快照：rows 3000、products [A,B]、breaks 0。
+- 同位元組改名重傳 → 同一個 upload、同一個 snapshot：True / True。
+- 改一個值 → 新 upload、新 snapshot：True / True。
+- 沒有參照模型時呼叫 suggest / prepare → ValueError「找不到保存資料」。
+- UI 的數值欄建議為 []：read_upload 以文字解析，所以 frontend/data_workspace.py:247 的 numeric 恆空，258 行預選的 features 也是 []。
+
+【C. 原結論沒寫到、我新找到的 2 點】
+
+1) 原結論說 (a)「codex 已修好」，這說得太滿。
+- upload 有上限 MAX_BYTES 10MB、MAX_ROWS 100k。
+- 實測 40 支儀表 × 1 分鐘 × 30 天＝13,548,488 bytes → REJECTED「大小上限 10 MB」；7 天（3.16MB）可接受。
+- 也就是說，一次只能放約 3 週的分鐘級資料。
+- 另外只收 .csv / .xlsx，不收 .xls / .xlsm（upload 在 data_workspace.py:326）。
+- 依現行設計，A→B→A 跨數週的資料要拆成多個快照，而 prepare 的訓練只能在單一快照內。
+
+2) 原結論說 (b)「沒有從零建模路徑」，就正規路徑而言成立，但 codex 存在「借殼」繞道，我實跑全程走得通（loophole.py）：
+- [1] 用 synthetic 資料集、只選 4 個特徵建 legacy 模型：saved True。
+- [2] 宣告映射 x00..x03 → TIC-205..LIC-401，單位由操作員自填。M1 檢查結果 attention，45 個有效窗，compat 標為 operator_declared_legacy。
+- [3] 用工廠資料訓練候選：status candidate，但 x_columns 仍是 ['x00','x01','x02','x03']。
+- [4] 工程驗證 technical_ready True，performance unknown。
+- [5] 套用後，首頁卡片顯示：status alarm、health 0.475、「工作區 r1 · 離線回播」。
+- UI 上的映射表（frontend/data_workspace.py:370）讓每個模型參數都能從下拉選任一個來源欄。製程顯示名稱在精靈裡又
+
+### phase1_by_label.json /revise/why_collectively_exhaustive 1396
+系統中的資訊，要嘛定義閉環（R0），要嘛流經閉環。流經的資訊只有六個位置：還沒成為證據、作為比較標準、正在被比較並形成主張、從系統送到人、從人回到現場、從結果回到組織或被重建。上一版宣稱「沒有第七種位置」，已被產線主檔、通知路由、班別日曆、權限矩陣、抑制表這類「閉環自身的定義」推翻；本版以 R0 補上，並把判準寫成規則 (3)。以下回測。(1) 本輪批判列出的 22 個缺口情境，都找到落點：儀表校正造成的階躍 → R0.1.2+R3.3.1+R2.5.2；化驗方法變更 → R0.1.2+R3.1.3+R2.5.2；事後補登維修洗掉告警 → R1.2.2+R0.2.1+R6.2.3；停機後積壓資料湧入 → R3.5.1；評分主機斷電 → R4.2.3；角色權限 → R0.2.1；收件人離職、升級鏈被清空 → R0.2.2；新增或拆除產線 → R0.1.1；產品等級與配方版本 → R0.1.3+R2.1.1；原料批次或供應商切換 → R1.1.3.2+R3.4.2；新人練習 → R0.1.4；品保或客戶稽核要的證據 → R6.2.3（電子簽章列範圍外）；夏令時與跨時區 → R0.3.1+R3.2.2；災難復原 → R6.2.4；長期停產後模型剛好需重驗 → R2.4.1；誤報事後證實是真偏移 → R5.3.2；事件未結就換版 → R3.2.2；兩人同時處理同一事件、交接建模草稿 → R5.1.1+R2.2.4；G1 的 Y 歷史與 campaign 間分佈也是參照 → R2.1.1+R2.5.1；嚴重度分級 → R3.3.1；批次挑合格批 → R2.2.2；任選兩段 campaign 比較、手機開推播連結 → R4.1.2+R0.4.2。前一輪的情境也都有落點：A→B→A → R1.1.3.1/R1.1.3.3/R3.1.5/R5.2.1/R6.1.1；選段內 0%、選段外 49% → R2.2.2/R2.3.1/R2.4.2；伺服器重啟 → R2.2.4/R2.4.1；升級 scikit-learn → R2.5.2+R6.2.2；工件損毀 → R6.2.1；值班誤觸啟用 → R0.2.1+R2.4.1。(2) 專案判準都有葉承接：DoD1 → R3.2.1（設界限）+R2.3.1（量測）+R3.5.2（防退化）；DoD2 → R3.1.1+R2.3.2+R3.5.2；DoD3 → R3.1.5+R3.5.2；G1 → R3.1.3；G2 → R3.1.2+R3.4.1+R3.4.2；G3 → R3.1.4+R3.4.1。北極星「點產線→即時記錄／告警歷史／模型建立資訊→下鑽到 X 或 Y」→ R4.1.1→R4.1.2→R5.2.1。SMTP 通知 → R4.2.2（目前 BLOCKED）。使用者第三步「操作簡單一致、按鈕方便、不跳頁」→ R0.4.2+R4.1.2+R2.2.4+R5.2.1。(3) 原樹的每一片葉都對應到本樹某片葉，逐筆列在 dropped_or_merged。窮盡的邊界要明說：本樹窮盡的是「監控決策閉環及其定義」。以下刻意排除、不宣稱已涵蓋（見 dropped_or_merged）：資安、OT/IT 網路分區、帳號認證來源、法規保存年限、電子簽章與電腦化系統驗證、多廠部署、異地備份與硬體、系統不可用時的現場降級 SOP。
+
+### phase1_by_label.json /revise/branches[0]/children[0]/leaves[0]/statement 176
+產線以「廠→區→線→設備」階層登錄。每條線登錄：製程型態（連續或批次）、資料來源與連線設定、評分週期、負責人，以及所屬班別（R0.3.1）與通知路由（R0.2.2）。新增一條線要走固定的上線步驟；完成前，該線為「設定中」，不評分、不顯示分數。停用或拆除時：停止評分；現役參照轉為非現役（不刪除）；未結事件必須逐一轉交或結案，才能完成停用；歷史保留可查。
+
+### phase1_by_label.json /revise/branches[1]/children[0]/children[2]/leaves[0]/statement 223
+每個樣本都標記產線、產品（依 R0.1.3 的階層）、運轉狀態（生產中／換線中／開停車／維修）與 campaign 序號；批次製程另外標記批次 ID、階段與批次結局（正常完成／中止／離規）。標記優先由配方或工單 tag 自動帶入；無法自動時由人工登錄，並記錄標籤來源。標籤缺失或衝突的樣本不進任何基準，判定輸出為「無法判斷（情境未知）」（R3.3.1）。非「生產中」狀態對告警的效果，由 R3.2.3 決定；標籤事後修改，依 R1.2.2 處理。
+
+### phase1_by_label.json /revise/branches[1]/children[0]/children[2]/leaves[0]/first_principle 92
+「A 有沒有飄移」，只有在系統知道「現在是 A」時才有意義。把 B 的資料當成 A、拿 L2 去比 L1，或用穩態參照去評過渡段，都會直接造成假飄移。批次結局則是挑選合格基準批的依據。
+
+### phase1_by_label.json /revise/branches[1]/children[0]/children[2]/leaves[0]/acceptance 120
+匯入 A→B→A 資料：產生 3 個 campaign，每個樣本都有產品、狀態與 campaign 序號。未標籤時段的判定為「無法判斷（情境未知）」，沒有分數。任一樣本都查得到標籤來源（自動 tag 或人工）。批次資料的每一批都有結局欄位。
+
+### phase1_by_label.json /revise/branches[1]/children[0]/children[2]/leaves[1]/statement 230
+干預事件可以從外部紀錄匯入，也可以快速補登（必填欄位不超過 3 個）；每筆都帶事件類型，並對齊到資料時間軸。類型至少包括：維修、停機、換觸媒、清洗、設備改造、設定值或操作模式變更、原料批次或供應商切換、計畫停機或換線窗（含預計起訖）。變數定義版本的變更（換儀表、儀表校正、化驗方法或實驗室變更，R0.1.2）自動出現在同一條時間軸，不需重複登錄。本葉只記錄事實：維修窗對告警的抑制效果由 R3.2.3 決定，事後修改依 R1.2.2，補登權限依 R0.2.1。
+
+### phase1_by_label.json /revise/branches[2]/children[0]/leaves[0]/statement 331
+每個參照版本都要宣告適用範圍：產線 × 產品（依 R0.1.3 宣告的層級）× 參照類型 × 資料型態（連續或批次）× 變數集合（含各變數的定義版本）。必要時加上運轉區域（夏/冬、高/低負載），並宣告依可觀測變數自動選用區域的規則。參照類型包括：X 多變量基準、軟測量（X→Y 映射與適用域）、G1 的 Y 歷史基準、campaign 間距離分佈；四種都走同一套產生、證明、決定、維持流程。不變量：同一範圍在任一時刻最多只有一個現役版本，由 R2.4.1 的轉移維持。範圍外的資料拒絕評分，不得跨產品或跨產線借用參照。沒有合格參照的範圍，狀態為「未監控」，並顯示累積進度（已累積 a/b），只做不需參照的效度檢查；累積達標時，產生「可建模」待辦，並預填穩定時段。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[0]/statement 215
+分析單位依製程型態決定。連續製程以時間樣本為單位，並計算考慮自相關後的有效樣本數。批次製程以「對齊到同一進程軸的整批軌跡」為一個樣本（樣本數＝批數）；只用摘要特徵時，必須宣告「不監看批內變數關係的變化」這個盲區。尚未完成的批次能不能評分，也要宣告：可以，就依已完成的進度部分評分；不可以，就等批末才評分。有效樣本數相對於變數數不足，或 Y 校準筆數不足（下限見 R0.5.1）時，拒絕建立，或只能存成「不可上線」，並說明還缺多少。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[0]/first_principle 190
+「一個正常樣本」的定義，決定了統計量在比較什麼。把批次壓成摘要，會丟掉批內的相關結構，而隱性飄移正藏在這裡（批次 MPCA：Nomikos & MacGregor 1994/1995，已列載於 docs/literature_crossref.md）。連續製程的十萬列，可能只等於數十個獨立樣本；20 批 × 50 特徵則是 p>n。這時共變異數奇異、界限被嚴重低估，上線就誤報。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[0]/acceptance 199
+模型資訊顯示：製程型態、分析單位、（批次）對齊方法、原始 n、有效樣本數及其估算方法、變數數 p、Y 校準筆數、未完成批次是否評分。用 60 列 × 50 變數建模：被拒，並顯示最少需要的量。宣告與實測一致性測試：合成「批內兩變數的相關改變、摘要統計不變」的情境。宣告會監看批內關係的模型，必須偵測到，否則失敗；宣告有盲區的模型，模型卡與告警頁必須出現盲區標籤，否則失敗；實測結果一律寫入驗收報告。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[1]/statement 381
+golden 基準段由工程師圈選；圈選畫面同時顯示產品／狀態色帶、干預紀錄與已知事件。基準段必須是經確認的正常運轉：品質合格、沒有未結事件。系統自動排除換線、維修、效度不足的時段；批次製程另外排除中止、離規與有偏差紀錄的批（依 R1.1.3.1 的批次結局），並列出各原因的排除數。系統顯示代表性摘要：所選時數或批數占同產品可用正常量的比例、涵蓋的 campaign 數、月份與負載範圍；低於 R0.5.1 的下限時發出警示。系統自動做前後段同質性檢定（趨勢、階躍、離群群；檢定方法與門檻見 R0.5.1），不通過時必須填寫理由才能繼續。系統依時間區塊把基準段切成「擬合段」與「校準段」（供 R3.2.1 使用）；驗收段由 R2.3.1 另外取用，不得與兩者重疊。不得自動以「最近 N 天」當基準。選取人、確認依據、排除紀錄、代表性摘要與切分範圍，都隨版本保存。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[1]/first_principle 161
+飄移只能相對於基準來定義。基準裡若含過渡段或趨勢，偵測器就會把飄移當成正常（界限被撐寬）。只圈到一段特別安靜的時間，其他正常時段就會大量誤報（前一輪轉述的實例：選段內 0%、選段外 49%；未重跑，NOT VERIFIED）。批次製程裡，中止或離規的批混進基準，等於把異常教成正常。問題的源頭在圈選，最便宜的防線也在圈選。
+
+### phase1_by_label.json /revise/branches[2]/children[1]/leaves[1]/acceptance 182
+圈選範圍跨過換線段：自動排除，並列出排除時數。以 R0.5.1 的下限對代表性摘要做邊界測試：低於下限出現警示，高於下限不出現。只含 1 個 campaign 的窗出現代表性警告。在基準段注入階躍：同質性檢定不通過，未填理由時無法進入下一步。批次結局為「中止」的批不進基準，並出現在排除清單。缺確認依據的版本無法送審。版本記錄擬合段與校準段的時間範圍，兩者不重疊。
+
+### phase1_by_label.json /revise/branches[3]/children[2]/leaves[1]/statement 147
+多個統計量融合成 Health Index 時，任一子統計量的明確超限，都不得被其他正常的統計量平均掉：融合後的狀態反映最嚴重者，並保留子旗標。性質不同的判決（批次逐批、連續逐時刻、G1 純 Y、不同產線）各自計分，不加權融合成單一分數；它們只能在事件層歸併（R3.2.2），不能在分數層合併。
+
+### phase1_by_label.json /revise/branches[3]/children[3]/leaves[0]/statement 258
+每個事件都要下鑽到具體變數。X 類以「相對正常貢獻分佈的倍數」排序，不用原始貢獻值；時滯項與批次特徵要聚合回原始 tag；高度相關的變數以群組呈現。G2（哪個 X 解釋了 Y 的變化）與 G3（哪個 X 跑出訓練域）的歸因，分成兩份清單。Y 類要指出是哪個 Y、偏離方向，以及以工程單位表示的偏離量。用語是「主要貢獻變數」，不是「根因」；沒有明顯主導變數時，明說「無法定位，可能源自未量測因素（原料、環境）」。由操作變數（閥位、流量設定）主導時，附註「可能是被控變數的擾動經控制器轉移」（變數角色依 R0.1.2）。
+
+### phase1_by_label.json /revise/branches[3]/children[3]/leaves[1]/statement 304
+每個事件都要標明類型，並依 R3.2.2 的子旗標組合判定。類型包括：G1 品質量測本身漂移（只有 G1 觸發）；G2，Y 偏移且 Ŷ 同向偏（由 X 驅動，下鑽 X）；Y 偏移但 Ŷ 不偏（映射改變、化驗端問題或未量測擾動，建議比對標準樣、查原料）；G3 操作點越域；資料品質；疑似儀表（單一變數主導 SPE、它與物理相關變數的關係斷裂、T² 正常）。無法區分時要明說。每個事件也要估計偏移的起始時點（不只是觸發時點），並計算起點前後宣告視窗內的干預事件與起點的時間差。視窗內的干預包括：原料批次或供應商切換、設定值或操作模式變更、變數定義版本變更。依結果標示「伴隨操作變更」「伴隨原料切換」或「干預後」。
+
+### phase1_by_label.json /revise/branches[4]/children[0]/leaves[0]/statement 152
+總覽以產線為單位，連續製程與批次製程的產線並列（可依類型篩選，各自計分）。排序依「待處理嚴重度 → 持續時間」，有事的線永遠在首屏。每張卡片顯示：產品、主狀態與徽章（依 R0.4.1）、最後資料時間、未結事件數；點一次即進入該線。本葉是徽章與最後資料時間唯一的畫面驗收處；狀態的來源葉只驗收狀態本身存在。
+
+### phase1_by_label.json /revise/branches[4]/children[0]/leaves[0]/first_principle 82
+使用者以產線為單位思考，不以演算法分類；批次模型建好了，卻在總覽上看不到，會以為系統壞了。產線有 20 條時，人只看第一屏；依線號排序，第 18 條的異常就會沉底。
+
+### phase1_by_label.json /revise/branches[4]/children[0]/leaves[0]/acceptance 121
+20 條線中，把第 18 條設為異常：它出現在首屏第一位。連續與批次的卡片同時出現，而且可以篩選。對每一種主狀態與徽章各構造一條線：卡片都顯示對應的狀態或徽章。資料中斷的線顯示「最後資料 hh:mm」，主狀態不是健康。點卡片一次即進入線詳情。
+
+### phase1_by_label.json /revise/branches[6]/children[0]/partition_rule 53
+單一節點：給主管看的彙總量測，共用同一組原則：附分母、可下鑽、批次與連續分開、版本層級的指標只引用不重算。
+
+### phase1_by_label.json /revise/branches[6]/children[0]/leaves[0]/statement 290
+提供兩類管理報表；每個數字都附分母（監控時數、批數、有效評分比例），並可下鑽到組成它的事件或回歸段。(a) 反應績效：未結事件數、平均認領時間、平均處理時間、靜音次數與時數、維修窗時數（與靜音分開）、未監控或無法判斷的時數占比；依產線、班別（R0.3.1）、月份檢視。各模型版本的實際誤報率、命中率與覆蓋率，只引用 R2.5.2 的結果，不重算。(b) 回歸結果：依「產線 × 產品 × 前段類型（換成哪個產品、哪類干預）」統計乾淨回歸與殘留飄移的比例、殘留的持續時間，以及主要變數。批次與連續預設分開統計，可以切換為合併檢視，並明確標示。練習環境（R0.1.4）的資料不進報表。
+
+### phase1_by_label.json /revise/branches[6]/children[0]/leaves[0]/first_principle 188
+主管要管兩件事：「告警有沒有人處理、多快處理」，以及「哪種換線或維修之後最容易留下問題」；後者是本系統獨有的管理資訊。批次製程一批告警一次，連續製程每個週期都可能告警，密度天生不同；混在一起算平均處理時間沒有意義（Simpson 悖論）。不把棄權、靜音與維修窗時數分開列出，就能靠多判「無法判斷」或多開作業窗來美化 KPI。版本指標若在報表裡另算一次，兩邊的數字遲早會不一致。
+
+### phase1_by_label.json /revise/branches[6]/children[0]/leaves[0]/acceptance 125
+KPI 頁每一列都有分母欄。批次與連續預設分欄顯示。「無法判斷」占比、靜音時數、維修窗時數是三個獨立欄位。每個數字都能點入，看組成清單，且加總一致。版本層級的 FAR 與 R2.5.2 的值相同（同一資料來源）。回歸報表可以依上述三個維度篩選與匯出。
+
+### phase1_by_label.json /revise/branches[6]/children[1]/leaves[2]/statement 200
+所有會改變判定或告警結果的動作，都寫入只能追加的稽核軌跡；動作範圍以 R0.2.1 權限矩陣的動作清單為準，不另外列。每筆記錄：誰、何時、對哪個物件、前值、後值、理由；關鍵動作的理由必填。稽核紀錄以雜湊鏈串接（每筆都含前一筆的雜湊），讓直接修改資料庫的竄改可以被驗證工具偵測出來。可以匯出「證據包」：給定產線與期間（或批次），匯出當時的現役版本及其核准紀錄、驗收報告、事件、處置，以及相關的稽核紀錄。
+
+### phase1_by_label.json /revise/merge_decisions[6] 89
+【前輪決定，維持】批次與連續：分數層不融合（R3.3.2），總覽並列（R4.1.1），KPI 預設分開、可切換（R6.1.1）。本輪補一句：兩者只能在事件層歸併（R3.2.2）。
+
+### phase1_by_label.json /revise/merge_decisions[35] 59
+【缺口：原料批次或供應商切換】採納。R1.1.3.2 的干預類型納入原料切換，R3.4.2 據此標示「伴隨原料切換」。
+
+### phase1_by_label.json /revise/merge_decisions[37] 150
+【缺口：稽核證據、21 CFR Part 11】部分採納。證據包匯出併入 R6.2.3；稽核紀錄加上雜湊鏈。電子簽章與電腦化系統驗證列為範圍外。理由：專案以 IndPenSim 作為批次基準資料，不是 GMP 放行系統；若未來要用於製藥批次放行，必須重新立項，並把 R2.4.2 的核准改為電子簽章。
+
+### phase1_by_label.json /revise/merge_decisions[44] 121
+【缺口：批次合格批、任選比較、手機】採納。R1.1.3.1 新增批次結局欄位，R2.2.2 據此排除中止、離規與有偏差紀錄的批。R4.1.2 支援任選兩段 campaign 疊圖，不需要先有事件。R0.4.2 要求總覽與事件頁在手機寬度可用。
+
+### phase1_by_label.json /revise/dropped_or_merged[6] 71
+原 R1.3.1 產品與狀態標籤 → R1.1.3.1（新增批次結局）；「只在生產中告警」→ R3.2.3；人工修正保留原值 → R1.2.2
+
+### phase1_by_label.json /revise/dropped_or_merged[13] 56
+原 R2.2.2 基準段 → R2.2.2（新增批次合格批篩選；門檻移到 R0.5.1；新增擬合段與校準段切分）
+
+### phase1_by_label.json /revise/dropped_or_merged[57] 91
+【範圍外】電子簽章與電腦化系統驗證（例如 21 CFR Part 11）：專案以 IndPenSim 作為批次基準資料，不是 GMP 放行系統；若未來要用於製藥批次放行，須重新立項。
+

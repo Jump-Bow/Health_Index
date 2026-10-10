@@ -1,0 +1,11 @@
+{
+ "stats_mean_hr": 41.8,
+ "real_only_mean_hr": 14.5,
+ "real_only_median_hr": 13.5,
+ "real_n": 4,
+ "reopened_case_hr": [
+  22.0
+ ],
+ "fa_ratio_all_closed": "1/11",
+ "fa_ratio_human_closed": "1/6"
+}

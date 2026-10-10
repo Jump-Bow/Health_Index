@@ -1,0 +1,91 @@
+{
+ "iid_step1": {
+  "C8G": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 13.0
+  }
+ },
+ "iid_step2": {
+  "C8G": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 5.0
+  }
+ },
+ "iid_drift1.5": {
+  "C8G": {
+   "pre": 1,
+   "miss": 0,
+   "median_delay": 77.0
+  }
+ },
+ "0.6_step1": {
+  "C8G": {
+   "pre": 0,
+   "miss": 3,
+   "median_delay": 58.0
+  }
+ },
+ "0.6_step2": {
+  "C8G": {
+   "pre": 0,
+   "miss": 0,
+   "median_delay": 15.0
+  }
+ },
+ "0.6_drift1.5": {
+  "C8G": {
+   "pre": 0,
+   "miss": 7,
+   "median_delay": 110.0
+  }
+ },
+ "arma0.95_step1": {
+  "C8G": {
+   "pre": 6,
+   "miss": 45,
+   "median_delay": 62.0
+  }
+ },
+ "arma0.95_step2": {
+  "C8G": {
+   "pre": 6,
+   "miss": 17,
+   "median_delay": 25.0
+  }
+ },
+ "arma0.95_drift1.5": {
+  "C8G": {
+   "pre": 6,
+   "miss": 46,
+   "median_delay": 103.5
+  }
+ },
+ "arma0.9_step1": {
+  "C8G": {
+   "pre": 3,
+   "miss": 37,
+   "median_delay": 60.0
+  }
+ },
+ "arma0.9_step2": {
+  "C8G": {
+   "pre": 3,
+   "miss": 4,
+   "median_delay": 26.0
+  }
+ },
+ "arma0.9_drift1.5": {
+  "C8G": {
+   "pre": 3,
+   "miss": 40,
+   "median_delay": 110.0
+  }
+ },
+ "_meta": {
+  "NS": 100,
+  "alpha": 0.09516258196404048,
+  "seconds": 281.8
+ }
+}

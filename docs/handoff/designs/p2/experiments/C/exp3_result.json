@@ -1,0 +1,27 @@
+{
+ "stats": {
+  "total": 6,
+  "open": 1,
+  "ack": 0,
+  "closed": 5,
+  "false_alarm": 1,
+  "active": 1,
+  "mean_mttr_sec": 1107000.0,
+  "mean_mttr_hr": 307.5
+ },
+ "roi": {
+  "n_critical_events": 2,
+  "assumed_prevented_stops": 1.0,
+  "est_savings": 1000000.0,
+  "avg_early_warning_hours": 4.0,
+  "assumptions": {
+   "avg_loss_per_unplanned_stop": 1000000.0,
+   "prevented_fraction": 0.5,
+   "note": "估算值（情境假設），非實測損益；上線後以實際避免之停車回填校正。"
+  }
+ },
+ "mean_mttr_hr_real_only": 15.0,
+ "csv_has_bom": true,
+ "csv_header": "﻿id,product,kind,detected_at,opened_at,severity,status,health,confidence,top_cause,ack_by,ack_at,closed_at,mttr_sec,close_reason,close_note,closed_by,reopen_count,status_rev,history",
+ "event_list_mentions_mttr_or_roi": false
+}

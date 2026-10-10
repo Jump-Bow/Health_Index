@@ -1,0 +1,139 @@
+{
+ "grade_runs": [
+  [
+   "A",
+   0,
+   3000
+  ],
+  [
+   "B",
+   3000,
+   3300
+  ],
+  [
+   "A",
+   3300,
+   3600
+  ],
+  [
+   "C",
+   3600,
+   3900
+  ],
+  [
+   "A",
+   3900,
+   4200
+  ]
+ ],
+ "n_points": 60,
+ "n_excluded": 10,
+ "excluded_reasons": {
+  "different_product": 10,
+  "product_change": 0,
+  "time_gap": 0,
+  "stop_gap_not_above_sampling": 0
+ },
+ "n_out_of_domain_scored": 0,
+ "ood_with_yhat_number": 0,
+ "ood_examples": [],
+ "excluded_points_have_yhat": false,
+ "window_detail_on_other_product": [
+  {
+   "start": 3000,
+   "end": 3060,
+   "grade": "B",
+   "reason": "different_product",
+   "detail_confidence": 0.0,
+   "soft_sensor_yhat_mean": 48.8464,
+   "soft_sensor_band": 0.8403,
+   "n_y_obs": 3,
+   "top_z": [
+    [
+     "xmeas22",
+     -286.83,
+     1.0
+    ],
+    [
+     "xmeas16",
+     -268.66,
+     1.0
+    ],
+    [
+     "xmeas03",
+     -154.77,
+     1.0
+    ],
+    [
+     "xmeas11",
+     -111.92,
+     1.0
+    ]
+   ]
+  },
+  {
+   "start": 3060,
+   "end": 3120,
+   "grade": "B",
+   "reason": "different_product",
+   "detail_confidence": 0.0,
+   "soft_sensor_yhat_mean": 48.8464,
+   "soft_sensor_band": 0.8403,
+   "n_y_obs": 3,
+   "top_z": [
+    [
+     "xmeas22",
+     -286.92,
+     1.0
+    ],
+    [
+     "xmeas16",
+     -269.3,
+     1.0
+    ],
+    [
+     "xmeas03",
+     -155.44,
+     1.0
+    ],
+    [
+     "xmeas11",
+     -111.18,
+     1.0
+    ]
+   ]
+  },
+  {
+   "start": 3120,
+   "end": 3180,
+   "grade": "B",
+   "reason": "different_product",
+   "detail_confidence": 0.0,
+   "soft_sensor_yhat_mean": 48.8464,
+   "soft_sensor_band": 0.8403,
+   "n_y_obs": 3,
+   "top_z": [
+    [
+     "xmeas22",
+     -286.92,
+     1.0
+    ],
+    [
+     "xmeas16",
+     -268.74,
+     1.0
+    ],
+    [
+     "xmeas03",
+     -155.27,
+     1.0
+    ],
+    [
+     "xmeas11",
+     -111.55,
+     1.0
+    ]
+   ]
+  }
+ ]
+}

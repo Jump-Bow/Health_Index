@@ -1,0 +1,26 @@
+{
+ "iid": {
+  "episodes_total": 42,
+  "per200_mean": 0.07,
+  "limit_1.5a": 0.15,
+  "any_alarm_2000": 0.26666666666666666,
+  "alarm_points_mean": 1.7166666666666666,
+  "episodes_max_seed": 7
+ },
+ "ar0.6": {
+  "episodes_total": 99,
+  "per200_mean": 0.165,
+  "limit_1.5a": 0.15,
+  "any_alarm_2000": 0.43333333333333335,
+  "alarm_points_mean": 34.11666666666667,
+  "episodes_max_seed": 10
+ },
+ "slow0.95_1": {
+  "episodes_total": 97,
+  "per200_mean": 0.16166666666666665,
+  "limit_1.5a": 0.15,
+  "any_alarm_2000": 0.43333333333333335,
+  "alarm_points_mean": 209.85,
+  "episodes_max_seed": 27
+ }
+}

@@ -1,0 +1,32 @@
+[
+ {
+  "seed": 0,
+  "kind": "SoftSensor",
+  "cp_available": true,
+  "oos_coverage": 0.8175
+ },
+ {
+  "seed": 1,
+  "kind": "SoftSensor",
+  "cp_available": true,
+  "oos_coverage": 0.819
+ },
+ {
+  "seed": 2,
+  "kind": "SoftSensor",
+  "cp_available": true,
+  "oos_coverage": 0.835
+ },
+ {
+  "seed": 3,
+  "kind": "SoftSensor",
+  "cp_available": true,
+  "oos_coverage": 0.882
+ },
+ {
+  "seed": 4,
+  "kind": "SoftSensor",
+  "cp_available": true,
+  "oos_coverage": 0.8395
+ }
+]

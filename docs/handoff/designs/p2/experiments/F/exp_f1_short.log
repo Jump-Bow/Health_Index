@@ -1,0 +1,8 @@
+20 200 True {'step0.0': {'fa_in_40': 0.02}, 'step2.0': {'pre': 0, 'miss_in_30': 30, 'median_delay': 8.0}, 'step3.0': {'pre': 0, 'miss_in_30': 19, 'median_delay': 5.0}} 28
+20 200 False {'step0.0': {'fa_in_40': 0.02}, 'step2.0': {'pre': 0, 'miss_in_30': 36, 'median_delay': 8.0}, 'step3.0': {'pre': 0, 'miss_in_30': 19, 'median_delay': 5.0}} 52
+20 40 True {'step0.0': {'fa_in_40': 0.08}, 'step2.0': {'pre': 1, 'miss_in_30': 3, 'median_delay': 6.0}, 'step3.0': {'pre': 1, 'miss_in_30': 2, 'median_delay': 5.0}} 63
+20 40 False {'step0.0': {'fa_in_40': 0.09}, 'step2.0': {'pre': 2, 'miss_in_30': 7, 'median_delay': 7.0}, 'step3.0': {'pre': 2, 'miss_in_30': 2, 'median_delay': 5.0}} 73
+30 200 True {'step0.0': {'fa_in_40': 0.02}, 'step2.0': {'pre': 0, 'miss_in_30': 11, 'median_delay': 7.0}, 'step3.0': {'pre': 0, 'miss_in_30': 5, 'median_delay': 5.0}} 101
+30 200 False {'step0.0': {'fa_in_40': 0.02}, 'step2.0': {'pre': 0, 'miss_in_30': 15, 'median_delay': 8.0}, 'step3.0': {'pre': 0, 'miss_in_30': 5, 'median_delay': 5.0}} 123
+30 40 True {'step0.0': {'fa_in_40': 0.1}, 'step2.0': {'pre': 0, 'miss_in_30': 0, 'median_delay': 5.0}, 'step3.0': {'pre': 0, 'miss_in_30': 0, 'median_delay': 4.0}} 134
+30 40 False {'step0.0': {'fa_in_40': 0.1}, 'step2.0': {'pre': 0, 'miss_in_30': 0, 'median_delay': 5.0}, 'step3.0': {'pre': 0, 'miss_in_30': 0, 'median_delay': 4.0}} 143

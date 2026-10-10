@@ -1,0 +1,38 @@
+{
+ "normal_21_30": {
+  "P1": 2,
+  "P2": 1,
+  "DTW": 0,
+  "P1_or_DTW": 2,
+  "P2_or_DTW": 1
+ },
+ "operator_31_60": {
+  "P1": 15,
+  "P2": 7,
+  "DTW": 1,
+  "P1_or_DTW": 15,
+  "P2_or_DTW": 7
+ },
+ "apc_61_90": {
+  "P1": 6,
+  "P2": 4,
+  "DTW": 1,
+  "P1_or_DTW": 6,
+  "P2_or_DTW": 4
+ },
+ "fault_91_100": {
+  "P1": 9,
+  "P2": 8,
+  "DTW": 7,
+  "P1_or_DTW": 9,
+  "P2_or_DTW": 9
+ },
+ "random30_splits_of_1_30(300 tests)": {
+  "P1": 80,
+  "P2": 44,
+  "DTW": 32,
+  "P1_or_DTW": 82,
+  "P2_or_DTW": 51
+ },
+ "random_splits_elapsed_s": 25.4
+}

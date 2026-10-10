@@ -1,0 +1,9 @@
+iid step1 {'C8': {'pre': 1, 'miss': 0, 'median_delay': 13.0}, 'C8P': {'pre': 2, 'miss': 0, 'median_delay': 13.0}, 'C8A': {'pre': 2, 'miss': 1, 'median_delay': 13.0}} 58
+iid step2 {'C8': {'pre': 1, 'miss': 0, 'median_delay': 5.0}, 'C8P': {'pre': 2, 'miss': 0, 'median_delay': 5.0}, 'C8A': {'pre': 2, 'miss': 1, 'median_delay': 5.0}} 113
+iid drift1.5 {'C8': {'pre': 1, 'miss': 0, 'median_delay': 77.0}, 'C8P': {'pre': 2, 'miss': 0, 'median_delay': 77.5}, 'C8A': {'pre': 2, 'miss': 1, 'median_delay': 77.0}} 166
+0.6 step1 {'C8': {'pre': 0, 'miss': 3, 'median_delay': 58.0}, 'C8P': {'pre': 1, 'miss': 2, 'median_delay': 58.0}, 'C8A': {'pre': 0, 'miss': 3, 'median_delay': 58.0}} 211
+0.6 step2 {'C8': {'pre': 0, 'miss': 0, 'median_delay': 15.0}, 'C8P': {'pre': 1, 'miss': 0, 'median_delay': 15.0}, 'C8A': {'pre': 0, 'miss': 0, 'median_delay': 15.0}} 256
+0.6 drift1.5 {'C8': {'pre': 0, 'miss': 7, 'median_delay': 110.0}, 'C8P': {'pre': 1, 'miss': 7, 'median_delay': 109.5}, 'C8A': {'pre': 0, 'miss': 8, 'median_delay': 109.5}} 302
+arma0.95 step1 {'C8': {'pre': 7, 'miss': 22, 'median_delay': 56.0}, 'C8P': {'pre': 5, 'miss': 44, 'median_delay': 58.0}, 'C8A': {'pre': 3, 'miss': 64, 'median_delay': 82.0}} 389
+arma0.95 step2 {'C8': {'pre': 7, 'miss': 0, 'median_delay': 23.0}, 'C8P': {'pre': 5, 'miss': 9, 'median_delay': 29.5}, 'C8A': {'pre': 3, 'miss': 29, 'median_delay': 58.5}} 478
+arma0.95 drift1.5 {'C8': {'pre': 7, 'miss': 26, 'median_delay': 99.0}, 'C8P': {'pre': 5, 'miss': 47, 'median_delay': 105.0}, 'C8A': {'pre': 3, 'miss': 69, 'median_delay': 124.5}} 567

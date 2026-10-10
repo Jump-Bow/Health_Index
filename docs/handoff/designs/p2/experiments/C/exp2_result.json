@@ -1,0 +1,99 @@
+{
+ "nodrift_200": {
+  "runs": 100,
+  "g1_runs_with_alarm": 41,
+  "g1_upper95": 0.49710820835171665,
+  "shewhart_runs_with_alarm": 53
+ },
+ "ramp1.5": {
+  "g1": {
+   "detected_after_start": 94,
+   "median_delay": 66.0,
+   "p90_delay": 87.0,
+   "alarm_before_start": 6,
+   "never": 0
+  },
+  "shewhart": {
+   "detected_after_start": 75,
+   "median_delay": 86.0,
+   "p90_delay": 125.0,
+   "alarm_before_start": 21,
+   "never": 4
+  },
+  "g1_earlier_than_shewhart_runs": 73,
+  "runs": 100
+ },
+ "ramp1.0": {
+  "g1": {
+   "detected_after_start": 93,
+   "median_delay": 73.0,
+   "p90_delay": 115.8,
+   "alarm_before_start": 6,
+   "never": 1
+  },
+  "shewhart": {
+   "detected_after_start": 61,
+   "median_delay": 95.0,
+   "p90_delay": 135.0,
+   "alarm_before_start": 21,
+   "never": 18
+  },
+  "g1_earlier_than_shewhart_runs": 72,
+  "runs": 100
+ },
+ "step1.0": {
+  "g1": {
+   "detected_after_start": 94,
+   "median_delay": 8.0,
+   "p90_delay": 23.400000000000006,
+   "alarm_before_start": 6,
+   "never": 0
+  },
+  "shewhart": {
+   "detected_after_start": 78,
+   "median_delay": 25.0,
+   "p90_delay": 75.3,
+   "alarm_before_start": 21,
+   "never": 1
+  },
+  "g1_earlier_than_shewhart_runs": 78,
+  "runs": 100
+ },
+ "indpensim": {
+  "normal_heldout": {
+   "n": 70,
+   "dtw_flagged": 2,
+   "dtw_upper95": 0.08721949015198316,
+   "spc_flagged": 70
+  },
+  "by_regime": {
+   "21-30 recipe": {
+    "n": 10,
+    "dtw_flagged": 0,
+    "spc_flagged": 10
+   },
+   "31-60 operator": {
+    "n": 30,
+    "dtw_flagged": 1,
+    "spc_flagged": 30
+   },
+   "61-90 APC+Raman": {
+    "n": 30,
+    "dtw_flagged": 1,
+    "spc_flagged": 30
+   }
+  },
+  "faulty": {
+   "n": 10,
+   "dtw_flagged": 7,
+   "spc_flagged": 10,
+   "dtw_only": 0
+  },
+  "prep_shape": [
+   20,
+   100,
+   25
+  ],
+  "sec": 3.0
+ }
+}
