@@ -45,6 +45,7 @@ python docs/handoff/tools/mypy_compare.py docs/handoff/tools/mypy_baseline.txt <
 
 - 把 `src/`（必要時 `frontend/`）複製到暫存目錄，故意把剛做的修正拿掉或改錯，跑相關測試，必須失敗。
 - **陷阱**：`pyproject.toml` 的 `[tool.pytest.ini_options] pythonpath = ["src", "."]` 會把 **repo 的 `src`** 放在最前面。在複本做變異時，要從複本根目錄跑 pytest，或加 `-o "pythonpath=<複本>/src ."`，而且**路徑一律用正斜線**（反斜線會被吞掉、退回載入 repo 原程式，變異會假性「存活」）。回報「存活」前先印 `health_index.__file__` 確認載入的是複本。
+- **另一個陷阱（2026-10-10 發現）**：暫存路徑含中文字、而且 venv 裡有本專案的 editable 安裝時，`-o pythonpath=…` 也可能載不到複本；請同時設 `PYTHONPATH=<複本>/src;<複本>`，並在複本裡放一個探針測試 assert `health_index.__file__` 在複本內，確認後才相信「存活」。
 - `tools/run_mut_example.py` 是範例腳本。
 
 ## 6. 獨立複審（專案 CLAUDE.md「審核獨立性」）
