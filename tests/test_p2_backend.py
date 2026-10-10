@@ -42,7 +42,9 @@ def test_timeline_to_csv_has_header():
             "confidence": 0.93, "spe_mean": 0.1, "t2_mean": 1.0, "gsi_mean": 1.0, "raw_alarm": False,
             "persisted_alarm": False}]
     csv = demo.timeline_to_csv(pts)
-    assert "ts,start,end,region,health_index" in csv and "golden" in csv
+    # 期望值改變（P1-6 A2）：CSV 不再帶照標準答案貼的 region（匯出檔不能帶標準答案標籤），改成段號與換線回來判定
+    # （值直接讀 point；這筆假資料沒有這些欄位 → 空白）。
+    assert "ts,start,end,segment,reentry,reentry_zh,health_index" in csv and "golden" not in csv
 
 
 def _open_from_timeline(bundle_path, name, store_path, **kw):

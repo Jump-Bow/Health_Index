@@ -12,8 +12,10 @@ marquee WHY：北極星＝一屏看全部產線健康 → 點某線就地展開�
 """
 
 from frontend import fleet as flt
+from health_index.adapters import registry
 from health_index.deploy import demo
 from health_index.deploy.events import IncidentStore
+from truth import truth_label  # P1-6 A2：時間線不再帶 region，真值分組只留在測試
 
 _AT = "2026-07-06T10:00:00+08:00"
 
@@ -88,8 +90,9 @@ def test_realtime_reflects_health_discrimination(tmp_path):
     d = flt.line_detail_data(reg, md, inc, pid, window=60)
     rt = d["realtime"]
     assert "unavailable" not in rt and rt["points"]
-    golden = [p["health_index"] for p in rt["points"] if p["region"] == "golden"]
-    drift = [p["health_index"] for p in rt["points"] if p["region"] == "drift"]
+    ds, gt = registry.build("synthetic")  # 產線的資料源（_built_line 用預設參數）
+    golden = [p["health_index"] for p in rt["points"] if truth_label(gt, ds.frame, p["start"], p["end"]) == "golden"]
+    drift = [p["health_index"] for p in rt["points"] if truth_label(gt, ds.frame, p["start"], p["end"]) == "drift"]
     assert golden and drift and min(golden) > max(drift)   # golden 全高於 drift（鑑別）
     assert rt["n_alarms"] >= 1
 

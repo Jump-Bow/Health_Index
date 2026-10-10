@@ -569,7 +569,7 @@ def score_timeline(
     activation_mode: str | None = None,
     **build_kwargs,
 ) -> dict:
-    """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（含已知 drift 標記供對照）。
+    """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（P1-6 A2 起不帶真值標記；換線回來判定見下）。
 
     window：None→讀 **bundle.window**（A20 單一真相）→ 仍無則 60。確保時間線/下鑽/匯出用同一窗長口徑。
     max_windows：圖表最多顯示窗數（None→高維 40、其餘 150）。全部完整窗仍會計算，
@@ -591,7 +591,7 @@ def score_timeline(
     stop_gap = _require_stop_gap(stop_gap_minutes)
     bundle = load(bundle_path)  # verify=True：指紋不符即拒載
     window = window if window is not None else (getattr(bundle, "window", None) or 60)  # A20：單一真相
-    ds, gt = registry.build(name, **build_kwargs)
+    ds, _gt = registry.build(name, **build_kwargs)  # 不看真值（P1-6 A2 起時間線不再帶 region）
     src = FrameSource(ds.frame, list(bundle.x_columns), y_value=Y_VALUE if Y_VALUE in ds.frame else None,
                       y_timestamp="y_timestamp" if "y_timestamp" in ds.frame else None)
     n = len(ds.frame)
@@ -607,21 +607,11 @@ def score_timeline(
     gap_reason = "stop_gap_not_above_sampling" if conflict is not None else "time_gap"
     scores = run_replay(bundle, src, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k,
                         segments=segs)
-    gm = np.asarray(gt.golden_mask)
-    dm = np.asarray(gt.drift_mask) if gt.drift_mask is not None else np.zeros(len(ds.frame), bool)
     grade = ds.frame[GRADE_LABEL].to_numpy() if GRADE_LABEL in ds.frame.columns else None
-    golden_label = grade[np.flatnonzero(gm)[0]] if (grade is not None and gm.any()) else None
     # P1-7（D-10）：有 mode 欄時，非穩態的不評分窗原因是 nonsteady（先看非穩態，再看其他產品）
     nonsteady_rows = (ds.frame["mode"].astype(str).to_numpy() != "steady") if "mode" in ds.frame.columns else None
-
-    def region(s, e):
-        if gm[s:e].all():
-            return "golden"
-        if dm[s:e].any():
-            return "drift"
-        if grade is not None and golden_label is not None and grade[s] == golden_label:
-            return "clean_reentry"  # 同 golden grade、非 golden 段、非 drift＝乾淨回歸
-        return "other"
+    # 2026-10 P1-6（A2）：移除每窗 region（照標準答案與產品代號貼的 golden／clean_reentry／drift）；畫面與 CSV 改用
+    # 計算出的換線回來判定（reentry）。真值分組只留在測試（tests/truth.py）。
 
     m = bundle.health.mspc_
     yh = bundle.y_health  # L3 映射模組（軟測量）；有則每窗附 Ŷ vs 實際 Y（供對照子圖）
@@ -648,7 +638,7 @@ def score_timeline(
                              "end_ts": str(ts_col.iloc[s.end - 1]) if ts_col is not None else None})
             continue
         Xw = src.x_slice(s.start, s.end)
-        pt = {
+        pt: dict = {  # 值的型別各異（移除 region 後 mypy 會把字面值推成窄的聯集）
             "start": s.start,
             "end": s.end,
             "ts": str(ts_col.iloc[s.start]) if ts_col is not None else None,  # 窗起點真實時間戳
@@ -656,7 +646,6 @@ def score_timeline(
             "raw_alarm": s.raw_alarm,
             "persisted_alarm": s.persisted_alarm,
             "consecutive": s.consecutive,
-            "region": region(s.start, s.end),
             "segment": int(segs[s.start]),
             "segment_start_ts": str(ts_col.iloc[seg_start[int(segs[s.start])]]) if ts_col is not None else None,
             "data_product": str(grade[s.start]) if grade is not None else None,  # 該窗資料的產品（待辦與通知用）
@@ -1190,11 +1179,13 @@ def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None
 
     stop_gap_minutes：評分當下使用的停機門檻（判斷規則設定）；給了就逐列加 stop_gap_minutes 欄，事後可追溯（2026-10）。
     stop_gap_source：給了就逐列加 stop_gap_source 欄（line＝本線設定、global＝全系統預設；P1-0）。
+    2026-10 P1-6（A2）：``region`` 欄（照標準答案貼的標籤）改成 ``segment, reentry, reentry_zh``（位置不變），值直接讀
+    point 的同名欄位（``score_timeline`` 已寫好；缺就空白）——CSV 不自己產生文字，與畫面同一份。
     """
     import csv
     import io
 
-    cols = ["ts", "start", "end", "region", "health_index", "confidence", "spe_mean", "t2_mean", "gsi_mean",
+    cols = ["ts", "start", "end", "segment", "reentry", "reentry_zh", "health_index", "confidence", "spe_mean", "t2_mean", "gsi_mean",
             "raw_alarm", "persisted_alarm", "status", "reasons", "model_version", "evaluated_at", "evidence_id"]
     extra: dict = {}
     if stop_gap_minutes is not None:

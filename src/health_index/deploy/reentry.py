@@ -439,6 +439,19 @@ def cause_text(item: dict, *, short: bool = False) -> str:
     return ("；" if not short else "、").join(parts) or ("回來" if short else "")
 
 
+def start_text(item: dict) -> str:
+    """「回來的時間」（表格第一欄，P1-6 A2；§8.1）：「01/03 17:00 起」；回來後最前面不足一個時段、沒有評分的列要講
+    （窗格線從資料第 0 列固定切，那段正是殘留最明顯的時候；§11-7、T-R18d）。照資料自己的時間，不換時區。"""
+    head = f"{_when(item.get('start_ts')) or '時間未記錄'} 起"
+    first = item.get("first_window_ts")
+    if not first:
+        return head + "（回來後還沒有完整時段，未評分）"
+    gap = item.get("unscored_minutes")
+    if gap is not None and float(gap) > 0:
+        return head + f"（第一個完整時段 {_when(first)} 起；之前約 {_duration(float(gap))}不足一個時段、未評分）"
+    return head
+
+
 def _label(item: dict, evidence: dict) -> str:
     v = item.get("verdict")
     if v == "clean":

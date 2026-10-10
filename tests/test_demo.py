@@ -10,7 +10,9 @@ import dataclasses
 import numpy as np
 import pytest
 
+from health_index.adapters import registry
 from health_index.deploy import demo
+from truth import truth_label  # P1-6 A2：時間線不再帶 region，真值分組只留在測試
 
 
 def test_available_datasets_curated_to_cstr():
@@ -108,9 +110,10 @@ def test_score_timeline_reflects_dod(tmp_path):
         "synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2
     )
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
+    ds, gt = registry.build("synthetic", seed=5, drift_strength=1.2)  # 同一組 kwargs 取真值（P1-6 A2）
     by = {}
     for p in tl["points"]:
-        by.setdefault(p["region"], []).append(p)
+        by.setdefault(truth_label(gt, ds.frame, p["start"], p["end"]), []).append(p)
     assert {"golden", "drift", "clean_reentry"} <= set(by)
     assert all(p["health_index"] > 0.8 and not p["raw_alarm"] for p in by["golden"])
     assert all(p["raw_alarm"] for p in by["drift"])
@@ -126,11 +129,12 @@ def test_score_timeline_carries_mspc_metrics(tmp_path):
     非只有摺疊後的 health_index。drift 窗 SPE 均值須明顯高於 golden 窗（marquee）。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
+    ds, gt = registry.build("synthetic", seed=5, drift_strength=1.2)  # 同一組 kwargs 取真值（P1-6 A2）
     p0 = tl["points"][0]
     assert {"spe_mean", "t2_mean", "gsi_mean"} <= set(p0)
     by = {}
     for p in tl["points"]:
-        by.setdefault(p["region"], []).append(p)
+        by.setdefault(truth_label(gt, ds.frame, p["start"], p["end"]), []).append(p)
     golden_spe = max(p["spe_mean"] for p in by["golden"])
     drift_spe = min(p["spe_mean"] for p in by["drift"])
     assert drift_spe > golden_spe  # SPE 在 drift 窗升起（隱性飄移主訊號）
@@ -177,10 +181,11 @@ def test_score_timeline_carries_confidence(tmp_path):
     """C2 WHY：時間線每窗帶 confidence（HI 判讀可信度＝GSI 域相似度）。golden 窗可信度高（在域內）。"""
     m = demo.build_and_save_model("synthetic", models_dir=str(tmp_path), created_at="t", seed=5, drift_strength=1.2)
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
+    ds, gt = registry.build("synthetic", seed=5, drift_strength=1.2)  # 同一組 kwargs 取真值（P1-6 A2）
     assert "confidence" in tl["points"][0]
     by = {}
     for p in tl["points"]:
-        by.setdefault(p["region"], []).append(p)
+        by.setdefault(truth_label(gt, ds.frame, p["start"], p["end"]), []).append(p)
     assert all(0.0 <= p["confidence"] <= 1.0 for p in tl["points"])  # 極端外推可 underflow 至 0
     assert min(p["confidence"] for p in by["golden"]) > 0.7  # golden 在建模域內→高可信
 
@@ -322,6 +327,7 @@ def test_timeline_excludes_other_product_and_rebuilds_persistence(tmp_path):
     殘留飄移仍要抓到。"""
     m = _synthetic_model(tmp_path)
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, seed=5, drift_strength=1.2, stop_gap_minutes=30)
+    ds, gt = registry.build("synthetic", seed=5, drift_strength=1.2)  # 同一組 kwargs 取真值（P1-6 A2）
     assert all(not (300 <= p["start"] < 600 or 900 <= p["start"] < 1200) for p in tl["all_points"])
     excluded = {(e["start"], e["reason"]) for e in tl["excluded_windows"]}
     assert excluded == {(s, "different_product") for s in list(range(300, 600, 60)) + list(range(900, 1200, 60))}
@@ -331,7 +337,7 @@ def test_timeline_excludes_other_product_and_rebuilds_persistence(tmp_path):
     assert first_back["raw_alarm"] is True and first_back["consecutive"] == 1 and first_back["persisted_alarm"] is False
     by = {}
     for p in tl["all_points"]:
-        by.setdefault(p["region"], []).append(p)
+        by.setdefault(truth_label(gt, ds.frame, p["start"], p["end"]), []).append(p)
     assert sum(p["persisted_alarm"] for p in by["drift"]) >= 1
     assert not any(p["persisted_alarm"] for p in by["golden"] + by["clean_reentry"])
     assert tl["model_grades"] == ["A"] and tl["stop_gap_minutes"] == 30
@@ -539,9 +545,11 @@ def test_random_dropout_does_not_silence_drift(tmp_path, monkeypatch):
     """WHY：紅隊實測舊門檻（1.5 倍取樣間隔就切段）下，掉筆 3% 時 10/10 漏報。
     掉筆（短於停機門檻）不能讓偵測無聲失效：偏移仍要抓到，掉筆次數要揭露，不算停機。"""
     m = _synthetic_model(tmp_path)
-    rng = np.random.default_rng(11)
 
     def dropout(ds, gt):
+        # 期望值未變（P1-6 A2）：亂數改在每次讀資料時重設——測試要再讀一次同一份資料取真值分組（truth_label），
+        # 原本共用一個 rng 時第二次讀到的是另一組掉筆。第一次讀到的掉筆與原本相同（同一個種子、同一個呼叫序）。
+        rng = np.random.default_rng(11)
         f = ds.frame
         drop = rng.choice(np.arange(300, len(f)), size=int(0.03 * len(f)), replace=False)  # 基準段之後整段隨機掉 3%
         keep = np.setdiff1d(np.arange(len(f)), drop)
@@ -552,7 +560,9 @@ def test_random_dropout_does_not_silence_drift(tmp_path, monkeypatch):
                                        drift_mask=np.asarray(gt.drift_mask)[keep], segments=segs)
     _patch_build(monkeypatch, dropout)
     tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, stop_gap_minutes=30)
-    assert sum(p["persisted_alarm"] for p in tl["all_points"] if p["region"] == "drift") >= 1
+    ds, gt = registry.build("synthetic")  # 同一個（掉筆後的）資料取真值分組
+    assert sum(p["persisted_alarm"] for p in tl["all_points"]
+               if truth_label(gt, ds.frame, p["start"], p["end"]) == "drift") >= 1
     assert tl["n_short_gaps"] > 0 and tl["n_excluded_by_reason"]["time_gap"] == 0
     assert "掉筆" in demo.timeline_status(tl)
 

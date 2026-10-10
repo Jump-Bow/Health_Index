@@ -25,8 +25,8 @@ m = demo.build_and_save_model("synthetic", golden="auto",   # golden: "auto" | (
 # ③ 確認模擬資料：預覽將重放的時序
 pv = demo.replay_preview("synthetic", window=60)
 
-# ④ 查看健康指標：重放→時間線（region: golden/clean_reentry/drift/other）
-tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60)
+# ④ 查看健康指標：重放→時間線（每窗 segment＝段號、reentry／reentry_zh＝換線回來判定；不帶標準答案標籤）
+tl = demo.score_timeline(m["bundle_path"], "synthetic", window=60, stop_gap_minutes=30)  # 停機門檻必填（P1-0）
 print(tl["n_alarms"], tl["points"][0])
 ```
 

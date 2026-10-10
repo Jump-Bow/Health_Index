@@ -1091,7 +1091,7 @@ def _window_body(bundle: Any, s: Any, tail: TailSeg, columns: list[str], *, stre
                 model={"kind": scorer["kind"], "path": scorer["path"], "feature_map": scorer.get("feature_map")},
                 stop_gap_minutes=stop_gap, start_ts=start_ts, end_ts=end_ts, ts=start_ts, evaluated_at=end_ts,
                 new_segment=bool(tail.starts[s.start]), segment_start_ts=tail.segment_start_ts(s.start),
-                data_product=str(part["grade_label"].iloc[0]) if len(part) else None, region="live")
+                data_product=str(part["grade_label"].iloc[0]) if len(part) else None)
     if s.status == "not_applicable":
         return body
     X = part[columns].to_numpy(dtype=float)

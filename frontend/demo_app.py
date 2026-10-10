@@ -71,9 +71,6 @@ def _remember():
         pass  # 記錄失敗不影響操作；下一次刷新首頁會再記
 _ACCENT = "#2457a7"
 _OK, _BAD, _CONF = "#16a34a", "#dc2626", "#1565c0"  # 語義狀態色：綠健康/紅告警/藍可信度
-_REGION_COLOR = {"golden": _OK, "clean_reentry": "#66bb6a", "drift": _BAD, "other": "#ef6c00", "live": "#546e7a"}
-_REGION_ZH = {"golden": "黃金基準", "clean_reentry": "乾淨回歸", "drift": "殘留飄移", "other": "換產品/其他",
-              "live": "即時資料（沒有標準答案）"}  # P1-M6：自動監控收進來的新資料沒有已知偏移標記
 
 app = Dash(__name__, title="ProcessGuard 製程健康監控", assets_folder=os.path.join(os.path.dirname(__file__), "assets"))
 
@@ -105,7 +102,9 @@ def _btn(label, bid, primary=False, **kw):
 
 _LEGEND = html.Div([
     html.Span("圖例：", style={"color": "#51607a"}),
-    html.Span("● 圓點為資料情境標記", style={"color": "#51607a", "marginRight": "12px"}),
+    # P1-6（A2）：點的顏色只看告警結果（不再用標準答案的「資料情境」上色）；換線回來的段落另畫直線與淡灰底
+    html.Span("● 綠＝未超標、黃＝單次超標、紅＝持續告警、灰＝無法判讀；直線＝換線回來的起點、淡灰底＝回來後前 2 個時段"
+              "（判定看上方表格）", style={"color": "#51607a", "marginRight": "12px"}),
     html.Span("× 持續告警", style={"color": _BAD, "marginRight": "12px"}),
     html.Span("┈ 可信度", style={"color": _CONF}),
 ], style={"fontSize": "13px", "margin": "6px 0"})
@@ -924,7 +923,8 @@ def _workspace_result(context):
     pid = context['process_id']
     try:
         view = ReplayWorkspace(_DATA_DIR).current(_REGISTRY, pid)
-        return bound_panel(view, pid), go.Figure(), go.Figure(), {'binding_id': view['binding']['id']}
+        note = html.P(wb.REENTRY_WORKSPACE_NOTE, className='pg-help')  # P1-6（A2，§8.6）：封存證據不判定換線回來
+        return html.Div([bound_panel(view, pid), note]), go.Figure(), go.Figure(), {'binding_id': view['binding']['id']}
     except Exception as exc:
         return wb.notice('使用版本無法讀取', f'{str(exc).rstrip("。")}。請到資料管理的「驗證與使用版本」檢查或回退。', 'unknown'), go.Figure(), go.Figure(), []
 
@@ -978,7 +978,7 @@ def _live_result(bundle, live):
     for x in stream["points"]:
         if x.get("status") == "not_applicable":
             continue
-        q = {**x, "ts_local": _local_ts(x.get("start_ts")), "region": "live"}
+        q = {**x, "ts_local": _local_ts(x.get("start_ts"))}
         if (x.get("start"), x.get("ts")) in marks:
             q["epoch_mark"] = marks[(x.get("start"), x.get("ts"))]
         pts.append(q)
@@ -1020,6 +1020,7 @@ def _live_result(bundle, live):
         _monitor_notice(p["id"]),
         *wb.timeline_notes(rt),
         worst_line,
+        wb.reentry_block(rt, stream=True),  # P1-6（A2）：即時線的換線回來判定在批次 B；現在明講沒有判定資料，不寫 0 次
         wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": p["id"], "source": "results"}),
     ])
     return status, _timeline_fig(pts, 0.6), go.Figure(), pts
@@ -2191,12 +2192,15 @@ def _history_activate_feedback(res, pid, refresh=0, policy_refresh=0):
 
 
 def _timeline_fig(pts, threshold):
-    """健康時間線圖（共用：_run 初繪 + 門檻 slider 重繪）。threshold 控制門檻線位置（what-if）。"""
+    """健康時間線圖（共用：_run 初繪 + 門檻 slider 重繪）。threshold 控制門檻線位置（what-if）。
+    P1-6（A2）：點的顏色只看告警結果（``workbench.point_colors``，與產線明細同一套，不用真值上色）；hover 寫換線回來
+    判定的短標籤；回歸段起點直線與回歸期淡灰底只靠 point 自己的欄位（slider 只拿 tl-store 的點重畫時也保留）。"""
     xs = [p.get("ts_local") or p.get("ts") or p["start"] for p in pts]  # ts_local：即時資料換成本機時間（P1-M6）
-    colors = [_REGION_COLOR[p["region"]] for p in pts]
+    colors = wb.point_colors(pts)
     custom = [[p.get("spe_mean"), p.get("gsi_mean"),
-               _REGION_ZH[p["region"]] + (f"｜{p['model_label']}｜停機門檻 {float(p['stop_gap_minutes']):g} 分鐘"
-                                          if p.get("model_label") and p.get("stop_gap_minutes") is not None else ""),
+               "｜".join(x for x in (f"換線回來：{p['reentry_zh']}" if p.get("reentry_zh") else "",
+                                     f"{p['model_label']}｜停機門檻 {float(p['stop_gap_minutes']):g} 分鐘"
+                                     if p.get("model_label") and p.get("stop_gap_minutes") is not None else "") if x),
                p.get("stream_id"), p["start"], p["end"] - p["start"]]
               for p in pts]  # 末兩位 [start, win]：A20 下鑽用該點確切窗（=bundle.window 掃出）、非重算；即時線另標模型版本與停機門檻
     # 倒數第三位＝即時線的資料流（接續的資料流列號從 0 重來，同列號要靠它分；C1 下鑽）
@@ -2215,6 +2219,12 @@ def _timeline_fig(pts, threshold):
                       marker={"symbol": "x", "color": _BAD, "size": 14}, name="告警",
                       customdata=[[a[4], a[2], a[3]] for a in al]))  # 末兩位 [start, win]、倒數第三位資料流
     fig.add_hline(y=threshold, line_dash="dash", line_color="#888", annotation_text=f"門檻 {threshold}")
+    def _x_end(i):  # 淡灰底右緣＝回歸期最後一窗的結束（有時間戳用窗末列時間，沒有就用列號）
+        p = pts[i]
+        if p.get("ts_local"):
+            return xs[i]
+        return (p.get("evaluated_at") or p["end"]) if p.get("ts") else p["end"]
+    wb.reentry_marks(fig, pts, x_of=lambda i: xs[i], x_end_of=_x_end)
     for p in pts:  # P1-M6（§9.2）：即時線換模型、改停機門檻的那一點畫垂直線並標註
         if p.get("epoch_mark"):
             x = p.get("ts_local") or p.get("ts") or p["start"]
@@ -2352,9 +2362,11 @@ def _run(screen, bundle, name, window):
         return wb.notice("判斷規則設定檔無法讀取", str(exc), "warning"), go.Figure(), go.Figure(), []
     except ValueError as exc:
         return wb.notice("無法判斷這條線的停機門檻", str(exc), "unknown"), go.Figure(), go.Figure(), []
+    rec = _bundle_model(bundle) or {}  # P1-6（A2）：所選模型紀錄（含待啟用版本）的驗收證據；查不到＝未驗證（保守）
     try:
         tl = demo.score_timeline(bundle["bundle_path"], name, window=None,  # A20：用 bundle.window 單一真相（非精靈輸入）
-                                 stop_gap_minutes=sg["value"], stop_gap_source=sg["source"], line_name=sg["line_name"])
+                                 stop_gap_minutes=sg["value"], stop_gap_source=sg["source"], line_name=sg["line_name"],
+                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
     except Exception as e:
         return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), []
     tl["stop_gap_unbound"] = sg["unbound"]
@@ -2413,6 +2425,8 @@ def _run(screen, bundle, name, window):
     title = bundle.get("display_name") or name
     msg = f"{title}：{demo.timeline_status(tl)}"
     note = (f"　·　圖表顯示 {len(pts)} 窗；已完整計算 {tl.get('n_evaluated_windows', len(evidence))} 窗。"
+            + ("圖上只畫部分時段，太短的換線回來段可能看不到，請以下方「換線回來的那一段」表格為準。"
+               if tl.get("reentries") else "")
             if tl.get("subsampled") else "")
     # 粗→細中層：最嚴重窗摘要（① 健康指標總覽 → ② 為什麼超標 → ③ 點窗看製程參數）
     worst_line = html.Span()
@@ -2460,6 +2474,8 @@ def _run(screen, bundle, name, window):
         if tl.get("stop_gap_conflict") and not sg["unbound"] else None,
         worst_line,
         q_line,
+        # P1-6（A2）：換線回來的那一段（與產線明細共用；判定只用計算結果）
+        wb.reentry_block(tl, **wb.reentry_model_flags(rec, _current_criteria(rec.get("acceptance"))[0])),
         wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
     ])
     return status, fig, ymap, pts
@@ -2694,15 +2710,22 @@ def _dl_timeline(_n, bundle, displayed=None):
         return no_update, wb.notice("判斷規則設定檔無法讀取，未匯出時間線", str(exc), "warning")
     except ValueError as exc:
         return no_update, wb.notice("無法判斷這條線的停機門檻，未匯出時間線", str(exc), "unknown")
+    rec = _bundle_model(bundle) or {}  # P1-6（A2）：與異常證據同一份驗收證據，CSV 的 reentry_zh 才會與畫面相同
     tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=sg["value"],
-                             stop_gap_source=sg["source"], line_name=sg["line_name"])
+                             stop_gap_source=sg["source"], line_name=sg["line_name"],
+                             acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
     used = tl.get("stop_gap_minutes", sg["value"])  # 評分當下實際用的門檻與來源，逐列寫進 CSV（可追溯）
     label = f"{used:g} 分鐘（未綁產線，用全系統預設）" if sg["unbound"] else wb.stop_gap_label(used, sg["source"])
     return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used,
                                              stop_gap_source=sg["source"]),
              "filename": f"{fname}_timeline.csv"},
             f"已匯出時間線：停機門檻 {label}（依匯出當下的設定重新計算；若畫面開啟後有人改過設定，請重新整理畫面再比對）。"
-            "CSV 每列的 stop_gap_minutes、stop_gap_source 欄記錄此值與來源（line＝本線設定、global＝全系統預設）。")
+            "CSV 每列的 stop_gap_minutes、stop_gap_source 欄記錄此值與來源（line＝本線設定、global＝全系統預設）。"
+            # P1-6（A2，§8.5）
+            "segment 欄是段號（換產品或停機就換段）；reentry 欄是該段「換線回來的那一段」判定代碼（clean／residual／"
+            "drift_later／insufficient，空白＝不是換線回來的段），reentry_zh 是同一判定的中文（依模型驗收證據與時段數；"
+            "未驗證、舊版驗收或證據不足的模型不會寫「乾淨回來了」；「乾淨回來了」用驗收偵測率的保守估計（95% 信心下限）算，"
+            "三個未驗證假設見產線頁註腳）。")
 
 
 # ---------- 新建製程 / 製程刪除 / 歷史頁（增量7）----------

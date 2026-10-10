@@ -11,6 +11,7 @@ import pytest
 from health_index.adapters import registry
 from health_index.adapters.dataframe import from_frame
 from health_index.deploy import demo
+from truth import truth_label  # P1-6 A2：時間線不再帶 region，真值分組只留在測試
 
 
 @pytest.fixture
@@ -39,8 +40,9 @@ def test_hidden_quality_drift_raises_quality_alarm(broken_xy, tmp_path):
     m = demo.build_and_save_model(broken_xy, models_dir=str(tmp_path), created_at="t")
     tl = demo.score_timeline(m["bundle_path"], broken_xy, window=60, stop_gap_minutes=30)
     assert tl["has_y_mapping"] and tl["n_quality_alarms"] >= 1   # 隱性品質飄移被抓
-    golden = [p for p in tl["points"] if p["region"] == "golden"]
-    after = [p for p in tl["points"] if p["region"] != "golden"]
+    ds, gt = registry.build(broken_xy)
+    golden = [p for p in tl["points"] if truth_label(gt, ds.frame, p["start"], p["end"]) == "golden"]
+    after = [p for p in tl["points"] if truth_label(gt, ds.frame, p["start"], p["end"]) != "golden"]
     assert golden and all(not p["y_flagged"] for p in golden)   # golden 殘差正常→不旗標
     assert any(p["y_flagged"] for p in after)                   # 斷裂段→旗標
     assert all("yhat_drift_z" in p and "y_observed" in p for p in tl["points"])

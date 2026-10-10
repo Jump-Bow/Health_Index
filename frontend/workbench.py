@@ -504,6 +504,209 @@ def timeline_notes(tl, *, disclosures=False):
     return notes
 
 
+# ---------- 換線回來的那一段（2026-10 P1-6 批次 A2；設計 p1/reentry/design_final3.md §4.3、§8）----------
+# 產線明細與異常證據共用，不各寫一套。判定與每一筆的中文只由 deploy.reentry 產生（verdict_text／cause_text／start_text）；
+# 這裡只排版，外加區塊層級的說明、提醒與註腳（畫面文字）。證據等級一律讀 tl["reentry_evidence"]，不自己重分級。
+
+REENTRY_TITLE = "換線回來的那一段"
+REENTRY_WORKSPACE_NOTE = ("這條線是資料管理套用的離線回播，暫時不判定換線回來的段落（封存報告沒有記錄換產品或停機的原因）。"
+                          "要判定，請在資料管理用這份資料建立基準模型、啟用後由自動監控評分，再到這裡看。")
+REENTRY_NO_DATA = "這份時間線沒有換線回來的判定資料。"
+REENTRY_NO_TRAINING = ("這個模型沒有記錄訓練資料的位置與適用產品，無法判斷哪一段是換回原產品，也無法排除建模用的那一段，"
+                       "所以不判定換線回來的段落。")
+_REENTRY_LOW = "（時段太少，把握低）"
+_REENTRY_BUCKETS = ("乾淨回來了", "沒看到持續偏移", "還留著偏移", "回來時有偏移、告警已解除", "較晚才確認偏移",
+                    "較晚才確認、告警已解除", "無法判定")
+_REENTRY_SHADE = "rgba(100,116,139,0.14)"  # 回歸期的淡中性灰底（判定靠表格文字，不靠底色）
+_UNVERIFIED_ORANGE = "#c2410c"  # 與首頁、待辦「效能未驗證」同一個顏色
+
+
+def point_colors(pts):
+    """時間線點的顏色＝告警結果（綠未超標、黃單次超標、紅持續告警、灰無法判讀）；產線明細與異常證據共用（P1-6 A2）。
+    只看 persisted_alarm／raw_alarm／status，不看任何真值或換線標記；缺欄位一律 .get（舊格式、假資料）。"""
+    return [RED if p.get("persisted_alarm") else AMBER if p.get("raw_alarm") else
+            GRAY if p.get("status") == "unavailable" else GREEN for p in pts]
+
+
+def reentry_marks(fig, pts, *, x_of, x_end_of=None):
+    """在圖上標回歸段（§8.2）：起點一條實線＋「由 B 換回 A 17:00」，只有回歸期（start＋period 的窗）畫淡灰底。
+    只讀 point 自己的 ``reentry_mark``／``reentry_mark_text``（門檻 slider 只拿點重畫時也保留）；起點窗不在 pts 裡的
+    回歸段不畫。x_of(i)＝起點線與底色左緣的 x；x_end_of(i)＝第 i 點底色右緣（預設同 x_of）。回傳畫了起點線的點序號。"""
+    x_end_of = x_end_of or x_of
+    drawn = []
+    for i, p in enumerate(pts):
+        if p.get("reentry_mark") != "start":
+            continue
+        x = x_of(i)
+        j = i
+        while j + 1 < len(pts) and pts[j + 1].get("reentry_mark") == "period":
+            j += 1
+        fig.add_vrect(x0=x, x1=x_end_of(j), fillcolor=_REENTRY_SHADE, line_width=0, layer="below")
+        fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line={"color": "#475569", "width": 1.5})
+        fig.add_annotation(x=x, y=1, yref="paper", yanchor="bottom", xanchor="left", showarrow=False,
+                           text=p.get("reentry_mark_text") or "換線回來", font={"size": 11, "color": "#475569"})
+        drawn.append(i)
+    return drawn
+
+
+def reentry_model_flags(model, criteria=None):
+    """模型紀錄 → ``reentry_block`` 的 fwer_on（加強檢查開了沒）與 fpr_high（正常期誤報有證據偏高，與啟用關卡同一個
+    判斷 ``activation.fpr_exceeds``）。只讀驗收紀錄；查不到或舊格式＝None（不顯示這兩句，不猜）。"""
+    acc = model.get("acceptance") if isinstance(model, dict) else None
+    if not isinstance(acc, dict) or acc.get("schema") != 2:
+        return {"fwer_on": None, "fpr_high": None}
+    from health_index.deploy import activation as act
+    rule = acc.get("fwer_rule")
+    alarm_count = int((criteria or {}).get("alarm_count", 2))
+    groups = acc.get("groups") or {}
+    return {"fwer_on": bool(rule.get("enabled")) if isinstance(rule, dict) else None,
+            "fpr_high": any(act.fpr_exceeds(act.fpr_view(groups.get(g), alarm_count)) for g in ("outside", "inside"))}
+
+
+def _reentry_bucket(it):
+    v, rec = it.get("verdict"), bool(it.get("recovered"))
+    if v == "clean":
+        return "乾淨回來了" if it.get("grade") == "clean_verified" else "沒看到持續偏移"
+    if v == "residual":
+        return "回來時有偏移、告警已解除" if rec else "還留著偏移"
+    if v == "drift_later":
+        return "較晚才確認、告警已解除" if rec else "較晚才確認偏移"
+    return "無法判定"
+
+
+def _reentry_warnings(ev, *, fwer_on, fpr_high):
+    """依模型狀況的橘字提醒（§8.1；條件成立才出現，依驗收失敗項目各寫一句）。"""
+    import math
+    from health_index.deploy.activation import PERFORMANCE_UNVERIFIED, UNVERIFIED_MODE
+    out = []
+    level, reason = ev.get("level"), ev.get("reason")
+    if level == "missed":
+        out.append("這個模型驗收時漏抓已知偏移，「沒看到持續偏移」不代表乾淨。")
+    elif level == "not_hidden":
+        out.append("驗收用的偏移單一儀表就看得出來，沒驗證到隱性偏移。")
+    elif level == "verified":
+        mw, s, h, lower = ev.get("min_windows"), ev.get("scored"), ev.get("hits"), ev.get("recall_lower")
+        if (mw is None or mw > 2) and s and lower is not None:
+            got = f"{h} 個都抓到" if h == s else f"抓到 {h} 個"
+            head = (f"這個模型驗收時，已知偏移那段只量了 {s} 個時段（{got}）。量的時段少，保守地說偵測率只能確定在 "
+                    f"{int(math.floor(float(lower) * 100))}% 以上，")
+            out.append(head + (f"所以回來後要至少 {mw} 個時段都沒有持續告警，才會寫「乾淨回來了」；不到 {mw} 段時寫"
+                               "「沒看到持續偏移」。" if mw is not None else
+                               "回來後再多時段也不會寫「乾淨回來了」，要重新驗收、量更多時段。"))
+    elif reason == "legacy_schema":
+        out.append("這個模型是舊版驗收，沒有記錄偵測率是用幾個時段量得，視同未驗證，所以這裡只會說「沒看到持續偏移」。"
+                   "重新驗收後才可能寫「乾淨回來了」。")
+    else:
+        out.append("這個模型沒有用已知偏移驗證過抓偏移的能力（例如用自家資料建模），所以這裡只會說「沒看到持續偏移」，"
+                   "不會說「乾淨」。")
+    if fpr_high:
+        out.append("這個模型在正常期的誤報有證據偏高，「還留著偏移」可能是誤報。")
+    if fwer_on is False:
+        out.append("這個模型的加強檢查沒有開，「每支儀表都正常、只有儀表之間關係走樣」的偏移多半抓不到。")
+    nodes = [html.P(t, style={"color": AMBER, "margin": "2px 0"}) for t in out]
+    if reason == UNVERIFIED_MODE:  # Q-M1：與首頁同款「效能未驗證」標示
+        nodes.insert(0, html.Span(PERFORMANCE_UNVERIFIED, style={"color": _UNVERIFIED_ORANGE, "fontWeight": 600}))
+    return nodes
+
+
+def _reentry_basis(it):
+    """表格「根據」欄：verdict_text 去掉開頭的標籤；「時段太少，把握低」橘字（段數界線只在 reentry.basis_text，
+    這裡不另判，Q-R1）；被無法判讀打斷的整句橘字（§8.1）。"""
+    text, short = it.get("label") or "", it.get("label_short") or ""
+    if text.startswith(short + "。"):
+        text = text[len(short) + 1:]
+    if it.get("reason") == "interrupted":
+        return [html.Span(text, style={"color": AMBER})]
+    parts = text.split(_REENTRY_LOW)
+    out = [parts[0]]
+    for rest in parts[1:]:
+        out += [html.Span(_REENTRY_LOW, style={"color": AMBER, "fontWeight": 600}), rest]
+    return out
+
+
+def _reentry_color(it):
+    v = it.get("verdict")
+    if v == "clean":
+        return GREEN if it.get("grade") == "clean_verified" else GRAY
+    if v in ("residual", "drift_later"):
+        return AMBER if it.get("recovered") else RED
+    return GRAY
+
+
+def reentry_block(tl, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None, stream=False, max_rows=20):
+    """產線明細與異常證據共用的「換線回來的那一段」區塊（§8.1）：開頭說明、依模型狀況的橘字提醒、統計列（依標籤分開
+    計數）、逐筆表格（新到舊、最多 max_rows 筆；原因**只有停機**且回來後不到 2 個時段的段收成括號計數，Q-R2＋主代理
+    裁定）、判定規則註腳（三個未驗證的假設，Q-R7）與名詞說明。
+
+    缺 ``reentries`` 鍵（舊格式、假資料、還沒有判定資料的即時線）→ 只寫「沒有判定資料」，**不寫 0 次**（Rule 12）；
+    停機門檻衝突 → 不顯示（沿用門檻衝突的訊息與按鈕）；沒有訓練列 → 寫原因、不顯示統計與表格。incidents、
+    monitor_status、stream 留給批次 A3／B（待辦欄、即時線），目前不用。"""
+    from health_index.deploy import reentry as _re
+    title = html.Div(REENTRY_TITLE, style={"fontWeight": 600, "fontSize": "15px", "margin": "10px 0 4px"})
+    box = {"fontSize": "13px", "fontWeight": 400, "color": "#0f172a", "margin": "8px 0"}
+    if "reentries" not in tl:
+        return html.Div([title, html.P(REENTRY_NO_DATA, className="pg-help")], style=box)
+    unavailable = tl.get("reentry_unavailable")
+    if unavailable == "stop_gap_conflict":
+        return html.Div()
+    if unavailable == "no_training_rows":
+        return html.Div([title, html.P(REENTRY_NO_TRAINING, className="pg-help")], style=box)
+    k = int(tl.get("persistence_k") or 2)
+    m = max(k, 2)
+    w = tl.get("window")
+    intro = html.P("同一條線改做別的產品、或停機之後，再回來做之前做過的產品的那一段，最容易藏著「每支儀表都在規格內、"
+                   f"但儀表之間關係變了」的偏移。系統自動找出這些段落，並只用告警的同一套規則看回來後前 {m} 個時段與整段的"
+                   "結果。判定只看計算結果，不看產品代號，也不看示範資料的標準答案。", className="pg-help")
+    items = list(tl.get("reentries") or [])
+    if not items:
+        return html.Div([title, intro, html.P("這段資料沒有換線回來的段落。", className="pg-help")], style=box)
+    ev = tl.get("reentry_evidence") or {}
+    collapsed = [it for it in items if it.get("verdict") == "insufficient" and it.get("reason") == "too_short"
+                 and list(it.get("causes") or []) == ["stop"]]
+    counts = {b: 0 for b in _REENTRY_BUCKETS}
+    for it in items:
+        counts[_reentry_bucket(it)] += 1
+    stats = (f"共 {len(items)} 次換線回來：" + "、".join(f"{b} {counts[b]}" for b in _REENTRY_BUCKETS)
+             + (f"（其中 {len(collapsed)} 次只因停機、回來後不到 {m} 個時段就又中斷，未逐筆列出）" if collapsed else "") + "。")
+    listed = [it for it in reversed(items) if not any(it is c for c in collapsed)]  # 新到舊
+    shown = listed[:max_rows]
+    head = html.Tr([html.Th(h) for h in ("回來的時間", "之前發生什麼", "判定", "根據")])
+    rows = [html.Tr([html.Td(_re.start_text(it)), html.Td(_re.cause_text(it) or "—"),
+                     html.Td(html.Span(it.get("label_short") or "", style={"color": _reentry_color(it), "fontWeight": 600})),
+                     html.Td(_reentry_basis(it))]) for it in shown]
+    table = html.Table([html.Thead(head), html.Tbody(rows)], className="pg-table",
+                       style={"width": "100%", "fontSize": "13px"}) if rows else None
+    more = (html.P(f"另有 {len(listed) - len(shown)} 筆較早的紀錄，請匯出 CSV 查看。", className="pg-help")
+            if len(listed) > len(shown) else None)
+    per = f"每段 {w} 筆（依模型設定）" if w else "每段筆數依模型設定"
+    foot = html.Div([
+        html.P(f"判定用的就是告警規則：{per}，連續 {k} 段超出正常範圍才算持續告警；換產品或停機就重新計算。回來後前 {m} 段"
+               "內有任何超標、或整段單次超標比參考值預期的多，就不會說「乾淨」。"),
+        html.P("「乾淨回來了」只在兩個條件都成立時才出現：模型驗收時證明抓得到「單一儀表看不出來」的偏移；而且回來後沒有持續"
+               "告警的時段夠多。「夠多」是這樣算的：先看驗收時已知偏移那段量了幾個時段、抓到幾個，取保守的估計（95% 信心下"
+               "偵測率至少多少），再估算「如果回來後其實還留著跟驗收時一樣強的偏移，這麼多時段都看起來正常的機率」，要在 5% "
+               "以下。"),
+        html.P("這個估算用了三個還沒驗證的假設：① 各時段彼此獨立——實際上連續生產的時段常互相牽連，真正漏看的機率可能更高；"
+               "② 如果真的留有偏移，強度和驗收時用的已知偏移差不多——現場的殘留可能更弱、更難抓；③ 偵測率只用驗收時那幾個"
+               "時段量得——已經改用保守的估計，但量的時段少、而且彼此相連，保守估計本身也可能偏樂觀。"),
+        html.P("所以「乾淨回來了」說的是這段資料在這個模型下的結果，不保證之後不會偏；寫「沒看到持續偏移」也不代表有問題，"
+               "只代表證據還不夠說乾淨。"),
+    ], className="pg-help", style={"color": GRAY})
+    names = html.Details([html.Summary("名詞說明"), html.Div([
+        html.P("換線回來的那一段：換做別的產品、或停機、維修之後，再回來做之前做過的產品的那一段。"),
+        html.P("隱性偏移：每支儀表單獨看都還在規格內，但儀表之間的關係已經變了；單一儀表的管制圖看不出來。"),
+        html.P(f"持續告警：連續 {k} 段超出正常範圍；會變成待辦。只超標 1 段叫「單次超標」，還不算告警。"),
+        html.P("告警已解除：持續告警之後出現一段沒有超標（和待辦的「異常已解除」同一條規則）。只代表告警停了，偏移不一定"
+               "已經消失，仍要人確認。"),
+        html.P("偵測率的保守估計：驗收時量的時段越少，偵測率越不確定；系統用「95% 信心下至少多少」來算，所以驗收量的時段少"
+               "的模型，回來後要更多時段才會說「乾淨回來了」。"),
+    ], className="pg-help")], className="pg-optional-tools")
+    return html.Div([title, intro, *_reentry_warnings(ev, fwer_on=fwer_on, fpr_high=fpr_high),
+                     html.P(stats, style={"fontWeight": 600, "margin": "6px 0 2px"}),
+                     html.P("建模用的正常基準段不判定。", className="pg-help"),
+                     table, more, foot, names], style=box)
+
+
 def segment_rule_note(result, *, line_name=None):
     """資料管理報告的分段規則（2026-10 使用者裁決 3）：舊報告封存不變，註明當時規則；新報告寫出停機門檻。
 
@@ -865,7 +1068,7 @@ def acceptance_card(acc, criteria):
     else:
         where = _row_runs_text(outside.get("row_runs"))
         if outside.get("includes_clean_reentry"):
-            where += "，含換線後乾淨回來的段"
+            where += "，含換產品之後的已確認正常資料"  # P1-6 A2：與換線回來判定的「乾淨回來了」區分（真值正常資料）
         out_label += [html.Small(where, style=small_font),
                       html.Small("段外資料隨所選基準段不同而不同，不同選段的數字不能直接比較", style=small_font)]
         out_dec = act.fpr_view(outside, 2)["denom"]
@@ -1117,7 +1320,7 @@ def fwer_note(rule, *, acc=None, alarm_count=2, blocked=False, window=None, half
         body += [html.P("這個模型的「加強檢查」已開啟：除了一般檢查，還會比對儀表之間的關係有沒有慢慢走樣。"),
                  html.P(f"依據：這條線的資料前後不相依，加強檢查的統計比較不受基準段長度影響。建模時用正常時段試算每段約 "
                         f"{secs} 秒，未超過上限 {cap:g} 秒；出現告警的時段約 2 倍。"),
-                 html.P(own + "（在 TEP 模擬資料上，開啟後換線乾淨回來的時段持續告警平均約多 4 個百分點。）"),
+                 html.P(own + "（在 TEP 模擬資料上，開啟後換線後真值正常的時段持續告警平均約多 4 個百分點。）"),
                  html.P(same)]
     elif code == "iid_slow":
         body += [html.P("這個模型的「加強檢查」沒有開，是系統依建模時的計算時間自動判斷的，不是故障。"),

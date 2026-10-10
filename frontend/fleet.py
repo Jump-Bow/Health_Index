@@ -80,15 +80,19 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
             from health_index.deploy import policy
             eff = policy.resolve(workspace_dir, "stop_gap_minutes", policy.line_ref(history.get("process")))
             gap, src = eff["value"], eff["source"]
+        # P1-6（A2）：換線回來判定的證據等級用這個模型紀錄的驗收紀錄與啟用方式（查不到＝None＝未驗證，保守）
+        rec = next((m for m in history.get("models") or [] if m.get("id") == asset.get("current_model_id")), None) or {}
         tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=None, max_windows=max_windows,
-                                 stop_gap_minutes=gap, stop_gap_source=src, line_name=asset.get("display_name"))
+                                 stop_gap_minutes=gap, stop_gap_source=src, line_name=asset.get("display_name"),
+                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
         realtime = {"points": tl["points"], "n_alarms": tl["n_alarms"], "window": tl["window"],
                     "has_y_mapping": tl["has_y_mapping"], "product": tl["product"],
                     "n_quality_alarms": tl.get("n_quality_alarms", 0),
                     "current_health": asset["health"], "current_status": asset["status"],
                     "pending": asset.get("pending", False), "evidence_time": asset.get("evidence_time")}
         for key in ("n_excluded_windows", "n_excluded_by_reason", "n_short_gaps", "unconfirmed_segments", "model_grades",
-                    "thin_training_grades", "warnings", "stop_gap_minutes", "stop_gap_source", "persistence_k"):
+                    "thin_training_grades", "warnings", "stop_gap_minutes", "stop_gap_source", "persistence_k",
+                    "reentries", "reentry_unavailable", "reentry_evidence", "subsampled"):
             if key in tl:
                 realtime[key] = tl[key]
     else:
@@ -138,23 +142,28 @@ def _source_section(detail, result=None, actor=None):
 
 
 def realtime_figure(rt: dict) -> go.Figure:
-    """線上即時健康記錄圖：逐窗健康折線，marker 依 persisted_alarm 上色（紅告警/綠健康）。"""
+    """線上即時健康記錄圖：逐窗健康折線，marker 依告警結果上色（``workbench.point_colors``，與異常證據同一套）。
+    P1-6（A2）：hover 寫換線回來判定的短標籤（不再寫真值 region）；回歸段起點畫實線並標註（取代該處的段落虛線），
+    回歸期淡灰底（``workbench.reentry_marks``，只靠 point 自己的欄位）。"""
+    from frontend import workbench as wb
     fig = go.Figure()
     pts = rt.get("points", [])
     xs = list(range(1, len(pts) + 1))
-    ys = [p["health_index"] for p in pts]
-    colors = [_BAD if p["persisted_alarm"] else "#946200" if p.get("raw_alarm") else
-              "#637080" if p.get("status") == "unavailable" else _OK for p in pts]
+    ys = [p.get("health_index") for p in pts]
+    colors = wb.point_colors(pts)
     # P1-M6（§9.2）：即時線每段標示是哪個模型版本、哪個停機門檻評的
-    custom = [[p["region"], p.get("spe_mean"), p.get("ts") or "",
+    custom = [[f"換線回來：{p['reentry_zh']}" if p.get("reentry_zh") else "", p.get("spe_mean"), p.get("ts") or "",
                f"{p['model_label']}｜停機門檻 {float(p['stop_gap_minutes']):g} 分鐘"
                if p.get("model_label") and p.get("stop_gap_minutes") is not None else ""] for p in pts]
     fig.add_trace(go.Scatter(
         x=xs, y=ys, mode="lines+markers", name="健康指標",
         line={"color": "#999"}, marker={"color": colors, "size": 8}, customdata=custom,
-        hovertemplate="窗 %{x}<br>健康度 %{y:.3f}<br>區段 %{customdata[0]}　SPE %{customdata[1]}"
+        hovertemplate="窗 %{x}<br>健康度 %{y:.3f}<br>SPE %{customdata[1]}　%{customdata[0]}"
                       "<br>%{customdata[2]}<br>%{customdata[3]}<extra></extra>"))
+    starts = set(wb.reentry_marks(fig, pts, x_of=lambda i: i + 0.5, x_end_of=lambda i: i + 1.5))
     for i in range(1, len(pts)):  # 2026-10 P0-8：換產品／停機處畫虛線斷開（只加形狀，不動 trace 與下鑽 index）
+        if i in starts:  # P1-6（A2）：回歸段起點已畫實線＋標註，同一個 x 不疊兩條
+            continue
         a, b = pts[i - 1].get("segment"), pts[i].get("segment")
         if (a is not None and b is not None and a != b) or (rt.get("live") and pts[i].get("new_segment")):
             fig.add_vline(x=i + 0.5, line_dash="dot", line_color="#94a3b8")
@@ -263,7 +272,9 @@ def _section(title: str, body) -> html.Div:
                     style={"borderTop": "1px solid #eef0f4", "paddingTop": "8px"})
 
 
-def _realtime_view(rt: dict) -> html.Div:
+def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None) -> html.Div:
+    """歷史健康趨勢一節。P1-6（A2）：在口徑說明之後放「換線回來的那一段」（與異常證據共用 ``workbench.reentry_block``）；
+    新參數都是有預設值的關鍵字參數（既有呼叫只傳 rt）。incidents／monitor_status 留給批次 A3 的待辦欄。"""
     if "unavailable" in rt:
         fix = None
         if rt.get("stop_gap_fix"):  # P1-0：停機門檻不大於取樣間隔 → 一鍵到這條線的設定處
@@ -288,8 +299,13 @@ def _realtime_view(rt: dict) -> html.Div:
                          style={"color": "#946200", "fontSize": "13px"})] if rt.get("pending") else [])
     if rt.get("live") and rt.get("current_status") in ("stale", "data_unavailable") and rt.get("stale_reason"):
         pending.append(html.Div(rt["stale_reason"], style={"color": "#946200", "fontSize": "13px"}))
-    return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True), html.Div(period, className="pg-help"),
-                     dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False})])
+    sampled = (html.P("圖上只畫部分時段，太短的換線回來段可能看不到，請以上方表格為準。", className="pg-help")
+               if rt.get("subsampled") and rt.get("reentries") else None)
+    return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True),
+                     wb.reentry_block(rt, fwer_on=fwer_on, fpr_high=fpr_high, incidents=incidents,
+                                      monitor_status=monitor_status, stream=bool(rt.get("live"))),
+                     html.Div(period, className="pg-help"),
+                     dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False}), sampled])
 
 
 def _alarm_history_view(alarms: list) -> html.Div:
@@ -378,6 +394,14 @@ def _model_info_view(history: dict) -> html.Div:
     return html.Div(lines)
 
 
+def _reentry_flags(history) -> dict:
+    """「換線回來的那一段」的加強檢查／誤報提醒依現役模型紀錄（P1-6 A2；查不到＝不顯示這兩句）。"""
+    from frontend import workbench as wb
+    cur = (history.get("process") or {}).get("current_model_id")
+    m = next((x for x in history.get("models") or [] if x.get("id") == cur), None)
+    return wb.reentry_model_flags(m, history.get("criteria"))
+
+
 def _unverified(m) -> bool:
     """模型紀錄是「啟用為現役（效能未驗證）」（P1-M4b，使用者裁決 Q-M1 (b)）。"""
     from health_index.deploy.activation import is_unverified
@@ -420,8 +444,9 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
                 html.Button("查看異常證據與完整趨勢", id={"type": "open-model", "pid": detail["process_id"]}, n_clicks=0,
                             className="pg-button primary") if "unavailable" not in detail["realtime"] else None,
                 _realtime_view(detail["realtime"])]))
-        parts = [x for x in (panel, live, section) if x is not None]
-        return html.Div(parts) if len(parts) > 1 else panel
+        from frontend import workbench as wb  # P1-6（A2，§8.6）：套用線的封存證據不判定換線回來，明講
+        note = html.P(wb.REENTRY_WORKSPACE_NOTE, className="pg-help")
+        return html.Div([x for x in (panel, note, live, section) if x is not None])
     if 'workspace_error' in detail:
         from frontend import workbench as wb
         title = '判斷規則設定檔無法讀取' if detail.get('policy_error') else '目前使用版本無法讀取'
@@ -447,7 +472,7 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         _unverified_note(detail["model_info"]),
         _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
-        _section("歷史健康趨勢", _realtime_view(detail["realtime"])),
+        _section("歷史健康趨勢", _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]))),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
         _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),

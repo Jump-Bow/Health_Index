@@ -192,7 +192,8 @@ def test_tw3_tw4_tw5_tw12_every_call_point_works_and_acceptance_is_honest(own):
     bundle = load(bpath)
     assert bundle.applicable_products == ["A"] and bundle.provenance == prov
     tl = demo.score_timeline(bpath, name, stop_gap_minutes=240, stop_gap_source="line")
-    assert tl["all_points"] and not {pt["region"] for pt in tl["all_points"]} & {"golden", "clean_reentry", "drift"}
+    # 期望值改變（P1-6 A2）：時間線整個不再帶 region（原本斷言自家資料不會被貼上真值標籤；現在任何資料都沒有這個欄）
+    assert tl["all_points"] and not any("region" in pt for pt in tl["all_points"])
     first = tl["all_points"][0]
     demo.window_detail(bpath, name, first["start"], first["end"])
     rep = acceptance_from_dataset(name, window=W, golden=(70, 190), policy=snap)
