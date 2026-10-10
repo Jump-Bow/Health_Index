@@ -75,9 +75,33 @@ def checks_view(report):
     return out
 
 
-def plan_token(plan, chosen):
-    """預覽的憑證：首頁資料時間會倒退，或無法判斷會不會倒退（P0 收尾，使用者裁決）時，套用前必須勾選確認。"""
-    return dict(id=plan['id'], selection=chosen, time_regression=bool(plan.get('time_regression')))
+def plan_token(plan, chosen, target_revision=None):
+    """預覽的憑證：首頁資料時間會倒退，或無法判斷會不會倒退（P0 收尾，使用者裁決）時，套用前必須勾選確認。
+    G1 §1.3：另記這是回退還是套用、目標版本（回退＝回退到的那一版；套用＝新的一版，與 commit_change 同一個編號規則
+    max(1, 目前版本 + 1)），給最終鈕寫「以 某某 的名義回退到 rN／套用 rN」。"""
+    action = plan.get('action')
+    if target_revision is None and action != 'rollback' and plan.get('expected_revision') is not None:
+        target_revision = max(1, int(plan['expected_revision']) + 1)
+    return dict(id=plan['id'], selection=chosen, time_regression=bool(plan.get('time_regression')),
+                action=action, target_revision=target_revision)
+
+
+COMMIT_IDLE_LABEL = '確認套用預覽的變更'
+
+
+def commit_button(plan, confirmation, actor, note, ack):
+    """「套用／回退使用版本」最終鈕（G1 §1.3）：(停用, 文字, className)。已是預覽→勾選→套用三步，不另加紅框；兩種都紅，
+    文字依預覽寫回退或套用、目標版本與姓名，同一顆鍵不會把回退當套用。停用條件同原本（預覽、勾選、姓名、理由、時間確認）。"""
+    acknowledged = not (plan or {}).get('time_regression') or 'yes' in (ack or [])  # 會倒退或無法判斷都要勾選確認
+    disabled = not (plan and 'yes' in (confirmation or []) and str(actor or '').strip() and str(note or '').strip()
+                    and acknowledged)
+    cls = 'pg-button danger'
+    if not plan:
+        return disabled, COMMIT_IDLE_LABEL, cls
+    rev = plan.get('target_revision')
+    rev_text = f'r{rev}' if rev is not None else '預覽的版本'
+    action = f'回退到 {rev_text}' if plan.get('action') == 'rollback' else f'套用 {rev_text}'
+    return disabled, wb.danger_label(actor, action), cls
 
 
 def ack_options(plan):
@@ -200,7 +224,7 @@ def layout():
             dcc.Checklist(id='rv-ack-regression', options=[dict(label='我了解首頁資料時間會倒退到較早的時段', value='yes')],
                           value=[], style={'display': 'none'}),  # 文字依預覽（會倒退／無法判斷）由 prepare 換掉
             dcc.Checklist(id='rv-confirm', options=[dict(label='已核對預覽：這是離線回播，效能未驗證，不是現役模型。', value='yes')], value=[]),
-            html.Button('確認套用預覽的變更', id='rv-commit', disabled=True, className='pg-button primary'),
+            html.Button(COMMIT_IDLE_LABEL, id='rv-commit', disabled=True, className='pg-button danger'),
             html.Div(id='rv-commit-message', role='status'),
         ], className='dm-section'),
     ], id='rv-panel', style={'display': 'none'})
@@ -439,7 +463,8 @@ def register(app, *, data_dir, registry_path, models_dir):
                 if not report: raise ValueError('請先選已保存的驗證報告。')
                 if store.validation(report)['process_id'] != pid: raise ValueError('報告所屬產線不同，不能跨產線套用。')
                 plan = store.prepare_change(registry_path, models_dir, validation_id=report, role=role)
-            token = plan_token(plan, selection(report, role, pid, history))
+            token = plan_token(plan, selection(report, role, pid, history),
+                               target['revision'] if ctx.triggered_id == 'rv-rollback' else None)
             ack_style = {} if token['time_regression'] else {'display': 'none'}
             return token, preview_view(plan), [], ack_style, [], ack_options(plan)
         except Exception as exc:
@@ -454,8 +479,14 @@ def register(app, *, data_dir, registry_path, models_dir):
     @app.callback(Output('rv-commit', 'disabled'), Input('rv-plan', 'data'), Input('rv-confirm', 'value'), Input('rv-actor', 'value'),
                   Input('rv-note', 'value'), Input('rv-ack-regression', 'value'))
     def allow(plan, confirmation, actor, note, ack):
-        acknowledged = not (plan or {}).get('time_regression') or 'yes' in (ack or [])  # 會倒退或無法判斷都要勾選確認
-        return not (plan and 'yes' in (confirmation or []) and str(actor or '').strip() and str(note or '').strip() and acknowledged)
+        return commit_button(plan, confirmation, actor, note, ack)[0]
+
+    @app.callback(Output('rv-commit', 'children'), Output('rv-commit', 'className'),
+                  Input('rv-plan', 'data'), Input('rv-actor', 'value'))
+    def commit_label(plan, actor):
+        """G1 §1.3：最終鈕文字跟著預覽（回退／套用＋版本）與執行人；紅色。只改文字，不碰資料。"""
+        _disabled, label, cls = commit_button(plan, ['yes'], actor, 'x', ['yes'])
+        return label, cls
 
     @app.callback(Output('rv-commit-message', 'children'), Output('registry-refresh', 'data', allow_duplicate=True),
         Output('dm-refresh', 'data', allow_duplicate=True), Input('rv-commit', 'n_clicks'), State('rv-plan', 'data'),

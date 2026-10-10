@@ -1,4 +1,6 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
+import json
+
 from dash import dcc, html, Output
 from health_index.deploy import catalog, policy
 from health_index.deploy.activation import (ACTIVATE_UNVERIFIED, CAN_ACTIVATE_UNVERIFIED, EVIDENCE_FLAG,
@@ -106,14 +108,150 @@ def channel_status(result):
     return "未觸發", "healthy", "目前可判讀範圍內未觸發告警"
 
 
-BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check')
+BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check',
+                   # 畫面流程定稿 G1（§1.1）：補進鎖定的長計算，每個用自己的 op（短的不能解鎖長的）
+                   "auto_golden", "upload", "parse", "save_snapshot", "source_bind", "bw_convert",
+                   "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview")
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
+
+# 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
+# 規則一句話：你自己按下去的短計算才鎖整頁（page_lock＝True）；超過 1 分鐘的計算與一開程式就跑的計算只鎖自己的工具
+# （page_lock＝False，頂端仍寫在算什麼、已等幾秒）。通常時間只寫有實測出處的（附在該行註解），其餘 None，只顯示已等
+# 秒數，不編數字（Rule 12）。replay（回播）在 L1 合併產線頁才改成不鎖整頁；這一批維持原本的整頁鎖。
+BUSY_LABELS = {
+    "build": ("建立模型並驗收", None, True),
+    "fwer_preview": ("試算加強檢查會不會開", None, True),
+    "replay": ("回播這條線的歷史資料", None, True),
+    "window": ("計算這個時段的詳細指標", None, True),
+    "event": ("載入這件待辦的異常證據", None, True),
+    "load": ("載入批次資料", None, True),
+    "cut": ("切分批次", None, True),
+    "dqi": ("檢查資料品質", None, True),
+    "fit": ("建立批次模型", None, True),
+    "score": ("評分批次", None, True),
+    "quick": ("建立批次品質模型", None, True),
+    "save_batch": ("保存批次分析", None, True),
+    "data_check": ("檢查這份資料", None, True),
+    "candidate_fit": ("建立候選模型", None, True),
+    "candidate_compare": ("比較候選與原模型", None, True),
+    "validation": ("執行工程驗證", None, True),
+    "version_preview": ("預覽使用版本的變更", None, True),
+    "version_change": ("套用使用版本的變更", None, True),
+    "monitor_check": ("立即檢查這條線", None, True),
+    "auto_golden": ("重新自動挑選正常基準段", "通常約 15 秒", True),  # 出處：14.7 秒（ux_issues T3；畫面流程定稿 §1.1）
+    "upload": ("讀取上傳的檔案", "10 萬列約 15–20 秒", True),  # 出處：Excel 10 萬列 15–20 秒（審查報告 §3.2）
+    "parse": ("讀取檔案內容與欄位", "10 萬列約 15–20 秒", True),  # 出處：同 upload（審查報告 §3.2）
+    "save_snapshot": ("保存資料版本", "10 萬列約 15–20 秒", True),  # 出處：同 upload（審查報告 §3.2）
+    "source_bind": ("設定這條線的資料來源", None, True),
+    "bw_convert": ("開始轉換計算", None, True),
+    "segview": ("比較歷史時段", "小波法約 6 分鐘、穩態偵測約 12 秒", False),  # 出處：小波 351.6 秒、穩態 11.9 秒（p2_ux_critic U10）
+    # API 的等待時間不寫固定上限（定稿 §1.1 表中「最壞約 120 秒」是「立即檢查」monitor_check 的最壞情況，不適用這三項）。
+    "api_test": ("向 API 試抓資料", "只發一次請求、不重試，約 10 秒沒有回應就停止", False),  # 出處：ingest.test_spec（timeout_s=10、retries=0）
+    "api_pull": ("向 API 抓資料並存成資料版本", "每 24 小時的資料發一次請求，範圍越長越久", False),  # 出處：ingest.pull_history（每段 24 小時）
+    "wiz_api_pull": ("向 API 抓一段歷史資料", "每 24 小時的資料發一次請求，範圍越長越久", False),  # 出處：同 api_pull
+    "dataset_preview": ("載入資料預覽", None, False),
+}
 
 
 def busy_controls(operation):
     """Freeze interaction while a request owns the current configuration."""
     # Separate owners prevent a short callback from unlocking an unfinished long one.
     return [(Output(f"ui-busy-{operation}", "data"), True, False)]
+
+
+# ---------------- 畫面流程定稿 G1 §1.2：目前使用者（姓名只輸入一次） ----------------
+# 姓名來源集中在這一處（使用者裁決 Q1）：所有 callback 一律用 ``State(*CURRENT_USER)``／``Input(*CURRENT_USER)`` 讀，
+# 不各自去找頁首欄位。11 月改接 Windows AD 時，只要把 ``current_user_box`` 換成由伺服器帶入的元件、改這個常數
+# （例如 ("current-user", "data")），其他地方不用動。
+CURRENT_USER = ("current-user", "value")
+USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶入的欄位一起清除
+# 會帶入目前使用者的姓名欄（理由、說明、門檻值、勾選框一律不帶入）。靜態＝版面一開始就有的 id；pattern＝動態產生的
+# 表單（type 名稱）。T-N3 以 id 規則掃版面與動態畫面核對這兩份名單，漏一欄就紅。
+PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
+                  "wiz-api-by", "dm-api-by")
+PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
+                   "del-proc-actor", "restore-proc-actor")
+
+
+def current_user_box():
+    """頁首「目前使用者」：自己填的名字（不是登入），只記在這個瀏覽器分頁（Dash 內建 persistence＝session）。"""
+    return html.Div([
+        html.Label("目前使用者", htmlFor=CURRENT_USER[0]),
+        dcc.Input(id=CURRENT_USER[0], type="text", debounce=True, persistence=True, persistence_type="session",
+                  placeholder="姓名或工號"),
+        html.Small(f"自己填的名字，不是登入；只記在這個分頁（用新分頁打開要重填；瀏覽器「複製分頁」會一起帶過去），"
+                   f"{USER_IDLE_MINUTES} 分鐘沒有操作會自動清除"),
+        html.Div(id="current-user-note", role="status"),
+    ], className="pg-current-user")
+
+
+def prefill_value(current, previous, field):
+    """一個姓名欄要不要換成目前使用者（§1.2）：欄位空白，或欄位值等於「上一位目前使用者」（代表沒人改過）→ 換成目前
+    使用者（目前使用者被清空時一起清空）；有人刻意改成別的名字 → 不動。"""
+    field = "" if field is None else str(field)
+    if field.strip() == "" or (previous is not None and field == str(previous)):
+        return "" if current is None else str(current)
+    return field
+
+
+# ---------------- 畫面流程定稿 G1 §1.3：危險動作 ----------------
+def danger_label(actor, action):
+    """危險動作最終鈕的文字：「以 王小明 的名義移除「1號反應器」」；姓名空白 →「請先填姓名，再移除…」（按鈕同時停用）。"""
+    actor = str(actor or "").strip()
+    return f"以 {actor} 的名義{action}" if actor else f"請先填姓名，再{action}"
+
+
+def danger_button(action, id, actor, *, disabled=False):
+    """紅色最終鈕（會執行寫入）。姓名空白時停用；名字由 demo_app 的 clientside callback 跟著姓名欄即時更新（只改文字）。"""
+    return html.Button(danger_label(actor, action), id=id, n_clicks=0, className="pg-button danger",
+                       disabled=bool(disabled) or not str(actor or "").strip())
+
+
+def danger_action(summary, consequence, body):
+    """兩步危險動作（§1.3）：平常只看到「〔動作〕…」；按下展開紅框（預設收起），寫後果（白話、照實）、姓名等欄位與紅色
+    最終鈕。用 html.Details 展開，不另寫 callback（Rule 2）。"""
+    return html.Details([html.Summary(summary),
+                         html.Div([html.P(consequence, className="pg-danger-consequence"), *body],
+                                  className="pg-danger-box")], className="pg-danger")
+
+
+# ---------------- 畫面流程定稿 G1 §1.4：做完一步自動捲到結果（沿用 event-focus 的做法） ----------------
+# 結果區名單（T-S1 的期望值）。判斷規則的「已儲存」訊息不列：它就貼在剛按的儲存鈕下方（P0 收尾），本來就在視窗內；
+# 產線頁的 line-evidence 在 L1／L3 才出現。
+AUTOSCROLL_TARGETS = ("build-result", "fwer-preview-result", "golden-readout",
+                      "dm-upload-message", "dm-parse-message", "dm-save-message", "dm-eval-message",
+                      "cw-fit-message", "cw-compare-message", "rv-report-body", "rv-preview", "rv-commit-message",
+                      "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
+                      "window-detail", "event-evidence")
+
+
+def autoscroll_js(target):
+    """結果區內容變了之後捲過去（clientside 函式字串）。三個條件：所屬畫面可見、不在整頁鎖定中、容器頂端不在視窗內。
+
+    內容在整頁鎖定中更新時先記下「待捲」，等解鎖（pg-controls 的 className 變回 'pg-controls'）再捲；其他結果區不會
+    因為別人解鎖而捲（只捲自己內容變過的）。自動刷新不會改這些容器，所以不會亂捲。實際行為只能在瀏覽器驗證。"""
+    return ("""function(children, controlClass) {
+    var id = %s;
+    var w = window, cc = w.dash_clientside.callback_context || {};
+    var pending = w._pgScrollPending = w._pgScrollPending || {};
+    var byChildren = (cc.triggered || []).some(function(t) { return t && t.prop_id === id + '.children'; });
+    if (byChildren) pending[id] = !!children && !(Array.isArray(children) && !children.length);
+    // 條件二：不在整頁鎖定中（鎖定中先記下，解鎖再捲）
+    if (!pending[id] || controlClass !== 'pg-controls') return w.dash_clientside.no_update;
+    pending[id] = false;
+    requestAnimationFrame(function() {
+        var el = document.getElementById(id);
+        // 條件一：所屬畫面可見（隱藏畫面裡的元素沒有 client rect）
+        if (!el || !el.getClientRects().length) return;
+        // 條件三：容器頂端不在視窗內才捲（本來看得到就不動）
+        var top = el.getBoundingClientRect().top;
+        if (top >= 0 && top < w.innerHeight) return;
+        el.scrollIntoView({block: 'start'});
+        if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+        el.focus({preventScroll: true});
+    });
+    return w.dash_clientside.no_update;
+}""" % json.dumps(target))
 
 
 def window_guidance(detail):
@@ -184,7 +322,9 @@ def legacy_next(step, bundle, features):
 def shell(old_layout):
     screens = [c for c in old_layout.children if str(getattr(c, "id", "")).startswith("scr-")]
     stores = [c for c in old_layout.children if getattr(c, "id", None) and c not in screens]
-    return html.Div(stores + [dcc.Store(id=f"ui-busy-{op}", data=False) for op in BUSY_OPERATIONS] + [
+    extra = [dcc.Store(id="current-user-prev")]  # G1 §1.2：上一位目前使用者（判斷欄位是不是沒人改過的帶入值）
+    extra += [dcc.Store(id=f"pg-scroll-{t}") for t in AUTOSCROLL_TARGETS if t != "event-evidence"]  # §1.4 捲動的輸出
+    return html.Div(stores + extra + [dcc.Store(id=f"ui-busy-{op}", data=False) for op in BUSY_OPERATIONS] + [
         html.Div(id="ui-busy-message", role="status", **{"aria-live": "polite"}), html.Div([
         html.A("跳至主要內容", href="#pg-main", className="pg-skip"),
         html.Aside([
@@ -201,7 +341,8 @@ def shell(old_layout):
         ], className="pg-sidebar"),
         html.Main([
             html.Header([html.Div(id="pg-page-title"),
-                         html.Span("歷史資料／模擬", className="pg-mode-tag")], className="pg-topbar"),
+                         html.Div([current_user_box(), html.Span("歷史資料／模擬", className="pg-mode-tag")],
+                                  className="pg-topbar-right")], className="pg-topbar"),
             html.Div(id="pg-page-subtitle", className="pg-page-subtitle"),
             *screens,
             html.Footer("ProcessGuard · 虛擬量測提供判讀證據，處置由工程師依現場程序確認。", className="pg-footer"),
@@ -400,9 +541,12 @@ def _audit_line(a):
     return f"{a['at']} · {a['by']} · {label}{where}：{old} → {new}{extra} · 理由：{a['reason']}"
 
 
-def _line_rule_block(state, lines, saved):
+def _line_rule_block(state, lines, saved, actor=None):
     """「各產線的停機門檻」子區塊（P1-0 §4.1）。lines＝``demo_app._policy_panel`` 準備的資料：
-    {options, focus, focus_info, overview, n_default, registry_error}。"""
+    {options, focus, focus_info, overview, n_default, registry_error}。actor＝目前使用者（G1 §1.2：修改人欄帶入）。
+
+    G1 §1.3：「這條線改回用全系統預設」與「清除」是危險動作——先展開紅框看後果，紅色最終鈕寫明以誰的名義；姓名與理由
+    沿用上方表單的修改人與理由欄。"""
     key = "stop_gap_minutes"
     g = state["values"][key]["value"]
     parts = [html.Strong("各產線的停機門檻")]
@@ -431,11 +575,18 @@ def _line_rule_block(state, lines, saved):
         dcc.Input(id={"type": "policy-line-value", "key": key}, type="number", value=None,
                   min=policy.SETTINGS[key].minimum, max=policy.SETTINGS[key].maximum, placeholder="停機門檻（分鐘）",
                   style={"width": "140px"}),  # 不預填建議值（避免直接按儲存；設計 §4.1）
-        dcc.Input(id={"type": "policy-line-actor", "key": key}, type="text", placeholder="修改人姓名／工號"),
+        dcc.Input(id={"type": "policy-line-actor", "key": key}, type="text", placeholder="修改人姓名／工號",
+                  value=actor or ""),
         dcc.Input(id={"type": "policy-line-reason", "key": key}, type="text", placeholder="修改理由（必填）",
                   style={"width": "240px"}),
-        button("儲存這條線的設定", {"type": "policy-line-save", "key": key}, primary=True),
-        button("這條線改回用全系統預設", {"type": "policy-line-reset", "key": key})], className="pg-toolbar"))
+        button("儲存這條線的設定", {"type": "policy-line-save", "key": key}, primary=True)], className="pg-toolbar"))
+    focus = next((o["label"] for o in lines.get("options") or [] if o.get("value") == lines.get("focus")), None)
+    parts.append(danger_action(
+        "這條線改回用全系統預設…",
+        f"選定的線不再用自己的停機門檻，改用全系統預設（目前 {g:g} 分鐘）：這條線的告警、待辦與停機判斷立即依新值計算，"
+        "已建模型的驗收數字不重算。姓名與理由用上方的修改人與理由欄。",
+        [html.Div(danger_button(_line_reset_action(focus), {"type": "policy-line-reset", "key": key}, actor),
+                  className="pg-toolbar")]))
     parts.append(html.Div(lines.get("focus_info"), id={"type": "policy-line-current", "key": key}, className="pg-help"))
     parts.append(html.Div(notice("已儲存", saved["text"]) if (saved or {}).get("key") == LINE_FEEDBACK_KEY else None,
                           id={"type": "policy-line-feedback", "key": key}, role="status"))
@@ -444,7 +595,7 @@ def _line_rule_block(state, lines, saved):
         srows = [html.Tr([html.Td(f"{it.get('display_name') or it['id']}（{it['id']}，{shown_time(it['created_at']) or it['created_at']}）"),
                           html.Td(f"{it['values'][key]['value']:g} 分鐘" if key in it["values"] else "—"),
                           html.Td(it["why"]),
-                          html.Td(button("清除", {"type": "policy-line-clear", "pid": it["id"]}))]) for it in stale]
+                          html.Td(_stale_clear(it, actor))]) for it in stale]
         parts.append(html.Div([html.Strong("沒有產線在使用的設定"),
                                html.Small("清除需填姓名與理由（用上方表單的修改人與理由欄）。"),
                                html.Table([html.Thead(html.Tr([html.Th(x) for x in
@@ -455,11 +606,36 @@ def _line_rule_block(state, lines, saved):
     return html.Div(parts, id="policy-stopgap-lines", className="pg-policy-lines")
 
 
-def policy_panel(state, *, error=None, saved=None, lines=None):
+def _line_reset_action(name):
+    """「改回全系統預設」最終鈕的動作文字（名字由 clientside 依下拉選的線即時更新，見 demo_app）。"""
+    return f"把「{name}」改回全系統預設" if name else "把這條線改回全系統預設"
+
+
+def _stale_clear(it, actor):
+    """殘留設定的「清除」（G1 §1.3 兩步紅框）：只刪這筆沒有產線在用的設定，產線本身與待辦不受影響。"""
+    name = it.get("display_name") or it["id"]
+    return danger_action("清除…", f"刪除「{name}」這筆沒有產線在使用的停機門檻設定（會留修改紀錄）；之後若還原同一條線，"
+                                 "它會改用全系統預設。姓名與理由用上方的修改人與理由欄。",
+                         [dcc.Store(id={"type": "policy-line-clear-label", "pid": it["id"]}, data={"name": name}),
+                          danger_button(f"清除「{name}」的停機門檻設定", {"type": "policy-line-clear", "pid": it["id"]},
+                                        actor)])
+
+
+def _global_scope_note(lines):
+    """G1 §1.3 末：全系統預設儲存前，按鈕上方寫會影響幾條線（另設門檻的線不受影響）。不是危險動作，不塗紅。"""
+    if lines.get("registry_error"):
+        return None
+    n_own = len((lines.get("overview") or {}).get("in_use") or [])
+    return html.Div(f"儲存全系統預設會影響 {lines.get('n_default', 0)} 條線"
+                    f"（另有 {n_own} 條線用自己的設定，不受影響）。", className="pg-help")
+
+
+def policy_panel(state, *, error=None, saved=None, lines=None, actor=None):
     """「判斷規則設定」區塊（監控設定頁）：每條規則的白話說明、預設值、目前值與修改紀錄；修改需填姓名與理由。
 
     saved＝剛儲存成功的 {key, text}：重畫時把「已儲存」放回那一項的按鈕下方（P0 收尾）。
-    lines（P1-0）＝各產線停機門檻子區塊的資料（見 ``_line_rule_block``）；None＝不顯示子區塊（例如單元測試的舊呼叫）。"""
+    lines（P1-0）＝各產線停機門檻子區塊的資料（見 ``_line_rule_block``）；None＝不顯示子區塊（例如單元測試的舊呼叫）。
+    actor（G1 §1.2）＝目前使用者：修改人欄產生時就帶入（理由不帶入）。"""
     head = [html.H3("判斷規則設定"),
             html.P("這些數值會直接改變告警判斷。修改後，首頁、產線明細、異常證據與之後的資料管理檢查都會改用新值；"
                    "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。"
@@ -479,9 +655,11 @@ def policy_panel(state, *, error=None, saved=None, lines=None):
             html.Strong(title), html.P(item["help"], className="pg-help"),
             html.Div(f"預設 {item['default']:g} {unit}；目前 {item['value']:g} {unit}" + ("（全系統預設）" if per_line else "")),
             html.Small(last),
+            _global_scope_note(lines) if per_line and lines is not None else None,
             html.Div([dcc.Input(id={"type": "policy-value", "key": key}, type="number", value=item["value"],
                                 min=item["minimum"], max=item["maximum"], debounce=True, style={"width": "120px"}),
-                      dcc.Input(id={"type": "policy-actor", "key": key}, type="text", placeholder="修改人姓名／工號"),
+                      dcc.Input(id={"type": "policy-actor", "key": key}, type="text", placeholder="修改人姓名／工號",
+                                value=actor or ""),
                       dcc.Input(id={"type": "policy-reason", "key": key}, type="text", placeholder="修改理由（必填）",
                                 style={"width": "280px"}),
                       button("儲存全系統預設" if per_line else "儲存", {"type": "policy-save", "key": key}, primary=True)],
@@ -489,7 +667,7 @@ def policy_panel(state, *, error=None, saved=None, lines=None):
             # P0 收尾：儲存結果貼在這一項的按鈕下方（原本在整個區塊最後，按了看不到）
             html.Div(notice("已儲存", saved["text"]) if (saved or {}).get("key") == key else None,
                      id={"type": "policy-item-feedback", "key": key}, role="status"),
-            _line_rule_block(state, lines, saved) if per_line and lines is not None else None,
+            _line_rule_block(state, lines, saved, actor) if per_line and lines is not None else None,
         ], className="pg-policy-item"))
     audit = state.get("audit") or []
     history = html.Details([html.Summary(f"修改紀錄（{len(audit)} 筆）"), html.Ul([
@@ -1077,7 +1255,7 @@ def _pending_next_step(pv):
 
 
 def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound=False, where="history",
-                     last_actor=None):
+                     actor=None):
     """啟用區（2026-10 第三步 3c；設計 §8.5）：精靈第④關與版本紀錄頁共用。
 
     一律依**目前**判斷規則（criteria）即時重算 ``activation.describe``，不讀建模當時的卡片或紀錄裡的 fpr_ok／passed；
@@ -1088,6 +1266,9 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     P1-M4b 收尾：按鈕在勾選之前停用（``demo_app._ack_gate`` 依勾選切換；registry 仍拒絕，雙重把關）；不能啟用時，可豁免的
     「偵測力未驗證」與真正擋住的原因分開寫（「不能啟用」清單＝registry ``ActivationBlocked`` 列的原因）；已啟用的
     效能未驗證現役也標「效能未驗證」。
+    G1（§1.2、§1.3）：啟用人欄帶入目前使用者 actor（原本是這台瀏覽器記住的上一次啟用人，退場）；啟用鈕紅色、文字寫
+    版本與姓名（「以 王小明 的名義把 v4 設為現役」），姓名空白時停用；已有姓名、理由與勾選關卡，不再包一層紅框，
+    後果寫在按鈕正上方。``activate-meta`` 記可不可以啟用，給 ``demo_app._ack_gate`` 與按鈕文字的 clientside 用。
     """
     from health_index.deploy import activation as act
     mid = m["id"]
@@ -1172,17 +1353,23 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     # P1-M4b：勾選框一律跟輸入框、按鈕一起出現（_activate 用 ALL 依序對應）；不是效能未驗證啟用時隱藏、不勾
     ack = dcc.Checklist(id={"type": "activate-ack", **key}, options=[{"label": act.UNVERIFIED_ACK_TEXT, "value": "yes"}],
                         value=[], style={} if unverified else {"display": "none"})
+    action = f"把 v{m['version']} " + (ACTIVATE_UNVERIFIED if unverified else "設為現役")
+    if allowed:  # G1 §1.3：後果寫在按鈕正上方
+        parts.append(html.Div(f"按下後，首頁、產線明細、異常證據與自動監控改用 v{m['version']}"
+                              + (f"，各處標「{act.PERFORMANCE_UNVERIFIED}」" if unverified else "")
+                              + "；畫面上沒有一鍵改回舊版本。", className="pg-danger-consequence"))
     parts.append(html.Div([
         ack,
-        dcc.Input(id={"type": "activate-actor", **key}, type="text", value=last_actor or "", disabled=not allowed,
+        dcc.Input(id={"type": "activate-actor", **key}, type="text", value=actor or "", disabled=not allowed,
                   placeholder="啟用人姓名／工號（必填）", style={"width": "200px"}),
         dcc.Input(id={"type": "activate-note", **key}, type="text", disabled=not allowed,
                   placeholder="理由（必填：為什麼在偵測力沒驗證時啟用）" if unverified else "理由（選填）",
                   style={"width": "320px" if unverified else "240px"}),
-        # P1-M4b 收尾 (6)：效能未驗證時，勾「我了解」之前按鈕停用（demo_app._ack_gate 依勾選切換）
-        html.Button(ACTIVATE_UNVERIFIED if unverified else "啟用為現役",
-                    id={"type": "activate-model", **key}, n_clicks=0, disabled=not allowed or unverified,
-                    className="pg-button primary")], className="pg-actions"))
+        dcc.Store(id={"type": "activate-meta", **key}, data={"allowed": allowed, "unverified": unverified,
+                                                            "action": action}),
+        # P1-M4b 收尾 (6)：效能未驗證時，勾「我了解」之前按鈕停用（demo_app._ack_gate 依勾選與姓名切換）
+        danger_button(action, {"type": "activate-model", **key}, actor, disabled=not allowed or unverified)],
+        className="pg-actions"))
     return html.Div(parts, className="pg-activation")
 
 
@@ -1344,8 +1531,11 @@ def overview(data, search="", status="all", *, summary=True):
                      html.Div(body, className="pg-table-wrap")])
 
 
-def settings_list(items, search="", selected=None):
-    """Registry management owns its action IDs; monitoring only links here."""
+def settings_list(items, search="", selected=None, *, actor=None, open_counts=None):
+    """Registry management owns its action IDs; monitoring only links here.
+
+    G1 §1.3：「移除此製程」是危險動作——先按「移除…」展開紅框（後果、姓名必填且已帶入目前使用者 actor、理由選填），紅色
+    最終鈕寫明以誰的名義移除哪條線。open_counts＝{產線代號: 未結待辦件數}；None＝讀不到（後果照實寫讀不到件數）。"""
     search = (search or "").strip().lower()
     rows, removed = [], []
     for p, model in items:
@@ -1377,8 +1567,7 @@ def settings_list(items, search="", selected=None):
                 version, state = f"待啟用 v{pv['version']}", why
         actions = [button("重建基準" if model else "建立監控基準", {"type": "build-cta", "pid": pid}, primary=True),
                    button("版本與驗收紀錄", {"type": "hist-cta", "pid": pid}),
-                   html.Details([html.Summary("移除…"), html.P("移除會隱藏製程並關閉其未結事件。請先確認處置紀錄。"),
-                       button("移除此製程", {"type": "del-proc", "pid": pid})], className="pg-row-menu")]
+                   _remove_box(p, actor, open_counts)]
         binding = p.get('workspace_binding')
         if binding:
             version = binding['version_label']
@@ -1402,6 +1591,24 @@ def settings_list(items, search="", selected=None):
         notice("沒有符合條件的使用中製程", "可清除篩選，或按「新增監控製程」開始設定。"))
     return html.Div([active, html.Details([html.Summary(f"已移除的製程 ({len(removed)}) · 查看紀錄可還原"),
         *removed], open=bool(selected), className="pg-optional-tools") if removed else html.Div()])
+
+
+def _remove_box(p, actor, open_counts):
+    """移除產線的兩步紅框（G1 §1.3）。後果照 ``AssetStore.soft_delete_process``：從首頁隱藏、未結待辦關案（原因：產線
+    移除）；還原產線不會把這些待辦重開（``restore_process`` 只改回未刪除）。"""
+    pid = p["id"]
+    n = (open_counts or {}).get(pid, 0) if open_counts is not None else None
+    todo = (f"未結的 {n} 件待辦會被關閉（關案原因：產線移除）" if n is not None else
+            "未結的待辦會被關閉（關案原因：產線移除；目前讀不到件數，請先到告警待辦確認）")
+    consequence = (f"「{p['display_name']}」會從首頁隱藏，{todo}，之後還原產線這些待辦不會自動重開。"
+                   "請先確認處置紀錄。")
+    return html.Div(danger_action("移除…", consequence, [
+        dcc.Input(id={"type": "del-proc-actor", "pid": pid}, type="text", value=actor or "",
+                  placeholder="姓名／工號（必填）"),
+        dcc.Input(id={"type": "del-proc-reason", "pid": pid}, type="text", placeholder="理由（選填）"),
+        dcc.Store(id={"type": "del-proc-label", "pid": pid}, data={"name": p["display_name"]}),
+        danger_button(f"移除「{p['display_name']}」", {"type": "del-proc", "pid": pid}, actor),
+        html.Div(id={"type": "del-proc-feedback", "pid": pid}, role="status")]), className="pg-row-menu")
 
 
 def unverified_task_label(item):

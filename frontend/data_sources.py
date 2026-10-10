@@ -120,8 +120,9 @@ def _runs_view(runs: list) -> html.Details | None:
     return html.Details([html.Summary(f"最近 {len(rows)} 次收資料"), html.Ul(rows, style={"fontSize": "12px"})])
 
 
-def source_card(info: dict, *, where: str, result: dict | None = None) -> html.Div:
-    """資料來源卡（§9.5）。``result``＝剛按下綁定／重新開始收的結果（同一條線、同一處才顯示）。"""
+def source_card(info: dict, *, where: str, result: dict | None = None, actor: str | None = None) -> html.Div:
+    """資料來源卡（§9.5）。``result``＝剛按下綁定／重新開始收的結果（同一條線、同一處才顯示）。
+    ``actor``＝目前使用者（畫面流程定稿 G1 §1.2）：設定人欄產生時就帶入（理由不帶入）。"""
     from frontend import workbench as wb
     pid = info.get("process_id")
     parts: list = []
@@ -149,30 +150,52 @@ def source_card(info: dict, *, where: str, result: dict | None = None) -> html.D
         parts.append(view)
     if result and result.get("pid") == pid and result.get("where") == where:
         parts.append(wb.notice(result.get("title") or "", result.get("text") or "", "info" if result.get("ok") else "warning"))
-    parts.append(_form(info, where))
+    parts.append(_form(info, where, actor))
     return html.Div(parts, className="pg-panel")
 
 
-def _rebase_box(pid, where):
-    return html.Details([
-        html.Summary("從某個時間之後重新開始收"),
-        html.P(REBASE_NOTE, className="pg-help"),
+def _backlog_text(info: dict) -> str:
+    """舊資料流還有幾段沒評到（自動監控的 backlog_windows）；讀不到照實寫（不猜）。"""
+    n = (info.get("monitor") or {}).get("backlog_windows")
+    if isinstance(n, (int, float)) and not isinstance(n, bool):
+        return f"舊資料流還沒評到的 {int(n)} 段不會再評"
+    return "舊資料流裡還沒評到的資料不會再評（目前讀不到還有幾段）"
+
+
+def _rebase_box(info: dict, pid, where, actor=None):
+    """「重新開始收」（G1 §1.3 兩步紅框）：開新的資料流，舊資料流還沒評到的不再評。"""
+    from frontend import workbench as wb
+    return wb.danger_action("從某個時間之後重新開始收…", f"{REBASE_NOTE} 按下後：{_backlog_text(info)}。", [
         html.Div([_input("src-rebase-at", pid, where, placeholder="含時差，例如 2026-10-08T09:00:00+08:00", width="300px"),
-                  _input("src-rebase-actor", pid, where, placeholder="設定人（必填）", width="140px"),
-                  _input("src-rebase-reason", pid, where, placeholder="理由（必填）", width="240px"),
-                  wb_button("重新開始收", {"type": "src-rebase", "pid": pid, "where": where})],
-                 className="pg-toolbar")])
+                  _input("src-rebase-actor", pid, where, actor or "", placeholder="設定人（必填）", width="140px"),
+                  _input("src-rebase-reason", pid, where, placeholder="理由（必填）", width="240px")],
+                 className="pg-toolbar"),
+        dcc.Store(id={"type": "src-rebase-label", "pid": pid, "where": where}, data={"action": "重新開始收這條線的資料"}),
+        wb.danger_button("重新開始收這條線的資料", {"type": "src-rebase", "pid": pid, "where": where}, actor)])
 
 
-def _api_form(info: dict, where: str, api: dict | None):
+def _bind_row(pid, where, actor, action, *, bound, info=None, note=None):
+    """設定人、理由與綁定鈕。沒綁＝一般按鈕（綁新來源不會讓任何資料不再評）；已綁定（改綁、改用最新版本）＝G1 §1.3 兩步紅框，
+    後果寫舊資料流還沒評到的不再評。``src-bind-label`` 的 danger 告訴 clientside 要不要跟著姓名改按鈕文字。"""
+    from frontend import workbench as wb
+    fields = [_input("src-actor", pid, where, actor or "", placeholder="設定人姓名／工號（必填）", width="180px"),
+              _input("src-reason", pid, where, placeholder="理由（必填，會留紀錄）", width="300px")]
+    label = dcc.Store(id={"type": "src-bind-label", "pid": pid, "where": where}, data={"danger": bound, "action": action})
+    if not bound:
+        return html.Div(fields + [label, wb_button(action, {"type": "src-bind", "pid": pid, "where": where})],
+                        className="pg-toolbar")
+    return wb.danger_action(action + "…", f"{note} {_backlog_text(info or {})}（只沿用同一條資料流時不受影響）。", [
+        html.Div(fields, className="pg-toolbar"), label,
+        wb.danger_button(action, {"type": "src-bind", "pid": pid, "where": where}, actor)])
+
+
+def _api_form(info: dict, where: str, api: dict | None, actor=None):
     """API 資料來源的綁定／改用最新版本（P1-M7）。``api``＝資料版本的抓取來源（snapshot_defaults['api']）；已綁 API 時
     以目前綁定的設定為準。"""
     pid = info.get("process_id")
     defaults = info.get("defaults") or {}
     st = info.get("status") or {}
     bound = bool(st.get("bound"))
-    actor = [_input("src-actor", pid, where, placeholder="設定人姓名／工號（必填）", width="180px"),
-             _input("src-reason", pid, where, placeholder="理由（必填，會留紀錄）", width="300px")]
     if not bound:
         assert api is not None
         env = "、".join(api.get("env") or []) or "（不需要金鑰）"
@@ -186,8 +209,7 @@ def _api_form(info: dict, where: str, api: dict | None):
                              placeholder="含時差，例如 2026-09-30T23:59:00+08:00"),
                       html.Span("（預設＝建模資料的最後一筆；中間沒人看過的資料也會收進來評；API 一定要有開始時間）",
                                 className="pg-help")], className="pg-toolbar"),
-            html.Div(actor + [wb_button("綁定資料來源", {"type": "src-bind", "pid": pid, "where": where})],
-                     className="pg-toolbar")])
+            _bind_row(pid, where, actor, "綁定資料來源", bound=False)])
     b, spec = st["binding"], st.get("spec") or {}
     latest = _latest_revision(info)
     rows = [html.Div("API 資料來源設定", style={"fontWeight": 500, "marginTop": "8px"}),
@@ -195,9 +217,9 @@ def _api_form(info: dict, where: str, api: dict | None):
                    "要改網址、參數或金鑰的環境變數名稱，請到資料管理「① 加入另一份資料 → 從 API 取得」選這份設定改版，再回來這裡"
                    "改用新版本。", className="pg-help")]
     if latest > int(b["spec"]["revision"]):
-        rows.append(html.Div(actor + [wb_button(f"改用最新版本（第 {latest} 版）",
-                                                {"type": "src-bind", "pid": pid, "where": where})], className="pg-toolbar"))
-    rows += [html.P(API_D7_NOTE, className="pg-help"), _rebase_box(pid, where)]
+        rows.append(_bind_row(pid, where, actor, f"改用最新版本（第 {latest} 版）", bound=True, info=info,
+                              note="改網址、參數或欄位對應會開一條新的資料流："))
+    rows += [html.P(API_D7_NOTE, className="pg-help"), _rebase_box(info, pid, where, actor)]
     return html.Div(rows)
 
 
@@ -210,14 +232,14 @@ def _latest_revision(info: dict) -> int:
         return int(spec.get("revision") or 0)
 
 
-def _form(info: dict, where: str):
+def _form(info: dict, where: str, actor=None):
     pid = info.get("process_id")
     defaults = info.get("defaults")
     st = info.get("status") or {}
     if st.get("bound") and (st.get("spec") or {}).get("kind") == "api":
-        return _api_form(info, where, None)
+        return _api_form(info, where, None, actor)
     if not st.get("bound") and defaults is not None and defaults.get("api"):
-        return _api_form(info, where, defaults["api"])
+        return _api_form(info, where, defaults["api"], actor)
     if defaults is None:
         return html.P("這條線的模型不是用資料管理的資料版本建立的（例如示範資料），系統不知道檔案的欄位對應，所以不能在這裡"
                       "綁檔案資料來源。請先到資料管理匯入一份這條線的資料，再用它建立模型。", className="pg-help")
@@ -242,14 +264,11 @@ def _form(info: dict, where: str):
                                      placeholder="含時差，例如 2026-09-30T23:59:00+08:00"),
                               html.Span("（預設＝建模資料的最後一筆；中間沒人看過的資料也會收進來評）", className="pg-help")],
                              className="pg-toolbar"))
-    rows.append(html.Div([_input("src-actor", pid, where, placeholder="設定人姓名／工號（必填）", width="180px"),
-                          _input("src-reason", pid, where, placeholder="理由（必填，會留紀錄）", width="300px"),
-                          wb_button("綁定資料來源" if not bound else "儲存改綁", {"type": "src-bind", "pid": pid,
-                                                                             "where": where})],
-                         className="pg-toolbar"))
+    rows.append(_bind_row(pid, where, actor, "綁定資料來源" if not bound else "儲存改綁這條線的資料來源", bound=bound,
+                          info=info, note="改資料夾或檔名規則會開一條新的資料流："))
     if bound:
         rows.append(html.P(D7_NOTE, className="pg-help"))
-        rows.append(_rebase_box(pid, where))
+        rows.append(_rebase_box(info, pid, where, actor))
     return html.Div(rows)
 
 
@@ -380,6 +399,11 @@ def _value(values, ids, t):
     return None
 
 
+def _busy(op):
+    from frontend import workbench as wb
+    return wb.busy_controls(op)
+
+
 def register(app, *, data_dir, registry_path, models_dir, storage_ctx) -> None:
     """綁定、重新開始收的 callbacks；結果存進 ``src-result``，產線頁與第⑤關依它顯示回饋（換線、換處不殘留）。"""
 
@@ -395,7 +419,7 @@ def register(app, *, data_dir, registry_path, models_dir, storage_ctx) -> None:
                   State({"type": "src-rebase-at", "pid": ALL, "where": ALL}, "value"),
                   State({"type": "src-rebase-actor", "pid": ALL, "where": ALL}, "value"),
                   State({"type": "src-rebase-reason", "pid": ALL, "where": ALL}, "value"),
-                  prevent_initial_call=True)
+                  prevent_initial_call=True, running=_busy("source_bind"))
     def _source_action(_b, _r, folders, patterns, settles, starts, actors, reasons, at, ractors, rreasons):
         t = ctx.triggered_id
         if not isinstance(t, dict) or not ctx.triggered[0].get("value"):

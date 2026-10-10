@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import glob
+import json
 import os
 import sys
 
@@ -118,7 +119,6 @@ app.layout = html.Div(
         dcc.Store(id="bundle-store"),
         dcc.Store(id="wizard-bundle"),  # The in-progress wizard never borrows a model viewed on another process.
         dcc.Store(id="wizard-pending"),  # 2026-10 第三步 3c：第④關剛建好的待啟用版本 {process_id, model_id}
-        dcc.Store(id="activate-actor-last", storage_type="local"),  # 啟用人預填（只存在這台瀏覽器，個人便利）
         dcc.Store(id="activate-result"),  # 3c：最近一次按「啟用為現役」的結果；依目前顯示的版本／產線決定要不要顯示
         dcc.Store(id="src-result"),  # P1-M5：最近一次綁定／重新開始收資料來源的結果（資料來源卡依線與位置顯示）
         dcc.Store(id="nrows", data=1500),
@@ -296,8 +296,10 @@ def _home_metrics(screen, _r, _rr, _t, search=None, status="all"):
 
 @app.callback(Output("settings-metrics", "children"), Input("screen", "data"), Input("registry-refresh", "data"),
               Input("settings-search", "value"), Input("settings-focus", "data"),
-              Input("policy-refresh", "data"))  # 改判斷規則設定後，待啟用提示（可啟用／未通過）要立即依新設定更新
-def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None):
+              Input("policy-refresh", "data"),  # 改判斷規則設定後，待啟用提示（可啟用／未通過）要立即依新設定更新
+              State(*wb.CURRENT_USER))
+def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None, actor=None):
+    """G1：移除產線的紅框帶入目前使用者（actor），後果寫這條線有幾件未結待辦（讀不到時照實寫讀不到）。"""
     if screen != "settings":
         return no_update
     st = storage.inspect(_storage_ctx())
@@ -324,9 +326,22 @@ def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None):
                 p.update(demo._pending_version(store.list_models(p['id']), None if err else criteria))
             except (KeyError, TypeError):
                 pass
-        return html.Div([*notices, wb.settings_list(items, search, selected)]) if notices else wb.settings_list(items, search, selected)
+        listing = wb.settings_list(items, search, selected, actor=actor, open_counts=_open_counts())
+        return html.Div([*notices, listing]) if notices else listing
     except Exception as exc:
         return html.Div(notices) if notices else wb.notice("無法載入製程設定", str(exc), "unknown")
+
+
+def _open_counts():
+    """每條線的未結待辦件數（認領中也算未結）；事件檔讀不到 → None（移除產線的後果照實寫讀不到件數，不當成 0）。"""
+    try:
+        counts: dict = {}
+        for it in IncidentStore(_INCIDENTS).list():
+            if it.get("status") in ("open", "ack"):
+                counts[it.get("product")] = counts.get(it.get("product"), 0) + 1
+        return counts
+    except Exception:  # noqa: BLE001 - 只影響說明文字
+        return None
 
 
 def _line_focus_info(state, p):
@@ -364,9 +379,10 @@ def _policy_lines(state, focus):
 
 @app.callback(Output("policy-panel", "children"), Output("policy-version", "data"),
               Input("screen", "data"), Input("policy-refresh", "data"), Input("policy-line-focus", "data"),
-              State("policy-saved", "data"), Input("registry-refresh", "data"))
-def _policy_panel(screen, _refresh=0, focus=None, saved=None, _registry_refresh=0):
-    """P1-0 收尾：「各產線的停機門檻」取自製程登錄，新增／刪除／還原產線（registry-refresh）後也要重畫。"""
+              State("policy-saved", "data"), Input("registry-refresh", "data"), State(*wb.CURRENT_USER))
+def _policy_panel(screen, _refresh=0, focus=None, saved=None, _registry_refresh=0, actor=None):
+    """P1-0 收尾：「各產線的停機門檻」取自製程登錄，新增／刪除／還原產線（registry-refresh）後也要重畫。
+    G1：修改人欄帶入目前使用者（actor）。"""
     if screen != "settings":
         return no_update, no_update
     try:
@@ -379,7 +395,7 @@ def _policy_panel(screen, _refresh=0, focus=None, saved=None, _registry_refresh=
     except Exception:  # 不在 callback 內（直接呼叫）：視為一般重畫
         by_save = False
     fresh = saved if by_save and _refresh_ts(_refresh) == _refresh_ts((saved or {}).get("at")) else None
-    return wb.policy_panel(state, saved=fresh, lines=_policy_lines(state, focus)), state["version"]
+    return wb.policy_panel(state, saved=fresh, lines=_policy_lines(state, focus), actor=actor), state["version"]
 
 
 @app.callback(Output({"type": "policy-line-current", "key": ALL}, "children"),
@@ -793,7 +809,7 @@ def _segview_view():
                  "SPE)。偏離排序已做 Holm 多重比較校正；落在雜訊帶內＝統計上與 golden 無異，勿當告警依據。",
                  style={"background": "#fff7ed", "color": "#9a3412", "border": "1px solid #fed7aa",
                         "borderRadius": "10px", "padding": "10px 14px", "fontSize": "13px", "margin": "12px 0"}),
-        _card([
+        html.Div(_card([
             html.Div("① 段定義", style={"fontWeight": 500, "marginBottom": "8px"}),
             html.Div(style={"display": "flex", "gap": "20px", "flexWrap": "wrap", "alignItems": "center"}, children=[
                 html.Div([html.Label("資料源：", style={"fontSize": "13px", "marginRight": "6px"}),
@@ -819,7 +835,7 @@ def _segview_view():
                           options=[{"label": " " + s, "value": s} for s in _SEG_STATS],
                           style={"fontSize": "13px"}, labelStyle={"display": "inline-block", "marginRight": "14px"}),
             _btn("分析", "btn-segview-run", primary=True, style={"marginTop": "12px"}),
-        ], style={"margin": "12px 0"}),
+        ], style={"margin": "12px 0"}), id="segview-form"),
         dcc.Loading(html.Div(id="segview-status", style={"fontSize": "13px", "color": "#51607a", "margin": "8px 0"})),
         dcc.Loading(dcc.Graph(id="segview-fig", config={"displayModeBar": False})),
         dcc.Loading(html.Div(id="segview-table", style={"marginTop": "8px"})),
@@ -1186,7 +1202,8 @@ def _wiz_api_box(source, _refresh=None):
               State("wiz-api-spec", "value"), State("wiz-api-from", "value"), State("wiz-api-to", "value"),
               State("wiz-api-title", "value"), State("wiz-api-by", "value"), State("wiz-api-range", "value"),
               State("wiz-api-range-asked", "data"),
-              prevent_initial_call=True, running=[(Output("wiz-api-pull", "disabled"), True, False)])
+              prevent_initial_call=True,
+              running=wb.busy_controls("wiz_api_pull") + [(Output("wiz-api-pull", "disabled"), True, False)])
 def _wiz_api_pull(n, spec_id, start, end, title, by, confirmed, asked=None):
     """抓一段歷史資料存成資料版本（P1-M7；``api_sources.pull_for_wizard`` → ``SourceCatalog.pull_history``）。成功後
     wiz-pulled＝新資料版本的資料集名稱，``_wiz_source`` 依它改選。
@@ -1232,11 +1249,14 @@ def _reset_wiz_created(_wp):
 
 
 @app.callback(Output("wiz-sg-value", "value"), Output("wiz-sg-actor", "value"), Output("wiz-sg-reason", "value"),
-              Input("wiz-proc", "data"), prevent_initial_call=True)
-def _reset_wiz_stopgap(_wp):
+              Input("wiz-proc", "data"), State(*wb.CURRENT_USER), prevent_initial_call=True)
+def _reset_wiz_stopgap(_wp, current_user=None):
     """P1-0 收尾：每次進精靈，第①關「這條線的停機門檻」、修改人、理由一律清空——它們會寫進某一條線的稽核紀錄，
-    沿用上一次的值會把上一條線的姓名與理由寫到另一條線（輸入框也不預填，同設計 §4.1）。"""
-    return None, "", ""
+    沿用上一次的值會把上一條線的姓名與理由寫到另一條線（輸入框也不預填，同設計 §4.1）。
+
+    畫面流程定稿 G1（§1.2，工程紅隊 must 8；使用者裁決 Q1 已告知）：修改人改填「目前使用者」——T27 防的是上一條線
+    的殘值，這裡帶的是現在操作的人；門檻值與理由照舊清空。"""
+    return None, str(current_user or "").strip(), ""
 
 
 @app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"), Output("scr-results", "style"),
@@ -1290,7 +1310,11 @@ def _nav_disabled(step):
               Output("golden-range", "marks"), Output("nrows", "data"), Output("window", "value"),
               Output("preview-store", "data"), Output("golden-segs", "options"), Output("golden-segs", "value"),
               Output("feature-sel", "options"), Output("feature-sel", "value"),
-              Input("dataset", "value"))
+              Input("dataset", "value"),
+              # 畫面流程定稿 G1 §1.1：一開程式就會跑（沒有 prevent_initial_call），整頁鎖會讓程式一開就鎖住——只停用第①、②關
+              # 自己的區塊（className；不碰 dataset.disabled，那是 _wiz_bind 鎖定資料源用的）
+              running=wb.busy_controls("dataset_preview") + [(Output("wp1", "className"), "pg-tool-busy", ""),
+                                                             (Output("wp2", "className"), "pg-tool-busy", "")])
 def _on_dataset(name):
     if not name:  # P1-7：資料管理還沒有任何資料版本
         return (html.Span("資料管理裡還沒有資料版本：請先到「資料管理 → ① 加入另一份資料」匯入 Excel／CSV 並保存資料版本"
@@ -1368,12 +1392,14 @@ def _golden_modes(name, mode=None):
 @app.callback(Output("wiz-confirm", "value"), Output("wiz-confirm-actor", "value"), Output("wiz-confirm-note", "value"),
               Input("wiz-proc", "data"), Input("dataset", "value"), Input("golden-mode", "value"),
               Input("golden-range", "value"), Input("auto-runs", "data"), Input("window", "value"),
-              prevent_initial_call=True)
-def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=None):
+              State(*wb.CURRENT_USER), prevent_initial_call=True)
+def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=None, current_user=None):
     """第②關的人工確認確認的是「這份資料的這一段」：進精靈、換資料、改選段時一律清空，不能沿用到另一段。
 
     P1-M4 收尾：改選段包含換選段方式、自選區間時拉滑桿、重新自動建議、自動建議時改每段筆數（自家資料的建議段長度
-    依每段筆數，建議段會變）。與選段無關的觸發不清空：自動建議時被隱藏的滑桿被設值、自選區間時改每段筆數。"""
+    依每段筆數，建議段會變）。與選段無關的觸發不清空：自動建議時被隱藏的滑桿被設值、自選區間時改每段筆數。
+
+    畫面流程定稿 G1（§1.2，工程紅隊 must 8）：清空時核對人＝目前使用者（不是抹掉）；依據與核對勾選照舊清空、永不預勾。"""
     try:
         fired = {str(t.get("prop_id", "")).split(".")[0] for t in (ctx.triggered or [])}
     except Exception:  # noqa: BLE001 - 直接呼叫（沒有 callback context）：一律清空（偏安全）
@@ -1382,7 +1408,7 @@ def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=Non
     keep = {"golden-range"} if auto else {"window"}  # 這兩種觸發不改變選到的段
     if fired and fired <= keep:
         return no_update, no_update, no_update
-    return [], "", ""
+    return [], str(current_user or "").strip(), ""
 
 
 def _duration_text(seconds: float) -> str:
@@ -1651,7 +1677,7 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
 
 @app.callback(Output("auto-runs", "data"), Output("golden-mode", "value"),
               Input("btn-auto-golden", "n_clicks"), State("dataset", "value"), State("golden-mode", "value"),
-              State("window", "value"), prevent_initial_call=True)
+              State("window", "value"), prevent_initial_call=True, running=wb.busy_controls("auto_golden"))
 def _auto_golden(_n, name, mode="auto", window=None):
     """一鍵重新自動挑段（接後端變點切段；依目前選的穩定優先／長度優先）→ 疊圖 + 留在自動模式。
     window：自家資料的自動建議需要的長度依窗長（P1-7；示範資料不看）。"""
@@ -1774,9 +1800,9 @@ def _build_scorecard(acc, blocked=False, line=None):
               State("wiz-created", "data"),
               State("wiz-sg-value", "value"), State("wiz-sg-actor", "value"), State("wiz-sg-reason", "value"),
               State("wiz-confirm", "value"), State("wiz-confirm-actor", "value"), State("wiz-confirm-note", "value"),
-              prevent_initial_call=True, running=wb.busy_controls("build"))
+              State(*wb.CURRENT_USER), prevent_initial_call=True, running=wb.busy_controls("build"))
 def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, created=None, sg_value=None, sg_actor=None,
-           sg_reason=None, confirm=None, confirm_actor=None, confirm_note=None):
+           sg_reason=None, confirm=None, confirm_actor=None, confirm_note=None, current_user=None):
     """建立/更換模型（registry）：全新製程先建 placeholder 再建模；既有製程直接登錄新版本。
 
     2026-10 第三步 3c（D2）：建模一律存成待啟用版本，不再直接成為現役；能不能啟用由下方啟用區依目前設定判斷
@@ -1790,8 +1816,14 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     先寫入這條線的設定（policy.update_line，稽核同判斷規則設定頁），再取這條線的快照建模。
 
     P1-7（監控設計 §5.2）：自家資料（資料管理的資料版本）在建立產線之前先過正常基準段規則與第②關人工確認
-    （demo.own_data_block；不過就不留下空產線），建模時把確認（核對人、依據）一起存進模型紀錄。"""
+    （demo.own_data_block；不過就不留下空產線），建模時把確認（核對人、依據）一起存進模型紀錄。
+
+    畫面流程定稿 G1（§1.2 補記名）：建立產線與建模都記在目前使用者名下（原本一律「未具名」）；頁首沒填照樣可建（待啟用
+    版本不是上線動作），紀錄寫「未具名」並在結果小字提醒。"""
     gap_note = None
+    by = str(current_user or "").strip() or "未具名"
+    anon_note = (html.Div("頁首沒有填目前使用者：這次的紀錄（建立產線、建模）寫成「未具名」。", className="pg-help")
+                 if by == "未具名" else None)
     wp = wp or {"mode": "new"}
     created = created or None
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1844,7 +1876,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             pid = target["id"]
         else:
             disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
-            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at,
+            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at, by=by,
                                       reserved=storage.reserved_ids(_storage_ctx()))["id"]
             _remember()
             created = {"process_id": pid, "dataset": dataset, "display_name": disp}
@@ -1861,12 +1893,14 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
         snap = policy.snapshot(_DATA_DIR, at=at, line=policy.line_ref(AssetStore(_REGISTRY).get_process(pid)))
         r = demo.build_model_for_process(_REGISTRY, _MODELS_DIR, pid, golden=golden,
                                          window=int(window or 60), at=at, features=features, policy=snap,
-                                         confirmation=confirmation)
+                                         confirmation=confirmation, by=by)
     except Exception as e:
         failed = html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD})
         if gap_note:  # P1-0：這條線的停機門檻已寫入（有稽核）——照實列出，不讓人以為什麼都沒改
             failed = html.Div([failed, html.Div(gap_note + "設定已生效；修正建模問題後再按一次「建立模型」即可。",
                                                 style={"fontSize": "13px", "color": "#51607a"})])
+        if anon_note is not None and (created or {}).get("process_id"):  # 產線已建立（未具名）：照實提醒
+            failed = html.Div([failed, anon_note])
         return None, failed, no_update, None, created or no_update
     if r.get("saved"):
         _remember()
@@ -1902,6 +1936,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     msg = html.Div([
         head,
         html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
+        anon_note,
         own_notice,
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
         *_build_scorecard(acc, blocked=act_blocked, line=policy.line_ref(proc)),
@@ -1968,18 +2003,18 @@ def _model_record(pid, model_id):
         return None
 
 
-def _activation_panel(m, pid, *, where, last_actor):
-    """啟用區（依目前設定即時判斷）；精靈第④關與版本紀錄頁共用。"""
+def _activation_panel(m, pid, *, where, actor):
+    """啟用區（依目前設定即時判斷）；精靈第④關與版本紀錄頁共用。actor＝目前使用者（G1 §1.2 帶入啟用人欄）。"""
     criteria, err = _current_criteria()
     store = AssetStore(_REGISTRY)
     return wb.activation_panel(m, current=store.current_model(pid), criteria=None if err else criteria,
                                policy_error=err, bound=bool(_workspace_head({"process_id": pid})), where=where,
-                               last_actor=last_actor)
+                               actor=actor)
 
 
 @app.callback(Output("wizard-activate", "children"), Input("wizard-pending", "data"),
-              Input("registry-refresh", "data"), Input("policy-refresh", "data"), State("activate-actor-last", "data"))
-def _wizard_activation(pending, _refresh=0, _policy_refresh=0, last_actor=None):
+              Input("registry-refresh", "data"), Input("policy-refresh", "data"), State(*wb.CURRENT_USER))
+def _wizard_activation(pending, _refresh=0, _policy_refresh=0, actor=None):
     """第④關啟用區：每次依目前判斷規則重算（改了設定或啟用後即時更新，不沿用建模當下的判定）。"""
     if not pending or not pending.get("model_id"):
         return ""
@@ -1987,20 +2022,20 @@ def _wizard_activation(pending, _refresh=0, _policy_refresh=0, last_actor=None):
     if m is None:
         return wb.notice("找不到這個版本", "登錄讀不到或版本已不存在，請到「版本與驗收紀錄」確認。", "unknown")
     return html.Div([html.Div("啟用", style={"fontWeight": 500, "marginBottom": "4px"}),
-                     _activation_panel(m, pending["process_id"], where="wizard", last_actor=last_actor)],
+                     _activation_panel(m, pending["process_id"], where="wizard", actor=actor)],
                     className="pg-panel")
 
 
 @app.callback(Output("wizard-source", "children"), Input("wizard-pending", "data"), Input("registry-refresh", "data"),
-              Input("src-result", "data"))
-def _wizard_source(pending, _refresh=0, result=None):
+              Input("src-result", "data"), State(*wb.CURRENT_USER))
+def _wizard_source(pending, _refresh=0, result=None, actor=None):
     """第⑤關「之後的新資料從哪裡來？」資料來源卡（§9.5）：收資料與評分分兩行；自家資料的線可在這裡綁檔案資料來源。"""
     pid = (pending or {}).get("process_id")
     if not pid:
         return None
     info = _ds.card_data(_DATA_DIR, _REGISTRY, _MODELS_DIR, pid)
     return html.Div([html.Div("之後的新資料從哪裡來？（可以之後再到產線頁設定）", style={"fontWeight": 500, "marginBottom": "4px"}),
-                     _ds.source_card(info, where="wizard", result=result)])
+                     _ds.source_card(info, where="wizard", result=result, actor=actor)])
 
 
 @app.callback(Output("wp5-text", "children"), Input("wizard-pending", "data"), Input("registry-refresh", "data"))
@@ -2032,7 +2067,6 @@ def _clear_build_hint(bundle, _screen=None):
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True), Output("activate-result", "data"),
-              Output("activate-actor-last", "data"),
               Input({"type": "activate-model", "mid": ALL, "where": ALL}, "n_clicks"),
               State({"type": "activate-actor", "mid": ALL, "where": ALL}, "value"),
               State({"type": "activate-note", "mid": ALL, "where": ALL}, "value"),
@@ -2044,11 +2078,13 @@ def _activate(_clicks, actors, notes, acks=None, triggered=None):
     裁決 Q-M1 (b)：沒有標準答案的資料只豁免「偵測力未驗證」，要勾確認並填理由）。
 
     3c 第 2 輪複驗：結果只存進 activate-result（含哪個版本、在哪一區按、時間），由 ``_wizard_activate_feedback`` ／
-    ``_history_activate_feedback`` 依目前顯示的版本／產線與目前現役決定要不要顯示，換版本、換線或在別處啟用後不殘留。"""
+    ``_history_activate_feedback`` 依目前顯示的版本／產線與目前現役決定要不要顯示，換版本、換線或在別處啟用後不殘留。
+
+    畫面流程定稿 G1（§1.2）：不再把啟用人記在這台瀏覽器（activate-actor-last 退場）；啟用人欄改由目前使用者帶入。"""
     t = triggered or ctx.triggered_id
     if triggered is None:
         if not isinstance(t, dict) or not ctx.triggered[0].get("value"):
-            return (no_update,) * 3  # 重新掛載的按鈕不是新的點擊
+            return (no_update,) * 2  # 重新掛載的按鈕不是新的點擊
         i = [x["id"] for x in ctx.inputs_list[0]].index(t)
     else:
         i = 0
@@ -2059,13 +2095,13 @@ def _activate(_clicks, actors, notes, acks=None, triggered=None):
         return {"mid": t["mid"], "where": t.get("where"), "ok": ok, "title": title, "text": text,
                 "ts": _dt.datetime.now().timestamp()}
     if not actor:
-        return no_update, result(False, "沒有啟用", "請填寫啟用人姓名／工號。"), no_update
+        return no_update, result(False, "沒有啟用", "請填寫啟用人姓名／工號。")
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     try:
         rec = demo.activate_model_for_process(_REGISTRY, _MODELS_DIR, _DATA_DIR, t["mid"], by=actor, at=at, note=note,
                                               storage_ctx=_storage_ctx(), acknowledge_unverified=ack)
     except (ValueError, KeyError, RuntimeError, OSError) as exc:
-        return no_update, result(False, "沒有啟用", str(exc)), no_update
+        return no_update, result(False, "沒有啟用", str(exc))
     _remember()
     from health_index.deploy import activation
     if activation.is_unverified(rec):  # P1-M4b：講清楚標示與意義（收尾 (1)：不用「試用」，這是正式設為現役）
@@ -2073,20 +2109,23 @@ def _activate(_clicks, actors, notes, acks=None, triggered=None):
                       f"v{rec['version']} 已設為現役（{actor}，沒有期限）；首頁、產線明細與異常證據改用這個版本，自動監控會用"
                       f"它評分、開待辦。首頁、產線頁與每件待辦都標「{activation.PERFORMANCE_UNVERIFIED}」：抓不抓得到偏移沒有"
                       "驗證過，沒有告警不代表沒有偏移。")
-        return done["ts"], done, actor
+        return done["ts"], done
     done = result(True, "已啟用為現役", f"v{rec['version']} 已設為現役（{actor}）；首頁、產線明細與異常證據改用這個版本。")
-    return done["ts"], done, actor
+    return done["ts"], done
 
 
 @app.callback(Output({"type": "activate-model", "mid": MATCH, "where": MATCH}, "disabled"),
               Input({"type": "activate-ack", "mid": MATCH, "where": MATCH}, "value"),
-              State({"type": "activate-ack", "mid": MATCH, "where": MATCH}, "style"), prevent_initial_call=True)
-def _ack_gate(value, style):
-    """「啟用為現役（效能未驗證）」按鈕：沒勾「我了解…」之前停用（P1-M4b 收尾 (6)；registry 仍會拒絕，雙重把關）。
-    勾選框隱藏（一般啟用、不能啟用）時不動按鈕（那時按鈕的停用與否由啟用區依啟用條件決定）。"""
-    if (style or {}).get("display") == "none":
+              Input({"type": "activate-actor", "mid": MATCH, "where": MATCH}, "value"),
+              State({"type": "activate-meta", "mid": MATCH, "where": MATCH}, "data"), prevent_initial_call=True)
+def _ack_gate(value, actor=None, meta=None):
+    """「啟用為現役」按鈕的停用：「可以啟用」時，效能未驗證沒勾「我了解…」→ 停用（P1-M4b 收尾 (6)；registry 仍會拒絕，
+    雙重把關）；畫面流程定稿 G1（§1.3）另加：啟用人姓名空白 → 停用（最終鈕寫明以誰的名義，沒有名字不能按）。
+    不能啟用的版本（meta.allowed 為假）不動按鈕（維持啟用區依啟用條件畫出的停用）。"""
+    meta = meta or {}
+    if not meta.get("allowed"):
         return no_update
-    return not bool(value)
+    return (bool(meta.get("unverified")) and not bool(value)) or not str(actor or "").strip()
 
 
 def _refresh_ts(value):
@@ -2666,9 +2705,9 @@ def _toggle_newproc(_n, st):
               Output("newproc-form", "style", allow_duplicate=True),
               Output("settings-focus", "data", allow_duplicate=True), Output("settings-search", "value", allow_duplicate=True),
               Input("btn-np-create", "n_clicks"), State("np-name", "value"), State("np-dataset", "value"),
-              State("np-area", "value"), prevent_initial_call=True)
-def _np_create(_n, name, dataset, area):
-    """建立 placeholder 製程（先佔名，稍後熱插拔模型）。"""
+              State("np-area", "value"), State(*wb.CURRENT_USER), prevent_initial_call=True)
+def _np_create(_n, name, dataset, area, current_user=None):
+    """建立 placeholder 製程（先佔名，稍後熱插拔模型）。G1 §1.2：記在目前使用者名下（沒填＝「未具名」）。"""
     nm = (name or "").strip()
     if not nm:
         return html.Span("請填製程名稱", style={"color": _BAD}), no_update, no_update, no_update, no_update
@@ -2677,6 +2716,7 @@ def _np_create(_n, name, dataset, area):
         ctx = _storage_ctx()
         storage.require_writable(ctx, 'registry_write')  # P0-3：資料不見或損壞時不新增（避免蓋掉舊紀錄）
         p = demo.create_process(_REGISTRY, display_name=nm, dataset=dataset, at=at, area=(area or "").strip() or None,
+                                by=str(current_user or "").strip() or "未具名",
                                 reserved=storage.reserved_ids(ctx))  # P0-4：避開事件、使用版本、模型檔用過的代號
     except Exception as e:
         return html.Span(f"建立失敗：{e}", style={"color": _BAD}), no_update, no_update, no_update, no_update
@@ -2685,24 +2725,56 @@ def _np_create(_n, name, dataset, area):
             _dt.datetime.now().timestamp(), {"display": "none", "margin": "12px 0"}, p["id"], "")
 
 
+def _value_for(pid, group, values):
+    """ALL 的 State 裡，觸發的那條線（pid）那一格的值（依 ctx.states_list 的 id 對應；對不到回 None，不猜別的格）。"""
+    try:
+        ids = [x["id"] for x in ctx.states_list[group]]
+    except (AttributeError, IndexError, KeyError, TypeError, MissingCallbackContextException):
+        return None
+    for i, v in zip(ids, values or []):
+        if isinstance(i, dict) and i.get("pid") == pid:
+            return v
+    return None
+
+
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True),
-              Input({"type": "del-proc", "pid": ALL}, "n_clicks"), State("event-actor", "value"),
-              prevent_initial_call=True)
-def _del_proc(clicks, actor):
-    """軟刪除製程（完全隱藏，只在歷史可見）+ 關閉孤兒事件。"""
+              Output({"type": "del-proc-feedback", "pid": ALL}, "children"),
+              Input({"type": "del-proc", "pid": ALL}, "n_clicks"),
+              State({"type": "del-proc-actor", "pid": ALL}, "value"),
+              State({"type": "del-proc-reason", "pid": ALL}, "value"), prevent_initial_call=True)
+def _del_proc(clicks, actors=None, reasons=None):
+    """軟刪除製程（完全隱藏，只在歷史可見）+ 關閉孤兒事件。
+
+    畫面流程定稿 G1（§1.2、§1.3）：姓名與理由讀這條線自己的紅框（不再讀告警待辦頁的姓名欄）；沒填姓名不移除（移除會關掉
+    未結待辦，不能無名）；理由選填（不新增必填要求），有填就寫進稽核與關案說明。"""
+    n = len(clicks or [])
     t = ctx.triggered_id
     if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
-        return no_update
+        return no_update, [no_update] * n
+    actor = str(_value_for(t["pid"], 0, actors) or "").strip()
+    reason = str(_value_for(t["pid"], 1, reasons) or "").strip()
+    try:
+        ids = [x["id"] for x in ctx.states_list[0]]
+    except (AttributeError, IndexError, KeyError, TypeError):
+        ids = []
+    feedback: list = [no_update] * n
+    where = next((k for k, i in enumerate(ids) if isinstance(i, dict) and i.get("pid") == t["pid"]), None)
+    if not actor:
+        if where is not None and where < n:
+            feedback[where] = wb.notice("沒有移除", "請先填姓名／工號（移除會關閉這條線的未結待辦，要留下是誰做的）。",
+                                        "warning")
+        return no_update, feedback
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    demo.delete_process(_REGISTRY, t["pid"], reason="使用者刪除", by=(actor or "").strip() or "未具名",
+    demo.delete_process(_REGISTRY, t["pid"], reason="使用者刪除" + (f"：{reason}" if reason else ""), by=actor,
                         at=at, incidents_path=_INCIDENTS)
-    return _dt.datetime.now().timestamp()
+    return _dt.datetime.now().timestamp(), feedback
 
 
 @app.callback(Output("history-body", "children"), Input("hist-proc", "data"), Input("registry-refresh", "data"),
-              Input("policy-refresh", "data"), State("activate-actor-last", "data"), prevent_initial_call=True)
-def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
-    """製程歷史/稽核：版本清單（含 acceptance 快照）+ 稽核 log + 服役期事件；已刪製程給還原入口。"""
+              Input("policy-refresh", "data"), State(*wb.CURRENT_USER), prevent_initial_call=True)
+def _history_body(pid, _r, _policy_refresh=0, actor=None):
+    """製程歷史/稽核：版本清單（含 acceptance 快照）+ 稽核 log + 服役期事件；已刪製程給還原入口。
+    G1：啟用人與還原人的姓名欄帶入目前使用者（actor）。"""
     if not pid:
         return ""
     try:
@@ -2724,7 +2796,7 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
             head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '以下是原登錄版本歷史；工作區的使用版本與回退紀錄請從資料管理查看。'))
         head.insert(1, wb.button('查看工作區使用版本', {'type': 'ui-validation', 'pid': pid}))
     if p["deleted"]:
-        head.append(_btn("還原此製程", {"type": "restore-proc", "pid": pid}, primary=True, style={"marginTop": "8px"}))
+        head.append(_restore_box(pid, actor))
     # 版本清單（含 acceptance 快照 + 是否現役 + 服役期事件數）
     inc_by = {}
     for it in h["incidents"]:
@@ -2743,7 +2815,7 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
                             blocked=bool(activation.hard_blockers(activation.activation_blockers(acc, criteria))),
                             policy_snapshot=acc.get("policy"))
         pending = bool(m.get("pending_activation")) and not m["deleted"] and not p["deleted"]
-        act = (_activation_panel(m, pid, where="history", last_actor=last_actor) if pending else "—")
+        act = (_activation_panel(m, pid, where="history", actor=actor) if pending else "—")
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
                               html.Td(str(m.get("golden_range"))), html.Td(accs), html.Td(fwer),
                               html.Td(m["created_at"][:19]), html.Td(m.get("created_by", "")), html.Td(act)]))
@@ -2771,6 +2843,14 @@ def _history_body(pid, _r, _policy_refresh=0, last_actor=None):
     ])
 
 
+def _restore_box(pid, actor):
+    """還原產線（不是危險動作：可再移除）；姓名讀這裡的欄位（G1 §1.2：不再跨頁讀告警待辦頁的姓名欄），帶入目前使用者。"""
+    return html.Div([dcc.Input(id={"type": "restore-proc-actor", "pid": pid}, type="text", value=actor or "",
+                               placeholder="還原人姓名／工號"),
+                     _btn("還原此製程", {"type": "restore-proc", "pid": pid}, primary=True)],
+                    className="pg-toolbar", style={"marginTop": "8px"})
+
+
 def _version_state(m, cur, cur_rec, bound, criteria):
     """版本表「狀態」欄（3c）：現役（綁定工作區的線沿用既有規則寫「原登錄版本」）／待啟用（可啟用｜未通過）／
     曾啟用／已刪除。待啟用的判斷依目前設定即時重算。"""
@@ -2792,15 +2872,16 @@ def _version_state(m, cur, cur_rec, bound, criteria):
 
 
 @app.callback(Output("registry-refresh", "data", allow_duplicate=True),
-              Input({"type": "restore-proc", "pid": ALL}, "n_clicks"), State("event-actor", "value"),
-              prevent_initial_call=True)
-def _restore_proc(clicks, actor):
-    """還原被軟刪除的製程（歷史頁入口）。"""
+              Input({"type": "restore-proc", "pid": ALL}, "n_clicks"),
+              State({"type": "restore-proc-actor", "pid": ALL}, "value"), prevent_initial_call=True)
+def _restore_proc(clicks, actors=None):
+    """還原被軟刪除的製程（歷史頁入口）。G1：姓名讀還原鈕旁的欄位（依觸發的產線取那一格），不再讀告警待辦頁的欄位。"""
     t = ctx.triggered_id
     if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
         return no_update
+    actor = _value_for(t["pid"], 0, actors)
     at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    demo.restore_process(_REGISTRY, t["pid"], by=(actor or "").strip() or "未具名", at=at)
+    demo.restore_process(_REGISTRY, t["pid"], by=str(actor or "").strip() or "未具名", at=at)
     return _dt.datetime.now().timestamp()
 
 
@@ -2818,7 +2899,12 @@ def _segview_params(name):
 @app.callback(Output("segview-status", "children"), Output("segview-fig", "figure"), Output("segview-table", "children"),
               Input("btn-segview-run", "n_clicks"),
               State("seg-dataset", "value"), State("seg-method", "value"),
-              State("seg-params", "value"), State("seg-stats", "value"), prevent_initial_call=True)
+              State("seg-params", "value"), State("seg-stats", "value"), prevent_initial_call=True,
+              # G1 §1.1：小波法約 6 分鐘——只鎖這個工具（送出鈕、資料源、方法與參數欄一起停用，結果才不會和畫面上的
+              # 設定對不上；也不能重複送出），不鎖整頁
+              running=wb.busy_controls("segview") + [(Output("btn-segview-run", "disabled"), True, False),
+                                                     (Output("seg-dataset", "disabled"), True, False),
+                                                     (Output("segview-form", "className"), "pg-tool-busy", "")])
 def _segview_run(_n, name, method, params, stats):
     """呼叫 demo.segment_view → trace 圖（golden/比較區段帶）+ [參數×統計] 偏離排序表（Holm，非告警）。"""
     if not params:
@@ -3072,26 +3158,156 @@ def _clear_event_evidence(*_):
     return ""
 
 
-app.clientside_callback("""function(children, controlClass) {
-    if (children && controlClass === 'pg-controls') requestAnimationFrame(function() {
-        var pane = document.getElementById('event-evidence');
-        var screen = document.getElementById('scr-events');
-        if (pane && screen && getComputedStyle(screen).display !== 'none') {
-            pane.scrollIntoView({block:'start'}); pane.focus({preventScroll:true});
-        }
-    });
-    return window.dash_clientside.no_update;
-}""", Output("event-focus", "data"), Input("event-evidence", "children"), Input("pg-controls", "className"), prevent_initial_call=True)
+# 畫面流程定稿 G1 §1.4：做完一步自動捲到結果。沿用原本 event-focus 的做法（通用化成 wb.autoscroll_js），每個結果區
+# 一個 clientside callback；待辦證據（event-evidence）照舊輸出到 event-focus。
+for _target in wb.AUTOSCROLL_TARGETS:
+    app.clientside_callback(wb.autoscroll_js(_target),
+                            Output("event-focus" if _target == "event-evidence" else f"pg-scroll-{_target}", "data"),
+                            Input(_target, "children"), Input("pg-controls", "className"), prevent_initial_call=True)
 
 
-app.clientside_callback("""function() {
-    var busy = Array.prototype.slice.call(arguments).some(Boolean);
+# 畫面流程定稿 G1 §1.1：計算中提示與鎖定。只有 page_lock 為真的 op 忙碌時才整頁鎖（inert）與停用組合控制項；提示取鎖住
+# 的那一個（沒有整頁鎖時取第一個忙碌中的），寫「正在〔動作〕… 已等 N 秒（通常約…）」，每秒更新（忙碌結束清掉計時器）。
+# 提示是純文字，React 以 textContent 更新；計時器也只改 textContent，兩者不會互相打架。
+_BUSY_JS = """function() {
+    var LABELS = %s, OPS = %s, N = %d;
+    var w = window, flags = Array.prototype.slice.call(arguments);
+    var busy = OPS.filter(function(op, i) { return !!flags[i]; });
+    var since = w._pgBusySince = w._pgBusySince || {};
+    Object.keys(since).forEach(function(op) { if (busy.indexOf(op) < 0) delete since[op]; });
+    busy.forEach(function(op) { if (!since[op]) since[op] = Date.now(); });
+    var locking = busy.filter(function(op) { return LABELS[op][2]; });
+    var lock = locking.length > 0;
     var controls = document.getElementById('pg-controls');
-    if (controls) controls.inert = !!busy;
-    return [busy ? 'pg-controls busy' : 'pg-controls', busy ? '計算中，請稍候。完成後即可繼續操作。' : ''].concat(Array(CONTROL_COUNT).fill(busy));
-}""".replace('CONTROL_COUNT', str(len(wb.COMPOSITE_CONTROLS))), [Output("pg-controls", "className"), Output("ui-busy-message", "children")]
-    + [Output(id, "disabled") for id in wb.COMPOSITE_CONTROLS],
-    [Input(f"ui-busy-{op}", "data") for op in wb.BUSY_OPERATIONS])
+    if (controls) controls.inert = lock;
+    var shown = lock ? locking[0] : busy[0];
+    var text = function() {
+        if (!shown || !since[shown]) return '';
+        var L = LABELS[shown], sec = Math.max(0, Math.round((Date.now() - since[shown]) / 1000));
+        return '正在' + L[0] + '… 已等 ' + sec + ' 秒' + (L[1] ? '（' + L[1] + '）' : '') + '。'
+            + (L[2] ? '完成後即可繼續操作。' : '可以先到其他頁，算完回來看結果。');
+    };
+    w._pgBusyText = text;
+    if (shown && !w._pgBusyTimer) {
+        w._pgBusyTimer = setInterval(function() {
+            var el = document.getElementById('ui-busy-message'), t = w._pgBusyText ? w._pgBusyText() : '';
+            if (el && t) el.textContent = t;
+        }, 1000);
+    }
+    if (!shown && w._pgBusyTimer) { clearInterval(w._pgBusyTimer); w._pgBusyTimer = null; }
+    return [lock ? 'pg-controls busy' : 'pg-controls', text()].concat(Array(N).fill(lock));
+}""" % (json.dumps(wb.BUSY_LABELS, ensure_ascii=False), json.dumps(list(wb.BUSY_OPERATIONS)), len(wb.COMPOSITE_CONTROLS))
+app.clientside_callback(_BUSY_JS, [Output("pg-controls", "className"), Output("ui-busy-message", "children")]
+                        + [Output(id, "disabled") for id in wb.COMPOSITE_CONTROLS],
+                        [Input(f"ui-busy-{op}", "data") for op in wb.BUSY_OPERATIONS])
+
+
+# ---------- 畫面流程定稿 G1 §1.2：目前使用者帶入與閒置清空 ----------
+_PREFILL_KEYS = {"activate-actor": {"mid": ALL, "where": ALL}, "policy-actor": {"key": ALL},
+                 "policy-line-actor": {"key": ALL}, "src-actor": {"pid": ALL, "where": ALL},
+                 "src-rebase-actor": {"pid": ALL, "where": ALL}, "del-proc-actor": {"pid": ALL},
+                 "restore-proc-actor": {"pid": ALL}}
+assert set(_PREFILL_KEYS) == set(wb.PREFILL_PATTERN)
+
+
+def _prefilled(current, previous, value):
+    new = wb.prefill_value(current, previous, value)
+    return no_update if new == ("" if value is None else str(value)) else new
+
+
+@app.callback(*[Output(i, "value", allow_duplicate=True) for i in wb.PREFILL_STATIC],
+              *[Output({"type": t, **_PREFILL_KEYS[t]}, "value", allow_duplicate=True) for t in wb.PREFILL_PATTERN],
+              Output("current-user-prev", "data"),
+              Input(*wb.CURRENT_USER), State("current-user-prev", "data"),
+              *[State(i, "value") for i in wb.PREFILL_STATIC],
+              *[State({"type": t, **_PREFILL_KEYS[t]}, "value") for t in wb.PREFILL_PATTERN],
+              prevent_initial_call="initial_duplicate")
+def _prefill_actors(current, previous, *values):
+    """頁首目前使用者 → 各姓名欄（§1.2，使用者裁決 Q1）：空欄或「還是上一位」的欄位換成目前使用者（目前使用者清空時一起
+    清空）；被刻意改成別人的不動（``wb.prefill_value``）。理由、說明、門檻值、勾選框一律不帶入。稽核照記表單送出當下那一欄
+    的值（不直接讀頁首）。沒變的欄位回 no_update（不觸發依賴這些欄位的 callback）。"""
+    n = len(wb.PREFILL_STATIC)
+    statics = [_prefilled(current, previous, v) for v in values[:n]]
+    patterns = [[_prefilled(current, previous, v) for v in (group or [])] for group in values[n:]]
+    return (*statics, *patterns, str(current or ""))
+
+
+# 閒置清空（§1.2）：沿用每 60 秒的 tick 檢查最後一次點擊／按鍵；閒置 ≥ USER_IDLE_MINUTES 且有填 → 清空目前使用者（帶入的
+# 欄位經 _prefill_actors 一起清空），頁首寫明原因。重新填了名字就收起提示。已在隔離的瀏覽器實測：重新整理後帶入、換人、
+# 閒置清空（把最後操作時間往前調 31 分鐘模擬）；實際等 30 分鐘沒有實測（W 走查再確認）。
+# 一定要 prevent_initial_call=True（行為驗證者重現）：它輸出到目前使用者欄位，若載入時也跑而回 no_update，Dash 會略過
+# _prefill_actors 的載入呼叫——按 F5 後各姓名欄不帶入、「上一位」也沒記到，換人或閒置清空時會留著上一班的名字。
+# 因此第一次執行是第一次 tick（載入後 60 秒）或使用者改名字時：那時才掛監聽、起算最後操作時間（只會讓閒置清空最多晚
+# 1 分鐘，不會提早）。
+_IDLE_JS = """function(n, user) {
+    var w = window, USER_IDLE_MS = %d, nu = w.dash_clientside.no_update;
+    if (!w._pgIdleWatch) {
+        w._pgIdleWatch = true;
+        w._pgLastActive = Date.now();
+        ['click', 'keydown'].forEach(function(e) {
+            document.addEventListener(e, function() { w._pgLastActive = Date.now(); }, true);
+        });
+    }
+    var cc = w.dash_clientside.callback_context || {};
+    var byUser = (cc.triggered || []).some(function(t) { return t && t.prop_id === '%s.%s'; });
+    // 改名字本身就是操作（貼上、自動填入不一定有點擊／按鍵事件）：重新起算，免得下一次 tick 把剛填的名字當閒置清掉
+    if (byUser) { w._pgLastActive = Date.now(); return [nu, user ? '' : nu]; }
+    if (user && Date.now() - w._pgLastActive >= USER_IDLE_MS) return ['', '已閒置 %d 分鐘，請重新填寫目前使用者。'];
+    return [nu, nu];
+}""" % (wb.USER_IDLE_MINUTES * 60000, wb.CURRENT_USER[0], wb.CURRENT_USER[1], wb.USER_IDLE_MINUTES)
+app.clientside_callback(_IDLE_JS, Output(*wb.CURRENT_USER), Output("current-user-note", "children"),
+                        Input("tick", "n_intervals"), Input(*wb.CURRENT_USER), prevent_initial_call=True)
+
+
+# ---------- 畫面流程定稿 G1 §1.3：危險動作最終鈕上的名字跟著姓名欄即時更新（只改文字與停用，不碰資料） ----------
+_DANGER_LABEL_JS = """function(actor, action) {
+    actor = String(actor || '').trim();
+    return actor ? '以 ' + actor + ' 的名義' + action : '請先填姓名，再' + action;
+}"""
+
+
+def _label_js(body, params="actor, tpl"):
+    return "function(" + params + ") {\n    var L = (" + _DANGER_LABEL_JS + ");\n" + body + "\n}"
+
+
+_NO_NAME = "!String(actor || '').trim()"
+app.clientside_callback(_label_js("    return [L(actor, '移除「' + (tpl || {}).name + '」'), " + _NO_NAME + "];"),
+                        Output({"type": "del-proc", "pid": MATCH}, "children"),
+                        Output({"type": "del-proc", "pid": MATCH}, "disabled"),
+                        Input({"type": "del-proc-actor", "pid": MATCH}, "value"),
+                        State({"type": "del-proc-label", "pid": MATCH}, "data"), prevent_initial_call=True)
+app.clientside_callback(_label_js("    return L(actor, (tpl || {}).action || '');"),
+                        Output({"type": "activate-model", "mid": MATCH, "where": MATCH}, "children"),
+                        Input({"type": "activate-actor", "mid": MATCH, "where": MATCH}, "value"),
+                        State({"type": "activate-meta", "mid": MATCH, "where": MATCH}, "data"), prevent_initial_call=True)
+app.clientside_callback(_label_js("    return [L(actor, (tpl || {}).action || ''), " + _NO_NAME + "];"),
+                        Output({"type": "src-rebase", "pid": MATCH, "where": MATCH}, "children"),
+                        Output({"type": "src-rebase", "pid": MATCH, "where": MATCH}, "disabled"),
+                        Input({"type": "src-rebase-actor", "pid": MATCH, "where": MATCH}, "value"),
+                        State({"type": "src-rebase-label", "pid": MATCH, "where": MATCH}, "data"), prevent_initial_call=True)
+app.clientside_callback(_label_js("    if (!(tpl || {}).danger) return [window.dash_clientside.no_update, window.dash_clientside.no_update];\n"
+                                  "    return [L(actor, tpl.action), " + _NO_NAME + "];"),
+                        Output({"type": "src-bind", "pid": MATCH, "where": MATCH}, "children"),
+                        Output({"type": "src-bind", "pid": MATCH, "where": MATCH}, "disabled"),
+                        Input({"type": "src-actor", "pid": MATCH, "where": MATCH}, "value"),
+                        State({"type": "src-bind-label", "pid": MATCH, "where": MATCH}, "data"), prevent_initial_call=True)
+# 改回全系統預設：對象跟著下拉選的線（picked＝選的值，options＝選項）
+app.clientside_callback(_label_js("    var opt = (options || []).filter(function(o) { return o.value === picked; })[0];\n"
+                                  "    var name = opt ? '把「' + opt.label + '」改回全系統預設' : '把這條線改回全系統預設';\n"
+                                  "    return [L(actor, name), " + _NO_NAME + "];", params="actor, picked, options"),
+                        Output({"type": "policy-line-reset", "key": MATCH}, "children"),
+                        Output({"type": "policy-line-reset", "key": MATCH}, "disabled"),
+                        Input({"type": "policy-line-actor", "key": MATCH}, "value"),
+                        Input({"type": "policy-line-select", "key": MATCH}, "value"),
+                        State({"type": "policy-line-select", "key": MATCH}, "options"), prevent_initial_call=True)
+# 清除殘留設定：每一列的最終鈕都用上方同一個修改人欄（ALL）
+app.clientside_callback(_label_js("    var a = (actor || [])[0];\n"
+                                  "    var labels = (tpl || []).map(function(t) { return L(a, '清除「' + (t || {}).name + '」的停機門檻設定'); });\n"
+                                  "    return [labels, (tpl || []).map(function() { return !String(a || '').trim(); })];"),
+                        Output({"type": "policy-line-clear", "pid": ALL}, "children"),
+                        Output({"type": "policy-line-clear", "pid": ALL}, "disabled"),
+                        Input({"type": "policy-line-actor", "key": ALL}, "value"),
+                        State({"type": "policy-line-clear-label", "pid": ALL}, "data"), prevent_initial_call=True)
 
 
 app.layout = wb.shell(app.layout)

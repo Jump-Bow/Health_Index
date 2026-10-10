@@ -81,7 +81,9 @@ def test_remounted_management_controls_never_remove_or_restore_another_process(m
     monkeypatch.setattr(ui.demo, 'delete_process', lambda *a, **k: (_ for _ in ()).throw(AssertionError('unexpected deletion')))
     monkeypatch.setattr(ui.demo, 'restore_process', lambda *a, **k: (_ for _ in ()).throw(AssertionError('unexpected restore')))
     trigger(monkeypatch, {'type': 'del-proc', 'pid': 'P2'}, 0)
-    assert ui._del_proc([1, 0], 'engineer') is no_update
+    # 期望值改變（畫面流程定稿 G1 §1.3）：_del_proc 多一個輸出（這條線紅框裡的回饋 del-proc-feedback，沒填姓名時說明），
+    # 回傳變成 (registry-refresh, [回饋…])；意圖不變——重新掛載的按鈕不是新的點擊，兩個輸出都不得更新、不得移除。
+    assert ui._del_proc([1, 0], 'engineer') == (no_update, [no_update, no_update])
     trigger(monkeypatch, {'type': 'restore-proc', 'pid': 'P2'}, 0)
     assert ui._restore_proc([1, 0], 'engineer') is no_update
 

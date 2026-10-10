@@ -188,10 +188,12 @@ def test_tw5b_4b_activation_panel_asks_for_the_acknowledgement_and_passes_it_thr
     # （前端先擋，使用者不會按了才知道少勾），registry 仍保留拒絕（下面直接呼叫 _activate 驗證雙重把關）。
     assert len(acks) == 1 and len(buttons) == 1 and buttons[0].disabled is True
     trig = {"type": "activate-model", "mid": m["id"], "where": "wizard"}
-    _ts, res, _actor = ui._activate([1], ["李主任"], ["先上線"], [[]], triggered=trig)
+    # 期望值改變（畫面流程定稿 G1 §1.2）：_activate 不再把啟用人記在這台瀏覽器（activate-actor-last 退場，啟用人改由
+    # 頁首目前使用者帶入），回傳少了第三個值；勾選要傳到 registry、沒勾不啟用的意圖不變。
+    _ts, res = ui._activate([1], ["李主任"], ["先上線"], [[]], triggered=trig)
     assert res["ok"] is False and "我了解" in res["text"]
     assert AssetStore(own["reg"]).current_model(p["id"]) is None
-    _ts, res, _actor = ui._activate([1], ["李主任"], ["先上線"], [["yes"]], triggered=trig)
+    _ts, res = ui._activate([1], ["李主任"], ["先上線"], [["yes"]], triggered=trig)
     assert res["ok"] is True and "效能未驗證" in res["text"], res
     assert AssetStore(own["reg"]).current_model(p["id"])["activation_mode"] == "performance_unverified"
     # 有標準答案、可正常啟用的版本：勾選框照樣存在（ALL 依序對應）但隱藏，按鈕文字不提效能未驗證
@@ -386,9 +388,12 @@ def test_closeout_1_screens_never_say_trial_activation(tmp_path, own, monkeypatc
     ui = _wizard(own, monkeypatch)
     p = _line_with_gap(own)
     m = _build(own, p["id"])["model"]
-    panel = wb.activation_panel(m, criteria=_CRIT, where="wizard")
+    panel = wb.activation_panel(m, criteria=_CRIT, where="wizard", actor="李主任")
     [button] = [c for c in _walk(panel) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "activate-model"]
-    assert button.children == "啟用為現役（效能未驗證）" == activation.ACTIVATE_UNVERIFIED
+    # 期望值改變（畫面流程定稿 G1 §1.3，使用者裁決 Q1）：最終鈕寫明以誰的名義、哪個版本（「以 李主任 的名義把 v1
+    # 啟用為現役（效能未驗證）」）；用語仍取共用常數 ACTIVATE_UNVERIFIED、不得出現「試用」的意圖不變。
+    assert button.children == f"以 李主任 的名義把 v{m['version']} {activation.ACTIVATE_UNVERIFIED}"
+    assert activation.ACTIVATE_UNVERIFIED == "啟用為現役（效能未驗證）" and "試用" not in button.children
     text = str(panel)
     assert "可以啟用（效能未驗證）" in text and "試用" not in text
     assert "沒有期限" in text  # 講清楚這是正式啟用，不是有期限的試用
@@ -405,7 +410,8 @@ def test_closeout_1_screens_never_say_trial_activation(tmp_path, own, monkeypatc
             s.activate_model(m["id"], by="王工", at=_AT, criteria=_CRIT, **kw)
         assert "試用" not in str(exc.value) and "啟用為現役（效能未驗證）" in str(exc.value)
     trig = {"type": "activate-model", "mid": m["id"], "where": "wizard"}
-    _ts, res, _actor = ui._activate([1], ["李主任"], ["先上線"], [["yes"]], triggered=trig)
+    # 期望值改變（G1 §1.2）：_activate 回傳少了「記住啟用人」那一個值（activate-actor-last 退場）；意圖不變
+    _ts, res = ui._activate([1], ["李主任"], ["先上線"], [["yes"]], triggered=trig)
     assert res["ok"] is True and res["title"] == "已啟用為現役（效能未驗證）" and "試用" not in res["text"]
 
 
@@ -512,9 +518,15 @@ def test_closeout_6_button_waits_for_the_acknowledgement_and_registry_still_refu
     [btn] = [c for c in _walk(panel) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "activate-model"]
     [ack] = [c for c in _walk(panel) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "activate-ack"]
     assert btn.disabled is True
-    assert ui._ack_gate(["yes"], ack.style) is False and ui._ack_gate([], ack.style) is True
-    assert ui._ack_gate(None, ack.style) is True
-    assert ui._ack_gate([], {"display": "none"}) is no_update  # 一般啟用：勾選框隱藏，不動按鈕
+    # 期望值改變（畫面流程定稿 G1 §1.3）：_ack_gate 改依「可不可以啟用」（activate-meta）與啟用人姓名判斷——姓名空白也
+    # 停用（最終鈕寫明以誰的名義）；原本用勾選框是否隱藏推斷，改成直接讀啟用區畫出的 meta。意圖不變：效能未驗證時沒勾
+    # 「我了解」不能按、勾了才能按；不能啟用的版本不由這裡打開。
+    [meta] = [c for c in _walk(panel) if isinstance(getattr(c, "id", None), dict) and c.id.get("type") == "activate-meta"]
+    assert ack.style == {} and meta.data["unverified"] is True
+    assert ui._ack_gate(["yes"], "王工", meta.data) is False and ui._ack_gate([], "王工", meta.data) is True
+    assert ui._ack_gate(None, "王工", meta.data) is True
+    assert ui._ack_gate(["yes"], "", meta.data) is True  # G1：沒有名字不能按
+    assert ui._ack_gate([], "王工", {"allowed": False}) is no_update  # 不能啟用：不動按鈕
     with pytest.raises(ValueError, match="我了解"):
         s.activate_model(m["id"], by="王工", at=_AT, note="x", criteria=_CRIT)
 

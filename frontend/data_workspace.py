@@ -539,8 +539,9 @@ def register(app, *, data_dir, registry_path, models_dir):
 
     @app.callback(Output('dm-upload-id', 'data'), Output('dm-sheet', 'options'), Output('dm-sheet', 'value'),
                   Output('dm-upload-message', 'children'), Input('dm-upload', 'contents'), State('dm-upload', 'filename'),
-                  prevent_initial_call=True, running=[(Output('dm-parse', 'disabled'), True, False),
-                                                       (Output('dm-parse', 'children'), '正在接收檔案…', '讀取欄位與預覽')])
+                  prevent_initial_call=True, running=wb.busy_controls('upload') + [  # G1 §1.1：10 萬列 15–20 秒
+                      (Output('dm-parse', 'disabled'), True, False),
+                      (Output('dm-parse', 'children'), '正在接收檔案…', '讀取欄位與預覽')])
     def receive(contents, filename):
         if not contents:
             return no_update, no_update, no_update, no_update
@@ -555,7 +556,8 @@ def register(app, *, data_dir, registry_path, models_dir):
 
     @app.callback(Output('dm-parsed', 'data'), Output('dm-preview', 'children'), Output('dm-parse-message', 'children'),
                   Input('dm-parse', 'n_clicks'), State('dm-upload-id', 'data'), State('dm-sheet', 'value'),
-                  State('dm-header', 'value'), State('dm-encoding', 'value'), State('dm-delimiter', 'value'), prevent_initial_call=True)
+                  State('dm-header', 'value'), State('dm-encoding', 'value'), State('dm-delimiter', 'value'), prevent_initial_call=True,
+                  running=wb.busy_controls('parse'))
     def parse_file(n, upload_id, sheet, header, encoding, delimiter):
         if not n:
             return (no_update,) * 3
@@ -614,7 +616,7 @@ def register(app, *, data_dir, registry_path, models_dir):
           ('dm-machine-fixed','value'),('dm-product-col','value'),('dm-product-fixed','value'),('dm-mode-col','value'),
           ('dm-mode-fixed','value'),('dm-campaign-col','value'),('dm-y-col','value'),('dm-features','value'),('dm-units','data'),
           ('dm-range-confirm','value')]],
-        prevent_initial_call=True, running=[(Output('dm-import-fields', 'disabled'), True, False)])
+        prevent_initial_call=True, running=wb.busy_controls('save_snapshot') + [(Output('dm-import-fields', 'disabled'), True, False)])
     def save_snapshot(n, parsed, upload_id, sheet, header, encoding, delimiter, title, time, zone, cadence, machine_col,
                       machine, product_col, product, mode_col, mode, campaign_col, y_col, features, unit_rows, range_confirm=None):
         if not n:

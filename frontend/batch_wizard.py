@@ -696,7 +696,7 @@ def register(app) -> None:
                   Input("bw-convert", "n_clicks"),
                   State("bw-cut-token", "data"), State("bw-params", "value"), State("bw-stats", "value"),
                   State("bw-trim", "value"),
-                  prevent_initial_call=True)
+                  prevent_initial_call=True, running=wb.busy_controls("bw_convert"))  # G1 §1.1：只鎖按下那一下（背景計算照 bw-prog）
     def _bw_convert(_, tok, params, stats, trim):
         if not tok or not params or not stats:
             return None, True, [], None

@@ -130,11 +130,11 @@ def _source_info(workspace_dir, registry_path, models_dir, process_id):
     return data_sources.card_data(workspace_dir, registry_path, models_dir, process_id)
 
 
-def _source_section(detail, result=None):
+def _source_section(detail, result=None, actor=None):
     if not detail.get("source"):
         return None
     from frontend import data_sources
-    return _section("資料來源", data_sources.source_card(detail["source"], where="fleet", result=result))
+    return _section("資料來源", data_sources.source_card(detail["source"], where="fleet", result=result, actor=actor))
 
 
 def realtime_figure(rt: dict) -> go.Figure:
@@ -404,12 +404,13 @@ def _threshold_note(asset):
     return html.P(note, className="pg-help", style={"color": wb.BLUE}) if note else None
 
 
-def detail_panel(detail: dict, *, source_result=None) -> html.Div:
-    """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）；P1-M5 另有「資料來源」一節（收資料與評分分開）。"""
+def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
+    """單一產線就地展開的三部分面板（即時記錄／告警歷史／模型資訊）；P1-M5 另有「資料來源」一節（收資料與評分分開）。
+    actor＝目前使用者（畫面流程定稿 G1 §1.2：資料來源卡的設定人欄帶入）。"""
     if 'workspace_view' in detail:
         from frontend.replay_workspace import bound_panel
         panel = bound_panel(detail['workspace_view'], detail['process_id'])
-        section = _source_section(detail, source_result)
+        section = _source_section(detail, source_result, actor)
         live = None
         if detail.get("realtime"):  # P1-M6（D2b）：工作區模型即時評分的結果
             live = _section("即時資料評分（用這個套用版本評收進來的新資料）", html.Div([
@@ -445,7 +446,7 @@ def detail_panel(detail: dict, *, source_result=None) -> html.Div:
         html.Div(actions, className="pg-actions"),
         _section("歷史健康趨勢", _realtime_view(detail["realtime"])),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
-        _source_section(detail, source_result),
+        _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
     ], style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
               "background": "#fff", "marginTop": "8px"})
@@ -470,6 +471,7 @@ def layout() -> list:
 
 def register(app, *, registry_path: str, models_dir: str, incidents_path: str, workspace_dir=None) -> None:
     """把產線總覽 callbacks 掛上 app（demo_app 呼叫，傳入單一真相的 registry 路徑）。"""
+    from frontend import workbench as _wb  # 目前使用者的來源集中在 workbench.CURRENT_USER（G1 §1.2）
 
     @app.callback(Output("fleet-metrics", "children"),
                   Input("screen", "data"), Input("fleet-line", "data"),
@@ -492,8 +494,8 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
     @app.callback(Output("fleet-detail", "children"),
                   Input("fleet-line", "data"), Input("events-refresh", "data"), Input("tick", "n_intervals"),
                   Input("screen", "data"), Input('registry-refresh', 'data'), Input("src-result", "data"),
-                  prevent_initial_call=True)
-    def _fleet_detail(pid, _e, _t, screen, _r=None, src=None):
+                  State(*_wb.CURRENT_USER), prevent_initial_call=True)
+    def _fleet_detail(pid, _e, _t, screen, _r=None, src=None, actor=None):
         if screen != "fleet":
             return no_update
         if not pid:
@@ -504,4 +506,4 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
             d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir)
         except Exception as e:  # 誠實降級，不吞錯
             return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD})
-        return detail_panel(d, source_result=src)
+        return detail_panel(d, source_result=src, actor=actor)

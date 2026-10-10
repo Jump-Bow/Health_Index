@@ -428,7 +428,9 @@ def test_wizard_activation_follows_current_settings_and_activates(tmp_path, monk
     assert AssetStore(ui._REGISTRY).get_process(pending["process_id"])["current_model_id"] == pending["model_id"]
     # 期望改變 WHY（3c 第 2 輪複驗）：啟用結果改成先存進 activate-result（res[1]），再依目前顯示的版本／產線決定要不要
     # 顯示（見下一條測試），所以 _activate 少了兩個直接寫畫面的輸出，啟用人從 res[3] 移到 res[2]。
-    assert res[2] == "王工程師"  # 記住啟用人，下次預填
+    # 期望值再改變（畫面流程定稿 G1 §1.2，使用者裁決 Q1）：不再把啟用人記在這台瀏覽器、下次預填（共用電腦會沿用上一班
+    # 的名字）；啟用人改由頁首目前使用者帶入（_wizard_activation 第 4 個參數），所以 _activate 只回傳兩個值。
+    assert len(res) == 2 and res[1]["ok"] is True
     assert "已啟用為現役" in str(ui._wizard_activation(pending, 1, 1, "王工程師"))
 
 
@@ -519,7 +521,9 @@ def test_activation_panel_flags_lowered_cap_and_unreadable_windows_without_block
     snap = {"changes": {"fwer_max_seconds_per_window": {"by": "李主管", "at": "2026-10-06T09:00:00+08:00"}}}
     m = {"id": "A__v1", "version": 1, "pending_activation": True, "deleted": False,
          "acceptance": _acc3c(unavailable=3, fwer_rule=rule, policy_snapshot=snap)}
-    view = wb.activation_panel(m, current=None, criteria=_CRIT3C)
+    # 期望值改變（畫面流程定稿 G1 §1.3）：啟用鈕在姓名空白時停用（最終鈕寫明以誰的名義），所以這裡帶入啟用人；
+    # 意圖不變——標示只是標示，符合條件時按鈕仍可按。
+    view = wb.activation_panel(m, current=None, criteria=_CRIT3C, actor="王工程師")
     lowered = _texts_with_style(view, "計算上限被調低")
     skipped = _texts_with_style(view, "段外有 3 段無法判讀，已另計、不進誤報率分母")
     assert lowered and "李主管" in lowered[0].children and lowered[0].style["color"] == "#c2410c"
@@ -550,7 +554,9 @@ def test_history_rows_show_state_and_activation_by_current_rules(tmp_path, monke
     s.record_build(p["id"], path="A__v2.joblib", acceptance=_acc3c(), **kw)  # 現役
     s.record_build(p["id"], path="A__v3.joblib", acceptance=_acc3c(), activate=False, **kw)
     s.record_build(p["id"], path="A__v4.joblib", acceptance=_acc3c(ok=False), activate=False, **kw)
-    view = ui._history_body(p["id"], 0, 0, None)
+    # 期望值改變（畫面流程定稿 G1 §1.2–§1.3）：第 4 個參數由「這台瀏覽器記住的上一次啟用人」改成頁首目前使用者；
+    # 姓名空白時啟用鈕停用，所以這裡帶入目前使用者，按鈕可不可按仍只由啟用條件決定（意圖不變）。
+    view = ui._history_body(p["id"], 0, 0, "王工程師")
     expect = {1: ("待啟用（較新的版本已是現役，不能啟用）", True), 3: ("待啟用（可啟用）", False),
               4: ("待啟用（未通過）", True)}
     for v, (state, disabled) in expect.items():

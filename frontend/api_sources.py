@@ -306,7 +306,8 @@ def register(app, *, data_dir) -> None:
     @app.callback(Output("dm-parsed", "data", allow_duplicate=True), Output("dm-preview", "children", allow_duplicate=True),
                   Output("dm-parse-message", "children", allow_duplicate=True), Output("dm-api-test-message", "children"),
                   Input("dm-api-test", "n_clicks"), *states, State("dm-api-from", "value"), State("dm-api-to", "value"),
-                  prevent_initial_call=True, running=[(Output("dm-api-test", "disabled"), True, False)])
+                  prevent_initial_call=True,
+                  running=wb.busy_controls("api_test") + [(Output("dm-api-test", "disabled"), True, False)])
     def test(n, *values):
         if not n:
             return (no_update,) * 4
@@ -348,7 +349,8 @@ def register(app, *, data_dir) -> None:
                   Input("dm-api-save", "n_clicks"), State("dm-parsed", "data"), State("dm-api-loaded", "data"), *states,
                   State("dm-api-from", "value"), State("dm-api-to", "value"), State("dm-api-by", "value"),
                   State("dm-api-reason", "value"), *mapping_states,
-                  prevent_initial_call=True, running=[(Output("dm-import-fields", "disabled"), True, False)])
+                  prevent_initial_call=True,
+                  running=wb.busy_controls("api_pull") + [(Output("dm-import-fields", "disabled"), True, False)])
     def save(n, parsed, loaded, *values):
         if not n:
             return (no_update,) * 7
