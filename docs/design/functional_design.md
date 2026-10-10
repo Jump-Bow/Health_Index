@@ -8,10 +8,10 @@
 ## 1. 系統架構
 ```mermaid
 flowchart LR
-    subgraph FE["前端 Plotly Dash :8050"]
-        UI[HI 時間軸 / T²·SPE·GSI / ŶvsY / RBC 肇因 / 嚴重度帶 / 降級標示]
+    subgraph FE["前端 Plotly Dash :8051（frontend/demo_app.py）"]
+        UI[產線總覽 / 產線明細 / 異常證據 / 建模與資料管理]
     end
-    subgraph BE["後端 FastAPI :8000"]
+    subgraph BE["示範 API FastAPI :8000（保留，只是示範用）"]
         API[REST API]
     end
     subgraph CORE["health_index 套件（確定性偵測器）"]
@@ -19,10 +19,15 @@ flowchart LR
         ADP[adapters]
     end
     DATA[(synthetic / TEP MMFDD .mat ×12 / CCPP / Steel / UCI Gas Drift / IndPenSim)]
-    UI -->|HTTP| API --> PIPE --> DET
+    UI -->|直接呼叫模組| PIPE --> DET
+    API -.->|內建示範資料當場重算| PIPE
     PIPE --> ADP --> DATA
-    DET --> API --> UI
+    DET --> UI
 ```
+> **2026-10（P1-6 批次 D，使用者裁決 D7、Q-R4、Q-R6）**：舊的 :8050 工程師畫面 `frontend/app.py`（經 HTTP 取 `/analyze` 結果視覺化）已移除；
+> 日常畫面是 `frontend/demo_app.py`（:8051），直接呼叫模組。`api/`（:8000）保留，但只是示範用：讀不到產線、模型、工作區；
+> 它的 `is_reentry`／`reentry_campaigns` 是舊的「只看產品代號」規則，與產線頁「換線回來的那一段」判定不同。
+
 > **產品核心（north star，2026-07-02 鎖定）**：多產線健康總覽 → 點產線下鑽（線上即時記錄／告警歷史／模型建立資訊）→ 告警展開歸因到 offending X 參數或 Y 量測。現行 demo 5 步精靈（`deploy/demo.py`）將被 9 步 batch-AVM 精靈取代（權威：`docs/design/batch_avm_design.md` ＋ golden-wizard 設計）。
 
 偵測核心是純函式庫，可不經 HTTP 被 pytest / cross-validation 呼叫。
@@ -48,8 +53,8 @@ src/health_index/
 │                       #（降級階梯分散實作於 health.py / soft_sensor.py / drift 各層與 api/server.py，無獨立 fallback 模組）
 ├── deploy/             # 含 demo.py 5 步精靈（將被 9 步精靈取代）
 ├── validation/crossval.py
-└── api/{server.py,schemas.py}
-frontend/app.py
+└── api/{server.py,schemas.py}   # 示範 API（:8000，保留、只是示範用；讀不到產線、模型、工作區）
+frontend/                 # demo_app.py（:8051 主畫面）等；舊 app.py（:8050）已於 2026-10 隨 D7 移除
 tests/                  # 編碼 WHY；RNG 測試鎖 seed + 容忍帶
 ```
 

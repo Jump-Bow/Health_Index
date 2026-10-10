@@ -51,7 +51,12 @@ from ..interface import Y_VALUE
 from ..y_health import YHealthIndex
 from ..preprocess.align import delay_align_train, estimate_delay
 
-app = FastAPI(title="Health_Index API", version=__version__)
+app = FastAPI(
+    title="Health_Index API", version=__version__,
+    # P1-6 D（使用者裁決 Q-R4、Q-R6）：/docs 頁首就寫明它只是示範，讀不到產線頁的資料
+    description="只是示範用：用內建示範資料當場重算，讀不到產線、模型、工作區。回應裡的 is_reentry／reentry_campaigns "
+                "是舊規則（只看產品代號），與新版產線頁「換線回來的那一段」判定不同。正式畫面請用 demo_app（:8051）。",
+)
 
 _DATASETS = {
     "synthetic": "合成連續製程（grade A→B→A→C→A，注入隱性飄移）",

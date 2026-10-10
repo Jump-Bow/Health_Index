@@ -15,7 +15,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / 'docs'
 GROUPS = {
-    'guides': ('操作與導讀', '先讀操作手順與部署使用指南；全棧手冊是舊入口，演算法導讀只涵蓋 raw-X。'),
+    'guides': ('操作與導讀', '先讀操作手順與部署使用指南；啟動手冊已改為轉址頁（舊 :8050 畫面已退場），演算法導讀只涵蓋 raw-X。'),
     'design': ('需求與設計', '需求、功能、批次模型、UI、版本管理與決策。設計文件不等於功能已全部完成。'),
     'plans': ('計畫與路線', '保留各階段的規劃與完成註記；不能直接當作今天尚未完成的待辦。'),
     'research': ('方法與文獻', '指標、資料集、分段與方法調查；引用真偽以文獻主檔為準，候選方法不等於已採用。'),
@@ -31,7 +31,7 @@ NOTES = {
     'data_model_lifecycle.md': ('連續 X 離線流程已接通', '2026-09-24', '匯入、候選、跨檔工程驗證、明確啟用／回退與首頁連動；真實製程效能及現場整合仍待驗證。保留第一性原理及 MECE 審查。', 3),
     'model_registry_design.md': ('既有設計／新版另有提案', '2026-09-22 範圍補充', '保留建模即切版的歷史設計；外部資料、候選與啟用分離見生命週期提案。', 12),
     'literature_crossref.md': ('文獻主檔', '各條目分別查證', '唯一文獻查證入口；維持原位置，不把本次整理當成重新查證。', 4),
-    'startup_manual.md': ('舊入口／待重新實測', 'M10 基準', '工程師全棧啟動手冊，仍含舊 8050 流程與未填實測日期；目前 UI 請讀部署指南。', 20),
+    'startup_manual.md': ('轉址頁／舊畫面已退場', '2026-10', '舊 :8050 畫面已於 2026-10 退場（D7）；本頁只留轉址、示範 API 說明與暫無承接的圖，啟動請讀部署指南。', 20),
     'algorithms_plain_guide.md': ('限定 raw-X 範圍', '2026-07 範圍註記', '給化工工程師的五層演算法導讀；不涵蓋完整 batch-AVM 路徑。', 10),
     'architecture_mindmap.html': ('歷史架構快照', '2026-07 v3', '互動架構心智圖；反映當時設計，非目前功能完成清單。', 20),
     'backlog.md': ('歷史待辦', '2026-07 狀態註記', 'B1–B4 已完成或被取代；保留原決策與完成判準。', 30),
@@ -79,6 +79,8 @@ def collect():
     for path in sorted(DOCS.rglob('*')):
         if path.suffix not in ('.md', '.html', '.py') or path in generated:
             continue
+        if path.relative_to(DOCS).parts[0] == 'handoff':
+            continue  # 交接資料夾（給接手開發者，自有手寫 README）；不是產品文件，不進搜尋頁與分類索引
         relative = path.relative_to(DOCS).as_posix()
         group = ('guides' if path.name == 'operator_manual.html' else
                  'research' if path.name == 'literature_crossref.md' else relative.split('/')[0])
@@ -146,7 +148,9 @@ def indexes(records):
             '| 了解目前畫面的功能分工 | [前端設計指南最上方新版章節](design/frontend_design_guide.md) |',
             '| 了解批次建模的資料與方法 | [batch-AVM 設計](design/batch_avm_design.md)（設計與落地註記並列） |',
             '| 想用另一批資料、重訓或更換模型 | [資料與模型生命週期](design/data_model_lifecycle.md)（匯入、候選、工程驗證及離線啟用／回退已提供；現場效能待驗收） |',
-            '| 查核引用來源 | [文獻主檔](literature_crossref.md) |', '', '## 分類目錄', '',
+            '| 查核引用來源 | [文獻主檔](literature_crossref.md) |',
+            '| 接手 P0／P1／P2 修改計畫（剩下的批次、每批做法、使用者裁決、各項定稿設計） | [交接說明](handoff/README.md) |',
+            '', '## 分類目錄', '',
             '| 資料夾 | 內容 | 原始文件數 |', '|---|---|---:|']
     for group, (title, description) in GROUPS.items():
         root.append(f"| [{title} · {group}/]({group}/README.md) | {description} | {sum(r['group']==group for r in records)} |")

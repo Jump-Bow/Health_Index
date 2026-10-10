@@ -5,6 +5,13 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 
+# 示範 API 的換線回來欄位（P1-6 批次 D；使用者裁決 Q-R4、Q-R6）：保留回傳值，只在欄位說明標明是舊規則、僅示範。
+_LEGACY_REENTRY = (
+    "舊規則：只看產品代號（產品＝A 且前一段不是 A），不看停機、機台與計算結果；"
+    "與新版產線頁「換線回來的那一段」判定不同，只供示範。"
+)
+
+
 class DatasetInfo(BaseModel):
     id: str
     name: str
@@ -20,7 +27,7 @@ class AnalyzeRequest(BaseModel):
 class CampaignResult(BaseModel):
     campaign_id: int
     grade: str
-    is_reentry: bool
+    is_reentry: bool = Field(description=_LEGACY_REENTRY)
     health_index: float
     is_alarm: bool
     subscores: dict[str, float]
@@ -31,7 +38,7 @@ class CampaignResult(BaseModel):
 class AnalyzeResponse(BaseModel):
     dataset_id: str
     n_campaigns: int
-    reentry_campaigns: list[int]
+    reentry_campaigns: list[int] = Field(description=_LEGACY_REENTRY)
     campaigns: list[CampaignResult]
     variables: list[str] = []  # 監控的製程參數欄名（供前端「監控參數有哪些」）
 
@@ -70,7 +77,7 @@ class CampaignContribution(BaseModel):
 
     campaign_id: int
     grade: str
-    is_reentry: bool
+    is_reentry: bool = Field(description=_LEGACY_REENTRY)
     top_variables: list[ContributionVar]
 
 
@@ -97,7 +104,7 @@ class YHealthCampaign(BaseModel):
 
     campaign_id: int
     grade: str
-    is_reentry: bool
+    is_reentry: bool = Field(description=_LEGACY_REENTRY)
     y_health: float       # 1−Y 異常率（1=Y 分布健康）
     y_flagged: bool       # Y 分布是否顯著偏離 golden（如換產品 G/H 比例變）
 
@@ -130,7 +137,7 @@ class FwerCampaign(BaseModel):
 
     campaign_id: int
     grade: str
-    is_reentry: bool
+    is_reentry: bool = Field(description=_LEGACY_REENTRY)
     fwer_alarm: bool          # AC-6 單一決策點：family 內任一層拒絕虛無即告警
     pvalues: dict[str, float] # 各層 p-value（L1/L2/L4；越小越異常）
     rejected: list[str]       # Holm 校正後被拒絕（判異常）的層
@@ -149,7 +156,7 @@ class YHealthIndexCampaign(BaseModel):
 
     campaign_id: int
     grade: str
-    is_reentry: bool
+    is_reentry: bool = Field(description=_LEGACY_REENTRY)
     y_health_index: float | None   # 融合均值 0–1（None＝無可用分量：窗無足夠 Y 觀測且無多維品質）
     y_flagged: bool                # 安全網：任一分量 < 門檻即 True（抓分量塌陷，類比 X 側 hard-gate）
     map_health: float | None       # X→Y 映射健康（軟測量殘差/帶）；None＝Y 觀測不足

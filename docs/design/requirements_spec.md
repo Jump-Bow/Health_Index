@@ -50,8 +50,8 @@
 | FR-6 | L3：軟測量 **GPR** 預測 Ŷ；**可信度分兩路**——(a) 無標籤：GSI/SFA／**ICAD**（免標籤 conformal p-value）；(b) 有 lab-Y 累積足量後：**split-CP**（定最小 calibration 門檻）；小 n（n<cp_min_calibration=200）走 CV+/jackknife+（`detectors/conformal_cv.py`，自有門檻 `cv_plus_min_obs`=20，獨立於 200；覆蓋誠實 worst-case ≥1−2α=0.80@α=0.1，非 ≥1−α；非抗漂移，只買小 n 可用性）。**時序 CP(EnbPI/ACI) 不宣稱覆蓋保證**（re-entry 非穩態/無線上標籤破其前提）；RI 已被 split-CP 刻意取代（`soft_sensor.py:3-6`：RI 為 ad-hoc 雙模型高斯重疊、無理論基礎），live code 無 RI；UI/報告一律稱 CP-band（可信度），不得稱 RI | L3 | P0 |
 | FR-7 | L4：**KS-on-PCA-score 廉價 1D first-pass → 觸發或需多維時升 MMD/MMDAgg**；量級用**解析 1D-Wasserstein**（Sinkhorn 留待真需多維 OT 幾何，ε 須 TEP 掃描）；PSI 僅供溝通不參與顯著性；**所有指標對 golden-A null 標準化後才跨段比較**；**block-permutation＋凍結模型**校準 | L4 | P1 |
 | FR-8 | Health Index：各分量先轉**對 golden-A null 的尾機率/標準化分數**再加權成 0–1；**單一融合分數為唯一告警決策點**（各 detector 當特徵不各自宣告）；re-entry 期重點監看 | 融合/觸發 | P0 |
-| FR-9 | REST API：選資料集/建凍結 baseline/執行分析/取 Health Index 時間軸/contribution/crossval | 後端 | P0 |
-| FR-10 | Dash 前端：HI 時間軸、T²/SPE/GSI、Ŷ vs Y、**RBC 肇因感測器、漂移嚴重度帶**（數學量當 tooltip）、降級模式標示 | 前端 | P0 |
+| FR-9 | REST API：選資料集/建凍結 baseline/執行分析/取 Health Index 時間軸/contribution/crossval（2026-10 註：`api/` 保留，但只是示範用——讀不到產線、模型、工作區；`is_reentry`／`reentry_campaigns` 是舊的只看產品代號規則，使用者裁決 Q-R4、Q-R6）| 後端 | P0 |
+| FR-10 | Dash 前端：HI 時間軸、T²/SPE/GSI、Ŷ vs Y、**RBC 肇因感測器、漂移嚴重度帶**（數學量當 tooltip）、降級模式標示（2026-10 註：舊 :8050 畫面 `frontend/app.py` 隨 D7 部分退場——新版產線頁／異常證據頁承接健康趨勢與 RBC 排行；SPC 越界標記圖、單變數管制圖、子分數圖、誤差帶、Ŷ／Y 子圖、FWER 圖暫無承接，待 P1-8）| 前端 | P0 |
 | FR-11 | cross-validation runner：同邏輯多資料集驗證 | 驗證 | P0 |
 | FR-12 | golden-A 凍結管理（is_golden_A），禁自適應吸收飄移 | 資料/模型 | P0 |
 | FR-13 | **失效降級階梯**：CP→GSI、MMD→KS、Sinkhorn→1D-Wasserstein；UI 標「降級模式」不崩潰/不假裝有結果 | 全鏈 | P0 |

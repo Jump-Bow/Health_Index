@@ -454,6 +454,10 @@ $env:PYTHONPATH = 'src'
 
 API 文件在 `http://127.0.0.1:8000/docs`，健康檢查在 `http://127.0.0.1:8000/health`；這不是 8051 的使用者介面。
 
+- **只是示範用（使用者裁決 Q-R4）**：這個 API 讀不到產線、模型、工作區——每次請求都用內建示範資料（synthetic、tep 等）當場重算，與 8051 畫面上的產線、已建模型、資料管理工作區無關。
+- **換線回來欄位是舊規則（使用者裁決 Q-R6）**：`/analyze` 的 `reentry_campaigns`，以及 `/analyze`、`/fwer`、`/yhealth`、`/yhealth_index`、`/contribution` 每段的 `is_reentry`，是舊的「只看產品代號」規則（產品＝A 且前一段不是 A），不看停機、機台與計算結果，與產線頁「換線回來的那一段」判定不同，只供示範；保留回傳值，`/docs` 的欄位說明也寫明。
+- 舊版 :8050 工程師畫面（原 `frontend/app.py`）已於 2026-10 依使用者裁決 D7 退場（已移除）；它的部分圖在新版暫無承接，清單見[啟動手冊轉址頁](startup_manual.md)。
+
 ## 3. 評分 runner 與可續跑的歷史回播
 
 ```python

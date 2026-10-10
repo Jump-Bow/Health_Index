@@ -304,3 +304,30 @@ def test_synthetic_hd_softsensor_reachable_via_pls():
     assert len(d["yhat"]) == 1500 and d["cp_available"] is True and d["band_kind"] == "CP"
     a = client.post("/analyze", json={"dataset_id": "synthetic_hd", "seed": 5, "drift_strength": 1.2}).json()
     assert len(a["variables"]) == 40 and a["reentry_campaigns"] == [2, 4]  # 全鏈於 p=40 亦跑通
+
+
+def test_analyze_returns_monitored_variable_names():
+    # WHY（承接舊 tests/test_frontend.py::test_analyze_returns_monitored_variables；D7 舊畫面退場、API 保留）：
+    # /analyze 回傳監控的製程參數名稱，API 使用者才知道分數是看哪些參數算的。既有測試只在 synthetic_hd 斷言個數、
+    # TEP 那條在沒有資料檔時會跳過，所以名稱這一半要在一定會跑的 synthetic 上鎖住。
+    a = client.post("/analyze", json={"dataset_id": "synthetic", "seed": 5, "drift_strength": 1.2}).json()
+    assert len(a["variables"]) == 10 and "x00" in a["variables"]
+
+
+def test_tr26_reentry_fields_disclose_old_product_code_rule():
+    # T-R26 WHY（使用者裁決 Q-R4、Q-R6；Rule 7）：示範 API 保留，但它的 is_reentry／reentry_campaigns 是舊規則——只看
+    # 產品代號（產品＝A 且前一段不是 A），不看停機、機台與計算結果，和新版產線頁「換線回來的那一段」判定不同。
+    # API 使用者在 OpenAPI 說明裡要看得到這一點，否則會把它當成產線頁的判定。
+    schemas = app.openapi()["components"]["schemas"]
+    found = [(name, prop, spec) for name, sch in schemas.items()
+             for prop, spec in sch.get("properties", {}).items() if prop in ("is_reentry", "reentry_campaigns")]
+    # 前置：五個回應型別的 is_reentry 與 /analyze 的 reentry_campaigns 都在 schema 裡（少了就不是在檢查全部欄位）
+    assert sum(p == "is_reentry" for _n, p, _s in found) == 5
+    assert sum(p == "reentry_campaigns" for _n, p, _s in found) == 1
+    for name, prop, spec in found:
+        desc = spec.get("description", "")
+        assert "舊規則" in desc and "只看產品代號" in desc and "只供示範" in desc, (name, prop, desc)
+    # Q-R6 寫的是「API 說明、欄位說明、部署指南」三處：打開 /docs 的頁首就要看到它只是示範、讀不到產線資料，
+    # 不能只藏在點進 schema 才看得到的欄位說明裡（P1-6 D 兩位驗證者）
+    info = app.openapi()["info"].get("description", "")
+    assert "只是示範用" in info and "讀不到產線、模型、工作區" in info and "舊規則" in info, info
