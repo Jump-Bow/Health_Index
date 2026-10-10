@@ -227,6 +227,14 @@ def _same(a, b):
             and a.get('created_at') == b.get('created_at'))
 
 
+def _same_evidence(a, b):
+    """兩個使用版本的內容相同＝證據的種類、編號、模型角色都相同（畫面流程定稿 G2 V1）。回退到內容相同的快照、或啟用與目前
+    相同的報告＋角色，只會多一個版本號，不是真的變更。"""
+    keys = ('kind', 'id', 'role')
+    return (isinstance(a, dict) and isinstance(b, dict) and all(a.get(k) is not None for k in keys)
+            and all(a.get(k) == b.get(k) for k in keys))
+
+
 _ABSENT = object()
 
 
@@ -586,6 +594,9 @@ class ReplayWorkspace(CandidateWorkspace):
         if rollback_id and (not head or not _same(target['process'], identity)): raise ValueError('回退版本不屬於此製程身分。')
         if rollback_id and head['binding_id'] == rollback_id:  # P0 收尾：回退到目前版本是沒有變化的「變更」，不允許
             raise ValueError(f"r{head['revision']} 就是目前正在使用的版本，不需要回退；請選另一個版本。")
+        if head and _same_evidence(current['evidence'], evidence):  # G2 V1：內容相同只會多一個版本號
+            raise ValueError(f"這個版本的內容和目前使用中的 r{head['revision']} 相同（r{head['revision']} 是"
+                             f"{self._origin_text(current)}產生的），不需要再切換；請選另一個版本或另一份報告。")
         legacy_state = dict(current_model_id=p.get('current_model_id'), dataset=p.get('dataset'))
         # 2026-10 P0-10：首頁資料時間不得無聲倒退（回退同樣適用）
         try:  # 目前版本證據讀不到時（例如損壞，正要回退）不能因此擋住預覽：當成無法判斷，只提示
@@ -600,6 +611,17 @@ class ReplayWorkspace(CandidateWorkspace):
             target_title=report['title'], scope='offline_replay', time_regression=regression,
             target_label=evidence_label(evidence, report))  # P1-M4b：預覽寫的標示＝套用後首頁的標示
         return self._publish('change_plan', plan)
+
+    def _origin_text(self, binding):
+        """使用版本是怎麼來的（白話）：「回退到 rM」「啟用同一份報告」；讀不到回退目標時不猜版本號。"""
+        if binding.get('action') == 'rollback' and binding.get('rollback_id'):
+            try:
+                return f"回退到 r{self.binding(binding['rollback_id'])['revision']}"
+            except (ValueError, OSError, KeyError):
+                return '回退到較早的版本'
+        if binding.get('action') == 'activate':
+            return '啟用同一份報告（同一個模型）'
+        return '首次切換前封存'
 
     def _recheck(self, report):
         """套用前依報告已存的欄位重查（2026-10 P0-10；只讀、不改封存）。舊報告（沒有 checks）不能繞過新規則。

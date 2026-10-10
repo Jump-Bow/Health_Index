@@ -73,6 +73,12 @@ def incident_time(item, value, *, seconds=False):
     return shown_time(value, seconds=seconds)
 
 
+def _record_time(value):
+    """紀錄時間（系統時鐘：建立、修改、啟用、稽核）的畫面寫法（畫面流程定稿 G2 V3）：一律 ``shown_time``，不印原始 ISO
+    字串（「…T01:00:00+00:00」會看錯 8 小時）；空值寫「未記錄」，讀不懂的字串原樣顯示。"""
+    return shown_time(value) or "未記錄"
+
+
 def _duration_text(seconds):
     s = float(seconds or 0)
     if s >= 86400:
@@ -336,12 +342,15 @@ def shell(old_layout):
                 for group in ("日常工作", "工程工具")], **{"aria-label": "主要導覽"}),
             html.Div([
                 html.A("操作手順 ↗", href="/operator-manual", target="_blank", className="pg-manual-link"),
-                html.Div([html.Strong("歷史資料／模擬模式"), html.Small("尚未連接現場資料。\n畫面刷新不代表持續採集。")],
+                # G2 V6：P1-M3 起有自動監控、P1-M5／M7 可接檔案與 API 資料來源，不再是「尚未連接現場資料」；不做動態判斷（Rule 2）
+                html.Div([html.Strong("資料來源依產線而定"),
+                          html.Small("綁了資料來源的線由自動監控持續收資料；\n其他線是歷史資料回播。")],
                          className="pg-mode")], className="pg-sidebar-bottom"),
         ], className="pg-sidebar"),
         html.Main([
             html.Header([html.Div(id="pg-page-title"),
-                         html.Div([current_user_box(), html.Span("歷史資料／模擬", className="pg-mode-tag")],
+                         html.Div([current_user_box(), html.Span("資料來源依產線而定", className="pg-mode-tag",
+                                                             title="綁了資料來源的線由自動監控持續收資料；其他線是歷史資料回播")],
                                   className="pg-topbar-right")], className="pg-topbar"),
             html.Div(id="pg-page-subtitle", className="pg-page-subtitle"),
             *screens,
@@ -537,8 +546,8 @@ def _audit_line(a):
     extra = ""
     if a.get("replaced_stale"):
         rs = a["replaced_stale"]
-        extra = f"（取代了已不存在的舊線（建立於 {rs.get('created_at')}）的設定 {rs.get('value')} {unit}）"
-    return f"{a['at']} · {a['by']} · {label}{where}：{old} → {new}{extra} · 理由：{a['reason']}"
+        extra = f"（取代了已不存在的舊線（建立於 {_record_time(rs.get('created_at'))}）的設定 {rs.get('value')} {unit}）"
+    return f"{_record_time(a['at'])} · {a['by']} · {label}{where}：{old} → {new}{extra} · 理由：{a['reason']}"
 
 
 def _line_rule_block(state, lines, saved, actor=None):
@@ -646,7 +655,7 @@ def policy_panel(state, *, error=None, saved=None, lines=None, actor=None):
     rows = []
     for key, item in state["values"].items():
         unit = item["unit"]
-        last = (f"上次修改：{item['updated_by']}，{item['updated_at']}，理由：{item['reason']}" if not item["is_default"]
+        last = (f"上次修改：{item['updated_by']}，{_record_time(item['updated_at'])}，理由：{item['reason']}" if not item["is_default"]
                 else "尚未修改（使用預設值）")
         label = item["label"]  # 標題已有括號（加強檢查門檻（比較樣本段數））時把單位併進去，不疊兩組括號
         title = f"{label[:-1]}，單位：{unit}）" if label.endswith("）") else f"{label}（{unit}）"
@@ -1039,7 +1048,7 @@ def fwer_cap_lowered(rule, policy_snapshot=None):
     if cap is None or secs is None or float(cap) >= default or float(secs) > default:
         return None
     change = ((policy_snapshot or {}).get("changes") or {}).get("fwer_max_seconds_per_window") or {}
-    who = f"（{change.get('by') or '修改人未記錄'} 於 {change.get('at') or '時間未記錄'} 修改）"
+    who = f"（{change.get('by') or '修改人未記錄'} 於 {_record_time(change.get('at')) if change.get('at') else '時間未記錄'} 修改）"
     return f"加強檢查是因為「判斷規則設定」的計算上限被調低（{float(cap):g} 秒，預設 {float(default):g} 秒）而關閉{who}。"
 
 
@@ -1150,7 +1159,7 @@ def policy_diff_notes(diffs):
         elif d.get("kind") == "line_mismatch":  # P1-0 addendum ①：不自行挑一邊比
             other = d.get("snapshot_line") or {}
             out.append(html.Div(f"建模快照屬於另一條線（{other.get('display_name') or other.get('id')}，"
-                                f"建立於 {other.get('created_at')}），無法和這條線目前的停機門檻比較；"
+                                f"建立於 {_record_time(other.get('created_at'))}），無法和這條線目前的停機門檻比較；"
                                 "要一致，請為這條線重新建模。", style={"fontSize": "12px", "color": AMBER}))
         elif d["scope"] == "live":
             when = SOURCE_ZH.get(d.get("then_source")) or "當時為全系統設定"
@@ -1237,7 +1246,7 @@ def clear_line_policy(data_dir, line, actor, reason, version):
     if version is None:
         raise ValueError("畫面還沒載入判斷規則設定的版本，請重新整理後再試。")
     policy.update_line(data_dir, "stop_gap_minutes", line, None, by=actor, reason=reason, expected_version=int(version))
-    return (f"已清除：{line.get('display_name') or line['id']}（{line['id']}，建立於 {line['created_at']}）的停機門檻設定"
+    return (f"已清除：{line.get('display_name') or line['id']}（{line['id']}，建立於 {_record_time(line['created_at'])}）的停機門檻設定"
             "（這筆設定原本就沒有產線在使用）。")
 
 
@@ -1277,7 +1286,7 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
         return html.Div(f"v{m['version']} 已刪除，不能啟用。", className="pg-help")
     if not m.get("pending_activation"):
         if current is not None and current["id"] == mid:
-            who = (f"（{m['activated_by']} 於 {str(m.get('activated_at') or '')[:19]} 啟用）" if m.get("activated_by")
+            who = (f"（{m['activated_by']} 於 {_record_time(m.get('activated_at'))} 啟用）" if m.get("activated_by")
                    else "（舊版，建立即啟用）")
             if is_unverified(m):  # P1-M4b 收尾 (2)：與第⑤關、首頁、版本表同一個標示
                 return html.Div([html.Span(f"✅ 已啟用為現役：v{m['version']}{UNVERIFIED_TAG}{who}",
@@ -1691,6 +1700,8 @@ def event_list(overview, names, status="active", product=None, query=""):
         actions = [button("查看異常證據", {"type": "ui-evidence", "id": iid})]
         if state == "open":
             actions.append(button("認領此事件", {"type": "ack-inc", "id": iid}, primary=True))
+        elif state == "ack":  # G2 V7：交班換人（store 已支援 ack→ack 換人並留歷程；沿用同一個認領 callback）
+            actions.append(button("改由我負責", {"type": "ack-inc", "id": iid}))
         if state in ("open", "ack"):
             actions += [dcc.Input(id={"type": "note-inc", "id": iid}, placeholder="本案確認結果與採取的動作",
                                   type="text", persistence=True, persistence_type="session", style={"width": "280px"}),
@@ -1725,7 +1736,7 @@ def event_list(overview, names, status="active", product=None, query=""):
             *episode_notes(item),
             html.Div(f"嚴重度：{SEVERITY_ZH.get(item['severity'], item['severity'])}"
                      f"　·　{who}{closer}{reopened}　·　資料時間：{incident_time(item, item['detected_at']) or item['detected_at']}"
-                     f"　·　開案：{item.get('opened_at') or '未記錄'}", className="pg-event-meta"),
+                     f"　·　開案：{shown_time(item.get('opened_at')) or '未記錄'}", className="pg-event-meta"),
             html.P("下一步：對照異常時間的製程參數、量測與操作紀錄，確認後留下處置結果。" if state != "closed"
                    else f"處置紀錄：{item.get('close_note') or '未記錄'}", className="pg-help"),
             html.Div(actions, className="pg-actions"),

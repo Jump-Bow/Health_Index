@@ -14,8 +14,8 @@ import plotly.graph_objects as go
 from health_index.deploy import storage
 from health_index.deploy.assets import AssetStore
 from health_index.deploy.activation import PERFORMANCE_UNVERIFIED
-from health_index.deploy.replay_workspace import (BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace, evidence_label, first_after_training,
-                                                  local_time, reason_text)
+from health_index.deploy.replay_workspace import (BASELINE_REPLAY, OFFLINE_UNVERIFIED, ReplayWorkspace, _same_evidence, evidence_label,
+                                                  first_after_training, local_time, reason_text)
 from frontend import workbench as wb
 from frontend.candidate_workspace import axis_time_title, field, choices
 
@@ -116,11 +116,23 @@ def _is_baseline(evidence):
     return (evidence or {}).get('kind') == 'baseline'
 
 
-def history_label(record, head_id=None):
-    """回退選單：r0 標「原登錄版本快照」；目前正在使用的版本標明、不能選（P0 收尾）。"""
+def history_label(record, head_id=None, head_evidence=None):
+    """回退選單：r0 標「原登錄版本快照」；目前正在使用的版本標明、不能選（P0 收尾）。
+    G2 V1：內容與目前使用中相同（同一份證據、同一個模型角色）的版本標「內容與目前使用中相同」——選了一定被擋，所以停用。"""
     title = '原登錄版本快照（首次切換前封存）' if _is_baseline(record.get('evidence')) else record['title']
     label = f"r{record['revision']} · {title} · {wb.shown_time(record['created_at'], seconds=True)}"
-    return label + ' · 目前使用中（不能回退到自己）' if record['id'] == head_id else label
+    if record['id'] == head_id:
+        return label + ' · 目前使用中（不能回退到自己）'
+    if _same_evidence(record.get('evidence'), head_evidence):
+        return label + ' · 內容與目前使用中相同（不需要回退）'
+    return label
+
+
+def history_options(history, head_id):
+    """回退選單的選項：目前使用中與內容相同的版本停用（G2 V1）。"""
+    head_evidence = next((r.get('evidence') for r in history if r['id'] == head_id), None)
+    return [dict(label=history_label(r, head_id, head_evidence), value=r['id'],
+                 disabled=r['id'] == head_id or _same_evidence(r.get('evidence'), head_evidence)) for r in history]
 
 
 def preview_view(plan):
@@ -325,7 +337,9 @@ def bound_panel(view, pid):
     label = evidence_label(b.get('evidence'), report)  # P1-M4b：與首頁、待辦同一個來源
     return html.Section([html.H2(f"目前使用：工作區 r{b['revision']} · {label}"),
         html.P(f"套用時間 {wb.shown_time(b['created_at'], seconds=True)} · 執行人 {b['approval']['actor']} · 理由 {b['approval']['note']}"),
-        wb.notice('此頁使用固定證據，不是即時現場資料', '查看或下載不重新評分、不建立正式告警。既有正式事件仍可從事件頁查看。'),
+        # G2 V16：P1-M3 起自動監控依這份報告開待辦（監控設計 §6.6，使用者裁決 D6），不是「不建立正式告警」
+        wb.notice('此頁使用固定證據，不是即時現場資料', f'看這一頁不會重新評分；自動監控會依這份報告開待辦（標「{label}」）。'
+                  '待辦請到「告警待辦」查看與處理。'),
         html.Div([wb.button('驗證／更換／回退使用版本', {'type': 'ui-validation', 'pid': pid}),
                   wb.button('下載目前使用的完整證據', {'type': 'rv-bound-export', 'id': b['id']})], className='pg-actions'),
         report_view(report, role=role),
@@ -438,7 +452,7 @@ def register(app, *, data_dir, registry_path, models_dir):
             history = store.history(registry_path, pid)
             head = store.head(registry_path, pid)
             head_id = (head or {}).get('binding_id')
-            options = [dict(label=history_label(r, head_id), value=r['id'], disabled=r['id'] == head_id) for r in history]
+            options = history_options(history, head_id)
             if not head: return wb.notice('目前沿用原登錄版本', '首次套用前，預覽會封存原模型與完整回播結果供回退。'), options
             try:
                 view = store.current(registry_path, pid); b = view['binding']

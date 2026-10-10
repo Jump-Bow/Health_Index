@@ -658,3 +658,26 @@ def test_unreadable_current_evidence_does_not_block_rollback_preview(ready):
     (w.root / c['artifact']['path']).write_bytes(b'broken')
     back = w.prepare_change(root / 'registry.json', root, rollback_id=w.history(root / 'registry.json', 'P')[-1]['id'])
     assert back['time_regression']['comparable'] is False
+
+
+def test_tv1_switching_to_identical_content_does_not_add_a_version(ready):
+    """T-V1 WHY（畫面流程定稿 §5 V1；devlog 10-07 收尾）：原本只擋「回退目標就是目前那一筆」。目前那一筆若本身就是「回退到 r0」
+    產生的 r2，再回退到 r0 會照樣產生 r3——內容完全相同，只多一個版本號，讓人以為換了東西、稽核也多一筆假變更。啟用與目前
+    相同的報告＋模型角色同樣只是多一個版本號。比對證據（種類、編號、模型角色）相同就擋下並講是哪一版、怎麼來的。"""
+    w, inputs, root, _, _ = ready
+    registry = root / 'registry.json'
+    r = w.validate(inputs, registry_path=registry, models_dir=root)
+    apply(w, preview(w, r, root), root)                                    # r1：啟用這份報告的候選
+    with pytest.raises(ValueError, match=r'內容和目前使用中的 r1 相同.*啟用同一份報告'):
+        preview(w, r, root)                                                # 同一份報告＋同一個角色
+    preview(w, r, root, role='reference')                                  # 同一份報告換角色：內容不同，照常預覽
+    r0 = w.history(registry, 'P')[-1]
+    back = w.prepare_change(registry, root, rollback_id=r0['id'])
+    w.commit_change(back['id'], registry, root, dict(actor='engineer', note='back', confirmed=True, ack_time_regression=True))
+    assert w.head(registry, 'P')['revision'] == 2                           # r2＝回退到 r0
+    with pytest.raises(ValueError, match=r'內容和目前使用中的 r2 相同.*回退到 r0'):
+        w.prepare_change(registry, root, rollback_id=r0['id'])
+    assert len(w.history(registry, 'P')) == 3 and w.head(registry, 'P')['revision'] == 2  # 沒有多出 r3
+    r1 = next(b for b in w.history(registry, 'P') if b['revision'] == 1)
+    assert w.prepare_change(registry, root, rollback_id=r1['id'])['action'] == 'rollback'  # 內容不同的版本照常
+    assert preview(w, r, root)['action'] == 'activate'                     # r2（原登錄快照）→ 這份報告：內容不同

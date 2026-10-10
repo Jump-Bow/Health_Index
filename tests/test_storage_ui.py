@@ -71,7 +71,7 @@ def _call(name, ui, models, data, pid, monkeypatch):
     if name == 'settings':
         return ui._settings_metrics('settings', 0, '', None)
     if name == 'events':
-        return ui._events_body('events', 0, None, 'all')
+        return ui._events_body('events', 0, 'all')  # G2 V11：效益估算輸入（原第 3 個參數）已拿掉，只改呼叫、意圖不變
     if name == 'catalog':
         app = _FakeApp(); rw.register(app, data_dir=str(data), registry_path=reg, models_dir=str(models))
         return app.fns['catalog'](0, 0, 'data')

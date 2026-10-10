@@ -262,7 +262,10 @@ def test_cap_lowered_label_only_when_default_would_have_enabled(tmp_path):
     top = orange(note)  # 直接掛在說明外層（Details 之外），收合時也看得到
     assert len(top) == 1
     text = str(top[0].children)
-    assert "計算上限被調低" in text and "王工程師" in text and "2026-10-01T08:00:00+00:00" in text
+    # 期望值改變的 WHY（P1-UI-G2 V3：紀錄時間一律用畫面寫法）：原本斷言原始字串「2026-10-01T08:00:00+00:00」，
+    # 那會被看成 08:00（其實是台灣時間 16:00）；修改人與修改時間仍必須出現，只是改成台灣時間的寫法。
+    assert "計算上限被調低" in text and "王工程師" in text and "2026-10-01 16:00" in text
+    assert "T08:00:00" not in text
     assert "修改人未記錄" not in text
     # 驗收快照（acc["policy"]）也能當來源
     assert orange(wb.fwer_note({**base, "seconds_per_window": 0.6}, window=60, acc={"policy": snap}))

@@ -244,7 +244,7 @@ def test_missing_registry_and_events_do_not_look_like_first_install(tmp_path, mo
     from health_index.deploy import storage
     assert {'registry_missing', 'incidents_missing'} <= set(storage.inspect(_ctx(models, data)).codes)
     ui = _patch_ui(monkeypatch, models, data)
-    body = str(ui._events_body('events', 0, None, 'all'))
+    body = str(ui._events_body('events', 0, 'all'))  # G2 V11：效益估算輸入（原第 3 個參數）已拿掉，只改呼叫、意圖不變
     assert '找不到原本的事件紀錄' in body and '目前沒有符合條件的事件' not in body
 
 
@@ -321,7 +321,7 @@ def test_corrupt_events_do_not_take_down_home_or_scoring(bound, monkeypatch):
         IncidentStore(str(root / 'incidents.json')).open_incident(product='Q', window=[0, 1], health=.1,
                                                                   confidence=.9, top_cause='x')
     ui = _patch_ui(monkeypatch, root, w.root)
-    body = str(ui._events_body('events', 0, None, 'all'))
+    body = str(ui._events_body('events', 0, 'all'))  # G2 V11：效益估算輸入（原第 3 個參數）已拿掉，只改呼叫、意圖不變
     assert '事件紀錄檔損壞' in body and '目前沒有符合條件的事件' not in body
     monkeypatch.setattr(demo, 'score_timeline', lambda *a, **k: _tl('Q'))
     monkeypatch.setattr(demo, 'window_detail', lambda *a, **k: dict(rbc_ranking=[('x1', .5)], layers={}))

@@ -139,3 +139,21 @@ def test_commit_callback_forwards_time_regression_ack(ready):
     assert '已套用工作區 r2' in message
     head = w.head(root / 'registry.json', 'P')
     assert head['revision'] == 2 and w.binding(head['binding_id'])['approval']['ack_time_regression'] is True
+
+
+def test_tv2_rollback_menu_disables_versions_identical_to_the_current_one(ready):
+    """T-V2 WHY（畫面流程定稿 §5 V1）：回退選單不能讓人選一個按下去一定被擋的項目——r2 是「回退到 r0」產生的，選單上的 r0
+    內容與目前使用中相同，要停用並寫明「內容與目前使用中相同」；內容不同的 r1 照常可選。"""
+    w, inputs, root, _, _ = ready
+    registry = root / 'registry.json'
+    r = w.validate(inputs, registry_path=registry, models_dir=root)
+    apply(w, preview(w, r, root), root)
+    r0 = w.history(registry, 'P')[-1]
+    back = w.prepare_change(registry, root, rollback_id=r0['id'])
+    w.commit_change(back['id'], registry, root, dict(actor='engineer', note='back', confirmed=True, ack_time_regression=True))
+    history = {b['revision']: b for b in w.history(registry, 'P')}
+    options = {o['value']: o for o in _calls(w, root)['current']('P', 0)[1]}
+    assert options[history[2]['id']].get('disabled') is True and '目前使用中' in options[history[2]['id']]['label']
+    assert options[history[0]['id']].get('disabled') is True and '內容與目前使用中相同' in options[history[0]['id']]['label']
+    assert not options[history[1]['id']].get('disabled') and '相同' not in options[history[1]['id']]['label']
+    assert '內容與目前使用中相同' in ui.history_label(history[0], history[2]['id'], history[2]['evidence'])

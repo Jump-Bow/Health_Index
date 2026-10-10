@@ -547,6 +547,9 @@ _OWN_RULE = ("自家資料的正常基準段必須是同一產品、同一生產
              "夠長的資料裡找；建議段符合這些規則，但建模仍可能因其他原因失敗，畫面會照實說原因。")
 
 
+_METHOD_NOTE_SHOWN = {"marginTop": "4px"}  # 第②關「建模方式」通用說明顯示時的樣式（G2 V9）
+
+
 def _source_options():
     return [{"label": " 示範資料（TEP 化工模擬，有標準答案，可以驗證抓不抓得到偏移）", "value": "demo"},
             {"label": " 資料管理裡的資料版本（從 Excel／CSV 匯入的自家資料）", "value": "workspace"},
@@ -636,7 +639,8 @@ def _wizard_view():
                     html.Div([html.Strong("建模方式（依資料自動決定，選段後下方會寫出這次用哪一種、為什麼）："),
                               "所選基準段外若有至少 2 段已確認正常的資料可以驗收，就用整段基準建模、誤報改在這些段外資料上"
                               "檢查（整段建模、段外驗收；沒有「基準段前半和後半是否一致」的檢查）；不足 2 段時沿用前後各半"
-                              "（前半訓練、後半檢查誤報）。"], style={"marginTop": "4px"}),
+                              "（前半訓練、後半檢查誤報）。"], id="wiz-method-note",  # G2 V9：自家資料由 _on_dataset 隱藏
+                             style=_METHOD_NOTE_SHOWN),
                 ], style={"fontSize": "12px", "color": "#51607a", "marginBottom": "8px"}),
                 # 2026-10 P1-7（監控設計 §5.2 第②關）：自家資料沒有標準答案，正常基準段要人工確認並留下核對人與依據
                 html.Div(id="wiz-confirm-box", style={"display": "none"}, children=[
@@ -757,12 +761,7 @@ def _events_view():
                       style={"width": "200px", "marginLeft": "8px"}),
             html.Span("　處置記錄與原因填在各事件卡上，再按「記錄並關案」；已關案的可填理由後按「重開此待辦」。", className="pg-help"),
         ]),
-        html.Details([html.Summary("效益估算設定（選填）"), html.Div(children=[
-            html.Label("每次非計畫停車損失（估算假設）：", style={"fontSize": "13px", "color": "#51607a"}),
-            dcc.Input(id="roi-loss", type="number", value=1000000, step=100000, min=0,
-                      style={"width": "160px", "marginLeft": "8px"}),
-            html.Span("　元；ROI 為情境估算非實測。", style={"fontSize": "12px", "color": "#888"}),
-        ])], className="pg-help"),
+        # G2 V11：「效益估算設定」輸入框改了畫面沒有任何變化（死路，報告 ux T8、U8(d)）→ 先拿掉，P2-5 接回數字時再放回
         html.Div(style={"margin": "10px 0"}, children=[
             html.Label("篩選狀態：", style={"fontSize": "13px", "color": "#51607a"}),
             dcc.Dropdown(id="evt-filter", value="active", clearable=False,
@@ -1153,7 +1152,10 @@ def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
 
     選中的值：剛從 API 抓好的（只在這次是「剛抓好」觸發時——wiz-pulled 留在記憶體裡，之後切換來源或從資料管理帶別份
     資料進來都不能再被它蓋掉，P1-M7 第 2 輪）；從資料管理進來時（wiz-proc 的 preset）或為既有製程建模時用那份資料；原本
-    選的仍在清單裡就不變；否則選第一項（資料管理還沒有資料版本時清空，第①關會說明先去匯入）。"""
+    選的仍在清單裡就不變；否則選第一項（資料管理還沒有資料版本時清空，第①關會說明先去匯入）。
+
+    畫面流程定稿 G2 V8：從「新增產線」進來（wiz-proc 觸發、沒有指定資料版本）一律清空，不沿用上一次選的資料；清單照常
+    列出，第①關請人自己選。"""
     if triggered is None:
         try:
             triggered = ctx.triggered_id
@@ -1174,6 +1176,8 @@ def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
         return options, pulled
     if bound in values:
         return options, bound
+    if triggered == "wiz-proc" and wp.get("mode") != "build":  # G2 V8：從「新增產線」進來（沒有指定資料版本）一律清空，
+        return options, None  # 不沿用上一次選的資料（會把新產線建到上一條線的資料上）；要人自己選
     if current in values:
         return options, current
     return options, (values[0] if values else None)
@@ -1310,22 +1314,32 @@ def _nav_disabled(step):
               Output("golden-range", "marks"), Output("nrows", "data"), Output("window", "value"),
               Output("preview-store", "data"), Output("golden-segs", "options"), Output("golden-segs", "value"),
               Output("feature-sel", "options"), Output("feature-sel", "value"),
-              Input("dataset", "value"),
+              Output("wiz-method-note", "style"),
+              Input("dataset", "value"), State("dataset", "options"),
               # 畫面流程定稿 G1 §1.1：一開程式就會跑（沒有 prevent_initial_call），整頁鎖會讓程式一開就鎖住——只停用第①、②關
               # 自己的區塊（className；不碰 dataset.disabled，那是 _wiz_bind 鎖定資料源用的）
               running=wb.busy_controls("dataset_preview") + [(Output("wp1", "className"), "pg-tool-busy", ""),
                                                              (Output("wp2", "className"), "pg-tool-busy", "")])
-def _on_dataset(name):
-    if not name:  # P1-7：資料管理還沒有任何資料版本
+def _on_dataset(name, options=None):
+    """第①關選了資料 → 摘要、時間軸、參數清單。G2 V9：第②關「建模方式」通用說明（段外已確認正常就整段建模）只對有標準
+    答案的示範資料成立；自家資料沒有標準答案、一律前後各半，隱藏那段說明（自家資料的做法寫在第②關的人工確認區與下方
+    「建模方式」一行）。"""
+    if not name:
+        if options:  # G2 V8：新增產線清空了資料（不沿用上一次）：清單有資料，請人選，不說成「還沒有資料版本」
+            return (html.Span("請在上方下拉選單選擇這條新產線要用的資料（新增產線不沿用上一次選的資料）。",
+                              style={"color": "#946200"}),
+                    1500, [0, 600], {}, 1500, 60, None, [], [], [], [], _METHOD_NOTE_SHOWN)
+        # P1-7：資料管理還沒有任何資料版本
         return (html.Span("資料管理裡還沒有資料版本：請先到「資料管理 → ① 加入另一份資料」匯入 Excel／CSV 並保存資料版本"
                           "（或在上方從 API 抓一段歷史資料），或改選示範資料。", style={"color": "#946200"}),
-                1500, [0, 600], {}, 1500, 60, None, [], [], [], [])
+                1500, [0, 600], {}, 1500, 60, None, [], [], [], [], _METHOD_NOTE_SHOWN)
     cat = catalog.describe(name)  # item3：人話說明 + 推薦窗長（讓使用者點下一關就看到對應結果）
     try:
         ov = demo.dataset_overview(name)
         pv = demo.dataset_preview(name)  # golden 選擇視覺化資料
     except Exception as e:
-        return html.Span(f"無法載入資料集：{e}", style={"color": _BAD}), 1500, [0, 600], {}, 1500, 60, None, [], [], [], []
+        return (html.Span(f"無法載入資料集：{e}", style={"color": _BAD}), 1500, [0, 600], {}, 1500, 60, None, [], [], [], [],
+                {"display": "none"} if _wsd.is_own(name) else _METHOD_NOTE_SHOWN)
     n = ov["n_rows"]
     g = ov["golden_suggested"] or [0, int(0.4 * n)]
     marks = {0: "0", n: str(n), n // 2: str(n // 2)}
@@ -1349,7 +1363,8 @@ def _on_dataset(name):
         pv = {**pv, "sample_seconds": demo.sample_seconds(name)}
     except Exception:  # noqa: BLE001 - 只影響說明文字
         pv = {**pv, "sample_seconds": None}
-    return desc, n, g, marks, n, cat["default_window"], pv, seg_opts, seg_val, feat_opts, feat_val
+    method_note = {"display": "none"} if _wsd.is_own(name) else _METHOD_NOTE_SHOWN
+    return desc, n, g, marks, n, cat["default_window"], pv, seg_opts, seg_val, feat_opts, feat_val, method_note
 
 
 def _own_overview(name, cat, ov):
@@ -1845,6 +1860,8 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             target = AssetStore(_REGISTRY).get_process(pid)
         else:  # 全新製程：選資料源即隱式建製程（item3 快路，不強制先建 placeholder）
             dataset = name
+            if not dataset:  # G2 V8：新增產線不沿用上一次的資料，清空後沒選就按建模 → 講明，不建產線
+                raise ValueError("請先在第①關選擇資料（新增產線不沿用上一次選的資料）。這次沒有建立產線，也沒有建模。")
             reuse = _created_process(created)
             if reuse and reuse["dataset"] != dataset:
                 raise ValueError(f"這次精靈已建立製程「{reuse['display_name']}」（資料源 {wb.dataset_title(reuse['dataset'])}），"
@@ -2052,7 +2069,7 @@ def _wizard_done(pending, _refresh=0):
         from health_index.deploy import activation
         tag = activation.UNVERIFIED_TAG if activation.is_unverified(m) else ""  # P1-M4b：與首頁同一個標示
         return (f"已啟用為現役（v{m['version']}{tag}）：首頁、產線明細與異常證據改用這個版本。"
-                "下一步可以回播歷史資料看它的表現；回播現役版本時，持續告警會建立事件。"
+                "下一步可以回播歷史資料看它的表現。待辦由自動監控開立；看產線頁不會新增待辦。"  # G2 V16（P1-M3 起）
                 "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
     return (f"這個版本（v{m['version']}）目前不是現役，也不是待啟用（可能已有其他版本啟用或已刪除），"
             "請到「版本與驗收紀錄」確認。此動作不代表已接入現場。")
@@ -2585,8 +2602,8 @@ _SEV_COL = {"critical": _BAD, "warning": "#b26a00", "info": "#51607a"}
 
 
 @app.callback(Output("events-body", "children"), Input("screen", "data"), Input("events-refresh", "data"),
-              Input("roi-loss", "value"), Input("evt-filter", "value"), Input("evt-product", "data"), Input("evt-query", "value"))
-def _events_body(screen, refresh, roi_loss, status, product=None, query=None):
+              Input("evt-filter", "value"), Input("evt-product", "data"), Input("evt-query", "value"))
+def _events_body(screen, refresh, status, product=None, query=None):
     if screen != "events":
         return no_update
     st = storage.inspect(_storage_ctx())
@@ -2594,7 +2611,7 @@ def _events_body(screen, refresh, roi_loss, status, product=None, query=None):
     if {"incidents_corrupt", "incidents_missing"} & set(st.codes):  # 不得顯示「目前沒有符合條件的事件」
         return html.Div(notices)
     try:
-        ov = demo.event_overview(_INCIDENTS, avg_loss_per_unplanned_stop=float(roi_loss or 1_000_000))
+        ov = demo.event_overview(_INCIDENTS)  # G2 V11：效益估算輸入拿掉（P2-5 再接回），用預設假設
         try:
             names = {p["id"]: p["display_name"] for p in AssetStore(_REGISTRY).list_processes(include_deleted=True)}
         except ValueError:
@@ -2818,7 +2835,8 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
         act = (_activation_panel(m, pid, where="history", actor=actor) if pending else "—")
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
                               html.Td(str(m.get("golden_range"))), html.Td(accs), html.Td(fwer),
-                              html.Td(m["created_at"][:19]), html.Td(m.get("created_by", "")), html.Td(act)]))
+                              html.Td(wb.shown_time(m.get("created_at")) or "未記錄"), html.Td(m.get("created_by", "")),
+                              html.Td(act)]))  # G2 V3：紀錄時間換台灣時間，不印原始 ISO
     shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
         (m for m in reversed(h["models"]) if not m["deleted"]), None)
     diff_notes = _policy_diff_notes(shown.get("acceptance"), policy.line_ref(p)) if shown else []
@@ -2830,7 +2848,7 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
                         html.Tbody(vrows)], style={"width": "100%", "fontSize": "13px", "borderCollapse": "collapse",
                                                    "marginTop": "10px"})
     # 稽核 log（log存取）
-    arows = [html.Tr([html.Td(a["at"][:19]), html.Td(a["actor"]), html.Td(a["action"]),
+    arows = [html.Tr([html.Td(wb.shown_time(a.get("at")) or "未記錄"), html.Td(a["actor"]), html.Td(a["action"]),
                       html.Td(a.get("detail", ""), style={"color": "#51607a"})]) for a in reversed(h["audit"])]
     atable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("時間", "操作者", "動作", "細節")])),
                         html.Tbody(arows)], style={"width": "100%", "fontSize": "12px", "borderCollapse": "collapse",

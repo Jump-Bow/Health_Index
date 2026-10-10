@@ -334,6 +334,16 @@ def register(app, *, data_dir) -> None:
                                  "「確認資料的意義」填寫欄位，再按「存 API 設定並抓成資料版本」。")
         return parsed, preview, msg, msg
 
+    @app.callback(Output("dm-range-confirm-box", "style", allow_duplicate=True),
+                  Output("dm-range-confirm", "value", allow_duplicate=True),
+                  Input("dm-api-test", "n_clicks"), Input("dm-api-from", "value"), Input("dm-api-to", "value"),
+                  Input("dm-api-existing", "value"), Input("dm-source-kind", "value"),
+                  *[Input(f"dm-api-{k.replace('_', '-')}", "value") for k in _FIELDS], prevent_initial_call=True)
+    def range_reset(*_changed):
+        """畫面流程定稿 G2 V10（比照精靈的 ``_wiz_api_range_reset``）：重新試抓、改時段、改設定或換資料來源種類之後，
+        之前的量測極限提醒與勾選都不算數——收起勾選框並清勾，下一次保存若仍疑似越界會重新提醒（P0-11 Q5）。"""
+        return {"display": "none"}, []
+
     mapping_states = [State(i, p) for i, p in [
         ("dm-title", "value"), ("dm-time", "value"), ("dm-timezone", "value"), ("dm-cadence", "value"),
         ("dm-machine-col", "value"), ("dm-machine-fixed", "value"), ("dm-product-col", "value"),

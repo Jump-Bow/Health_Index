@@ -293,8 +293,9 @@ def _realtime_view(rt: dict) -> html.Div:
 
 
 def _alarm_history_view(alarms: list) -> html.Div:
-    if not alarms:
-        return html.Div("尚無已記錄的告警。開啟異常證據完成歷史回播後，才會記錄持續告警待辦。", className="pg-help")
+    from frontend import workbench as wb
+    if not alarms:  # G2 V16：待辦由自動監控開立（P1-M3），看這一頁不會開（舊句「開啟異常證據…才會記錄」已不成立）
+        return html.Div("這條線目前沒有待辦。待辦由自動監控開立，看這一頁不會新增待辦。", className="pg-help")
     rows = []
     for it in sorted(alarms, key=lambda x: x.get("detected_at", ""), reverse=True):
         kind = it.get("kind", "process")
@@ -308,7 +309,9 @@ def _alarm_history_view(alarms: list) -> html.Div:
             html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
             # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
             html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
-            html.Div(f"健康 {_hi3(it['health'])}｜可信 {it['confidence']}｜{it.get('detected_at', '')[:19]}",
+            # G2 V3：資料時間依待辦的時區規則（沒有時差的資料標「資料未標時區」），不印原始 ISO 字串
+            html.Div(f"健康 {_hi3(it['health'])}｜可信 {it['confidence']}｜"
+                     f"{wb.incident_time(it, it.get('detected_at')) or '未記錄'}",
                      style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"}),
         ], style={"borderBottom": "1px solid #f0f2f6", "padding": "6px 0"}))
     return html.Div(rows)
@@ -353,7 +356,7 @@ def _model_info_view(history: dict) -> html.Div:
         label = (f"現役 v{cm['version']}" + (_UNVERIFIED_TAG if _unverified(cm) else "") if cm["id"] == cur
                  else f"待啟用 v{cm['version']}（尚未啟用，不是現役）")
         lines.append(html.Div(f"{label}｜golden {cm.get('golden_range')}｜{accs}｜"
-                              f"建於 {cm['created_at'][:19]}　{cm.get('created_by', '')}",
+                              f"建於 {wb.shown_time(cm.get('created_at')) or '未記錄'}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))
         newer = [m for m in pend if m["id"] != cm["id"] and (cm["id"] != cur or m["version"] > cm["version"])]
         if newer:
