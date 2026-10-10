@@ -6,17 +6,17 @@
 - **更新者**：Claude
 - **當時本週用量**：82%（Claude Max「Weekly · all models」；下次重置 2026-10-13 20:00 台灣時間）
 - **分支**：`fix/p0-2026-10`（未上傳）
-- **最新 commit**：見 `git log -1`（本檔隨「P1-UI-F0＋交接資料第二版」一起 commit）
-- **工作樹**：乾淨（沒有未完成的改動，`docs/handoff/wip/` 不存在）
+- **最新程式 commit**：2991f1c（P1-UI-F0）；本檔之後的 commit 只有文件
+- **工作樹**：UI-G1 實作中（Claude 背景工作流程）。若本檔沒有再更新就中斷，工作樹裡未 commit 的 UI-G1 改動是半成品：先看 `git diff`，判斷要接著做還是 `git checkout -- .` 後重做（不要直接 commit）
 
 ## 已完成到哪裡
 
-- P0 全部、P1 自動監控 8 批（M1–M7、4b）、P1-0 每線停機門檻、P1-6 A1、P1-UI-F0。
+- P0 全部、P1 自動監控 8 批（M1–M7、4b）、P1-0 每線停機門檻、P1-6 A1、P1-UI-F0（2991f1c）。
 - P2：設計完成（`designs/p2/design_final.md` 第二版定稿），**尚未實作**；13 題等使用者決定。
 
 ## 下一批
 
-- **P1 UI-G1 全站共用元件**（`README.md` §2.2 第 2 列；設計 `designs/p1/uiflow_design_final.md` §1.1–§1.4、§9 G1；使用者裁決 Q1 已有答案）。
+- **P1 UI-G1 全站共用元件**（🟨 進行中；`README.md` §2.2 第 2 列；設計 `designs/p1/uiflow_design_final.md` §1.1–§1.4、§9 G1；使用者裁決 Q1 已有答案）。
 - 之後依 `README.md` §2.2 順序：UI-G2 → P1-6 A2 → P1-6 C1 → UI-G3 → …
 
 ## 等使用者的事

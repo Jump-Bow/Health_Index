@@ -78,7 +78,7 @@
 | f0d2ddf | P1-M7 API 資料來源 | 同上（批次 7） |
 | 3ea970c | P1-6 A1 換線回來判定核心 | designs/p1/reentry_design_final3.md＋reentry_addendum.md |
 | 92a666c | 交接資料第一版 | — |
-| （見 progress_log.md） | P1-UI-F0 資料流待辦證據不再用別的資料重算 | designs/p1/uiflow_design_final.md §9 F0 |
+| 2991f1c | P1-UI-F0 資料流待辦證據不再用別的資料重算 | designs/p1/uiflow_design_final.md §9 F0 |
 
 每批做了什麼、怎麼驗證、已知限制，寫在 `docs/devlog/2026-10-07.md` 起的各日。
 
@@ -87,7 +87,7 @@
 | 順序 | 批 | 範圍（細節見設計章節） | 設計 | 等裁決 | 狀態 |
 |---|---|---|---|---|---|
 | 1 | UI-F0 | 資料流待辦「查看異常證據」改讀已存欄位 | uiflow §9 F0 | — | ✅ |
-| 2 | UI-G1 | 全站共用：計算中鎖定、目前使用者（頁首填一次、30 分鐘閒置清除；11 月後改 Windows AD，來源集中一處）、危險動作紅色＋名義、自動捲動 | uiflow §1.1–§1.4、§9 G1 | 已裁決（Q1） | ⬜ |
+| 2 | UI-G1 | 全站共用：計算中鎖定、目前使用者（頁首填一次、30 分鐘閒置清除；11 月後改 Windows AD，來源集中一處）、危險動作紅色＋名義、自動捲動 | uiflow §1.1–§1.4、§9 G1 | 已裁決（Q1） | 🟨 |
 | 3 | UI-G2 | P0／P1 畫面殘留（V1–V3、V6–V11、V16） | uiflow §5、§9 G2 | — | ⬜ |
 | 4 | P1-6 A2 | 換線回來：畫面、CSV、移除 region | reentry §10 A2 | — | ⬜ |
 | 5 | P1-6 C1 | 首頁「換線回來觀察中」（static 線） | reentry §10 C1 | — | ⬜ |
