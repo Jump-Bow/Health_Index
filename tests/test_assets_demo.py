@@ -389,7 +389,9 @@ def test_home_shows_pending_not_unbuilt_after_blocked_build(tmp_path):
     assert a["pending_version"]["version"] == 1 and a["pending_version"]["allowed"] is False
     assert "至少要 30 段" in a["pending_version"]["first_reason"]
     assert ov["n_monitored"] == 0 and ov["n_alarm"] == 0 and ov["n_placeholder"] == 1
-    text = str(wb.overview(ov))
+    # 期望值改變（畫面流程定稿 G3 §4.1）：首頁表頭多了排序說明（PRIORITY_NOTE），裡面列出各組名稱「…→ 待建模 →…」；
+    # 那是規則說明、不是這條線的狀態，所以和「待建模／待啟用」一樣先從比對文字中拿掉，再確認這條線沒有被標成待建模。
+    text = str(wb.overview(ov)).replace(wb.PRIORITY_NOTE, "")
     assert "待啟用（v1）" in text and "至少要 30 段" in text and "待建模" not in text.replace("待建模／待啟用", "")
     assert "待建模／待啟用" in str(wb.status_summary(ov))
 

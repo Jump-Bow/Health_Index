@@ -311,12 +311,15 @@ def _settings_metrics(screen, _refresh, search, selected, _policy_refresh=None, 
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(_DATA_DIR)
         criteria, err = _current_criteria()
+        discarded = demo.discarded_reasons(_REGISTRY)  # G3 §4.2：系統收回的線，已移除清單直接寫原因
         try:  # P1-0：每列附這條線用的停機門檻；設定檔讀不到時不顯示（判斷規則區塊已明講錯誤）
             pstate = policy.read(_DATA_DIR)
         except policy.PolicyUnreadable:
             pstate = None
         for p, _model in items:
             p['workspace_binding'] = workspace.asset(_REGISTRY, p['id'])
+            if p.get('deleted') and p['id'] in discarded:
+                p['removed_reason'] = discarded[p['id']]
             if pstate is not None and not p.get('deleted'):
                 eff = policy.effective(pstate, 'stop_gap_minutes', policy.line_ref(p))
                 p['stop_gap'] = {'value': eff['value'], 'source': eff['source']}
@@ -1116,14 +1119,25 @@ def _wstep(_nx, _bk, cur, bundle=None, features=None):
               Output("wiz-bind-info", "children"), Output("wiz-source", "value"), Output("wiz-source-box", "style"),
               Input("wiz-proc", "data"), Input("wiz-created", "data"),
               prevent_initial_call=True)
-def _wiz_bind(wp, created=None):
+def _wiz_bind(wp, created=None, triggered=None):
     """精靈綁定：全新製程→可命名/自選源；為既有製程建模/更換→資料源鎖定、隱藏命名（重建基準語意）。
 
     P0 收尾：全新製程在這次精靈裡已經建立過（wiz-created）時，同樣鎖定資料源、隱藏命名，並寫明再按「建立模型」會在
     這條製程新增版本（不另開同名產線）。資料源只改 disabled、不重設值（重設會觸發重新載入、清掉已選的基準段）。
 
     P1-7：資料源一律顯示標題（自家資料不印內部名稱）；資料來源選擇（示範／資料管理的資料版本）只在全新製程時出現，
-    從資料管理「用這份資料建第一個基準」進來時預先選「資料管理的資料版本」。"""
+    從資料管理「用這份資料建第一個基準」進來時預先選「資料管理的資料版本」。
+
+    畫面流程定稿 G3（§4.2 收回後；第 1 輪驗證者）：建模失敗、產線被收回時 wiz-created 變成只記嘗試次數（沒有
+    process_id）。這不是「剛進精靈」：只解除鎖定、顯示命名欄；資料源與資料來源都不重設（重設成同一個值，Dash 照樣連鎖
+    重跑 _on_dataset 等，會清掉第②、③關的選擇與人工確認、蓋掉失敗原因——違反裁決 Q2「不用重選」）。"""
+    if triggered is None:
+        try:
+            triggered = ctx.triggered_id
+        except MissingCallbackContextException:  # 不在 callback 裡（直接呼叫）：沒有觸發者，依 wiz-created 內容判斷
+            triggered = None
+    taken_back = (bool(created) and not created.get("process_id") and "attempts" in created
+                  and triggered != "wiz-proc")
     name_show = {"width": "320px", "marginBottom": "8px", "display": "block"}
     shown, hidden = {"display": "block"}, {"display": "none"}
     hits = storage.inspect(_storage_ctx()).blocks("registry_write")  # P0-3：第 1 關就說，不要走到第 4 關才失敗
@@ -1135,7 +1149,7 @@ def _wiz_bind(wp, created=None):
         return no_update, True, {"display": "none"}, [paused, info] if paused else info, no_update, hidden
     if not wp or wp.get("mode") == "new":
         info = "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
-        source = "workspace" if _wsd.is_own((wp or {}).get("preset")) else no_update
+        source = "workspace" if _wsd.is_own((wp or {}).get("preset")) and not taken_back else no_update
         return no_update, False, name_show, [paused, info] if paused else info, source, shown
     info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wb.dataset_title(wp['dataset'])}（鎖定）。"
             "更換＝以新黃金段建立新的待啟用版本；啟用為現役之前，首頁仍用目前的版本，啟用後舊版轉為歷史版本。")
@@ -1835,8 +1849,15 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     （demo.own_data_block；不過就不留下空產線），建模時把確認（核對人、依據）一起存進模型紀錄。
 
     畫面流程定稿 G1（§1.2 補記名）：建立產線與建模都記在目前使用者名下（原本一律「未具名」）；頁首沒填照樣可建（待啟用
-    版本不是上線動作），紀錄寫「未具名」並在結果小字提醒。"""
+    版本不是上線動作），紀錄寫「未具名」並在結果小字提醒。
+
+    畫面流程定稿 G3（§4.2，不留空殼）：這一下新建的產線，在建模沒有完成的每個出口（寫這條線的停機門檻失敗、建模拋錯、
+    模型檔已存在、驗收跑不起來沒存檔）都由 ``_discard_new_line`` 收回（軟刪除、留稽核；已寫入的本線停機門檻一併清除），
+    wiz-created 改回只記嘗試次數（``{"attempts": N}``，沒有 process_id），下一次按會用新的內部代號重建、畫面名稱不變。
+    沿用的線（同一精靈已存過版本）與既有產線不收回。"""
     gap_note = None
+    new_line = None  # G3：這一下新建的產線紀錄（建模沒完成時收回）
+    policy_version = None  # G3：這一下寫入新線停機門檻後的設定版本號（收回時一併清除用）
     by = str(current_user or "").strip() or "未具名"
     anon_note = (html.Div("頁首沒有填目前使用者：這次的紀錄（建立產線、建模）寫成「未具名」。", className="pg-help")
                  if by == "未具名" else None)
@@ -1894,18 +1915,23 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             pid = target["id"]
         else:
             disp = (wiz_name or "").strip() or catalog.describe(dataset)["title"]
-            pid = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at, by=by,
-                                      reserved=storage.reserved_ids(_storage_ctx()))["id"]
+            new_line = demo.create_process(_REGISTRY, display_name=disp, dataset=dataset, at=at, by=by,
+                                           reserved=storage.reserved_ids(_storage_ctx()))
+            pid = new_line["id"]
             _remember()
-            created = {"process_id": pid, "dataset": dataset, "display_name": disp}
+            created = {"process_id": pid, "dataset": dataset, "display_name": disp,
+                       "attempts": int((created or {}).get("attempts") or 0) + 1}  # G3：同一次精靈第幾次建立
         if pending is not None:
             try:
                 state = demo.set_line_policy(_REGISTRY, _DATA_DIR, pid, "stop_gap_minutes", pending, by=sg_actor,
                                              reason=sg_reason, expected_version=pstate["version"])
             except ValueError as exc:
-                head = (f"已建立產線「{created['display_name']}」，但" if target is None else "")
-                raise ValueError(f"{head}這條線的停機門檻沒有寫入：{exc}。這次沒有建模；可到「監控設定 → 判斷規則設定 → "
+                if new_line is not None:  # G3：剛建的線會被收回，不能再叫人「從製程清單按建立監控基準」（死路）
+                    raise ValueError(f"這條線的停機門檻沒有寫入：{exc}。這次沒有建模。") from None
+                raise ValueError(f"這條線的停機門檻沒有寫入：{exc}。這次沒有建模；可到「監控設定 → 判斷規則設定 → "
                                  "各產線的停機門檻」設定後，再從製程清單按「建立監控基準」。") from None
+            if new_line is not None:
+                policy_version = int(state["version"])
             gap_note = (f"已寫入「{state['audit'][-1]['line']['display_name']}」的停機門檻 {pending:g} 分鐘"
                         f"（本線設定，修改人 {state['audit'][-1]['by']}；只影響這條線）。")
         snap = policy.snapshot(_DATA_DIR, at=at, line=policy.line_ref(AssetStore(_REGISTRY).get_process(pid)))
@@ -1914,18 +1940,31 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                                          confirmation=confirmation, by=by)
     except Exception as e:
         failed = html.Span(f"❌ 建模失敗：{e}", style={"color": _BAD})
+        gone, back = False, None
+        if new_line is not None:  # G3：這一下新建的產線沒有任何版本 → 收回，不留空殼
+            created, back, gone = _discard_new_line(new_line, created, by, at, policy_version)
         if gap_note:  # P1-0：這條線的停機門檻已寫入（有稽核）——照實列出，不讓人以為什麼都沒改
-            failed = html.Div([failed, html.Div(gap_note + "設定已生效；修正建模問題後再按一次「建立模型」即可。",
+            failed = html.Div([failed, html.Div(gap_note + (_GAP_CLEARED if gone else
+                                                            "設定已生效；修正建模問題後再按一次「建立模型」即可。"),
                                                 style={"fontSize": "13px", "color": "#51607a"})])
-        if anon_note is not None and (created or {}).get("process_id"):  # 產線已建立（未具名）：照實提醒
+        if back is not None:
+            failed = html.Div([failed, back])
+        if anon_note is not None and (new_line is not None or (created or {}).get("process_id")):
+            # 產線已建立（未具名）：照實提醒；G3 收回了也一樣（建立與收回的紀錄都寫成「未具名」）
             failed = html.Div([failed, anon_note])
         return None, failed, no_update, None, created or no_update
     if r.get("saved"):
         _remember()
     acc = r.get("acceptance") or {}
+    back, gone = None, False
+    if not r.get("saved") and new_line is not None:  # G3：沒存檔＝這一下新建的產線沒有版本 → 收回
+        created, back, gone = _discard_new_line(new_line, created, by, at, policy_version)
+        if gap_note and gone:
+            gap_note += _GAP_CLEARED
     if r.get("block_reason") == "artifact_exists":  # P0-4：不覆寫既有模型檔，說明真正原因（不是波動太大）
-        return (None, html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), no_update, None,
-                created or no_update)
+        return (None, html.Div([html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
+                                html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), back]),
+                no_update, None, created or no_update)
     if not r.get("saved"):  # 驗收跑不起來（acceptance_unavailable）：寫真正原因，不存檔
         why = r.get("block_message") or {"reason": acc.get("error") or "驗收無法完成。", "remedy": ""}
         return None, html.Div([
@@ -1933,6 +1972,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             html.Div("⛔ 這次沒有存檔：" + why["reason"], style={"color": _BAD, "fontWeight": 500}),
             html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
             *(_build_scorecard(acc, blocked=True) if acc.get("available") else []),
+            back,
         ]), no_update, None, created or no_update
     m, mod = r["build"], r["model"]
     proc = AssetStore(_REGISTRY).get_process(pid)
@@ -1963,6 +2003,28 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                  style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
     ])
     return bundle, msg, _dt.datetime.now().timestamp(), {"process_id": pid, "model_id": mod["id"]}, created or no_update
+
+
+_GAP_CLEARED = "產線收回時，這條線的停機門檻也一併清除（有修改紀錄）；再按一次「建立模型」會重新寫入第①關填的值。"
+
+
+def _discard_new_line(rec, created, by, at, policy_version):
+    """精靈建模沒有完成：收回這一下新建、一個版本都沒有的產線（畫面流程定稿 G3 §4.2；``demo.discard_new_process``）。
+
+    回傳 (wiz-created 的新值, 接在失敗訊息後的說明, 是否已收回)。收回成功 → wiz-created 只留嘗試次數（下一次按會建新的，
+    內部代號換新、畫面名稱不變）；收回本身失敗 → 照實寫「產線已建立但沒有模型，請到監控設定移除」，不吞錯（Rule 12），
+    wiz-created 仍帶著那條線（下一次按沿用它，不再多一條）。"""
+    attempts = int((created or {}).get("attempts") or 1)
+    try:
+        demo.discard_new_process(_REGISTRY, _DATA_DIR, rec["id"], created_at=rec["created_at"], by=by, at=at,
+                                 attempt=attempts, line_policy_version=policy_version)
+    except Exception as exc:  # noqa: BLE001 - 收回失敗照實寫出
+        return created, html.Div(f"⚠ 產線已建立但沒有模型，請到監控設定移除「{rec['display_name']}」"
+                                 f"（系統收回失敗：{exc}）。", style={"color": _BAD, "fontSize": "13px"}), False
+    return {"attempts": attempts}, html.Div(
+        f"這次沒有留下產線（剛建的「{rec['display_name']}」已收回，紀錄在監控設定的「已移除的製程」）。"
+        "請修正上面的問題後再按一次「建立模型」；重試會用新的內部代號（畫面名稱不變）。",
+        style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}), True
 
 
 def _created_process(created):

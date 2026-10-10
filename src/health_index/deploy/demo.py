@@ -26,7 +26,7 @@ from .alarms import build_alarm_event
 from .assets import AssetStore
 from .bundle import build_bundle, load, save
 from .episodes import direction_of, incident_episodes
-from .events import IncidentStore, closed_by_text, history_lines, severity_of
+from .events import _SEVERITY_RANK, IncidentStore, closed_by_text, history_lines, severity_of
 from . import activation
 from . import policy as _policy
 from . import reentry as _reentry
@@ -1447,6 +1447,57 @@ def delete_process(registry_path: str, process_id: str, *, reason: str = "", by:
     return AssetStore(registry_path).soft_delete_process(process_id, reason=reason, by=by, at=at, incident_store=store)
 
 
+DISCARD_REASON = "建模沒有完成，系統收回"  # 已移除清單用這個開頭認出「系統收回」的線（畫面流程定稿 G3 §4.2）
+
+
+def discard_reason(attempt: int) -> str:
+    """收回的稽核理由（G3 §4.2）：寫明同一次精靈第幾次嘗試，「建立、收回、建立、收回」看得出是同一次重試。"""
+    return f"{DISCARD_REASON}（同一次精靈第 {int(attempt)} 次嘗試）"
+
+
+def discard_new_process(registry_path: str, data_dir, process_id: str, *, created_at: str, by: str, at: str,
+                        attempt: int = 1, line_policy_version: int | None = None) -> dict:
+    """精靈建模沒有完成時，收回「這一下剛建、一個版本都沒有」的產線（畫面流程定稿 G3 §4.2；不留空殼）。
+
+    防呆（任一不成立就拋 ValueError、什麼都不改）：登錄裡有這條線、未刪除、建立時間等於這一次建立時的值（P0-2 身分＝
+    代號＋建立時間）、登錄裡這條線**沒有任何模型紀錄（含已刪除的）**。
+    動作：line_policy_version 不是 None（這一下已寫入這條線的停機門檻，值＝寫入後的設定版本號）→ 先用
+    ``policy.update_line(..., None)`` 清掉這條線的設定（避免留下「沒有產線在使用的設定」；版本號不符＝別人改過，
+    拋錯、不收回）；再 ``AssetStore.soft_delete_process``（軟刪除、稽核留紀錄，不是永久刪除）。兩筆稽核都記 by。
+    回傳 ``{"process": 收回的紀錄, "policy_cleared": bool, "reason": 稽核理由}``。"""
+    store = AssetStore(registry_path)
+    try:
+        p = store.get_process(process_id)
+    except KeyError:
+        raise ValueError(f"登錄裡找不到這條線（{process_id}），沒有收回。") from None
+    if p.get("deleted"):
+        raise ValueError(f"「{p['display_name']}」已移除，沒有再收回一次。")
+    if p.get("created_at") != created_at:
+        raise ValueError(f"「{p['display_name']}」的建立時間和這次建立的不同（是另一條同代號的線），沒有收回。")
+    if store.list_models(process_id, include_deleted=True):
+        raise ValueError(f"「{p['display_name']}」已有模型紀錄，不能當成空殼收回。")
+    reason = discard_reason(attempt)
+    cleared = False
+    if line_policy_version is not None:
+        _policy.update_line(data_dir, "stop_gap_minutes", _policy.line_ref(p), None, by=by,
+                            reason=f"{reason}，一併清除這條線的停機門檻", expected_version=int(line_policy_version),
+                            at=at)
+        cleared = True
+    rec = store.soft_delete_process(process_id, reason=reason, by=by, at=at)
+    return {"process": rec, "policy_cleared": cleared, "reason": reason}
+
+
+def discarded_reasons(registry_path: str) -> dict:
+    """系統收回的線 → 收回理由（G3 §4.2；已移除清單直接寫原因）。看每條線**最後一次**移除的稽核：之後被還原又被人移除
+    的線不算；理由取稽核 detail 的 ``reason=`` 段（``AssetStore.soft_delete_process`` 的寫法）。"""
+    last: dict = {}
+    for a in AssetStore(registry_path).audit_log():  # 新 → 舊
+        if a.get("action") == "delete_process" and a.get("process_id") not in last:
+            last[a.get("process_id")] = str(a.get("detail") or "")
+    prefix = "reason=" + DISCARD_REASON
+    return {pid: d[len("reason="):].split("；關閉孤兒事件")[0] for pid, d in last.items() if d.startswith(prefix)}
+
+
 def restore_process(registry_path: str, process_id: str, *, by: str = "未具名", at: str) -> dict:
     """還原被軟刪除的製程（入口在歷史/稽核頁）。"""
     return AssetStore(registry_path).restore_process(process_id, by=by, at=at)
@@ -1631,6 +1682,9 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     與工作區「離線回播・效能未驗證」同一套標示）。
     有給 workspace_dir（2026-10 P0-3）：另回 storage（資料不見／損壞的判定）與 incidents_error；
     registry 或事件檔讀不到不拋錯，一條線出錯只影響那條線；最後把這次看到的身分集合記下來。
+    畫面流程定稿 G3（§4.1）：每條線另給 ``active_open``（待認領件數，沒人接）與 ``active_severity``（待認領＋處理中的
+    最高嚴重度；沒有未結待辦＝None），供 ``workbench.line_priority`` 排序；事件檔讀不到時與 ``active_incidents`` 一起是
+    None（不知道，不當成 0）。只加欄位，燈號與其他欄位不變。
     """
     store = AssetStore(registry_path)
     inc_store = IncidentStore(incidents_path) if incidents_path else None
@@ -1668,6 +1722,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
         workspace = None
         processes = store.list_processes()  # 預設不含已軟刪除（完全隱藏）
     active: dict | None = None
+    active_open: dict = {}  # 畫面流程定稿 G3（§4.1）：待認領件數（沒人接）與未結待辦的最高嚴重度，首頁排序用
+    active_severity: dict = {}
     backfill_open = 0
     if inc_store is not None:
         try:
@@ -1676,6 +1732,11 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                 if i["status"] in ("open", "ack"):
                     active[i["product"]] = active.get(i["product"], 0) + 1
                     backfill_open += bool(i.get("backfill"))
+                    if i["status"] == "open":
+                        active_open[i["product"]] = active_open.get(i["product"], 0) + 1
+                    sev, worst = i.get("severity"), active_severity.get(i["product"])
+                    if sev in _SEVERITY_RANK and (worst is None or _SEVERITY_RANK[sev] > _SEVERITY_RANK[worst]):
+                        active_severity[i["product"]] = sev
         except ValueError as exc:
             if workspace is None:
                 raise
@@ -1691,7 +1752,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
         a = {"process_id": p["id"], "display_name": p["display_name"], "dataset": p["dataset"],
              "area": p["area"], "current_model_id": p["current_model_id"], "version": None,
              "health": None, "alarm": None, "status": "placeholder", "bundle_path": None,
-             "active_incidents": 0}
+             "active_incidents": 0, "active_open": 0, "active_severity": None}
         if st is not None and p["id"] in st.lines:  # 上次的使用版本找不到：不退回舊模型評分
             a.update(status="data_unavailable", workspace_error=st.lines[p["id"]],
                      version_label=f"工作區（找不到上次的版本）· {OFFLINE_UNVERIFIED}")
@@ -1740,8 +1801,10 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                 if workspace is None:
                     raise
                 a.update(status="data_unavailable", workspace_error=str(exc))
-        if inc_store is not None:
+        if inc_store is not None:  # 事件檔讀不到：三個都是「不知道」（None），不當成 0（G3 §4.1-3）
             a["active_incidents"] = None if active is None else active.get(p["id"], 0)
+            a["active_open"] = None if active is None else active_open.get(p["id"], 0)
+            a["active_severity"] = None if active is None else active_severity.get(p["id"])
         if monitor_state is not None and p.get("created_at"):
             a["monitor_line"] = (monitor_state.get("lines") or {}).get(_monitor.line_key(_policy.line_ref(p)))
         elif monitor_state is not None:  # 缺建立時間的線不能安全記錄進度：自動監控略過它，首頁要明講（不默默略過）

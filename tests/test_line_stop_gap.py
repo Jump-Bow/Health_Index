@@ -832,9 +832,15 @@ def test_t20d_wizard_reports_the_written_line_setting_when_the_build_then_fails(
     out = ui._build(1, {"mode": "new"}, "新線", "synthetic", {"range": [0, 300]}, [0, 300], 60, [], [], None,
                     5, "李工程師", "每分鐘一筆")
     text = str(out[1])
-    pid = out[4]["process_id"]
     assert "模擬建模失敗" in text and "已寫入「新線」的停機門檻 5 分鐘" in text
-    assert policy.read(ws)["lines"][pid]["values"]["stop_gap_minutes"]["value"] == 5
+    # 期望值改變（畫面流程定稿 G3 §4.2「建模失敗不留空殼」）：原本這條新線與它的停機門檻都留著（out[4] 帶著代號、
+    # 本線設定仍是 5）；現在建模沒完成就收回這一下新建的產線，本線設定一併清除（不留「沒有產線在使用的設定」），
+    # 畫面仍照實寫出「寫入過、又清除了」——本測試原本的意圖（不讓人以為什麼都沒改）不變，改成兩筆紀錄都說出來。
+    assert "一併清除" in text and "設定已生效" not in text
+    assert not (out[4] or {}).get("process_id")
+    gone = AssetStore(reg).list_processes(include_deleted=True)
+    assert len(gone) == 1 and gone[0]["deleted"] and gone[0]["id"] not in (policy.read(ws).get("lines") or {})
+    assert [a["new"] for a in policy.read(ws)["audit"][-2:]] == [5, None]  # 寫入與清除都有修改紀錄
 
 
 def _ui_config_ids(*trees):

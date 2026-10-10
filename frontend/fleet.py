@@ -221,7 +221,8 @@ def _line_card(a: dict, selected: bool) -> html.Div:
                  style={"color": "#94a3b8", "fontSize": "11px"}),
         html.Div(txt, style={"color": col, "fontSize": "14px", "margin": "4px 0"}),
         html.Div(hp, style={"color": "#51607a", "fontSize": "12px"}),
-        html.Div(f"未結事件 {ai}" if ai else "", style={"color": _BAD, "fontSize": "12px"}),
+        html.Div(f"未結事件 {ai}" if ai else ("待辦數讀不到" if ai is None else ""),  # G3：讀不到不當成 0
+                 style={"color": _BAD if ai else "#946200", "fontSize": "12px"}),
         html.Div("待確認：最後一段單次超標" if a.get("pending") else "", style={"color": "#946200", "fontSize": "12px"}),
         html.Div(a.get("unavailable_reason") or "", style={"color": "#946200", "fontSize": "12px"}),
         html.Button("查看此產線 →", id={"type": "fleet-open", "pid": a["process_id"]}, n_clicks=0,
@@ -258,7 +259,9 @@ def line_cards(overview: dict, selected_pid: str | None = None) -> list:
         return [banner, html.Div("尚無產線。到「總覽」新建製程/監控模型後即出現在此。",
                                  style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px",
                                         "borderRadius": "10px"})]
-    return [banner, html.Div([_line_card(a, a["process_id"] == selected_pid) for a in assets])]
+    from frontend import workbench as wb
+    ordered = sorted(assets, key=wb.line_priority)  # 畫面流程定稿 G3（§4.1）：與首頁同一個排序鍵（原本照資料順序）
+    return [banner, html.Div([_line_card(a, a["process_id"] == selected_pid) for a in ordered])]
 
 
 def _hi3(value) -> str:

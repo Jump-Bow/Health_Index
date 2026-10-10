@@ -1674,6 +1674,50 @@ def reentry_watch_note(a):
     return None
 
 
+# 畫面流程定稿 G3（§4.1）：首頁、產線卡、「下一條需要確認」共用的排序
+_PRIORITY_SEVERITY = {"critical": 0, "warning": 1, "info": 2}
+PRIORITY_NOTE = ("排序：需要確認 → 無法判斷 → 待確認 → 有未結待辦 → 待建模 → 其餘；"
+                 "同類先看沒人接的，再看嚴重度與件數")
+
+
+def line_priority(a):
+    """一條線在首頁的排序鍵（小的在前；畫面流程定稿 G3 §4.1，首頁、產線卡、「下一條需要確認」共用）。
+
+    分組：需要確認（紅燈）→ 無法判斷／過期（含未知狀態）→ 待確認（最後一段單次超標）→ 綠燈但有未結待辦 → 待建模／
+    待啟用 → 綠燈且沒有未結待辦。同組內：待辦數讀不到（``active_incidents is None``）排最前（不知道，不當成 0）→
+    有待認領（沒人接）的在只有處理中的前面 → 未結待辦最高嚴重度 → 未結件數多的 → 健康度低的（沒有分數的排在有分數
+    之後）→ 名稱 → 代號。綠燈而待辦數讀不到的線歸「有未結待辦」組（可能有，不藏到最後）。"""
+    status, n = a.get("status"), a.get("active_incidents")
+    unknown = n is None
+    if status == "alarm":
+        group = 0
+    elif status == "placeholder":
+        group = 4
+    elif status == "healthy":
+        group = 2 if a.get("pending") else (3 if unknown or n else 5)
+    else:  # data_unavailable、stale 與其他未知狀態：監控失效、不知道好壞
+        group = 1
+    health = a.get("health")
+    return (group, 0 if unknown else 1, 0 if (a.get("active_open") or 0) > 0 else 1,
+            _PRIORITY_SEVERITY.get(a.get("active_severity"), 3), -(n or 0),
+            (0, float(health)) if health is not None else (1, 0.0),
+            str(a.get("display_name") or ""), str(a.get("process_id") or ""))
+
+
+def incident_notes(a):
+    """首頁每列「處理事件」旁的小字（G3 §4.1）：看得出這條線為什麼排在前面；讀不到就照實寫。"""
+    if a.get("active_incidents") is None:
+        return [html.Small("待辦數讀不到", style={"color": AMBER})]
+    if not a.get("active_incidents"):
+        return []
+    out = []
+    if a.get("active_severity"):
+        out.append(html.Small(f"最高嚴重度：{SEVERITY_ZH.get(a['active_severity'], a['active_severity'])}"))
+    if a.get("active_open"):
+        out.append(html.Small(f"{a['active_open']} 件沒人接", style={"color": AMBER}))
+    return out
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
@@ -1693,8 +1737,7 @@ def overview(data, search="", status="all", *, summary=True):
                                                                  + (a.get("area") or "")).lower())
               and (status == "all" or a["status"] == status or status == "attention" and
                    (a["status"] != "healthy" or a.get("active_incidents", 0)))]
-    assets.sort(key=lambda a: ({"alarm": 0, "data_unavailable": 1, "stale": 1, "placeholder": 2}.get(a["status"], 3),
-                               a["display_name"]))
+    assets.sort(key=line_priority)  # G3 §4.1：與產線卡、「下一條需要確認」同一個排序鍵
     rows = []
     # P1-M6（C2）：stale＝即時線的自動監控超過停擺門檻沒有更新（灰色「過期」，不顯示最後一次的綠燈）
     labels = {"alarm": "需要確認", "healthy": "未觸發告警", "placeholder": "待建模", "data_unavailable": "無法判斷",
@@ -1721,6 +1764,7 @@ def overview(data, search="", status="all", *, summary=True):
             actions.append(stop_gap_button(pid, "home"))
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
+        actions.extend(incident_notes(a))  # G3：最高嚴重度、幾件沒人接；讀不到寫「待辦數讀不到」
         if state not in ("alarm", "healthy") and (str(a.get("dataset") or "").startswith("ws-")
                                                   or (a.get("monitor_line") or {}).get("source")):
             # P1-M5：還沒有現役模型的自家資料線也要能到產線頁綁資料來源、看收資料的情形（§9.5）
@@ -1751,7 +1795,7 @@ def overview(data, search="", status="all", *, summary=True):
                             ["產線／製程", "狀態", "健康度", "建議下一步", "動作"])]))
     body = html.Table([html.Thead(html.Tr([html.Th(s) for s in ["產線／製程", "狀態", "健康度", "建議下一步", "動作"]])),
                        html.Tbody(rows)], className="pg-asset-table") if rows else notice("沒有符合條件的製程", "清除搜尋或切回「全部製程」。")
-    return html.Div(head + [html.Div([html.H3("製程狀態"), html.Small("異常優先顯示 · 健康度越接近 1 越健康")], className="pg-section-head"),
+    return html.Div(head + [html.Div([html.H3("製程狀態"), html.Small(f"{PRIORITY_NOTE} · 健康度越接近 1 越健康")], className="pg-section-head"),
                      alarm_rule_note(home=True, stop_gap_minutes=data.get("stop_gap_minutes"),
                                      n_line=data.get("n_line_stop_gap") or 0),
                      html.Div(body, className="pg-table-wrap")])
@@ -1773,6 +1817,8 @@ def settings_list(items, search="", selected=None, *, actor=None, open_counts=No
         pid = p["id"]
         if p.get("deleted"):
             removed.append(html.Div([html.Strong(p["display_name"]),
+                # G3 §4.2：建模沒有完成、系統收回的線直接寫原因（不另列一行）
+                html.Small(p["removed_reason"], style={"color": GRAY}) if p.get("removed_reason") else None,
                 button("查看紀錄與還原", {"type": "hist-cta", "pid": pid})], className="pg-removed-row"))
             continue
         version = f"目前使用 v{model['version']}" if model else "待建立基準"

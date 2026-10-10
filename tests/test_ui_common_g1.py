@@ -274,8 +274,14 @@ def test_tn5_wizard_creates_and_builds_in_the_current_users_name(tmp_path, monke
                     current_user="王小明")
     assert seen == {"create_by": "王小明", "build_by": "王小明"}, (seen, out[1])
     from health_index.deploy.assets import AssetStore
-    audit = AssetStore(reg).history(out[4]["process_id"])["audit"]
+    # 期望值改變（畫面流程定稿 G3 §4.2「建模失敗不留空殼」）：這條測試讓建模停在例外，這一下新建的產線會被收回，
+    # out[4]（wiz-created）不再帶 process_id；改從登錄（含已移除）找這條線。記名的意圖不變：建立與收回兩筆稽核
+    # 都必須記在目前使用者名下。
+    gone = AssetStore(reg).list_processes(include_deleted=True)
+    assert len(gone) == 1 and gone[0]["deleted"] and not (out[4] or {}).get("process_id")
+    audit = AssetStore(reg).history(gone[0]["id"])["audit"]
     assert audit[0]["actor"] == "王小明"
+    assert [a["actor"] for a in audit if a["action"] == "delete_process"] == ["王小明"]
     # 沒填仍可建（待啟用版本不是上線動作），紀錄「未具名」並小字提醒
     seen.clear()
     out2 = ui._build(1, {"mode": "new"}, "未記名線", "synthetic", {"range": [0, 600]}, [0, 600], 60, [], [],
