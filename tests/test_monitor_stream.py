@@ -1159,3 +1159,104 @@ def test_a_case_cleared_in_the_last_window_read_is_not_rewritten_when_settings_c
             rep = _run(env)
             assert rep.exit_code == 0 and rep.lines[line.key]["merged"] == 0, rep.lines[line.key]
             assert Path(env.incidents).read_bytes() == raw
+
+
+# ---------------------------------------------------------------- 畫面流程 F0：資料流待辦的證據面板
+
+def test_i4_stream_case_evidence_shows_what_was_saved_and_never_recomputes_on_the_registered_dataset(tmp_path,
+                                                                                                    monkeypatch):
+    """T-I4 WHY（Rule 12、監控批次 6 三處一致；畫面流程定稿 §8.1）：資料流待辦的列號是**資料流本身**的列號；待辦頁的
+    「查看異常證據」原本拿這條線登錄的資料集（建模資料）的同樣列號重算，指到別的資料、給出另一組主因與分數。證據面板
+    要顯示開案時保存的主因、一起偏的參數、偏高偏低（自動監控評這一段時用資料流本身算好的），寫明不重算；重算的路
+    （``demo.window_detail``、``registry.build``）一被走到就失敗。品質種類同樣不重算，照實說沒有保存逐段品質數字。"""
+    import json as _json
+
+    from frontend import demo_app as ui
+    from health_index.adapters import registry
+    env = _env(tmp_path, monkeypatch)
+    line = _line(env, "A 線")
+    it = _sustained(env, line)
+    ev = it["evidence"][-1]
+    assert it["source_mode"] == "stream" and ev["source_mode"] == "stream"  # 前置：真的是資料流開的案
+    assert it["top_cause"] and len(it["top_contributors"]) == 2 and it["direction"]["text"]
+    for k, v in (("_MODELS_DIR", env.models), ("_REGISTRY", env.reg), ("_INCIDENTS", env.incidents),
+                 ("_DATA_DIR", env.data)):
+        monkeypatch.setattr(ui, k, v)
+
+    def recompute(*_a, **_k):
+        raise AssertionError("資料流待辦的證據不得拿登錄資料集重算")
+    monkeypatch.setattr(demo, "window_detail", recompute)
+    monkeypatch.setattr(registry, "build", recompute)
+    out = str(ui._event_evidence_view(it["id"]))
+    assert "無法載入異常證據" not in out and "資料流待辦的證據不得" not in out, out
+    assert "這件是即時資料流的待辦：顯示開案時保存的證據，不重算" in out
+    assert f"主因參數：{it['top_cause']}" in out
+    shown = [out.index(f"Td('{name}'), Td('{float(score):.3f}')") for name, score in it["top_contributors"]]
+    assert shown == sorted(shown)  # 一起偏的參數與分數＝待辦存的那一份、照存的順序（不是另一次計算）
+    assert f"偏高偏低：{it['direction']['text']}" in out
+    assert f"st-{line.binding['stream_id']}" in out and ev["model_label"] in out
+    # 品質種類（資料流也可能開）：同樣不重算；待辦沒有保存逐段的品質數字就照實說，不拿別的資料補
+    rows = _json.loads(Path(env.incidents).read_text(encoding="utf-8"))
+    rec = rows[0]
+    rec.update(kind="quality", top_cause=demo.QUALITY_CAUSE_LEVEL, top_contributors=[], direction=None)
+    for e in rec["evidence"]:
+        e.update(top_cause=demo.QUALITY_CAUSE_LEVEL, top_contributors=[], direction=None)
+    Path(env.incidents).write_text(_json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    out = str(ui._event_evidence_view(it["id"]))
+    assert "這件是即時資料流的待辦：顯示開案時保存的證據，不重算" in out and demo.QUALITY_CAUSE_LEVEL in out
+    assert "沒有保存逐段的品質數字" in out and "無法載入異常證據" not in out
+
+
+def _evidence_panel(env, monkeypatch):
+    from frontend import demo_app as ui
+    for k, v in (("_MODELS_DIR", env.models), ("_REGISTRY", env.reg), ("_INCIDENTS", env.incidents),
+                 ("_DATA_DIR", env.data)):
+        monkeypatch.setattr(ui, k, v)
+    [it] = env.inc.list()
+    return ui, it, str(ui._event_evidence_view(it["id"]))
+
+
+def test_i4_stream_evidence_names_the_model_that_scored_the_worst_window_not_the_last_epoch(tmp_path, monkeypatch):
+    """T-I4（驗證者第 1 輪 E1）WHY（Rule 12）：持續告警中換模型，v1、v2 兩個 epoch 的證據最嚴重窗都是第 30–40 列；
+    待辦的主因、一起偏的參數是 v1 評這一段時存的（待辦的 model_version＝v1）。面板寫的「模型」必須是 v1——取「最後一筆
+    同列號的證據」會寫成 v2，把出處指到另一個模型。"""
+    env = _env(tmp_path, monkeypatch)
+    line = _line(env, "A 線")
+    _sustained(env, line)
+    _new_version(env, line, "a_v3.joblib")
+    _write(line.folder, _csv(range(0, 90), drift=range(30, 90)))
+    assert _run(env).exit_code == 0
+    ui, it, out = _evidence_panel(env, monkeypatch)
+    labels = {e["model_label"]: e for e in it["evidence"] if e["worst"]["start"] == it["window"][0]}
+    assert set(labels) == {"v1", "v2"} and it["model_version"] == labels["v1"]["model_version"]  # 前置：兩版同一窗
+    assert ui._worst_evidence(it)["model_label"] == "v2"  # 前置：舊挑法（最後一筆）會挑到 v2
+    assert "模型 v1" in out and "模型 v2" not in out, out
+    assert f"資料流 st-{line.binding['stream_id']}）" in out
+    # 讀不到資料流、無法核對列號時：只有一條資料流就照寫，但標明沒核對（不假裝核對過）
+    monkeypatch.setattr(ui._wsd, "stream_rows", lambda *_a, **_k: (_ for _ in ()).throw(
+        ui._wsd.WorkspaceDataUnavailable("找不到", name="x", data_dir=env.data)))
+    out = str(ui._event_evidence_view(it["id"]))
+    assert f"資料流 st-{line.binding['stream_id']}，讀不到這條資料流、未能核對列號）" in out, out
+
+
+def test_i4_stream_evidence_after_rebinding_names_the_stream_that_holds_the_worst_window(tmp_path, monkeypatch):
+    """T-I4（驗證者第 1 輪改資料夾）WHY（Rule 12、本批「不得指到別的資料」）：改資料夾後同一件待辦有舊、新兩條資料流的
+    證據，最嚴重窗都記成第 30–40 列、資料時間 00:30；那一段在**舊**資料流（新資料流從 01:00 才開始，它的第 30 列是
+    01:30）。面板寫的資料流與資料來源必須是舊的——工程師照名稱去新資料夾找 00:30 會找不到；之後的參數趨勢（L3）也會
+    用這個資料流讀列，寫錯就重演「拿錯資料」。用資料流本身的列核對時間；核對不了、又有兩條以上可能時寫「無法確定」，
+    不猜。"""
+    env = _env(tmp_path, monkeypatch)
+    line = _line(env, "A 線")
+    _ui, nb, _bundle = _rebound(env, line, monkeypatch)
+    ui, it, out = _evidence_panel(env, monkeypatch)
+    old, new = line.binding["stream_id"], nb["stream_id"]
+    streams = {e["stream_id"] for e in it["evidence"] if e["worst"]["start"] == it["window"][0]}
+    assert streams == {old, new} and ui._worst_evidence(it)["stream_id"] == new  # 前置：兩條同列號、舊挑法挑到新的
+    assert f"資料流 st-{old}）" in out and f"st-{new}" not in out, out
+    assert "資料來源「A 線匯出檔」" in out and "A 線新匯出檔" not in out
+    # 兩條資料流都讀不到（無法核對）：不猜哪一條
+    monkeypatch.setattr(ui._wsd, "stream_rows", lambda *_a, **_k: (_ for _ in ()).throw(
+        ui._wsd.WorkspaceDataUnavailable("找不到", name="x", data_dir=env.data)))
+    out = str(ui._event_evidence_view(it["id"]))
+    assert f"st-{old}" not in out and f"st-{new}" not in out and "無法確定" in out, out
+    assert "A 線匯出檔" not in out and "A 線新匯出檔" not in out

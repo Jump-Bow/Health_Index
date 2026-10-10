@@ -2917,10 +2917,96 @@ def _worst_evidence(it):
     return hits[-1] if hits else None
 
 
+def _stream_row_at(sid, row, ts):
+    """資料流 ``sid`` 的第 ``row`` 列的資料時間是否就是 ``ts``：True／False；讀不到資料流或缺時間 → None（未核對）。"""
+    import pandas as pd
+    if not sid or row is None or not ts:
+        return None
+    try:
+        part = _wsd.stream_rows(_wsd.stream_dataset_name(sid), int(row), int(row) + 1)
+        got, want = pd.Timestamp(part["timestamp"].iloc[0]), pd.Timestamp(ts)
+    except (_wsd.WorkspaceDataUnavailable, KeyError, ValueError, IndexError, TypeError):
+        return None
+    if (got.tzinfo is None) != (want.tzinfo is None):
+        return None
+    return bool(got == want)
+
+
+def _stream_provenance(it):
+    """資料流待辦最嚴重時段的出處：(證據, 資料流文字, 模型文字)（F0 第 2 輪，驗證者實測）。
+
+    同一件待辦可能有多個 epoch 的證據都記著同一個最嚴重窗（換模型重評、改資料夾後鏈上的期間跨資料流重建），而證據的
+    ``stream_id／model_label`` 記的是「那一輪」、不是「那一窗」：不能取最後一筆。資料流＝用資料流本身的列核對
+    （第 start 列的資料時間＝最嚴重窗的資料時間）；恰好一條核對成功才寫，核對不了而只有一條可能時照寫並標「未能核對」，
+    其餘寫「無法確定」（不猜）。模型＝這條資料流上 ``model_version`` 與待辦相同（待辦的主因就是那一版存的）的證據。"""
+    w = list(it.get("window") or [])
+    hits = [e for e in it.get("evidence") or []
+            if [(e.get("worst") or {}).get("start"), (e.get("worst") or {}).get("end")] == w]
+    sids = list(dict.fromkeys(e.get("stream_id") for e in hits if e.get("stream_id")))
+    ts = it.get("detected_at") if any((e.get("worst") or {}).get("ts") for e in hits) else None
+    check = {s: _stream_row_at(s, w[0] if w else None, ts) for s in sids}
+    ok = [s for s in sids if check[s] is True]
+    sid = ok[0] if len(ok) == 1 else (sids[0] if not ok and len(sids) == 1 and check[sids[0]] is None else None)
+    if sid is not None:
+        stream = _wsd.stream_dataset_name(sid) + ("" if check[sid] else "，讀不到這條資料流、未能核對列號")
+        hits = [e for e in hits if e.get("stream_id") == sid]
+    elif sids:
+        stream = "無法確定是哪一條：用資料流本身的資料核對不出這一段在哪一條資料流，系統不猜"
+        hits = []
+    else:
+        stream = "未記錄"
+    mv = it.get("model_version")
+    same = [e for e in hits if mv and e.get("model_version") == mv] or hits
+    labels = list(dict.fromkeys(e.get("model_label") for e in same if e.get("model_label")))
+    label = labels[0] if len(labels) == 1 else (f"建立於 {mv}" if mv else "未記錄")
+    return (same[0] if same else {}), stream, label
+
+
+def _stream_evidence_view(it):
+    """資料流（stream）待辦的異常證據（畫面流程定稿 F0、§8.1 T-I4）：待辦的列號是資料流本身的列號，拿這條線登錄的
+    資料集（建模資料）的同樣列號重算會指到別的資料。只顯示開案時保存的主因、一起偏的參數與偏高偏低（自動監控評這一段
+    時已用資料流本身算好），不重算；品質種類沒有保存逐段的品質數字，照實說並指路。"""
+    from health_index.deploy.episodes import direction_text
+    ev, stream, label = _stream_provenance(it)
+    source = ev.get("data_source") or ("無法確定" if stream.startswith("無法確定") else "未記錄")
+    if it.get("title_prefix"):
+        label += f"（{it['title_prefix']}）"
+    when = wb.incident_time(it, it.get("detected_at")) or "未記錄"
+    line_name = (it.get("line") or {}).get("display_name") or it.get("product")
+    top = it.get("top_cause") or ev.get("top_cause") or "未記錄"
+    drill = (f"要看這一段的詳細指標，請到這條線的「異常證據」頁，在時間線上點資料時間 {when} 的那一段"
+             "（用資料流本身的資料計算）。")
+    body = [html.H3(f"{it['id']} · 異常證據"),
+            wb.notice("這件是即時資料流的待辦：顯示開案時保存的證據，不重算",
+                      f"{line_name} · 資料來源「{source}」（資料流 {stream}）· 最嚴重時段"
+                      f"（資料時間 {when}）· 模型 {label}。下面是自動監控評這一段時，用資料流本身的資料算好、隨待辦保存"
+                      "的結果；這裡不拿建模時登錄的資料重算，以免對到別的資料。"),
+            html.P(f"主因參數：{top}", className="pg-help")]
+    if it.get("kind") == "quality":
+        body.append(wb.notice("品質量測偏移", "這件是品質量測偏移，不是單一參數偏移。待辦沒有保存逐段的品質數字"
+                              "（實際 Y、預測 Ŷ、可信帶）。" + drill, "warning"))
+        return html.Section(body, className="pg-panel")
+    text = (it.get("direction") or {}).get("text") or direction_text(it.get("direction"))
+    if text:
+        body.append(html.P(f"偏高偏低：{text}", className="pg-help"))
+    causes = it.get("top_contributors") or ev.get("top_contributors") or []
+    if causes:
+        body.append(html.Table([html.Thead(html.Tr([html.Th("優先核對的製程參數"), html.Th("偏移貢獻")]))] +
+                               [html.Tr([html.Td(str(c)), html.Td(f"{float(v):.3f}")]) for c, v in causes],
+                               className="pg-evidence-table"))
+    else:
+        body.append(html.P("開案時沒有保存一起偏的參數排行。", className="pg-help"))
+    body.append(html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。" + drill,
+                       className="pg-help"))
+    return html.Section(body, className="pg-panel")
+
+
 def _event_evidence_view(incident_id):
     try:
         it = next(i for i in IncidentStore(_INCIDENTS).list() if i["id"] == incident_id)
         ev = _worst_evidence(it)
+        if (ev.get("source_mode") if ev is not None else it.get("source_mode")) == "stream":
+            return _stream_evidence_view(it)  # F0：資料流的列號不是登錄資料集的列號，不重算
         if ev is not None and ev.get("source_mode") == "workspace":
             # 資料管理報告的列號是段內列號：拿登錄資料集重算會指到別的資料，只指路、不重算
             return wb.notice(f"{it['id']} · 異常證據",
