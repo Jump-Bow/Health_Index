@@ -1499,6 +1499,8 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
     填入 unavailable_reason（白話原因的短版，首頁窄欄顯示）與 stop_gap_conflict＝{sample_seconds, suggest}（首頁據此放
     「設定這條線的停機門檻」按鈕；P1-0）。stop_gap_minutes＝這條線的停機門檻（**必填**；None 在進入 try 之前就拋
     TypeError，不會被吞成「資料不可得」）。
+    2026-10 P1-6 C1：有燈號時另填 reentry_watch（剛換線回來、完整時段不到 2 個；None＝不提示）或 reentry_watch_error
+    （提示算不出來；``_reentry_watch_safe`` 自己接住例外，燈號不變）。
     """
     stop = _require_stop_gap(stop_gap_minutes)
     try:
@@ -1528,10 +1530,32 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
             extra.update(pending=bool(s.raw_alarm) and not s.persisted_alarm,
                          evidence_time=str(ts.iloc[s.end - 1]) if ts is not None else None,
                          window_start=s.start, window_end=s.end)
+            _reentry_watch_safe(b, ds.frame, w, stop, extra, stop_gap_source=stop_gap_source)  # P1-6 C1：燈號不動
         alarm = s.persisted_alarm
         return round(float(s.health_index), 3), alarm, ("alarm" if alarm else "healthy")
     except Exception:  # 檔損/指紋漂移/資料源不可得 → 誠實標，不杜撰健康度
         return None, None, "data_unavailable"
+
+
+def _reentry_watch_safe(b, frame, w: int, stop_gap_minutes: float, extra: dict, *,
+                        stop_gap_source: str | None = None) -> None:
+    """首頁「換線回來觀察中」（2026-10 P1-6 批次 C1；設計 §4.2、§5.2）：資料最後一列所在段是換線（停機、維修）回來的段、
+    完整時段還不到 m＝max(k, 2) 個時，在 extra 填 ``reentry_watch``＝``reentry.watch`` 的結果，另加 stop_gap_source、
+    lamp_ts（燈號那一窗結束的資料時間＝已填的 evidence_time）與 text（中文由 ``reentry.watch_text`` 產生）。分段與
+    ``_current_window`` 同一個 ``_timeline_segments``（同模型、同窗長、同一條線的停機門檻）；燈號計算完全不動。
+
+    自己接住所有例外：失敗時只寫 ``extra["reentry_watch_error"]``、不填 reentry_watch、不往外拋——``_score_current``
+    外層的 ``except Exception`` 會把例外吞成「資料不可得」，健康或告警的線就會變灰（第二輪 R2-M3）。"""
+    try:
+        segs = _timeline_segments(b, frame, w, stop_gap_minutes)[0]
+        info = _reentry.watch(frame, segs, k=resolve_persistence_k(b), window=w, stop_gap_minutes=stop_gap_minutes,
+                              training_rows=getattr(b, "training_rows", None))
+        if info is not None:
+            info = dict(info, stop_gap_source=stop_gap_source, lamp_ts=extra.get("evidence_time"))
+            info["text"] = _reentry.watch_text(info)
+        extra["reentry_watch"] = info
+    except Exception as exc:  # noqa: BLE001 —— 只少這行提示，不影響燈號
+        extra["reentry_watch_error"] = str(exc) or type(exc).__name__
 
 
 def _pending_version(models: list[dict], criteria: dict | None) -> dict:
@@ -1700,6 +1724,9 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                             models_dir, cur, window, extra=extra, stop_gap_minutes=eff["value"],
                             stop_gap_source=eff["source"], line_name=p["display_name"], pid=p["id"])
                         a.update(pending=bool(extra.get("pending", False)), evidence_time=extra.get("evidence_time"))
+                        # P1-6 C1：首頁「換線回來觀察中」（算不出來時只有 error，燈號照常）
+                        a["reentry_watch"] = extra.get("reentry_watch")
+                        a["reentry_watch_error"] = extra.get("reentry_watch_error")
                         if extra.get("unavailable_reason"):
                             a["unavailable_reason"] = extra["unavailable_reason"]
                         if extra.get("stop_gap_conflict"):

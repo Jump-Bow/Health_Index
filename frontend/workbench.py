@@ -1663,6 +1663,17 @@ def monitor_line_notes(body):
     return out
 
 
+def reentry_watch_note(a):
+    """首頁燈號旁的「換線回來觀察中」灰色小字（2026-10 P1-6 C1；設計 §5.2）。文字由 deploy 層 ``reentry.watch_text``
+    產生（畫面不自己組）；算不出來時只寫「暫時無法計算」，燈號照常。沒有提示 → None。"""
+    w = a.get("reentry_watch")
+    if w and w.get("text"):
+        return html.Small(w["text"], style={"color": GRAY, "display": "block"})
+    if a.get("reentry_watch_error"):
+        return html.Small("（換線回來觀察提示暫時無法計算）", style={"color": GRAY, "display": "block"})
+    return None
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
@@ -1720,6 +1731,9 @@ def overview(data, search="", status="all", *, summary=True):
                                 className=f"pg-status {state}")
         if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
+        watch = reentry_watch_note(a)
+        if watch is not None:  # P1-6 C1：剛換線回來，燈號可能仍是換線前的結果
+            status_cell = html.Div([status_cell, watch])
         cells = [html.Div([html.Strong(a["display_name"]),
                            html.Small(f"{a.get('area') or '未分區'} · {dataset_title(a['dataset'])}")]),
                  status_cell,

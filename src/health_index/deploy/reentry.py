@@ -400,6 +400,23 @@ def _when(ts) -> str | None:
     return None if pd.isna(t) else t.strftime("%m/%d %H:%M")
 
 
+def _when_shown(ts) -> tuple[str | None, str | None]:
+    """首頁觀察提示用的時間（C1 驗證者：與同列「資料末窗」＝``workbench.shown_time`` 同規則，避免同一列差 8 小時）：
+    有時區 → 換成台灣時間，回 (「01/01 20:00」, "台灣時間")；沒有時區 → 照原樣，回 (…, "資料未標時區")，不猜；
+    None → (None, None)；讀不懂 → (原字串, None)。只給 ``watch_text`` 用（產線頁 A2 的 ``_when`` 口徑不動）。"""
+    if ts is None:
+        return None, None
+    try:
+        t = pd.Timestamp(str(ts))
+    except (ValueError, TypeError):
+        return str(ts), None
+    if pd.isna(t):
+        return None, None
+    if t.tzinfo is None:
+        return t.strftime("%m/%d %H:%M"), "資料未標時區"
+    return t.tz_convert("Asia/Taipei").strftime("%m/%d %H:%M"), "台灣時間"
+
+
 def _duration(minutes: float) -> str:
     if minutes < 60:
         return f"{int(round(minutes))} 分鐘"
@@ -759,3 +776,43 @@ def watch(frame: pd.DataFrame, segs, *, k: int, window: int, stop_gap_minutes: f
     return {"since_ts": cur["ts"], "causes": list(causes), "prev_products": prods if "product_change" in causes else [],
             "product": cur["product"], "gap_minutes": between["max_gap_minutes"],
             "stop_gap_minutes": float(stop_gap_minutes), "n_windows": int(n_windows), "m": m}
+
+
+def watch_text(w: dict) -> str:
+    """首頁「換線回來觀察中」那一行（§5.2；批次 C1）。w＝``watch`` 的回傳，另加 ``stop_gap_source``（'line'／'global'）
+    與 ``lamp_ts``（燈號那一窗結束的資料時間）。只因停機回來的段用停機的句型（addendum 第 5 點、Q-R2）。
+
+    0 個完整時段時燈號窗仍停在換線（停機）前，要寫明「燈號仍是換線前（時間）的結果」；1 個以上時燈號窗已經是回來後的
+    時段，只寫已有幾個、至少幾段才能判定（不再說是換線前）。用「完整時段」不用「可判讀時段」：這裡只看分段，不知道哪些
+    窗會無法判讀（完整時段已達 m 但其中有無法判讀的，提示消失、產線頁仍是「無法判定」——已知差異，§11）。
+    時間照同列「資料末窗」（``workbench.shown_time``）的規則：有時區換成台灣時間、沒有時區照原樣，句尾寫明（``_when_shown``）。"""
+    causes = list(w.get("causes") or [])
+    since, since_zone = _when_shown(w.get("since_ts"))
+    since = since or "時間未記錄"
+    stop_only = causes == ["stop"]
+    if stop_only:
+        gap, thr = w.get("gap_minutes"), w.get("stop_gap_minutes")
+        src = _SOURCE_ZH.get(str(w.get("stop_gap_source")), "停機門檻")
+        head = (f"停機後回來觀察中：資料中斷{'' if gap is None else ' ' + _duration(float(gap))}"
+                f"（{src}{'' if thr is None else f' {float(thr):g} 分鐘'}），{since} 起，")
+    else:
+        cause = cause_text(w) or "回來"
+        head = f"換線回來觀察中：{cause}" + (f"，{since} 起，" if cause.endswith("）") else f"（{since} 起），")
+    n, m = int(w.get("n_windows") or 0), int(w.get("m") or 2)
+    if n > 0:
+        return head + f"已有 {n} 個完整時段，至少 {m} 段才能判定。" + _zone_note(since_zone)
+    lamp, lamp_zone = _when_shown(w.get("lamp_ts"))
+    return (head + f"還沒有完整時段；燈號仍是{'停機' if stop_only else '換線'}前{f'（{lamp}）' if lamp else ''}的結果。"
+            + _zone_note(*(z for z in (since_zone, lamp_zone) if z)))
+
+
+def _zone_note(*zones: str | None) -> str:
+    """提示句尾的時區說明（同一份資料的時間只有一種寫法，只寫一次）；兩個時間的寫法不同就分別寫出，不合併成一個。"""
+    zs = list(dict.fromkeys(z for z in zones if z))
+    if not zs:
+        return ""
+    if zs == ["台灣時間"]:
+        return "（以上為台灣時間）"
+    if zs == ["資料未標時區"]:
+        return "（以上時間照資料原樣，資料未標時區）"
+    return f"（回來時間：{zs[0]}；燈號時間：{zs[-1]}）"
