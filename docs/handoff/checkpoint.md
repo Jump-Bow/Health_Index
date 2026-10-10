@@ -4,10 +4,10 @@
 
 - **更新時間**：2026-10-10（台灣時間）
 - **更新者**：Claude
-- **當時本週用量**：84%（Claude Max「Weekly · all models」；下次重置 2026-10-13 20:00 台灣時間）
+- **當時本週用量**：85%（Claude Max「Weekly · all models」；下次重置 2026-10-13 20:00 台灣時間）
 - **分支**：`fix/p0-2026-10`（未上傳）
 - **最新程式 commit**：22edeb2（P1-UI-G2）；本檔之後的 commit 只有文件
-- **工作樹**：乾淨
+- **工作樹**：P1-6 A2 實作中（Claude 背景工作流程）。若本檔沒有再更新就中斷，工作樹裡未 commit 的改動是半成品：先看 `git diff`，判斷要接著做還是 `git checkout -- .` 後重做（不要直接 commit）
 
 ## 已完成到哪裡
 
@@ -16,7 +16,7 @@
 
 ## 下一批
 
-- **P1-6 A2 換線回來：畫面、CSV、移除 region**（`README.md` §2.2 第 4 列；設計 `designs/p1/reentry_design_final3.md` §10 A2＋`reentry_addendum.md`）。
+- **P1-6 A2 換線回來：畫面、CSV、移除 region**（🟨 進行中；`README.md` §2.2 第 4 列；設計 `designs/p1/reentry_design_final3.md` §10 A2＋`reentry_addendum.md`）。
 - 之後依 `README.md` §2.2 順序：P1-6 C1 → UI-G3 → P1-6 D → P1-6 A3 → …
 
 ## 等使用者的事
