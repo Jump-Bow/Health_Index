@@ -92,7 +92,9 @@ def test_remounted_action_button_does_not_route_from_an_old_click(monkeypatch):
     monkeypatch.setattr(ui, "ctx", SimpleNamespace(triggered_id={"pid": "new", "type": "ui-events", "source": "fleet"},
                                                   triggered=[{"value": 0}]))
     assert ui._events_for_line([1, 0], 0) == (no_update,) * 5
-    assert ui._open_model([1, 0]) == (no_update,) * 2
+    # 期望值改變（L1 §2.2、§8.11）：_open_model（「查看異常證據與完整趨勢」）已刪除——沒有另一頁可去；同樣的意圖（重新
+    # 掛載的按鈕不能把人帶到別條線）由進產線頁的 _open_line 承接（三個輸出：畫面、產線、bundle）
+    assert ui._open_line([1, 0]) == (no_update,) * 3
     assert ui._enter_history([1, 0]) == (no_update,) * 2
     assert ui._enter_wizard(0, [1, 0]) == (no_update,) * 3
 
@@ -108,7 +110,11 @@ def test_pending_model_operations_lock_controls_until_response():
     from frontend.demo_app import app
     from frontend.workbench import BUSY_OPERATIONS, COMPOSITE_CONTROLS
     owners_seen = set()
-    for output in ("bw-model.data", "bw-score-token.data", "wizard-bundle.data", "tl-store.data", "window-detail.children", "event-evidence.children"):
+    # 期望值改變（畫面流程定稿 L1、§1.1）：tl-store.data 移出名單。產線頁的完整趨勢（_run_view）是換頁、換線自動觸發的
+    # 計算，依定稿不鎖整頁（原本進線就整頁鎖 10 秒）。「晚到的回應蓋掉新結果」改由兩層擋：dash-renderer 對同一個 callback
+    # 只採用最新那次請求的結果（讀碼查證，瀏覽器實測列 W 走查）；點段下鑽 _detail 比對 run-key 與目前的線，不同就不下鑽
+    # （T-U20）。其餘使用者按下的計算仍要整頁鎖、各有自己的鎖。
+    for output in ("bw-model.data", "bw-score-token.data", "wizard-bundle.data", "window-detail.children", "event-evidence.children"):
         owners = [c for c in app._callback_list if output in c["output"] and output + "@" not in c["output"]]
         assert owners
         for callback in owners:

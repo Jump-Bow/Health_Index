@@ -25,13 +25,26 @@ TITLES = {"home": ("製程監控", "日常工作 / 狀態與下一步"),
           "settings": ("監控設定", "工程工具 / 製程名冊與連續監控基準"),
           "analysis": ("歷史分析", "工程工具 / 離線分析與已保存的報告"),
           "data": ("資料管理", "加入資料、檢查或建立候選，再驗證並選擇首頁使用的版本。"),
-          "fleet": ("製程監控 / 製程明細", "趨勢、待辦與模型資訊，都屬於下方選定的製程。"),
+          # 畫面流程定稿 L1（§2.1）：原「產線明細」與「異常證據」合成同一頁（產線頁）
+          "fleet": ("製程監控 / 產線頁", "這條產線的狀態、待辦線索與完整趨勢都在這一頁。"),
           "batchwiz": ("歷史分析 / 訓練批次品質模型", "逐步設定：自行挑選基準批次、調整特徵，再驗證品質預測。"),
           'batchquick': ('歷史分析 / 訓練批次品質模型', '簡易設定：先選資料、確認合格基準，再建立模型與驗證。'),
           "wizard": ("監控設定 / 建立連續監控基準", "完成後登錄此製程的模型版本，供製程監控與歷史回播使用。"),
-          "results": ("製程監控 / 異常證據", "先核對資料時間，再點選時間窗查看參數與品質量測。"),
+          "results": ("製程監控 / 產線頁", "這條產線的狀態、待辦線索與完整趨勢都在這一頁。"),  # 舊名，只供相容（L1）
           "history": ("監控設定 / 模型版本紀錄", "追溯目前版本、驗收結果及歷史變更。"),
           "segview": ("歷史分析 / 時段差異比較", "比較參數曲線與統計差異；不建立監控模型或告警。")}
+
+
+# 畫面流程定稿 L1（§2.3）：產線頁（合併後）的畫面名；"results" 是舊的「異常證據」頁名，只為相容既有呼叫保留
+LINE_SCREENS = ("fleet", "results")
+_RUN_KEY_FIELDS = ("process_id", "bundle_path", "dataset", "model_id", "offline_binding")
+
+
+def run_key(bundle):
+    """產線頁完整趨勢的身分（L1 §2.3）：同一條線、同一個模型（含套用版本）算出的結果才算同一份。只取這幾個欄位、
+    排序後的 JSON（顯示名稱等不影響計算的欄位不算）；沒有 bundle（沒有現役模型）也是一個固定的鍵。"""
+    b = bundle if isinstance(bundle, dict) else {}
+    return json.dumps({k: b.get(k) for k in _RUN_KEY_FIELDS}, sort_keys=True, ensure_ascii=False, default=str)
 
 
 def button(label, id, *, primary=False):
@@ -114,7 +127,7 @@ def channel_status(result):
     return "未觸發", "healthy", "目前可判讀範圍內未觸發告警"
 
 
-BUSY_OPERATIONS = ("build", "fwer_preview", "replay", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check',
+BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check',
                    # 畫面流程定稿 G1（§1.1）：補進鎖定的長計算，每個用自己的 op（短的不能解鎖長的）
                    "auto_golden", "upload", "parse", "save_snapshot", "source_bind", "bw_convert",
                    "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview")
@@ -123,11 +136,11 @@ COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-
 # 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
 # 規則一句話：你自己按下去的短計算才鎖整頁（page_lock＝True）；超過 1 分鐘的計算與一開程式就跑的計算只鎖自己的工具
 # （page_lock＝False，頂端仍寫在算什麼、已等幾秒）。通常時間只寫有實測出處的（附在該行註解），其餘 None，只顯示已等
-# 秒數，不編數字（Rule 12）。replay（回播）在 L1 合併產線頁才改成不鎖整頁；這一批維持原本的整頁鎖。
+# 秒數，不編數字（Rule 12）。產線頁的完整趨勢（原 replay）在 L1 改成不鎖整頁、只在那一塊轉圈（換頁、換線自動觸發的
+# 計算不鎖，§1.1），所以 replay 已從清單移除。
 BUSY_LABELS = {
     "build": ("建立模型並驗收", None, True),
     "fwer_preview": ("試算加強檢查會不會開", None, True),
-    "replay": ("回播這條線的歷史資料", None, True),
     "window": ("計算這個時段的詳細指標", None, True),
     "event": ("載入這件待辦的異常證據", None, True),
     "load": ("載入批次資料", None, True),
@@ -481,10 +494,10 @@ def alarm_rule_note(window=None, k=2, *, home=False, stop_gap_minutes=None, stop
         stop = f"或停機（資料中斷達 {stop_gap_minutes:g} 分鐘以上）"
     text = (f"「需要確認」＝同一產品、連續 {k} 段（{per}）都超出正常範圍，也就是會變成待辦的持續告警；"
             f"只超標一段標「待確認」，還不算告警。換產品，{stop}就重新計算，不會把前一段的次數帶過來；"
-            "其他產品的時段不評分。首頁、產線明細、異常證據用的是同一套規則。")
+            "其他產品的時段不評分。首頁與產線頁用的是同一套規則。")
     if home:
         text += ("首頁只把已確認的持續告警列為「需要確認」；最後一段只超標一次的線，會在狀態旁標「待確認」，"
-                 "細節請到產線明細查看。驗收報告的誤報口徑即使改成「單次」，首頁仍用這個持續口徑。")
+                 "細節請到產線頁查看。驗收報告的誤報口徑即使改成「單次」，首頁仍用這個持續口徑。")
     return html.P(text, className="pg-help")
 
 
@@ -865,7 +878,7 @@ def policy_panel(state, *, error=None, saved=None, lines=None, actor=None):
     lines（P1-0）＝各產線停機門檻子區塊的資料（見 ``_line_rule_block``）；None＝不顯示子區塊（例如單元測試的舊呼叫）。
     actor（G1 §1.2）＝目前使用者：修改人欄產生時就帶入（理由不帶入）。"""
     head = [html.H3("判斷規則設定"),
-            html.P("這些數值會直接改變告警判斷。修改後，首頁、產線明細、異常證據與之後的資料管理檢查都會改用新值；"
+            html.P("這些數值會直接改變告警判斷。修改後，首頁、產線頁與之後的資料管理檢查都會改用新值；"
                    "已保存的報告不變（封存），重新檢查時才用新值。修改需填姓名與理由，系統會留下修改紀錄。"
                    "停機門檻可以每條產線分開設定；其他規則全系統共用。",
                    className="pg-help")]
@@ -1191,7 +1204,7 @@ def acceptance_card(acc, criteria):
     verdict = ("符合啟用條件" if not blockers else
                f"{act.CAN_ACTIVATE_UNVERIFIED}（偵測力未驗證這一條可由負責人勾選豁免）" if only_waived else "不符合啟用條件")
     verdict_head = (f"依新驗收規則（建模當下的設定：{acceptance_criteria_text(criteria)}；之後改了設定，"
-                    "請看下方啟用區、版本紀錄或產線明細的最新判定）：" + verdict)
+                    "請看下方啟用區、版本紀錄或產線頁的最新判定）：" + verdict)
     reasons = [html.Li([b["reason"], html.Span(" → " + b["remedy"], style={"color": GRAY})]) for b in blockers]
     tone = "healthy" if not blockers else "warning" if only_waived else "alarm"
     parts.append(html.Div([html.Span(verdict_head, className="pg-status " + tone),
@@ -1541,15 +1554,15 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
                 parts.append(html.Div(view["data_limited_note"], style={"fontSize": "13px"}))
             parts.append(html.Div(
                 f"依專案決定，這一條可以由負責人確認後{ACTIVATE_UNVERIFIED}：勾選下面的確認、填寫啟用人與理由（勾選之前按鈕"
-                f"不能按）。這是正式設為現役、沒有期限，只是各處標「{act.PERFORMANCE_UNVERIFIED}」。啟用後，首頁、產線明細、"
-                f"異常證據改用 v{m['version']}，自動監控會用它評分並開待辦；首頁、產線頁與每件待辦都標「"
+                f"不能按）。這是正式設為現役、沒有期限，只是各處標「{act.PERFORMANCE_UNVERIFIED}」。啟用後，首頁與產線頁"
+                f"改用 v{m['version']}，自動監控會用它評分並開待辦；首頁、產線頁與每件待辦都標「"
                 f"{act.PERFORMANCE_UNVERIFIED}」，沒有告警不代表沒有偏移。{after}"
                 "其他關卡（誤報有證據顯示超標、沒有可判定的時段、未達驗收最少時段數）不豁免。",
                 style={"fontSize": "13px", "color": "#c2410c", "fontWeight": 500}))
         elif allowed:
             after = (f"目前的 v{current['version']} 保留為歷史版本。" if current is not None else "這條線目前沒有現役版本。")
             parts.append(html.Div([html.Span("可以啟用", className="pg-status healthy", style={"marginRight": "8px"}),
-                                   f"這個待啟用版本符合啟用條件（依目前設定：{rule}）。啟用後，首頁、產線明細與異常證據"
+                                   f"這個待啟用版本符合啟用條件（依目前設定：{rule}）。啟用後，首頁與產線頁"
                                    f"改用 v{m['version']}；{after}"]))
         else:
             parts.append(html.Div([html.Span("不能啟用", className="pg-status alarm", style={"marginRight": "8px"}),
@@ -1583,7 +1596,7 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
                         value=[], style={} if unverified else {"display": "none"})
     action = f"把 v{m['version']} " + (ACTIVATE_UNVERIFIED if unverified else "設為現役")
     if allowed:  # G1 §1.3：後果寫在按鈕正上方
-        parts.append(html.Div(f"按下後，首頁、產線明細、異常證據與自動監控改用 v{m['version']}"
+        parts.append(html.Div(f"按下後，首頁、產線頁與自動監控改用 v{m['version']}"
                               + (f"，各處標「{act.PERFORMANCE_UNVERIFIED}」" if unverified else "")
                               + "；畫面上沒有一鍵改回舊版本。", className="pg-danger-consequence"))
     parts.append(html.Div([

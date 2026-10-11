@@ -1119,7 +1119,7 @@ class DataWorkspace:
                                         pid=entry['process_id'])
             except StopGapConflict as exc:  # 連帶影響要講：改這條線的門檻也會改它在首頁等處的判斷
                 raise StopGapConflict(
-                    str(exc) + '改這條線的停機門檻，也會改變這條線在首頁、產線明細、異常證據的判斷（若它還沒套用工作區版本）。',
+                    str(exc) + '改這條線的停機門檻，也會改變這條線在首頁與產線頁的判斷（若它還沒套用工作區版本）。',
                     sample_seconds=exc.sample_seconds, stop_gap_minutes=exc.stop_gap_minutes, source=exc.source,
                     line_name=exc.line_name, pid=exc.pid) from None
             report = dict(id=uuid4().hex, created_at=_now(), schema_version=1, title=rec['title'], request_id=request_id,

@@ -130,6 +130,7 @@ app.layout = html.Div(
         dcc.Store(id="golden-spec", data="auto"),   # 目前 golden 規格（預設 auto＝推薦；連續/勾選/自動）供建模
         dcc.Store(id="auto-runs"),                  # 自動挑選的 golden 區間（疊圖用）
         dcc.Store(id="tl-store"),  # 時間線 points（供門檻 slider 重繪，不重新評分）
+        dcc.Store(id="run-key"),  # L1 §2.3：產線頁完整趨勢是哪一份（{key, at}）；5 分鐘內同一條線同一個模型不重算
         dcc.Interval(id="tick", interval=60000, n_intervals=0),  # 自動刷新（60s）——盤面不需手動戳
         html.Div(style={"display": "flex", "alignItems": "center", "justifyContent": "space-between",
                         "borderBottom": "1px solid #e3e8ef", "paddingBottom": "12px", "marginBottom": "16px"},
@@ -153,11 +154,10 @@ app.layout = html.Div(
         html.Div(id="scr-analysis", style={"display": "none"}),
         html.Div(_dw.layout(), id="scr-data", style={"display": "none"}),
         html.Div(id="scr-wizard", style={"display": "none"}),
-        html.Div(id="scr-results", style={"display": "none"}),
         html.Div(id="scr-events", style={"display": "none"}),
         html.Div(id="scr-history", style={"display": "none"}),
         html.Div(id="scr-segview", style={"display": "none"}),
-        html.Div(_fleet.layout(), id="scr-fleet", style={"display": "none"}),
+        html.Div(id="scr-fleet", style={"display": "none"}),  # L1：產線頁＝摘要（fleet.layout）＋完整趨勢（_results_view）
         html.Div(_bw.layout(), id="scr-batchwiz", style={"display": "none"}),
         html.Div(_bq.layout(), id="scr-batchquick", style={"display": "none"}),
         dcc.Download(id="dl-incidents"),
@@ -715,12 +715,12 @@ def _wizard_view():
 
 
 def _results_view():
+    """產線頁下方的「完整趨勢與逐段證據」（畫面流程定稿 L1：原「異常證據」整頁的元件合併進產線頁，「← 製程監控」移除；
+    回上一層用產線頁上方的「← 全部製程」）。"""
     return [
-        html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
-            html.Div([html.H2("異常證據與品質趨勢", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("核對資料時間與量測，再判斷需要處理的訊號。", className="pg-help")]),
-            _btn("← 製程監控", "btn-results-home"),
-        ]),
+        html.Div([html.H3("完整趨勢與逐段證據", style={"margin": "0 0 4px", "fontWeight": 500}),
+                  html.Div("核對資料時間與量測，再點時間線上的點，看那一段的參數與品質量測。", className="pg-help")],
+                 style={"borderTop": "1px solid #e3e8ef", "marginTop": "16px", "paddingTop": "12px"}),
         _LEGEND,
         dcc.Loading(html.Div(id="run-status", style={"margin": "8px 0", "fontSize": "18px", "fontWeight": 500})),
         html.Div([_btn("立即檢查這條線", "monitor-check"), html.Div(id="monitor-check-result", role="status")],
@@ -844,7 +844,7 @@ def _segview_view():
 
 
 # 初始填入各屏內容（依 id 對應，避免索引脆弱）
-_VIEWS = {"scr-home": _home_view, "scr-wizard": _wizard_view, "scr-results": _results_view,
+_VIEWS = {"scr-home": _home_view, "scr-wizard": _wizard_view, "scr-fleet": lambda: _fleet.layout() + _results_view(),
           "scr-events": _events_view, "scr-history": _history_view, "scr-segview": _segview_view,
           "scr-settings": _settings_view, "scr-analysis": _analysis_view}
 for _child in app.layout.children:
@@ -855,7 +855,6 @@ for _child in app.layout.children:
 # ---------- 路由與步進 ----------
 @app.callback(Output("screen", "data"),
               Input("nav-home", "n_clicks"),
-              Input("btn-results-home", "n_clicks"),
               Input("btn-events-home", "n_clicks"), Input("nav-analysis", "n_clicks"),
               Input('nav-data', 'n_clicks'),
               Input("btn-hist-home", "n_clicks"),
@@ -866,7 +865,7 @@ for _child in app.layout.children:
               prevent_initial_call=True)
 def _route(*_):
     t = ctx.triggered_id
-    return {"nav-home": "home", "btn-results-home": "home",
+    return {"nav-home": "home",
             "nav-analysis": "analysis", "btn-events-home": "home", "btn-hist-home": "settings",
             'nav-data': 'data',
             "nav-segview": "segview", "btn-segview-home": "analysis", "home-build-batch": "batchquick",
@@ -876,12 +875,15 @@ def _route(*_):
 
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("fleet-line", "data", allow_duplicate=True),
-              Input({"type": "ui-line", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
-def _open_line(clicks):
+              Output("bundle-store", "data", allow_duplicate=True),
+              Input({"type": "ui-line", "pid": ALL}, "n_clicks"), State("bundle-store", "data"), prevent_initial_call=True)
+def _open_line(clicks, bundle=None):
+    """首頁 → 產線頁（L1：一併帶這條線下方完整趨勢的 bundle；與目前相同就不寫 bundle-store，回到同一條線不重算）。"""
     t = ctx.triggered_id
     if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not any(clicks or []):
-        return no_update, no_update
-    return "fleet", t["pid"]
+        return no_update, no_update, no_update
+    new = _fleet.line_bundle(_REGISTRY, _MODELS_DIR, _DATA_DIR, t["pid"])
+    return "fleet", t["pid"], (no_update if new == bundle else new)
 
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("settings-focus", "data"),
@@ -969,7 +971,7 @@ def _live_result(bundle, live):
     title = bundle.get("display_name") or p.get("display_name") or p["id"]
     src = ((body.get("source") or {}).get("spec") or {}).get("title") or "綁定的資料來源"
     head = wb.notice("資料來源：" + f"{src}（即時資料流）",
-                     "這一頁、首頁與產線明細讀同一份自動監控已存的分數；點時間線上的點，用資料流本身的資料下鑽。", "info")
+                     "首頁與產線頁讀同一份自動監控已存的分數；點時間線上的點，用資料流本身的資料下鑽。", "info")
     if not stream or not stream["points"]:
         why = [html.Div(n, style={"color": "#b26a00", "fontSize": "13px"}) for n in body.get("notices") or []]
         return (html.Div([head, wb.notice("即時資料還沒有評分", f"{title} 綁了資料來源，這一頁顯示自動監控對收進來的新資料的"
@@ -1024,7 +1026,7 @@ def _live_result(bundle, live):
         *wb.timeline_notes(rt),
         worst_line,
         wb.reentry_block(rt, stream=True),  # P1-6（A2）：即時線的換線回來判定在批次 B；現在明講沒有判定資料，不寫 0 次
-        wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": p["id"], "source": "results"}),
+        # L1：「前往此製程的告警待辦」移除（產線頁的「待辦」分頁取代）
     ])
     return status, _timeline_fig(pts, 0.6), go.Figure(), pts
 
@@ -1036,32 +1038,15 @@ def _resume_ready(process, _refresh=0, bundle=None):
 
 
 @app.callback(Output("bundle-store", "data", allow_duplicate=True), Output("screen", "data", allow_duplicate=True),
+              Output("fleet-line", "data", allow_duplicate=True),
               Input("go-results", "n_clicks"), State("wizard-bundle", "data"), prevent_initial_call=True)
 def _built_results(clicks, bundle):
+    """精靈第⑤關「查看健康指標」（L1 §2.2）：到這條線的產線頁，下方完整趨勢用剛建好的版本試算（證據區標題寫「待啟用
+    vN 的試算」）；上方摘要仍是現役。同頁換線再換回就回到現役（_fleet_select 依登錄重算 bundle）。"""
     if not clicks or not (bundle or {}).get("bundle_path") or not _registered_process_active(bundle):
-        return no_update, no_update
-    return bundle, "results"
-
-
-@app.callback(Output("bundle-store", "data", allow_duplicate=True), Output("screen", "data", allow_duplicate=True),
-              Input({"type": "open-model", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
-def _open_model(clicks):
-    """點製程卡「查看結果」→ 載入該製程**現役模型** bundle（帶 dataset，供評分用正確資料源）+ 進結果頁。"""
-    t = ctx.triggered_id
-    if not t or not ctx.triggered[0].get("value") or not clicks:
-        return no_update, no_update
-    if _workspace_head({'process_id': t['pid']}):
-        return {'process_id': t['pid'], 'offline_binding': True}, 'results'
-    store = AssetStore(_REGISTRY)
-    try:
-        cur = store.current_model(t["pid"])
-        if cur is None:
-            return no_update, no_update
-        p = store.get_process(t["pid"])
-    except ValueError:  # 登錄讀不到：總覽本來就沒有產線可點，這只是競態下的保底
-        return no_update, no_update
-    return ({"bundle_path": os.path.join(_MODELS_DIR, cur["path"]), "dataset": cur["dataset"],
-             "process_id": t["pid"], "display_name": p["display_name"]}, "results")
+        return no_update, no_update, no_update
+    return bundle, "fleet", bundle.get("process_id")
+# L1：原 _open_model（「查看異常證據與完整趨勢」）移除——沒有另一頁可去；它的本體搬到 fleet.line_bundle
 
 
 @app.callback(Output("wiz-proc", "data"), Output("screen", "data", allow_duplicate=True),
@@ -1278,7 +1263,7 @@ def _reset_wiz_stopgap(_wp, current_user=None):
     return None, str(current_user or "").strip(), ""
 
 
-@app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"), Output("scr-results", "style"),
+@app.callback(Output("scr-home", "style"), Output("scr-wizard", "style"),
               Output("scr-events", "style"), Output("scr-history", "style"), Output("scr-segview", "style"),
               Output("scr-fleet", "style"), Output("scr-batchwiz", "style"),
               Output('scr-batchquick', 'style'),
@@ -1288,9 +1273,9 @@ def _reset_wiz_stopgap(_wp, current_user=None):
 def _show_screen(screen):
     vis, hid = {"display": "block"}, {"display": "none"}
     return (vis if screen == "home" else hid, vis if screen == "wizard" else hid,
-            vis if screen == "results" else hid, vis if screen == "events" else hid,
+            vis if screen == "events" else hid,
             vis if screen == "history" else hid, vis if screen == "segview" else hid,
-            vis if screen == "fleet" else hid, vis if screen == "batchwiz" else hid,
+            vis if screen in wb.LINE_SCREENS else hid, vis if screen == "batchwiz" else hid,  # L1：舊名 results＝產線頁
             vis if screen == 'batchquick' else hid, vis if screen == 'settings' else hid,
             vis if screen == 'analysis' else hid, vis if screen == 'data' else hid)
 
@@ -2049,10 +2034,10 @@ def _build_head_children(m, disp_name, cur):
         if activation.is_unverified(m):  # P1-M4b 收尾 (2)：與第⑤關、首頁、版本表同一個標示
             return [html.Div(f"✅ 已啟用為現役：{disp_name}（v{m['version']}{activation.UNVERIFIED_TAG}）",
                              style={"color": "#c2410c", "fontWeight": 600}),  # 與首頁版本欄同一套橘字
-                    html.Div("首頁、產線明細與異常證據已改用這個版本。下方是建模當時的驗收結果。" + wb.UNVERIFIED_ACTIVE_NOTE,
+                    html.Div("首頁與產線頁已改用這個版本。下方是建模當時的驗收結果。" + wb.UNVERIFIED_ACTIVE_NOTE,
                              style=sub)]
         return [html.Div(f"✅ 已啟用為現役：{disp_name}（v{m['version']}）", style={"color": _OK, "fontWeight": 500}),
-                html.Div("首頁、產線明細與異常證據已改用這個版本。下方是建模當時的驗收結果。", style=sub)]
+                html.Div("首頁與產線頁已改用這個版本。下方是建模當時的驗收結果。", style=sub)]
     return [html.Div(f"這個版本（v{m['version']}）目前不是現役，也不是待啟用", style={"fontWeight": 500}),
             html.Div("可能已有其他版本啟用或已刪除，請到「版本與驗收紀錄」確認。", style=sub)]
 
@@ -2131,7 +2116,7 @@ def _wizard_done(pending, _refresh=0):
     if cur is not None and cur["id"] == m["id"]:
         from health_index.deploy import activation
         tag = activation.UNVERIFIED_TAG if activation.is_unverified(m) else ""  # P1-M4b：與首頁同一個標示
-        return (f"已啟用為現役（v{m['version']}{tag}）：首頁、產線明細與異常證據改用這個版本。"
+        return (f"已啟用為現役（v{m['version']}{tag}）：首頁與產線頁改用這個版本。"
                 "下一步可以回播歷史資料看它的表現。待辦由自動監控開立；看產線頁不會新增待辦。"  # G2 V16（P1-M3 起）
                 "每次建模都會留下一個版本，可在「版本與驗收紀錄」查看。此動作不代表已接入現場。")
     return (f"這個版本（v{m['version']}）目前不是現役，也不是待啟用（可能已有其他版本啟用或已刪除），"
@@ -2186,11 +2171,11 @@ def _activate(_clicks, actors, notes, acks=None, triggered=None):
     from health_index.deploy import activation
     if activation.is_unverified(rec):  # P1-M4b：講清楚標示與意義（收尾 (1)：不用「試用」，這是正式設為現役）
         done = result(True, f"已{activation.ACTIVATE_UNVERIFIED}",
-                      f"v{rec['version']} 已設為現役（{actor}，沒有期限）；首頁、產線明細與異常證據改用這個版本，自動監控會用"
+                      f"v{rec['version']} 已設為現役（{actor}，沒有期限）；首頁與產線頁改用這個版本，自動監控會用"
                       f"它評分、開待辦。首頁、產線頁與每件待辦都標「{activation.PERFORMANCE_UNVERIFIED}」：抓不抓得到偏移沒有"
                       "驗證過，沒有告警不代表沒有偏移。")
         return done["ts"], done
-    done = result(True, "已啟用為現役", f"v{rec['version']} 已設為現役（{actor}）；首頁、產線明細與異常證據改用這個版本。")
+    done = result(True, "已啟用為現役", f"v{rec['version']} 已設為現役（{actor}）；首頁與產線頁改用這個版本。")
     return done["ts"], done
 
 
@@ -2365,7 +2350,7 @@ def _unverified_notice(bundle):
 
 
 def _bundle_model(bundle):
-    """回播的 bundle 對到的 registry 模型紀錄：有 ``model_id`` 比 id，沒有（產線頁 ``_open_model``）比 bundle 檔名；
+    """回播的 bundle 對到的 registry 模型紀錄：有 ``model_id`` 比 id，沒有（L1 之前產線頁存的舊 bundle）比 bundle 檔名；
     沒有 process_id、對不到紀錄、登錄讀不到 → None。"""
     pid = (bundle or {}).get("process_id")
     if not pid:
@@ -2454,16 +2439,15 @@ def _monitor_check_now(n_clicks, bundle):
     return wb.notice("已檢查這條線", text + "。結果已寫入待辦清單。")
 
 
-# ---------- 結果（進入 results 屏時評分）----------
-@app.callback(Output("run-status", "children"), Output("timeline", "figure"), Output("ymap", "figure"),
-              Output("tl-store", "data"),
-              Input("screen", "data"), Input("bundle-store", "data"), State("dataset", "value"),
-              State("window", "value"), prevent_initial_call=True, running=wb.busy_controls("replay"))
+# ---------- 產線頁下方的完整趨勢與逐段證據（L1：原「異常證據」頁；_run 本體與回傳不變，Dash 註冊改由 _run_view 包裝）----------
 def _run(screen, bundle, name, window):
-    if screen != "results":
+    """這條線的完整時間線、品質圖與狀態區（回傳 (狀態區, 時間線圖, 品質圖, tl-store 的點)）。L1：只在產線頁計算
+    （``wb.LINE_SCREENS``；舊名 results 只為相容）；沒有 bundle＝這條線沒有現役模型。"""
+    if screen not in wb.LINE_SCREENS:
         return "", go.Figure(), go.Figure(), []
-    if not bundle:
-        return html.Span("⚠ 請先建立模型", style={"color": "#ef6c00"}), go.Figure(), go.Figure(), []
+    if not bundle:  # L1 §2.2：沒有現役模型的線（不再寫「請先建立模型」）
+        return (wb.notice("這條線還沒有現役模型", "沒有可看的趨勢；請按上方「管理此製程的監控基準」建立模型，或到版本紀錄"
+                          "啟用待啟用的版本。", "unknown"), go.Figure(), go.Figure(), [])
     live = _live_view(bundle)
     if live is not None:  # P1-M6（§9.3、C1）：即時線讀自動監控已存的分數（與首頁、產線明細同一份），不回播建模資料
         return _live_result(bundle, live)
@@ -2595,9 +2579,52 @@ def _run(screen, bundle, name, window):
         # P1-6（A2）：換線回來的那一段（與產線明細共用；判定只用計算結果）；A3：待辦欄（這條線的待辦與自動監控狀態）
         wb.reentry_block(tl, **wb.reentry_model_flags(rec, _current_criteria(rec.get("acceptance"))[0]),
                          **_reentry_todo_args(sg)),
-        wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
+        # L1：「前往此製程的告警待辦」移除（產線頁的「待辦」分頁取代）
     ])
     return status, fig, ymap, pts
+
+
+_RUN_FRESH_SECONDS = 300  # L1 §2.3：5 分鐘內回到同一條線、同一個模型不重算
+
+
+def _run_version_title(bundle):
+    """證據區標題寫明算的是哪個版本（L1 §2.2、T-U13）：精靈預覽待啟用版本時寫「待啟用 vN 的試算（上方摘要是現役 vM；
+    啟用前首頁與待辦不用這個版本）」；現役寫「現役 vN 的完整趨勢」；對不到模型紀錄（套用版本、舊狀態）不寫。"""
+    m = _bundle_model(bundle)
+    if m is None:
+        return None
+    try:
+        cur = AssetStore(_REGISTRY).current_model(bundle["process_id"])
+    except (KeyError, OSError, ValueError):
+        cur = None
+    if m.get("pending_activation") is True:
+        now = f"上方摘要是現役 v{cur['version']}" if cur is not None else "這條線還沒有現役模型"
+        return html.Div(f"待啟用 v{m['version']} 的試算（{now}；啟用前首頁與待辦不用這個版本）",
+                        style={"color": "#b26a00", "fontWeight": 600, "fontSize": "14px"})
+    label = f"現役 v{m['version']}" if cur is not None and cur["id"] == m["id"] else f"v{m['version']}（不是現役）"
+    return html.Div(f"{label} 的完整趨勢", style={"fontWeight": 600, "fontSize": "14px"})
+
+
+@app.callback(Output("run-status", "children"), Output("timeline", "figure"), Output("ymap", "figure"),
+              Output("tl-store", "data"), Output("run-key", "data"),
+              Input("screen", "data"), Input("bundle-store", "data"), State("dataset", "value"),
+              State("window", "value"), State("run-key", "data"), prevent_initial_call=True)
+def _run_view(screen, bundle, name, window, last=None):
+    """產線頁下方的完整趨勢（L1 §2.3）。換頁、換線自動觸發的計算**不鎖整頁**（沒有 ``running=``；只有那一塊的
+    dcc.Loading 在轉圈，§1.1）。不在產線頁 → 全部 no_update（不清空、不算）；同一條線、同一個模型（``wb.run_key``）
+    5 分鐘內算過 → 全部 no_update（切回分頁、回到同一條線不重算）；否則呼叫 ``_run`` 並寫明算於幾點。"""
+    if screen not in wb.LINE_SCREENS:
+        return (no_update,) * 5
+    key = wb.run_key(bundle)
+    now = _dt.datetime.now()
+    if isinstance(last, dict) and last.get("key") == key and \
+            now.timestamp() - float(last.get("at") or 0) < _RUN_FRESH_SECONDS:
+        return (no_update,) * 5
+    status, fig, ymap, pts = _run(screen, bundle, name, window)
+    head = [_run_version_title(bundle) if bundle else None,
+            html.Div(f"這份結果算於 {now.strftime('%H:%M')}（5 分鐘內回到這條線不重算）", className="pg-help")]
+    return (html.Div([*[h for h in head if h is not None], status]), fig, ymap, pts,
+            {"key": key, "at": now.timestamp()})
 
 
 @app.callback(Output("timeline", "figure", allow_duplicate=True), Output("thr-readout", "children"),
@@ -2635,12 +2662,19 @@ def _live_point(pts, start, end, x, stream_id=None):
     return hits[0] if len(hits) == 1 else None
 
 
+_UNCHECKED = object()  # 直接呼叫（單元測試的舊呼叫）沒有傳 run-key：不做「還在計算」的檢查
+
+
 @app.callback(Output("window-detail", "children"), Input("timeline", "clickData"), Input("role-sel", "value"),
               State("bundle-store", "data"), State("dataset", "value"), State("window", "value"),
-              State("tl-store", "data"), prevent_initial_call=True, running=wb.busy_controls("window"))
-def _detail(click, role, bundle, name, window, pts=None):
+              State("tl-store", "data"), State("run-key", "data"), prevent_initial_call=True,
+              running=wb.busy_controls("window"))
+def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
     if not bundle or not click:
         return ""
+    if run is not _UNCHECKED and (not isinstance(run, dict) or run.get("key") != wb.run_key(bundle)):
+        # L1 §2.3（T-U20）：新的一條線還在算，畫面上的點可能是上一條線的——不拿新線的模型去算舊點
+        return html.Span("這條線的結果還在計算，算完再點。", style={"color": "#ef6c00", "fontSize": "13px"})
     pt = click["points"][0]
     cd = pt.get("customdata")  # 末兩位 = [窗 start, 窗長 win]（x 軸已改 wall-clock，不能用 x 反推）
     live = (_live_point(pts, int(cd[-2]), int(cd[-2]) + int(cd[-1]), pt.get("x"), cd[-3] if len(cd) >= 3 else None)
@@ -3220,7 +3254,7 @@ def _stream_evidence_view(it):
     when = wb.incident_time(it, it.get("detected_at")) or "未記錄"
     line_name = (it.get("line") or {}).get("display_name") or it.get("product")
     top = it.get("top_cause") or ev.get("top_cause") or "未記錄"
-    drill = (f"要看這一段的詳細指標，請到這條線的「異常證據」頁，在時間線上點資料時間 {when} 的那一段"
+    drill = (f"要看這一段的詳細指標，請到這條線的產線頁，在下方「完整趨勢與逐段證據」的時間線上點資料時間 {when} 的那一段"
              "（用資料流本身的資料計算）。")
     body = [html.H3(f"{it['id']} · 異常證據"),
             wb.notice("這件是即時資料流的待辦：顯示開案時保存的證據，不重算",

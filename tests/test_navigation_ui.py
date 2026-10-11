@@ -57,10 +57,13 @@ def test_live_layout_keeps_progress_stores_and_has_no_duplicate_ids():
 
 
 def test_line_selection_opens_that_line_without_retraining(monkeypatch):
+    # 期望值改變（畫面流程定稿 L1 §2.3、§8.11）：_open_line 多一個輸出 bundle-store（產線頁下方完整趨勢用這條線的
+    # bundle；與目前相同就不寫，回到同一條線不重算）。P2 不在登錄裡→沒有現役模型→bundle 是 None，與目前（None）相同→
+    # no_update。意圖不變：選線只換到那條線的產線頁、不重新建模；重新掛載的按鈕（值 0）三個輸出都不動。
     trigger(monkeypatch, {'type': 'ui-line', 'pid': 'P2'})
-    assert ui._open_line([1]) == ('fleet', 'P2')
+    assert ui._open_line([1]) == ('fleet', 'P2', no_update)
     trigger(monkeypatch, {'type': 'ui-line', 'pid': 'P3'}, 0)
-    assert ui._open_line([1, 0]) == (no_update,) * 2
+    assert ui._open_line([1, 0]) == (no_update,) * 3
 
 
 def test_setup_context_is_scoped_and_global_navigation_clears_scope(monkeypatch):
@@ -96,8 +99,10 @@ def test_resuming_training_cannot_use_the_last_viewed_other_process_model(monkey
     assert {'id': 'bundle-store', 'property': 'data'} not in callbacks['_legacy_result_ready']['inputs']
     monkeypatch.setattr(ui, 'AssetStore', lambda *a: SimpleNamespace(get_process=lambda pid: {'deleted': False}))
     built_for_a = {'bundle_path': 'A.joblib', 'process_id': 'A'}
-    assert ui._built_results(1, built_for_a) == (built_for_a, 'results')
-    assert ui._built_results(1, None) == (no_update,) * 2
+    # 期望值改變（L1 §2.2、§8.11）：「異常證據」整頁併入產線頁——精靈「查看健康指標」到 A 的產線頁（screen=fleet，
+    # 多一個輸出 fleet-line＝A）。意圖不變：結果的擁有者仍是精靈建的 A，不借用上次看的別條線。
+    assert ui._built_results(1, built_for_a) == (built_for_a, 'fleet', 'A')
+    assert ui._built_results(1, None) == (no_update,) * 3
 
 
 def test_new_placeholder_becomes_visible_even_when_settings_was_scoped(monkeypatch):
@@ -118,7 +123,8 @@ def test_removed_wizard_process_cannot_resume_into_new_orphan_events(monkeypatch
     bundle = {'bundle_path': 'A.joblib', 'process_id': 'A', 'dataset': 'synthetic'}
     monkeypatch.setattr(ui, 'AssetStore', lambda *a: SimpleNamespace(get_process=lambda pid: {'deleted': True}))
     monkeypatch.setattr(ui.demo, 'score_timeline', lambda *a, **k: (_ for _ in ()).throw(AssertionError('removed process replayed')))
-    assert ui._built_results(1, bundle) == (no_update,) * 2
+    # 期望值改變（L1 §8.11）：_built_results 多一個輸出 fleet-line，no_update 數 2→3；意圖不變——已移除的線不能回到結果頁
+    assert ui._built_results(1, bundle) == (no_update,) * 3
     assert ui._legacy_result_ready(bundle, 1) is True
     result = ui._run('results', bundle, 'synthetic', 60)
     assert '移除' in str(result[0]) and result[3] == []

@@ -1668,7 +1668,7 @@ def _live_asset(a: dict, p: dict, cur: dict | None, binding: dict | None, monito
 
 
 def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str | None = None, window: int = 60,
-                    workspace_dir=None, storage_ctx=None) -> dict:
+                    workspace_dir=None, storage_ctx=None, only: str | None = None) -> dict:
     """總覽資料源（取代 plant_hierarchy 接 registry）：列非刪製程（含 placeholder「待建模」），健康燈**三態**
     （綠健康/紅告警/灰待建模或不可得），依 area 分組。placeholder 不進綠紅分母（紅隊：避免污染全廠健康語意）。
 
@@ -1685,6 +1685,9 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     畫面流程定稿 G3（§4.1）：每條線另給 ``active_open``（待認領件數，沒人接）與 ``active_severity``（待認領＋處理中的
     最高嚴重度；沒有未結待辦＝None），供 ``workbench.line_priority`` 排序；事件檔讀不到時與 ``active_incidents`` 一起是
     None（不知道，不當成 0）。只加欄位，燈號與其他欄位不變。
+    畫面流程定稿 L1（§2.2）：``only``＝產線代號時只評這一條線（產線頁的延後摘要；原本每次評全廠，0.55 秒 × 線數），
+    回傳的 asset 與全廠版逐欄相同；而且**不呼叫** ``storage.remember``（只看一條線時不能把其他線當成這次沒看到，
+    保守不改身分紀錄）。預設 None＝原本的全廠行為。
     """
     store = AssetStore(registry_path)
     inc_store = IncidentStore(incidents_path) if incidents_path else None
@@ -1721,6 +1724,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     else:
         workspace = None
         processes = store.list_processes()  # 預設不含已軟刪除（完全隱藏）
+    if only is not None:  # L1：產線頁只評這一條線
+        processes = [p for p in processes if p["id"] == only]
     active: dict | None = None
     active_open: dict = {}  # 畫面流程定稿 G3（§4.1）：待認領件數（沒人接）與未結待辦的最高嚴重度，首頁排序用
     active_severity: dict = {}
@@ -1830,6 +1835,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     if st is not None and ctx is not None:
         from . import storage
         out.update(storage=st, incidents_error=incidents_error, monitor=monitor_state, backfill_open=backfill_open)
+        if only is not None:  # L1：只看一條線時不記錄身分集合（其他線不是消失，只是這次沒看）
+            return out
         try:
             storage.remember(ctx, st)
         except OSError:

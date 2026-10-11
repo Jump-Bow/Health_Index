@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+
 import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
@@ -24,18 +28,47 @@ _UNAVAIL = {"placeholder": "尚未建立監控模型", "data_unavailable": "資�
 
 
 # ---------- 純函數（資料層，已測；callback 只是薄殼）----------
-def fleet_overview(registry_path: str, models_dir: str, incidents_path: str, *, window: int = 60, workspace_dir=None) -> dict:
-    """逐產線健康總覽（方案 B：沿用 assets_overview 的三態燈，零新計分）。"""
-    return demo.assets_overview(registry_path, models_dir, incidents_path=incidents_path, window=window, workspace_dir=workspace_dir)
+def fleet_overview(registry_path: str, models_dir: str, incidents_path: str, *, window: int = 60, workspace_dir=None,
+                   only: str | None = None) -> dict:
+    """逐產線健康總覽（方案 B：沿用 assets_overview 的三態燈，零新計分）。only＝只評這一條線（L1 產線頁的延後摘要）。"""
+    return demo.assets_overview(registry_path, models_dir, incidents_path=incidents_path, window=window,
+                                workspace_dir=workspace_dir, only=only)
+
+
+def _version_text(asset: dict) -> str | None:
+    """延後摘要上的版本（L1 §2.2；精靈預覽時要看得出上方是「現役 v3」）：有現役模型寫「現役 vN」，套用版本寫它的標示。"""
+    if asset.get("version") is not None:
+        # 啟用為現役（效能未驗證）的線，首頁的版本標示是「模型 vN · 效能未驗證」：同一個常數接在後面（不手寫）
+        unverified = str(asset.get("version_label") or "").endswith(_UNVERIFIED_TAG)
+        return f"現役 v{asset['version']}" + (_UNVERIFIED_TAG if unverified else "")
+    return asset.get("version_label")
+
+
+def _deferred_realtime(asset: dict) -> dict:
+    """延後摘要的資料（L1 §2.2）：全部取自首頁同一份 asset，不呼叫 score_timeline／live_realtime（完整時間線在下方證據區
+    算一次）。C1 的「換線回來觀察中」也照帶。"""
+    return {"deferred": True, "live": bool(asset.get("stream")), "current_status": asset.get("status"),
+            "current_health": asset.get("health"), "pending": bool(asset.get("pending", False)),
+            "evidence_time": asset.get("evidence_time"), "version_label": _version_text(asset),
+            "stale_reason": asset.get("unavailable_reason"), "reentry_watch": asset.get("reentry_watch"),
+            "reentry_watch_error": asset.get("reentry_watch_error")}
 
 
 def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, process_id: str, *,
-                     window: int = 60, max_windows: int = 60, overview: dict | None = None, workspace_dir=None) -> dict:
+                     window: int = 60, max_windows: int = 60, overview: dict | None = None, workspace_dir=None,
+                     with_timeline: bool = True) -> dict:
     """單一產線三部分資料（全部綁該 process_id）：realtime／alarms／model_info。
 
     realtime＝score_timeline 逐窗健康（無現役模型→誠實標 unavailable，不杜撰）；
     alarms＝該線告警歷史（含 top_cause 下鑽肇因）；model_info＝版本/驗收/稽核。
+
+    畫面流程定稿 L1（§2.2）：正式畫面（合併後的產線頁）一律 ``with_timeline=False``（延後模式）——不呼叫
+    ``score_timeline``、``live_realtime``，摘要欄位全部取自這條線的 asset（``assets_overview(only=pid)``，只評這一條）；
+    完整時間線在下方證據區（``demo_app._run``）只算一次。套用線另給 asset、這條線的待辦與模型紀錄（上方畫告警列）。
+    預設 True＝相容路徑（既有呼叫與 P1-6 T-R14；列入待清理）。
     """
+    deferred = not with_timeline
+    only = process_id if deferred else None
     if workspace_dir is not None:
         from health_index.deploy.replay_workspace import ReplayWorkspace
         workspace = ReplayWorkspace(workspace_dir)
@@ -45,15 +78,22 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
                            source=_source_info(workspace_dir, registry_path, models_dir, process_id))
                 # P1-M6（D2b）：套用的線綁了即時來源 → 另顯示用工作區模型即時評分的結果（與首頁同一份分數）
                 ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window,
-                                                workspace_dir=workspace_dir)
+                                                workspace_dir=workspace_dir, only=only)
                 asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
+                if deferred:  # L1：套用線也有延後摘要與告警列（P1-8：主因、偏高或偏低）
+                    history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
+                    out.update(deferred=True, asset=asset, alarms=history["incidents"], model_info=history,
+                               realtime=_deferred_realtime(asset) if asset is not None else
+                               {"unavailable": "（找不到此產線）"})
+                    return out
                 if asset is not None and asset.get("stream"):
                     from health_index.deploy.assets import AssetStore
                     out["realtime"] = live_realtime(workspace_dir, AssetStore(registry_path).get_process(process_id), asset)
                 return out
         except (OSError, ValueError, KeyError) as exc:
             return dict(workspace_error=str(exc), process_id=process_id)
-    ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir)
+    ov = overview or fleet_overview(registry_path, models_dir, incidents_path, window=window, workspace_dir=workspace_dir,
+                                    only=only)
     asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
     if asset is not None and asset["status"] == "data_unavailable" and asset.get("workspace_error"):
         return dict(workspace_error=asset["workspace_error"], process_id=process_id,  # 不退回舊模型評分（P0-3）
@@ -68,7 +108,10 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         except policy.PolicyUnreadable:
             pass
     alarms = history["incidents"]
-    if asset is not None and asset.get("stream") and workspace_dir is not None:
+    if deferred and asset is not None and (asset.get("stream") or (asset["status"] in ("healthy", "alarm")
+                                                                    and asset["bundle_path"])):
+        realtime = _deferred_realtime(asset)  # L1：延後摘要（完整時間線在下方證據區）
+    elif asset is not None and asset.get("stream") and workspace_dir is not None:
         # P1-M6（§9.2、C1）：即時線讀自動監控已存的分數（與首頁、異常證據同一份），不回播建模資料
         realtime = live_realtime(workspace_dir, history.get("process"), asset)
     elif asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
@@ -105,6 +148,116 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     # P1-6 A3：「換線回來的那一段」的待辦欄要寫自動監控上次何時執行（首頁同一份 monitor.status；沒有工作區＝None）
     return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history, "monitor": ov.get("monitor"),
             "source": _source_info(workspace_dir, registry_path, models_dir, process_id)}
+
+
+def line_bundle(registry_path, models_dir, workspace_dir, process_id) -> dict | None:
+    """產線頁下方完整趨勢要用的 bundle（L1；原 ``demo_app._open_model`` 的本體）：套用線 →
+    ``{process_id, offline_binding}``（使用版本無法判斷也走這條，由證據區明講）；有現役模型 →
+    ``{bundle_path, dataset, process_id, display_name, model_id}``；沒有現役模型或登錄讀不到 → None（證據區寫
+    「這條線還沒有現役模型」）。"""
+    if not process_id:
+        return None
+    from health_index.deploy.assets import AssetStore
+    if workspace_dir is not None:
+        from health_index.deploy.replay_workspace import ReplayWorkspace
+        try:
+            if ReplayWorkspace(workspace_dir).head(registry_path, process_id):
+                return {"process_id": process_id, "offline_binding": True}
+        except ValueError:  # 使用版本無法判斷：一律走「已綁定」路徑明講，不退回舊模型
+            return {"process_id": process_id, "offline_binding": True}
+    store = AssetStore(registry_path)
+    try:
+        cur = store.current_model(process_id)
+        if cur is None:
+            return None
+        p = store.get_process(process_id)
+    except (KeyError, ValueError, OSError):
+        return None
+    return {"bundle_path": os.path.join(models_dir, cur["path"]), "dataset": cur["dataset"], "process_id": process_id,
+            "display_name": p["display_name"], "model_id": cur["id"]}
+
+
+# 自動監控這條線的紀錄裡，算進簽名的欄位（L1 §2.5；驗證者第 1 輪）：只留「真的變了畫面才會不同」的內容——模式、評分設定
+# （epoch）、燈號、評到哪、資料到哪、段數、還有幾段等評分、提醒、停機門檻、套用版本。每一輪都會改寫的執行時間與編號
+# （updated_at、last.at、last.run_id、last.ingest_run_id）、本輪收資料統計（source）、本輪待辦計數（incidents、report）、
+# 延後說明（deferred.at）不算：否則排程一開，沒有新資料摘要也每輪重畫。新待辦由簽名的 incidents 一節反映。
+_MONITOR_SIG_KEYS = ("mode", "epoch_id", "epoch", "light", "scoring", "scored_until_ts", "data_until_ts", "newest_data_ts",
+                     "n_windows", "backlog_windows", "interrupted_alarms", "notices", "stop_gap", "workspace")
+
+
+def _monitor_signature(rec: dict, interval) -> dict:
+    """簽名用的自動監控線紀錄：固定欄位＋本輪成敗（ok／stage）＋資料來源收到哪裡（watermark／newest_data_ts：只收資料、
+    還沒有現役模型的線，收了新資料只有這兩個會變；沒有新資料的一輪不變。只在本輪成功時算：失敗輪可能沒讀到（None）、
+    退避略過輪從游標讀到，兩者交替不能每次都重畫，那段期間也不會有新資料）＋首頁同一個燈號判斷（``monitor.stream_asset``，
+    含「過期」：自動監控停擺時燈號轉灰色，摘要要跟著重畫；它只在停擺或評分出錯時帶時間或訊息，平常是固定內容）。"""
+    from health_index.deploy import monitor
+    last = rec.get("last") or {}
+    source = rec.get("source") or {}
+    return {**{k: rec.get(k) for k in _MONITOR_SIG_KEYS},
+            "last": {"ok": last.get("ok"), "stage": last.get("stage")},
+            "source": ({"watermark": source.get("watermark"), "newest_data_ts": source.get("newest_data_ts")}
+                       if last.get("ok") else None),
+            "light_now": monitor.stream_asset(rec, interval=interval)}
+
+
+def line_signature(registry_path, incidents_path, workspace_dir, models_dir, process_id) -> str:
+    """產線頁每 60 秒刷新用的簽名（L1 §2.5）：只讀、不評分。這條線的登錄紀錄（含現役模型）與模型清單、工作區使用版本、
+    這條線的待辦（編號、狀態、嚴重度、最後看到的時間）、判斷規則的版本、自動監控這條線的狀態（收了新資料、燈號改變或
+    停擺才會變；每一輪的執行時間不算，見 ``_monitor_signature``）。讀不到的部分記下錯誤字串（照樣算簽名；之後讀得到就會變）。"""
+    from health_index.deploy import monitor, policy
+    from health_index.deploy.assets import AssetStore
+    from health_index.deploy.events import IncidentStore
+    parts: dict = {}
+
+    def grab(name, fn):
+        try:
+            parts[name] = fn()
+        except Exception as exc:  # noqa: BLE001 —— 簽名只決定要不要重畫，讀不到也照樣算
+            parts[name] = f"讀不到：{type(exc).__name__}: {exc}"
+    store = AssetStore(registry_path)
+    grab("process", lambda: store.get_process(process_id))
+    grab("models", lambda: [[m.get("id"), m.get("version"), m.get("pending_activation"), m.get("deleted"),
+                             m.get("activated_at")] for m in store.list_models(process_id, include_deleted=True)])
+    grab("incidents", lambda: [[i.get("id"), i.get("status"), i.get("severity"), i.get("last_seen_ts"),
+                                i.get("status_rev")] for i in IncidentStore(incidents_path).list(product=process_id)])
+    if workspace_dir is not None:
+        from health_index.deploy.replay_workspace import ReplayWorkspace
+        grab("workspace", lambda: (ReplayWorkspace(workspace_dir).head(registry_path, process_id) or {}).get("binding_id"))
+        grab("policy", lambda: policy.read(workspace_dir).get("version"))
+
+        def _monitor_line():
+            ref = policy.line_ref(store.get_process(process_id))
+            if not ref or not ref.get("created_at"):
+                return None
+            st = monitor.status(models_dir, workspace_dir)
+            rec = (st.get("lines") or {}).get(monitor.line_key(ref))
+            return None if rec is None else _monitor_signature(rec, st.get("interval_minutes"))
+        grab("monitor", _monitor_line)
+    text = json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def next_attention_line(assets: list, current: str | None) -> dict | None:
+    """「下一條需要確認的產線」（L1 §2.5）：照首頁同一個排序（``workbench.line_priority``），從目前這條之後找下一條
+    「需要確認」（紅燈）或「待確認」（最後一段單次超標）的線；後面沒有就從頭找（繞回），目前這條不算；都沒有 → None。"""
+    from frontend import workbench as wb
+    ordered = sorted(assets, key=wb.line_priority)
+    pids = [a["process_id"] for a in ordered]
+    start = pids.index(current) + 1 if current in pids else 0
+    for a in ordered[start:] + ordered[:start]:
+        if a["process_id"] != current and (a.get("status") == "alarm"
+                                           or (a.get("status") == "healthy" and a.get("pending"))):
+            return a
+    return None
+
+
+def _next_line_view(overview: dict, current: str | None):
+    a = next_attention_line(overview.get("assets") or [], current)
+    if a is None:
+        return None
+    state = "需要確認" if a.get("status") == "alarm" else "待確認"
+    return html.Button(f"下一條需要確認的產線：{a['display_name']}（{state}）→",
+                       id={"type": "fleet-next", "pid": a["process_id"]}, n_clicks=0, className="pg-button")
 
 
 def live_realtime(workspace_dir, process: dict | None, asset: dict) -> dict:
@@ -281,6 +434,8 @@ def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, mon
     """歷史健康趨勢一節。P1-6（A2）：在口徑說明之後放「換線回來的那一段」（與異常證據共用 ``workbench.reentry_block``）；
     新參數都是有預設值的關鍵字參數（既有呼叫只傳 rt）。P1-6 A3：incidents（這條線的待辦）、monitor_status
     （``monitor.status``）與 line（線身分）都給時，表格多「待辦」欄。"""
+    if rt.get("deferred"):  # L1：延後摘要（不畫圖、不放換線回來判定；完整趨勢在下方證據區）
+        return _deferred_view(rt)
     if "unavailable" in rt:
         fix = None
         if rt.get("stop_gap_fix"):  # P1-0：停機門檻不大於取樣間隔 → 一鍵到這條線的設定處
@@ -291,7 +446,7 @@ def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, mon
     _t, col = _STATUS.get(rt["current_status"], _STATUS["unknown"])
     if rt.get("live"):  # P1-M6：即時資料（自動監控已存的分數），不是完整回播
         head = html.Div(f"最後一段：{_t}　健康度 {_hi3(rt['current_health'])}　·　最近 {rt.get('days')} 天的資料共 "
-                        f"{len(rt['points'])} 段，其中 {rt['n_alarms']} 段持續告警（與首頁、異常證據同一份分數）",
+                        f"{len(rt['points'])} 段，其中 {rt['n_alarms']} 段持續告警（與首頁同一份分數）",
                         style={"color": col, "fontSize": "13px", "marginBottom": "4px"})
     else:
         head = html.Div(f"資料末窗：{_t}　健康度 {_hi3(rt['current_health'])}　·　圖表顯示 {len(rt['points'])} 個時間窗；"
@@ -314,8 +469,35 @@ def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, mon
                      dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False}), sampled])
 
 
+_EVIDENCE_HINT = ("完整趨勢、換線回來的判定與每一段的原因在下方「完整趨勢與逐段證據」（第一次打開這條線時需要一點時間計算；"
+                  "算的時候只有那一塊在轉圈，這一頁其他地方照樣能按）。")
+_WORKSPACE_ALARM_NOTE = ("這條線的待辦依資料管理的驗證報告開立；報告的列號是報告內的列號，這裡不拿別的資料畫圖。逐段證據請到"
+                         "「資料管理 → 驗證與使用版本」查看那份報告。")
+
+
+def _deferred_view(rt: dict) -> html.Div:
+    """產線頁上方的延後摘要（L1 §2.2）：最後一段的燈號、健康度、資料時間與版本（首頁同一份 asset），待確認、過期原因、
+    C1「換線回來觀察中」；完整趨勢在下方。"""
+    from frontend import workbench as wb
+    _t, col = _STATUS.get(str(rt.get("current_status")), _STATUS["unknown"])
+    hp = f"健康度 {_hi3(rt['current_health'])}" if rt.get("current_health") is not None else "沒有有效分數"
+    when = wb.shown_time(rt.get("evidence_time")) or "未提供"
+    ver = f"　·　{rt['version_label']}" if rt.get("version_label") else ""
+    rows: list = [html.Div(f"最後一段：{_t}　{hp}（資料時間 {when}）{ver}",
+                           style={"color": col, "fontSize": "14px", "fontWeight": 500, "marginBottom": "4px"})]
+    if rt.get("pending"):
+        rows.append(html.Div(f"待確認：最後一段單次超標（資料時間 {when}）", style={"color": "#946200", "fontSize": "13px"}))
+    if rt.get("current_status") in ("stale", "data_unavailable") and rt.get("stale_reason"):
+        rows.append(html.Div(rt["stale_reason"], style={"color": "#946200", "fontSize": "13px"}))
+    rows.append(wb.reentry_watch_note(rt))  # P1-6 C1：剛換線回來，燈號可能仍是換線前的結果
+    rows.append(html.P(("與首頁同一份分數（自動監控已存的結果）。" if rt.get("live") else "與首頁同一份分數。") + _EVIDENCE_HINT,
+                       className="pg-help"))
+    return html.Div([r for r in rows if r is not None])
+
+
 def _alarm_history_view(alarms: list) -> html.Div:
     from frontend import workbench as wb
+    from health_index.deploy.episodes import direction_text
     if not alarms:  # G2 V16：待辦由自動監控開立（P1-M3），看這一頁不會開（舊句「開啟異常證據…才會記錄」已不成立）
         return html.Div("這條線目前沒有待辦。待辦由自動監控開立，看這一頁不會新增待辦。", className="pg-help")
     rows = []
@@ -331,6 +513,9 @@ def _alarm_history_view(alarms: list) -> html.Div:
             html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
             # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
             html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
+            # L1（T-U16、P1-8）：偏高或偏低（待辦已存的描述，不重算）；舊待辦沒有就不寫
+            html.Div("偏高偏低：" + direction, style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"})
+            if (direction := (it.get("direction") or {}).get("text") or direction_text(it.get("direction"))) else None,
             # G2 V3：資料時間依待辦的時區規則（沒有時差的資料標「資料未標時區」），不印原始 ISO 字串
             html.Div(f"健康 {_hi3(it['health'])}｜可信 {it['confidence']}｜"
                      f"{wb.incident_time(it, it.get('detected_at')) or '未記錄'}",
@@ -449,16 +634,15 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
     actor＝目前使用者（畫面流程定稿 G1 §1.2：資料來源卡的設定人欄帶入）。"""
     if 'workspace_view' in detail:
         from frontend.replay_workspace import bound_panel
-        panel = bound_panel(detail['workspace_view'], detail['process_id'])
         section = _source_section(detail, source_result, actor)
-        live = None
-        if detail.get("realtime"):  # P1-M6（D2b）：工作區模型即時評分的結果
-            live = _section("即時資料評分（用這個套用版本評收進來的新資料）", html.Div([
-                html.Button("查看異常證據與完整趨勢", id={"type": "open-model", "pid": detail["process_id"]}, n_clicks=0,
-                            className="pg-button primary") if "unavailable" not in detail["realtime"] else None,
-                _realtime_view(detail["realtime"])]))
         from frontend import workbench as wb  # P1-6（A2，§8.6）：套用線的封存證據不判定換線回來，明講
         note = html.P(wb.REENTRY_WORKSPACE_NOTE, className="pg-help")
+        if detail.get("deferred"):
+            return _workspace_deferred_panel(detail, note, section)
+        panel = bound_panel(detail['workspace_view'], detail['process_id'])
+        live = None
+        if detail.get("realtime"):  # P1-M6（D2b）：工作區模型即時評分的結果
+            live = _section("即時資料評分（用這個套用版本評收進來的新資料）", _realtime_view(detail["realtime"]))
         return html.Div([x for x in (panel, note, live, section) if x is not None])
     if 'workspace_error' in detail:
         from frontend import workbench as wb
@@ -467,26 +651,21 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
                          wb.button('檢查與回退版本', {'type': 'ui-validation', 'pid': detail['process_id']})])
     name = detail["model_info"]["process"]["display_name"]
     pid = detail["model_info"]["process"]["id"]
-    actions = []
-    if "unavailable" not in detail["realtime"]:
-        actions.append(html.Button("查看異常證據與完整趨勢", id={"type": "open-model", "pid": pid},
-                                   n_clicks=0, className="pg-button primary"))
-    actions.extend([
-        html.Button("查看與處理此製程事件", id={"type": "ui-events", "pid": pid, "source": "fleet"},
-                    n_clicks=0, className="pg-button"),
-        html.Button("管理此製程的監控基準", id={"type": "ui-config", "pid": pid, "source": "fleet"},
-                    n_clicks=0, className="pg-button"),
-    ])
+    # L1（§2.2）：「查看異常證據與完整趨勢」（open-model）與「查看與處理此製程事件」移除——完整趨勢就在同一頁下方，
+    # 待辦改由產線頁的「待辦」分頁進入（同一頁不放兩個去待辦的鈕）
+    actions = [html.Button("管理此製程的監控基準", id={"type": "ui-config", "pid": pid, "source": "fleet"},
+                           n_clicks=0, className="pg-button")]
+    deferred = bool(detail["realtime"].get("deferred"))
     return html.Div([
         html.H2(name),
-        html.P("即時資料：自動監控從資料來源收進來、每輪評分的結果（首頁、產線明細、異常證據同一份分數）。"
+        html.P("即時資料：自動監控從資料來源收進來、每輪評分的結果（首頁與產線頁同一份分數）。"
                if detail["realtime"].get("live") else "歷史資料回播。下列時間與分數不代表現場已持續採集。",
                className="pg-help"),
         _unverified_note(detail["model_info"]),
         _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
-        _section("歷史健康趨勢", _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]),
-                                               **_reentry_todo_args(detail))),
+        _section("目前狀態" if deferred else "歷史健康趨勢",
+                 _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]), **_reentry_todo_args(detail))),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
         _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
@@ -494,20 +673,51 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
               "background": "#fff", "marginTop": "8px"})
 
 
+def _workspace_deferred_panel(detail: dict, note, section) -> html.Div:
+    """套用線（資料管理套用的版本）在合併頁上方的畫法（L1 §2.2）：延後摘要、告警列（主因、偏高或偏低）、資料來源卡。
+    使用版本區塊（``bound_panel``）整頁恰好一份：沒綁來源 → 在下方證據區（``_workspace_result``），這裡不畫；
+    綁了來源（D2b）→ 證據區走即時資料流、不畫它，所以這裡畫一份。"""
+    asset = detail.get("asset") or {}
+    live = bool(asset.get("stream"))
+    process = (detail.get("model_info") or {}).get("process") or {}
+    name = asset.get("display_name") or process.get("display_name") or detail["process_id"]
+    alarms = detail.get("alarms") or []
+    from health_index.deploy.replay_workspace import OFFLINE_UNVERIFIED  # 與首頁同一個標示（不手寫）
+    parts = [html.H2(name),
+             html.P(f"這條線使用資料管理套用的版本（{OFFLINE_UNVERIFIED}）"
+                    + ("；也綁了資料來源，下方是用這個套用版本即時評收進來的新資料的結果。" if live else
+                       "；下方是這個使用版本的封存證據。"), className="pg-help"),
+             _section("目前狀態", _realtime_view(detail.get("realtime") or {"unavailable": "（找不到此產線）"}))]
+    if live:
+        from frontend.replay_workspace import bound_panel
+        parts += [bound_panel(detail["workspace_view"], detail["process_id"]), note]
+    parts.append(_section("告警紀錄與偏移線索", html.Div([
+        _alarm_history_view(alarms),
+        html.P(_WORKSPACE_ALARM_NOTE, className="pg-help") if alarms and not live else None])))
+    parts.append(section)
+    return html.Div([x for x in parts if x is not None],
+                    style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
+                           "background": "#fff", "marginTop": "8px"})
+
+
 def layout() -> list:
-    """scr-fleet 內容殼（比照 batch_wizard：inline 掛入 demo_app，不走 _VIEWS）。"""
+    """scr-fleet 內容殼（比照 batch_wizard：inline 掛入 demo_app，不走 _VIEWS）。L1：demo_app 在後面接上完整趨勢與逐段
+    證據（原異常證據頁的元件），合成一頁。"""
     return [
         dcc.Store(id="fleet-line"),  # 目前選取的產線 process_id
+        dcc.Store(id="fleet-detail-sig"),  # L1 §2.5：這條線的簽名（每 60 秒只讀簽名，變了才重畫摘要）
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "flex-start"}, children=[
-            html.Div([html.H3("製程明細", style={"margin": "0 0 4px", "fontWeight": 500}),
-                      html.Div("查看下方製程；需要詳細判讀時開啟異常證據。",
+            html.Div([html.H3("產線頁", style={"margin": "0 0 4px", "fontWeight": 500}),
+                      html.Div("上方是這條產線目前的狀態與待辦線索，下方是完整趨勢與逐段證據。",
                                style={"color": "#51607a", "fontSize": "14px"})]),
             html.Button("← 全部製程", id="btn-fleet-home", n_clicks=0,
                         style={"padding": "9px 18px", "borderRadius": "9px", "border": f"1px solid {_ACCENT}",
                                "cursor": "pointer", "background": "#fff", "color": _ACCENT, "fontWeight": 500}),
         ]),
+        html.Div(id="fleet-next", className="pg-actions"),  # L1：下一條需要確認的產線
         html.Details([html.Summary("切換其他製程"), html.Div(id="fleet-metrics", style={"margin": "14px 0"})], className="pg-optional-tools"),
-        dcc.Loading(html.Div(id="fleet-detail")),
+        # L1 §2.5：真的有新資料要重畫時，舊內容半透明留著（不整塊消失）；半秒內畫完就不顯示轉圈
+        dcc.Loading(html.Div(id="fleet-detail"), overlay_style={"visibility": "visible", "opacity": 0.6}, delay_show=500),
     ]
 
 
@@ -515,37 +725,59 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
     """把產線總覽 callbacks 掛上 app（demo_app 呼叫，傳入單一真相的 registry 路徑）。"""
     from frontend import workbench as _wb  # 目前使用者的來源集中在 workbench.CURRENT_USER（G1 §1.2）
 
-    @app.callback(Output("fleet-metrics", "children"),
+    @app.callback(Output("fleet-metrics", "children"), Output("fleet-next", "children"),
                   Input("screen", "data"), Input("fleet-line", "data"),
                   Input("registry-refresh", "data"), Input("events-refresh", "data"), Input("tick", "n_intervals"))
     def _fleet_metrics(screen, selected, _r, _e, _t):
-        if screen != "fleet":  # 僅在本屏計算，避免每 tick 重評全廠
-            return no_update
+        """「切換其他製程」清單（既有：每 tick 算全廠）＋ L1「下一條需要確認的產線」（同一份總覽、首頁同一個排序）。"""
+        if screen not in _wb.LINE_SCREENS:  # 僅在本屏計算，避免每 tick 重評全廠
+            return no_update, no_update
         ov = fleet_overview(registry_path, models_dir, incidents_path, workspace_dir=workspace_dir)
         from frontend import workbench as wb
-        return [*wb.storage_notices(ov.get("storage")), *line_cards(ov, selected)]
+        return [*wb.storage_notices(ov.get("storage")), *line_cards(ov, selected)], _next_line_view(ov, selected)
 
-    @app.callback(Output("fleet-line", "data"),
-                  Input({"type": "fleet-open", "pid": ALL}, "n_clicks"), prevent_initial_call=True)
-    def _fleet_select(clicks):
+    @app.callback(Output("fleet-line", "data"), Output("bundle-store", "data", allow_duplicate=True),
+                  Input({"type": "fleet-open", "pid": ALL}, "n_clicks"),
+                  Input({"type": "fleet-next", "pid": ALL}, "n_clicks"),
+                  State("bundle-store", "data"), prevent_initial_call=True)
+    def _fleet_select(clicks, _next=None, bundle=None):
+        """同頁換線（產線卡或「下一條需要確認的產線」）：一併換下方完整趨勢的 bundle；算出的 bundle 與目前相同就不寫
+        （L1 §2.3：切回同一條線不重算）。"""
         t = ctx.triggered_id
         if not isinstance(t, dict) or not ctx.triggered[0].get("value"):
+            return no_update, no_update
+        new = line_bundle(registry_path, models_dir, workspace_dir, t["pid"])
+        return t["pid"], (no_update if new == bundle else new)
+
+    @app.callback(Output("fleet-detail-sig", "data"),
+                  Input("tick", "n_intervals"), Input("fleet-line", "data"), Input("screen", "data"),
+                  State("fleet-detail-sig", "data"), prevent_initial_call=True)
+    def _fleet_tick(_t, pid, screen, last=None):
+        """每 60 秒（L1 §2.5）：只讀這條線的簽名，與上次不同才寫（產線摘要才會重畫）。不在任何 dcc.Loading 裡、不鎖整頁。
+        換線、進產線頁時也先算一次，讓之後的 tick 有基準（摘要本來就會因換線重畫；Dash 等這裡算完才畫一次）。"""
+        if screen not in _wb.LINE_SCREENS or not pid:
             return no_update
-        return t["pid"]
+        try:
+            sig = line_signature(registry_path, incidents_path, workspace_dir, models_dir, pid)
+        except Exception:  # noqa: BLE001 —— 簽名算不出來就不重畫（不影響已顯示的內容）
+            return no_update
+        return no_update if sig == last else sig
 
     @app.callback(Output("fleet-detail", "children"),
-                  Input("fleet-line", "data"), Input("events-refresh", "data"), Input("tick", "n_intervals"),
+                  Input("fleet-line", "data"), Input("events-refresh", "data"), Input("fleet-detail-sig", "data"),
                   Input("screen", "data"), Input('registry-refresh', 'data'), Input("src-result", "data"),
                   State(*_wb.CURRENT_USER), prevent_initial_call=True)
-    def _fleet_detail(pid, _e, _t, screen, _r=None, src=None, actor=None):
-        if screen != "fleet":
+    def _fleet_detail(pid, _e, _sig, screen, _r=None, src=None, actor=None):
+        """產線頁上方（L1）：延後摘要、告警列、資料來源卡、模型資訊。tick 不再是 Input（改由 _fleet_tick 的簽名決定）。"""
+        if screen not in _wb.LINE_SCREENS:
             return no_update
         if not pid:
             return html.Div("點上方任一產線 → 查看歷史健康記錄／告警歷史／模型資訊。",
                             style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px",
                                    "borderRadius": "10px", "marginTop": "8px"})
         try:
-            d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir)
+            d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir,
+                                 with_timeline=False)
         except Exception as e:  # 誠實降級，不吞錯
             return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD})
         return detail_panel(d, source_result=src, actor=actor)
