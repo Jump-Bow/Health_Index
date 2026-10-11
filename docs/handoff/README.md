@@ -32,6 +32,8 @@
   - 正在做的批次、已做到哪一步（測試寫了沒、實作到哪、驗證結果）。
   - 工作樹若有未完成的改動：`git diff > docs/handoff/wip/<批次>.patch`（新檔另列），連同 `checkpoint.md` 一起 commit（只 commit 文件與 patch，不 commit 半成品程式）。
 - 接手者看到 `wip/*.patch` 時：先讀 `checkpoint.md` 判斷要套用 patch 繼續，還是從頭重做該批。
+- **達 95% 後 Claude 改寫「實作規格」**（使用者 2026-10-11 指示）：不再實作，改為替剩下的批次逐批寫 `specs/<批次>.md`——要改哪些檔案與函式、新的函式簽名與資料流、畫面元件 id 與 callback 的輸入輸出、畫面文字原文、資料格式是否相容、每條測試的情境／斷言／WHY／變異目標、既有測試要改的期望值、行為驗證步驟、不確定處。每份規格都以當時最新 commit 的程式為準，並經獨立檢查者審過「照這份做會不會做出不同架構」。寫完一份就 commit 一份，用完前寫到哪裡記在 `checkpoint.md`。
+- **接手者（Codex）的規則**：`specs/` 裡有該批規格時**照規格做**，規格與設計文件不同處以規格為準（規格是對著現在的程式寫的）；照規格做不下去（程式已變、規格有誤、遇到規格標 NOT VERIFIED 的前提不成立）就停下，在 `progress_log.md` 記下原因並問使用者，不要自行換做法。沒有規格的批次照 `next_batches.md`＋設計章節做，動工前先補一份規格。
 
 ## 1. 本資料夾的檔案
 
@@ -39,6 +41,7 @@
 |---|---|
 | `README.md`（本檔） | 起點、批次狀態表、每批做法摘要、資料安全、使用者偏好 |
 | `checkpoint.md` | **目前停在哪裡**（每批結束與用量達 95% 時更新） |
+| `specs/` | 各批**實作規格**（Claude 用量達 95% 後撰寫；有規格的批次照規格做，見 §0.4） |
 | `progress_log.md` | Claude／Codex 共用的進度紀錄（每批一列，新的在上） |
 | `pending_decisions.md` | 還在等使用者決定的事（P2 的 U1–U11、外部資訊），附選項與建議 |
 | `post_p2_plan.md` | P2 之後的路線圖（尚未設計的項目、需要的輸入、建議順序） |
@@ -46,7 +49,7 @@
 | `review_report.txt` | 2026-10-06 審查報告（純文字）；P0／P1／P2 編號、D1–D7 的出處 |
 | `next_batches.md` | P1 剩餘各批的範圍、驗收測試編號與行為驗證說明（Claude 每批交給實作者的同一份指示） |
 | `batch_protocol.md` | 每批標準流程（先寫測試→實作→全套測試→型別比對→變異驗證→獨立複審→日誌→commit） |
-| `designs/` | 各項定稿設計（含紅隊處理表）；P2 另附實驗腳本 `designs/p2/experiments/` |
+| `designs/` | 各項定稿設計（含紅隊處理表）；P2 另附實驗腳本 `designs/p2/experiments/`；`designs/p1/uiflow_design_final.md` 文中提到的 `design_A.md`／`design_B.md` 是 `designs/p1/uiflow_design_A.md`／`uiflow_design_B.md` |
 | `tools/` | 型別檢查基線與比對腳本、變異測試範例 |
 
 設計文件與裁決紀錄裡出現的 `scratchpad\...` 路徑，是當初在對話暫存區的位置；對應關係：`scratchpad\p0\step*\design_final.md`→`designs/p0/`，`scratchpad\p1\stopgap|monitor|reentry|uiflow\...`→`designs/p1/`，`scratchpad\p2design\...`→`designs/p2/`（`design_final.md` 為第二版定稿；`draft_*` 為原稿），`scratchpad\p0\p0_context.md`→`decisions_log.md`。
@@ -95,7 +98,7 @@
 | 6 | UI-G3 | 首頁依嚴重度與未結件數排序；建模失敗不留空殼產線 | uiflow §4、§9 G3 | — | ✅ cb5b211 |
 | 7 | P1-6 D | 舊畫面 :8050 退場（:8000 示範服務保留並標明僅示範）、文件 | reentry §7、§10 D | 已裁決（D7、Q-R4、Q-R6） | ✅ 319fb07 |
 | 8 | P1-6 A3 | 換線回來區塊的待辦欄（併修 A2 時間未換時區） | reentry §10 A3 | — | ✅ 39d5cc8 |
-| 9 | UI-L1 | 產線明細與異常證據合併成一頁 | uiflow §2.2–§2.5、§2.8 | — | 🟨 |
+| 9 | UI-L1 | 產線明細與異常證據合併成一頁 | uiflow §2.2–§2.5、§2.8 | — | ✅ 9fb2a81 |
 | 10 | UI-L2 | 網址與分頁（dcc.Location、上一頁、可分享連結） | uiflow §2.6 | — | ⬜ |
 | 11 | UI-L3 | 從待辦一步到儀表（偏高偏低、偏多少、單一儀表趨勢） | uiflow §3 | — | ⬜ |
 | 12 | UI-L4 | 版本時間軸（v 與 r 同一條）與步驟條 | uiflow §2.7 | — | ⬜ |
