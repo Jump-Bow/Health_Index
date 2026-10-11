@@ -2253,11 +2253,48 @@ def _history_activate_feedback(res, pid, refresh=0, policy_refresh=0):
     return _activate_feedback_view(res, pid, refresh, policy_refresh)
 
 
+def _chart_time(value):
+    """異常證據圖的 x 軸時間（P1-6 A3 驗證者：與起點標註「12:30（台灣時間）」同一個口徑）：有時區 → 換成台灣時間的
+    牆鐘寫法、不帶時差（Plotly 會忽略字串裡的時差直接照牆鐘畫，UTC 原字串會比標註差 8 小時）；沒有時區、不是字串
+    （列號）或讀不懂 → 原樣，不猜。"""
+    import pandas as pd
+    if not isinstance(value, str):
+        return value
+    try:
+        t = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return value
+    if pd.isna(t) or t.tzinfo is None:
+        return value
+    return t.tz_convert("Asia/Taipei").tz_localize(None).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _chart_axis_title(pts):
+    """橫軸標題標明口徑（shown_time 規則）：資料時間都有時區 → 「時間（台灣時間）」；都沒有 → 「時間（資料未標時區）」；
+    即時線（``ts_local``）、只有列號或混雜 → 「時間」（維持原樣）。"""
+    import pandas as pd
+    if any(p.get("ts_local") for p in pts):
+        return "時間"
+    zones = set()
+    for p in pts:
+        ts = p.get("ts")
+        if not ts:
+            return "時間"
+        try:
+            t = pd.Timestamp(str(ts))
+        except (TypeError, ValueError):
+            return "時間"
+        zones.add(None if pd.isna(t) else t.tzinfo is not None)
+    return {frozenset({True}): "時間（台灣時間）", frozenset({False}): "時間（資料未標時區）"}.get(frozenset(zones), "時間")
+
+
 def _timeline_fig(pts, threshold):
     """健康時間線圖（共用：_run 初繪 + 門檻 slider 重繪）。threshold 控制門檻線位置（what-if）。
     P1-6（A2）：點的顏色只看告警結果（``workbench.point_colors``，與產線明細同一套，不用真值上色）；hover 寫換線回來
-    判定的短標籤；回歸段起點直線與回歸期淡灰底只靠 point 自己的欄位（slider 只拿 tl-store 的點重畫時也保留）。"""
-    xs = [p.get("ts_local") or p.get("ts") or p["start"] for p in pts]  # ts_local：即時資料換成本機時間（P1-M6）
+    判定的短標籤；回歸段起點直線與回歸期淡灰底只靠 point 自己的欄位（slider 只拿 tl-store 的點重畫時也保留）。
+    P1-6 A3：有時區的資料時間一律經 ``_chart_time`` 換成台灣時間再畫（曲線、告警、起點線、底色、換模型線同一口徑，
+    與起點標註一致）；下鑽只用 customdata 的 [start, win]，不受影響。"""
+    xs = [p.get("ts_local") or _chart_time(p.get("ts")) or p["start"] for p in pts]  # ts_local：即時資料換成本機時間（P1-M6）
     colors = wb.point_colors(pts)
     custom = [[p.get("spe_mean"), p.get("gsi_mean"),
                "｜".join(x for x in (f"換線回來：{p['reentry_zh']}" if p.get("reentry_zh") else "",
@@ -2274,8 +2311,8 @@ def _timeline_fig(pts, threshold):
                   line={"color": _CONF, "dash": "dot"}, name="可信度",
                   customdata=[[p.get("stream_id"), p["start"], p["end"] - p["start"]] for p in pts],  # A21+A20：帶 [start,win]
                   hovertemplate="時間 %{x}<br>可信度 %{y:.3f}<extra></extra>"))
-    al = [(p.get("ts_local") or p.get("ts") or p["start"], p["health_index"], p["start"], p["end"] - p["start"],
-           p.get("stream_id")) for p in pts if p["persisted_alarm"]]
+    al = [(x, p["health_index"], p["start"], p["end"] - p["start"], p.get("stream_id"))
+          for x, p in zip(xs, pts) if p["persisted_alarm"]]
     if al:
         fig.add_trace(go.Scatter(x=[a[0] for a in al], y=[a[1] for a in al], mode="markers",
                       marker={"symbol": "x", "color": _BAD, "size": 14}, name="告警",
@@ -2285,16 +2322,15 @@ def _timeline_fig(pts, threshold):
         p = pts[i]
         if p.get("ts_local"):
             return xs[i]
-        return (p.get("evaluated_at") or p["end"]) if p.get("ts") else p["end"]
+        return _chart_time(p.get("evaluated_at") or p["end"]) if p.get("ts") else p["end"]
     wb.reentry_marks(fig, pts, x_of=lambda i: xs[i], x_end_of=_x_end)
-    for p in pts:  # P1-M6（§9.2）：即時線換模型、改停機門檻的那一點畫垂直線並標註
+    for x, p in zip(xs, pts):  # P1-M6（§9.2）：即時線換模型、改停機門檻的那一點畫垂直線並標註
         if p.get("epoch_mark"):
-            x = p.get("ts_local") or p.get("ts") or p["start"]
             fig.add_shape(type="line", x0=x, x1=x, y0=0, y1=1, yref="paper", line={"color": _ACCENT, "dash": "dash"})
             fig.add_annotation(x=x, y=1, yref="paper", text=p["epoch_mark"], showarrow=False, xanchor="left",
                                font={"size": 11, "color": _ACCENT})
     fig.update_layout(yaxis={"title": "健康指標 (1=健康)", "range": [0, 1.05]},
-                      xaxis={"title": "時間"}, height=420, legend={"orientation": "h"})
+                      xaxis={"title": _chart_axis_title(pts)}, height=420, legend={"orientation": "h"})
     return fig
 
 
@@ -2341,6 +2377,25 @@ def _bundle_model(bundle):
     name = os.path.basename(str(bundle.get("bundle_path") or ""))
     return next((x for x in models if x["id"] == bundle.get("model_id")), None) if bundle.get("model_id") else \
         next((x for x in models if os.path.basename(str(x.get("path") or "")) == name), None)
+
+
+def _reentry_todo_args(sg):
+    """異常證據頁「換線回來的那一段」的待辦欄輸入（P1-6 A3，§5.1；與產線明細同一份）：這條線的待辦、自動監控狀態、
+    線身分。沒綁產線（不知道是哪條線）或待辦紀錄讀不到 → 不給（表格沒有待辦欄，不寫「尚未開待辦」；讀不到的原因由
+    頁面上方的資料夾提醒說明）。自動監控狀態讀不到 → 照樣查待辦，查不到時寫「自動監控狀態讀不到」。"""
+    from health_index.deploy import monitor
+    line = sg.get("line")
+    if sg.get("unbound") or not line:
+        return {}
+    try:
+        incidents = IncidentStore(_INCIDENTS).list(product=line["id"])
+    except (ValueError, OSError):
+        return {}
+    try:
+        status = monitor.status(_MODELS_DIR, _DATA_DIR)
+    except Exception as exc:  # noqa: BLE001 —— 只是說明文字，不影響評分畫面
+        status = {"state": "unknown", "tone": "unknown", "text": f"自動監控狀態讀不到：{exc}", "lines": {}}
+    return {"incidents": incidents, "monitor_status": status, "line": line}
 
 
 def _monitor_notice(pid):
@@ -2453,7 +2508,8 @@ def _run(screen, bundle, name, window):
     worst_top = _detail(worst)["top_cause"] if worst is not None else None  # 下鑽較慢：算完再確認使用版本
     if _workspace_head(bundle):  # 計算期間這條線剛被切到工作區版本：顯示新版本，不顯示舊模型的結果
         return _workspace_result(bundle)
-    xs = [p.get("ts") or p["start"] for p in pts]  # wall-clock（對齊 DCS/historian）；ymap 也用
+    # ymap 的 x 與健康時間線同一口徑（P1-6 A3 第二輪驗證者：有時區換成台灣時間、沒有時區照原樣；同頁兩張圖不得差 8 小時）
+    xs = [_chart_time(p.get("ts")) or p["start"] for p in pts]
     fig = _timeline_fig(pts, 0.6)
     ymap = go.Figure()
     if tl.get("has_y_mapping"):
@@ -2465,19 +2521,19 @@ def _run(screen, bundle, name, window):
                        fillcolor="rgba(21,101,192,0.12)", line={"color": "rgba(0,0,0,0)"},
                        name="conformal 帶（近似覆蓋）", hoverinfo="skip"))
         ymap.add_trace(go.Scatter(x=xs, y=yhat, mode="lines", line={"color": _CONF}, name="Ŷ 軟測量預測"))
-        ya = [(p.get("ts") or p["start"], p["y_actual_mean"]) for p in pts if p.get("y_actual_mean") is not None]
+        ya = [(x, p["y_actual_mean"]) for x, p in zip(xs, pts) if p.get("y_actual_mean") is not None]
         if ya:
             ymap.add_trace(go.Scatter(x=[a[0] for a in ya], y=[a[1] for a in ya], mode="markers",
                            marker={"color": _BAD, "size": 6}, name="實際 Y（量測到達）"))
         gy = tl.get("golden_yhat_mean")  # 增量8：golden 期預測品質基準線（Ŷ 水準漂移的參考）
         if gy is not None:
             ymap.add_hline(y=gy, line_dash="dot", line_color=_OK, annotation_text="golden Ŷ 基準")
-        qx = [(p.get("ts") or p["start"], p.get("yhat_mean")) for p in pts if p.get("y_quality_persisted")]
+        qx = [(x, p.get("yhat_mean")) for x, p in zip(xs, pts) if p.get("y_quality_persisted")]
         if qx:  # 品質飄移告警窗標記（多一個維度監控）
             ymap.add_trace(go.Scatter(x=[a[0] for a in qx], y=[a[1] for a in qx], mode="markers",
                            marker={"symbol": "x", "color": _BAD, "size": 13}, name="品質飄移告警"))
         ymap.update_layout(title="L3 軟測量：Ŷ 預測 vs 實際 Y（帶外／✕＝品質飄移：X→Y 關係偏移或 Ŷ 水準漂移）",
-                           xaxis={"title": "時間"}, yaxis={"title": "Y（軟量測標的）"},
+                           xaxis={"title": _chart_axis_title(pts)}, yaxis={"title": "Y（軟量測標的）"},
                            height=300, legend={"orientation": "h"})
     else:
         ymap.update_layout(height=80, annotations=[{"text": "此模型無 Y 軟量測標的（不顯示映射子圖）",
@@ -2536,8 +2592,9 @@ def _run(screen, bundle, name, window):
         if tl.get("stop_gap_conflict") and not sg["unbound"] else None,
         worst_line,
         q_line,
-        # P1-6（A2）：換線回來的那一段（與產線明細共用；判定只用計算結果）
-        wb.reentry_block(tl, **wb.reentry_model_flags(rec, _current_criteria(rec.get("acceptance"))[0])),
+        # P1-6（A2）：換線回來的那一段（與產線明細共用；判定只用計算結果）；A3：待辦欄（這條線的待辦與自動監控狀態）
+        wb.reentry_block(tl, **wb.reentry_model_flags(rec, _current_criteria(rec.get("acceptance"))[0]),
+                         **_reentry_todo_args(sg)),
         wb.button("前往此製程的告警待辦", {"type": "ui-events", "pid": pid, "source": "results"}),
     ])
     return status, fig, ymap, pts

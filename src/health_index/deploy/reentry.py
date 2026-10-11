@@ -32,7 +32,9 @@ import numpy as np
 import pandas as pd
 
 from ..interface import GRADE_LABEL, MACHINE_ID, MODE, TIMESTAMP
+from . import events
 from .activation import UNVERIFIED_MODE, fpr_lower95
+from .episodes import incident_episodes, is_naive, local_text
 from .sources import stop_gap_conflict
 
 VERDICTS = ("clean", "residual", "drift_later", "insufficient")
@@ -390,20 +392,21 @@ def _pct(x: float) -> str:
 
 
 def _when(ts) -> str | None:
-    """「01/03 23:59」（照資料自己的時間，不換時區）；讀不到回 None。"""
-    if ts is None:
-        return None
-    try:
-        t = pd.Timestamp(str(ts))
-    except (ValueError, TypeError):
-        return str(ts)
-    return None if pd.isna(t) else t.strftime("%m/%d %H:%M")
+    """「01/03 23:59」：與 ``_when_shown`` 同一條規則（有時區換成台灣時間、沒有時區照原樣），只回時間文字；讀不到回 None。
+    P1-6 A3（post_p2_plan 待補）：原本照字串原樣印，自家資料線（時間存 UTC）的換線回來時間差 8 小時；呼叫端要用
+    ``_zone_of`` 在同一句標出時區寫法。"""
+    return _when_shown(ts)[0]
+
+
+def _zone_of(ts) -> str | None:
+    """``_when`` 那個時間的時區寫法（「台灣時間」／「資料未標時區」；讀不到 None），標在同一句的括號裡。"""
+    return _when_shown(ts)[1]
 
 
 def _when_shown(ts) -> tuple[str | None, str | None]:
-    """首頁觀察提示用的時間（C1 驗證者：與同列「資料末窗」＝``workbench.shown_time`` 同規則，避免同一列差 8 小時）：
+    """畫面上的資料時間（C1 驗證者：與同列「資料末窗」＝``workbench.shown_time`` 同規則，避免同一列差 8 小時）：
     有時區 → 換成台灣時間，回 (「01/01 20:00」, "台灣時間")；沒有時區 → 照原樣，回 (…, "資料未標時區")，不猜；
-    None → (None, None)；讀不懂 → (原字串, None)。只給 ``watch_text`` 用（產線頁 A2 的 ``_when`` 口徑不動）。"""
+    None → (None, None)；讀不懂 → (原字串, None)。``watch_text``、產線頁表格與判定文字（``_when``，P1-6 A3）共用。"""
     if ts is None:
         return None, None
     try:
@@ -458,15 +461,18 @@ def cause_text(item: dict, *, short: bool = False) -> str:
 
 def start_text(item: dict) -> str:
     """「回來的時間」（表格第一欄，P1-6 A2；§8.1）：「01/03 17:00 起」；回來後最前面不足一個時段、沒有評分的列要講
-    （窗格線從資料第 0 列固定切，那段正是殘留最明顯的時候；§11-7、T-R18d）。照資料自己的時間，不換時區。"""
+    （窗格線從資料第 0 列固定切，那段正是殘留最明顯的時候；§11-7、T-R18d）。
+    P1-6 A3：時間依 shown_time 規則（有時區換成台灣時間、沒有時區照原樣），括號裡先寫時區寫法（同一段資料只有一種）。"""
     head = f"{_when(item.get('start_ts')) or '時間未記錄'} 起"
+    zone = _zone_of(item.get("start_ts"))
+    notes = [zone] if zone else []
     first = item.get("first_window_ts")
-    if not first:
-        return head + "（回來後還沒有完整時段，未評分）"
     gap = item.get("unscored_minutes")
-    if gap is not None and float(gap) > 0:
-        return head + f"（第一個完整時段 {_when(first)} 起；之前約 {_duration(float(gap))}不足一個時段、未評分）"
-    return head
+    if not first:
+        notes.append("回來後還沒有完整時段，未評分")
+    elif gap is not None and float(gap) > 0:
+        notes.append(f"第一個完整時段 {_when(first)} 起；之前約 {_duration(float(gap))}不足一個時段、未評分")
+    return head + (f"（{'；'.join(notes)}）" if notes else "")
 
 
 def _label(item: dict, evidence: dict) -> str:
@@ -502,7 +508,8 @@ def basis_text(item: dict, *, k: int, window: int | None = None) -> str:
         span = ""
         a, b = _when(item.get("onset_ts")), _when(item.get("confirm_ts"))
         if a and b:
-            span = f"（{a}–{b}）"
+            zone = _zone_of(item.get("onset_ts"))
+            span = f"（{a}–{b}{'，' + zone if zone else ''}）"
         if reason == "early_single":
             body = f"回來第 {first_single} 段單次超標，第 {on} 段起連續超標、第 {cf} 段確認持續{span}"
         else:
@@ -531,8 +538,9 @@ def basis_text(item: dict, *, k: int, window: int | None = None) -> str:
         if item.get("open"):
             body = f"回來第 {first_single} 段單次超標，待下一段確認"
         elif item.get("at_data_end"):
-            end = _when(item.get("data_end_ts"))
-            body = f"回來第 {first_single} 段單次超標，資料到此為止{f'（截至 {end}）' if end else ''}，未能確認是否持續"
+            end, zone = _when(item.get("data_end_ts")), _zone_of(item.get("data_end_ts"))
+            end = f"（截至 {end}{'，' + zone if zone else ''}）" if end else ""
+            body = f"回來第 {first_single} 段單次超標，資料到此為止{end}，未能確認是否持續"
         else:
             body = f"回來第 {first_single} 段超標後這段就結束了，未能確認是否持續"
     elif reason == "interrupted":
@@ -621,8 +629,8 @@ def verdict_text(item: dict, evidence: dict, *, short: bool = False) -> str:
         if v in ("clean", "insufficient") or item.get("recovered"):
             text += "（這段還在進行，之後可能改判）"
     elif item.get("at_data_end") and not (v == "insufficient" and item.get("reason") == "unconfirmed_tail"):
-        end = _when(item.get("data_end_ts"))
-        text += f"（截至資料最後一筆{' ' + end if end else ''}）"
+        end, zone = _when(item.get("data_end_ts")), _zone_of(item.get("data_end_ts"))
+        text += f"（截至資料最後一筆{' ' + end if end else ''}{'，' + zone if end and zone else ''}）"
     return text
 
 
@@ -674,7 +682,8 @@ def reentries(points: list[dict], frame: pd.DataFrame, segs, *, k: int, stop_gap
     """每個換線回來的段一筆（依時間）：segment, start_row, end_row（不含）, start_ts, first_window_ts,
     unscored_minutes（回來後第一個完整時段之前未評分的分鐘數）, causes, prev_products, product, prev_product,
     gap_minutes, prev_alarm, open（只有 stream）, at_data_end／data_end_ts（只有靜態）, stop_gap_minutes, stop_gap_source,
-    k, ＋``judge`` 的輸出＋grade／label（``verdict_text``）／label_short。
+    k, ＋``judge`` 的輸出＋grade／label（``verdict_text``）／label_short；residual／drift_later 另帶 ``episode``
+    （這段第一個持續異常期間，``first_episode``；其他判定為 None），供「待辦」欄找對應的待辦（批次 A3）。
 
     points＝時間線的已評分窗（``score_timeline`` 的 all_points；每窗帶 ``segment``）。segs＝每列段號（``_timeline_scope``）。
     training_rows_ok 為 False 時呼叫端不呼叫本函式（§1.2）。不讀標準答案。"""
@@ -712,6 +721,7 @@ def reentries(points: list[dict], frame: pd.DataFrame, segs, *, k: int, stop_gap
             "stop_gap_minutes": float(stop_gap_minutes), "stop_gap_source": stop_gap_source, "k": int(k),
             **res,
         }
+        item["episode"] = first_episode(pts) if item["verdict"] in ("residual", "drift_later") else None
         item["grade"] = grade(item, evidence)
         item["label_short"] = verdict_text(item, evidence, short=True)
         item["label"] = verdict_text(item, evidence)
@@ -719,10 +729,84 @@ def reentries(points: list[dict], frame: pd.DataFrame, segs, *, k: int, stop_gap
     return out
 
 
+def first_episode(points_of_segment: list[dict]) -> dict | None:
+    """這段第一個持續異常期間的資料範圍 ``{start_ts, last_seen_ts, start_row, last_seen_row}``（設計 §5.1；批次 A3）：
+    與自動監控開待辦用的期間同一套規則（``episodes.incident_episodes``：無法判讀不結束期間、正常窗解除；時間存 UTC），
+    只取這段的第一個——不是「起點到段尾」，否則同一段後面另起的那件待辦也會被對到（第二輪 R2-S4）。沒有 → None。"""
+    rows = [{**p, "start_ts": p.get("ts"), "end_ts": p.get("evaluated_at"), "new_segment": False}
+            for p in points_of_segment]
+    eps = incident_episodes(rows, "process")
+    if not eps:
+        return None
+    return {k: eps[0].get(k) for k in ("start_ts", "last_seen_ts", "start_row", "last_seen_row")}
+
+
+_CASE_STATE = {"open": "待認領", "ack": "處理中"}
+
+
+def todo_case(item: dict, incidents: list[dict], *, line: dict) -> dict | None:
+    """「待辦」欄對應的那件待辦（§5.1；批次 A3）：只看 residual／drift_later 的段；用這段第一個持續異常期間
+    （``item['episode']``）在 incidents 裡找同一條線、製程種類、資料期間有交集的——與 ``IncidentStore.upsert_episode``
+    併案同一個判斷（``events.first_overlapping``：多件取最早一件）。沒有期間或查不到 → None。"""
+    ep = item.get("episode")
+    if item.get("verdict") not in ("residual", "drift_later") or not isinstance(ep, dict):
+        return None
+    return events.first_overlapping(list(incidents or []), line=line, kind="process", episode=ep)
+
+
+def _case_data_time(case: dict, value) -> tuple[str | None, str | None]:
+    """待辦存的資料時間（UTC）：期間本身是沒有時區的資料（``naive_time``）→ 換回原本的寫法、標「資料未標時區」
+    （與待辦卡片 ``workbench.incident_time`` 同規則，不標成台灣時間）。"""
+    if value and (case.get("episode") or {}).get("naive_time") and not is_naive(value):
+        value = local_text(value)
+    return _when_shown(value)
+
+
+def todo_text(item: dict, case: dict | None, *, status: dict | None = None, line_body: dict | None = None) -> str:
+    """「待辦」欄的中文（§5.1；批次 A3）。case＝``todo_case`` 的結果；status＝``monitor.status``（None＝呼叫端沒給）；
+    line_body＝這條線的監控狀態（``status['lines']`` 裡這條線的那筆，沒有＝None）。
+
+    - 不是 residual／drift_later 的段：「—」（沒有持續告警就不會有待辦）。
+    - 查到：「待辦 #INC-0012（待認領／處理中）」；已結案：「（已於 10/08 10:05 結案，台灣時間）」；訊號已解除、還沒結案：
+      「（異常已於 … 解除，…；請確認後結案）」。
+    - 查不到：「尚未開待辦（自動監控上次執行：…）」（這條線上一輪沒寫入時接監控線狀態的白話原因）；從未執行
+      「（自動監控還沒有執行過）」；狀態讀不到「（自動監控狀態讀不到）」。**絕不寫「已開待辦」**，除非真的查到。
+    時間依 shown_time 規則（``_when_shown``），時區寫法標在同一個括號裡。"""
+    if item.get("verdict") not in ("residual", "drift_later"):
+        return "—"
+    if not isinstance(item.get("episode"), dict):
+        return "（這筆沒有記錄異常期間，無法對應待辦）"
+    if case is not None:
+        head = f"待辦 #{case.get('id')}"
+        if case.get("status") == "closed":
+            t, z = _when_shown(case.get("closed_at"))
+            return head + (f"（已於 {t} 結案{'，' + z if z else ''}）" if t else "（已結案）")
+        if case.get("signal") == "cleared":
+            t, z = _case_data_time(case, (case.get("episode") or {}).get("cleared_ts"))
+            when = f"已於 {t} 解除{'，' + z if z else ''}" if t else "已解除"
+            return head + f"（異常{when}；請確認後結案）"
+        return head + f"（{_CASE_STATE.get(str(case.get('status')), '狀態未記錄')}）"
+    if status is None:
+        return "尚未開待辦"
+    if status.get("state") == "unknown":
+        return "尚未開待辦（自動監控狀態讀不到）"
+    last = (line_body or {}).get("last") or {}
+    at = last.get("at")
+    if not at:
+        run = status.get("last_run") or status.get("last_check") or {}
+        at = run.get("finished_at") or run.get("started_at")
+    if not at:
+        return "尚未開待辦（自動監控還沒有執行過）"
+    t, z = _when_shown(at)
+    why = f"；{last['message']}" if last.get("at") and last.get("ok") is False and last.get("message") else ""
+    return f"尚未開待辦（自動監控上次執行：{t}{'，' + z if z else ''}{why}）"
+
+
 def annotate_points(points: list[dict], items: list[dict]) -> None:
     """把判定寫進每個 point（畫圖只靠 point 自己的欄位，門檻 slider 重畫也保留，§4.5）：``reentry``（代碼）、
     ``reentry_zh``（短標籤）、``reentry_mark``（'start'＝回歸段第一個已評分窗／'period'＝回歸期其餘的窗／None）、
-    ``reentry_mark_text``（只在 start：「由 B 換回 A 17:00」）。不是回歸段的窗四個欄位都是 None。"""
+    ``reentry_mark_text``（只在 start：「由 B 換回 A 17:00（台灣時間）」；時間依 shown_time 規則，P1-6 A3）。
+    不是回歸段的窗四個欄位都是 None。"""
     by_seg: dict[int, list[dict]] = {}
     for p in points:
         for key in POINT_KEYS:
@@ -739,8 +823,8 @@ def annotate_points(points: list[dict], items: list[dict]) -> None:
         for i, p in enumerate(pts):
             p["reentry"], p["reentry_zh"] = it["verdict"], it["label_short"]
             p["reentry_mark"] = "start" if i == 0 else ("period" if i <= last else None)
-        when = _when(it.get("start_ts"))
-        hm = when.split(" ")[-1] if when else ""
+        when, zone = _when(it.get("start_ts")), _zone_of(it.get("start_ts"))
+        hm = when.split(" ")[-1] + (f"（{zone}）" if zone else "") if when else ""
         pts[0]["reentry_mark_text"] = f"{cause_text(it, short=True)} {hm}".strip()
 
 

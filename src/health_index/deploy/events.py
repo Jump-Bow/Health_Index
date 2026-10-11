@@ -266,6 +266,22 @@ def _overlaps(it: dict, span: tuple) -> bool:
     return len(w) == 2 and span[1] <= int(w[0]) < span[2]
 
 
+def episode_overlaps(it: dict, line: dict, kind: str, episode: dict) -> bool:
+    """``upsert_episode`` 的候選條件（同一條線、同一種類、資料期間有交集；P1-6 A3 抽成獨立函式，行為不變）：
+    換線回來表格的「待辦」欄用同一個判斷找對應的待辦，與自動監控併案的那一件一致（設計 §5.1）。
+    episode＝``episodes.incident_episodes`` 形狀的期間（``start_ts``／``last_seen_ts``，沒有時間戳時 ``*_row``）；
+    兩者都沒有 → False。"""
+    span = _span(episode)
+    return (span is not None and it.get("kind", "process") == kind and _same_line_or_legacy(it, line)
+            and _overlaps(it, span))
+
+
+def first_overlapping(items: list[dict], *, line: dict, kind: str, episode: dict) -> dict | None:
+    """符合 ``episode_overlaps`` 的待辦中最早那件（``upsert_episode`` 多件符合時併入的那件）；沒有 → None。"""
+    cands = [it for it in items if episode_overlaps(it, line, kind, episode)]
+    return min(cands, key=_id_order) if cands else None
+
+
 def _union_episode(old: dict, new: dict) -> dict:
     """期間取聯集：較早的開始與確認、較晚的最後超標（含其解除／結束狀態）。範圍型態不同（舊的沒時間）→ 用新的。"""
     so, sn = _span(old), _span(new)
@@ -563,8 +579,7 @@ class IncidentStore:
             if line_alive is not None and not line_alive():
                 return {}, "line_deleted"
             items = self._load()
-            cands = [it for it in items if it.get("kind", "process") == kind
-                     and _same_line_or_legacy(it, ident) and _overlaps(it, span)]
+            cands = [it for it in items if episode_overlaps(it, ident, kind, episode)]
             if not cands and not create:
                 return {}, "skipped"
             if not cands:

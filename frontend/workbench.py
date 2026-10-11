@@ -633,14 +633,28 @@ def _reentry_color(it):
     return GRAY
 
 
-def reentry_block(tl, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None, stream=False, max_rows=20):
+def _reentry_todo(it, incidents, line, monitor_status):
+    """「待辦」欄（§5.1；批次 A3）：用這條線的監控狀態（``monitor.line_key`` 取，不自己拼線鍵）與 deploy 層的
+    ``reentry.todo_case``／``todo_text``（中文只在那裡產生）。"""
+    from health_index.deploy import monitor as _monitor, reentry as _re
+    body = None
+    if monitor_status and line.get("created_at"):
+        body = (monitor_status.get("lines") or {}).get(_monitor.line_key(line))
+    return _re.todo_text(it, _re.todo_case(it, incidents, line=line), status=monitor_status, line_body=body)
+
+
+def reentry_block(tl, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None, stream=False, max_rows=20,
+                  line=None):
     """產線明細與異常證據共用的「換線回來的那一段」區塊（§8.1）：開頭說明、依模型狀況的橘字提醒、統計列（依標籤分開
     計數）、逐筆表格（新到舊、最多 max_rows 筆；原因**只有停機**且回來後不到 2 個時段的段收成括號計數，Q-R2＋主代理
     裁定）、判定規則註腳（三個未驗證的假設，Q-R7）與名詞說明。
 
     缺 ``reentries`` 鍵（舊格式、假資料、還沒有判定資料的即時線）→ 只寫「沒有判定資料」，**不寫 0 次**（Rule 12）；
-    停機門檻衝突 → 不顯示（沿用門檻衝突的訊息與按鈕）；沒有訓練列 → 寫原因、不顯示統計與表格。incidents、
-    monitor_status、stream 留給批次 A3／B（待辦欄、即時線），目前不用。"""
+    停機門檻衝突 → 不顯示（沿用門檻衝突的訊息與按鈕）；沒有訓練列 → 寫原因、不顯示統計與表格。stream 留給批次 B。
+
+    P1-6 A3（§5.1）：incidents（這條線的待辦清單）與 line（線身分 ``policy.line_ref``）都有給時，表格多一欄「待辦」：
+    查真正的待辦（與自動監控併案同一個判斷），查不到照實寫「尚未開待辦（自動監控上次執行：…）」；monitor_status＝
+    ``monitor.status`` 的結果（None＝呼叫端沒給）。沒給（A2 的呼叫、沒綁產線、待辦紀錄讀不到）→ 沒有這一欄，不猜。"""
     from health_index.deploy import reentry as _re
     title = html.Div(REENTRY_TITLE, style={"fontWeight": 600, "fontSize": "15px", "margin": "10px 0 4px"})
     box = {"fontSize": "13px", "fontWeight": 400, "color": "#0f172a", "margin": "8px 0"}
@@ -670,10 +684,12 @@ def reentry_block(tl, *, fwer_on=None, fpr_high=None, incidents=None, monitor_st
              + (f"（其中 {len(collapsed)} 次只因停機、回來後不到 {m} 個時段就又中斷，未逐筆列出）" if collapsed else "") + "。")
     listed = [it for it in reversed(items) if not any(it is c for c in collapsed)]  # 新到舊
     shown = listed[:max_rows]
-    head = html.Tr([html.Th(h) for h in ("回來的時間", "之前發生什麼", "判定", "根據")])
+    todo = incidents is not None and bool(line)
+    head = html.Tr([html.Th(h) for h in ("回來的時間", "之前發生什麼", "判定", "根據", *(("待辦",) if todo else ()))])
     rows = [html.Tr([html.Td(_re.start_text(it)), html.Td(_re.cause_text(it) or "—"),
                      html.Td(html.Span(it.get("label_short") or "", style={"color": _reentry_color(it), "fontWeight": 600})),
-                     html.Td(_reentry_basis(it))]) for it in shown]
+                     html.Td(_reentry_basis(it)),
+                     *((html.Td(_reentry_todo(it, incidents, line, monitor_status)),) if todo else ())]) for it in shown]
     table = html.Table([html.Thead(head), html.Tbody(rows)], className="pg-table",
                        style={"width": "100%", "fontSize": "13px"}) if rows else None
     more = (html.P(f"另有 {len(listed) - len(shown)} 筆較早的紀錄，請匯出 CSV 查看。", className="pg-help")

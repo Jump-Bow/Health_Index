@@ -102,7 +102,8 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         realtime = {"unavailable": reason}
         if asset is not None and asset.get("stop_gap_conflict"):  # P1-0：一鍵到這條線的停機門檻設定處
             realtime["stop_gap_fix"] = process_id
-    return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history,
+    # P1-6 A3：「換線回來的那一段」的待辦欄要寫自動監控上次何時執行（首頁同一份 monitor.status；沒有工作區＝None）
+    return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history, "monitor": ov.get("monitor"),
             "source": _source_info(workspace_dir, registry_path, models_dir, process_id)}
 
 
@@ -275,9 +276,11 @@ def _section(title: str, body) -> html.Div:
                     style={"borderTop": "1px solid #eef0f4", "paddingTop": "8px"})
 
 
-def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None) -> html.Div:
+def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, monitor_status=None,
+                   line=None) -> html.Div:
     """歷史健康趨勢一節。P1-6（A2）：在口徑說明之後放「換線回來的那一段」（與異常證據共用 ``workbench.reentry_block``）；
-    新參數都是有預設值的關鍵字參數（既有呼叫只傳 rt）。incidents／monitor_status 留給批次 A3 的待辦欄。"""
+    新參數都是有預設值的關鍵字參數（既有呼叫只傳 rt）。P1-6 A3：incidents（這條線的待辦）、monitor_status
+    （``monitor.status``）與 line（線身分）都給時，表格多「待辦」欄。"""
     if "unavailable" in rt:
         fix = None
         if rt.get("stop_gap_fix"):  # P1-0：停機門檻不大於取樣間隔 → 一鍵到這條線的設定處
@@ -306,7 +309,7 @@ def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, mon
                if rt.get("subsampled") and rt.get("reentries") else None)
     return html.Div([head, *pending, *wb.timeline_notes(rt, disclosures=True),
                      wb.reentry_block(rt, fwer_on=fwer_on, fpr_high=fpr_high, incidents=incidents,
-                                      monitor_status=monitor_status, stream=bool(rt.get("live"))),
+                                      monitor_status=monitor_status, stream=bool(rt.get("live")), line=line),
                      html.Div(period, className="pg-help"),
                      dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False}), sampled])
 
@@ -405,6 +408,13 @@ def _reentry_flags(history) -> dict:
     return wb.reentry_model_flags(m, history.get("criteria"))
 
 
+def _reentry_todo_args(detail) -> dict:
+    """「換線回來的那一段」待辦欄的輸入（P1-6 A3，§5.1）：這條線的待辦（告警紀錄同一份）、自動監控狀態、線身分。"""
+    from health_index.deploy import policy
+    return {"incidents": detail.get("alarms"), "monitor_status": detail.get("monitor"),
+            "line": policy.line_ref((detail.get("model_info") or {}).get("process"))}
+
+
 def _unverified(m) -> bool:
     """模型紀錄是「啟用為現役（效能未驗證）」（P1-M4b，使用者裁決 Q-M1 (b)）。"""
     from health_index.deploy.activation import is_unverified
@@ -475,7 +485,8 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         _unverified_note(detail["model_info"]),
         _threshold_note(detail.get("asset")),
         html.Div(actions, className="pg-actions"),
-        _section("歷史健康趨勢", _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]))),
+        _section("歷史健康趨勢", _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]),
+                                               **_reentry_todo_args(detail))),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
         _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
