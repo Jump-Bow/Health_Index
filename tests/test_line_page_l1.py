@@ -453,8 +453,10 @@ def test_tu17_evidence_area_never_locks_the_page_and_is_not_recomputed_on_return
     assert ui._run_view("fleet", bundle, None, 60, stale)[0] is not no_update     # 超過 5 分鐘才重算
     monkeypatch.setattr(ui, "ctx", SimpleNamespace(triggered_id={"type": "ui-line", "pid": line.pid},
                                                    triggered=[{"value": 1}]))
-    assert ui._open_line([1], bundle) == ("fleet", line.pid, no_update)
-    assert ui._open_line([1], None)[2] == bundle
+    # 期望值改變（L2 §2.6）：_open_line 多一個 Input（分頁列「趨勢與異常」line-tab），Dash 依 Inputs 再 States 傳參數，
+    # 第二個參數變成分頁按鈕的點擊數；意圖不變——回到同一條線不重寫 bundle-store、換線才寫。
+    assert ui._open_line([1], None, bundle) == ("fleet", line.pid, no_update)
+    assert ui._open_line([1], None, None)[2] == bundle
 
 
 # ---------------------------------------------------------------- T-U18：換線回來在正式畫面恰好一次

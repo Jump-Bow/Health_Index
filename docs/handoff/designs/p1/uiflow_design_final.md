@@ -171,6 +171,7 @@
 - 分頁列 `wb.line_tabs(pid, name, status, n_todo, active)`，由 `_line_tabs` 產生：名稱讀 `AssetStore.get_process`；待辦數直接數 `IncidentStore` 這條線的 open＋ack；**燈號只取 `_fleet_detail` 已算好的 asset**（`_fleet_detail` 多輸出 `line-asset` Store：`{pid, status, health}`），pid 不同或沒有就不顯示燈號。**不得另跑 `assets_overview`**（T-U9 以 monkeypatch 拋例外鎖住）。
 - 分頁按鈕 id：趨勢 `{"type":"line-tab","pid"}`（加為 `_open_line` 的 Input）；待辦 `{"type":"ui-events","pid","source":"tab"}`；版本 `{"type":"ui-history","pid","source":"tab"}`。`_events_for_line` 加 `State("screen")`（有預設值）：從「模型與版本」分頁切到「待辦」時篩選設「全部紀錄」（主管看歷史；取代 B5-1 的按鈕）。
 - 直接開 `?line=P` 時，首頁的初次 callback 仍會先跑一輪（約 0.55 秒 × 靜態線數），列入風險，不另處理。
+- （實作註記）L2 依 docs/handoff/specs/P1-UI-L2.md 實作；與本節不同處（壞網址留在網址列不改寫、已移除的線改開「模型與版本」、line-asset 帶 pending 不帶 health、燈號只在趨勢分頁、三個分頁的頁首標題一律 TITLES["fleet"]、產線名稱在分頁列）見規格 §0.1。
 
 ### 2.7 版本時間軸與步驟條（L4）
 

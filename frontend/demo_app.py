@@ -131,6 +131,7 @@ app.layout = html.Div(
         dcc.Store(id="auto-runs"),                  # 自動挑選的 golden 區間（疊圖用）
         dcc.Store(id="tl-store"),  # 時間線 points（供門檻 slider 重繪，不重新評分）
         dcc.Store(id="run-key"),  # L1 §2.3：產線頁完整趨勢是哪一份（{key, at}）；5 分鐘內同一條線同一個模型不重算
+        dcc.Location(id="url", refresh=False),  # L2 §2.6：網址（只由 _sync_url 寫；refresh=False＝改網址不重新載入整頁）
         dcc.Interval(id="tick", interval=60000, n_intervals=0),  # 自動刷新（60s）——盤面不需手動戳
         html.Div(style={"display": "flex", "alignItems": "center", "justifyContent": "space-between",
                         "borderBottom": "1px solid #e3e8ef", "paddingBottom": "12px", "marginBottom": "16px"},
@@ -876,11 +877,15 @@ def _route(*_):
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("fleet-line", "data", allow_duplicate=True),
               Output("bundle-store", "data", allow_duplicate=True),
-              Input({"type": "ui-line", "pid": ALL}, "n_clicks"), State("bundle-store", "data"), prevent_initial_call=True)
-def _open_line(clicks, bundle=None):
-    """首頁 → 產線頁（L1：一併帶這條線下方完整趨勢的 bundle；與目前相同就不寫 bundle-store，回到同一條線不重算）。"""
+              Input({"type": "ui-line", "pid": ALL}, "n_clicks"), Input({"type": "line-tab", "pid": ALL}, "n_clicks"),
+              State("bundle-store", "data"), prevent_initial_call=True)
+def _open_line(clicks, tabs=None, bundle=None):
+    """首頁 → 產線頁（L1：一併帶這條線下方完整趨勢的 bundle；與目前相同就不寫 bundle-store，回到同一條線不重算）。
+    L2：產線頁分頁列的「趨勢與異常」（line-tab）也走這裡。重新掛載的按鈕（值 0）不是點擊。"""
     t = ctx.triggered_id
-    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not any(clicks or []):
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value"):
+        return no_update, no_update, no_update
+    if not any((tabs if t.get("type") == "line-tab" else clicks) or []):
         return no_update, no_update, no_update
     new = _fleet.line_bundle(_REGISTRY, _MODELS_DIR, _DATA_DIR, t["pid"])
     return "fleet", t["pid"], (no_update if new == bundle else new)
@@ -2445,9 +2450,9 @@ def _run(screen, bundle, name, window):
     （``wb.LINE_SCREENS``；舊名 results 只為相容）；沒有 bundle＝這條線沒有現役模型。"""
     if screen not in wb.LINE_SCREENS:
         return "", go.Figure(), go.Figure(), []
-    if not bundle:  # L1 §2.2：沒有現役模型的線（不再寫「請先建立模型」）
-        return (wb.notice("這條線還沒有現役模型", "沒有可看的趨勢；請按上方「管理此製程的監控基準」建立模型，或到版本紀錄"
-                          "啟用待啟用的版本。", "unknown"), go.Figure(), go.Figure(), [])
+    if not bundle:  # L1 §2.2：沒有現役模型的線（不再寫「請先建立模型」）；L2：分頁有了，指到「模型與版本」分頁
+        return (wb.notice("這條線還沒有現役模型", "沒有可看的趨勢；請按上方「管理此製程的監控基準」建立模型，或到上方「模型與版本」"
+                          "分頁啟用待啟用的版本。", "unknown"), go.Figure(), go.Figure(), [])
     live = _live_view(bundle)
     if live is not None:  # P1-M6（§9.3、C1）：即時線讀自動監控已存的分數（與首頁、產線明細同一份），不回播建模資料
         return _live_result(bundle, live)
@@ -3154,31 +3159,160 @@ def _segview_run(_n, name, method, params, stats):
 
 
 @app.callback([Output("pg-page-title", "children"), Output("pg-page-subtitle", "children")]
-              + [Output(id, "className") for id, *_ in wb.NAV], Input("screen", "data"))
-def _shell_state(screen):
-    title, subtitle = wb.TITLES.get(screen, wb.TITLES["home"])
-    return title, subtitle, *["pg-nav-item active" if target == wb.PARENTS.get(screen, screen) else "pg-nav-item" for _, target, *_ in wb.NAV]
+              + [Output(id, "className") for id, *_ in wb.NAV],
+              Input("screen", "data"), Input("evt-product", "data"), Input("hist-proc", "data"))
+def _shell_state(screen, evt_product=None, hist_proc=None):
+    """頁首標題、副標與側欄亮哪一項。L2（§2.1、T-U22）：產線頁的「待辦」「模型與版本」分頁（帶線的 events／history）當產線頁
+    處理——標題與副標用 TITLES["fleet"]、側欄固定亮「製程監控」，切分頁時不跳；不帶線的全廠待辦、版本頁照舊。
+    evt-product、hist-proc 是 Input（不是 State）：從某條線的待辦按上一頁回到全廠待辦時 screen 不變、只有 evt-product 變。"""
+    on_line_tab = screen in ("events", "history") and wb.page_state(
+        screen, evt_line=evt_product, hist_line=hist_proc)["page"] == "line"
+    key = "fleet" if on_line_tab else screen
+    title, subtitle = wb.TITLES.get(key, wb.TITLES["home"])
+    section = wb.PARENTS.get(key, key)
+    return title, subtitle, *["pg-nav-item active" if target == section else "pg-nav-item" for _, target, *_ in wb.NAV]
 
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("evt-product", "data"),
               Output("evt-scope", "children"), Output("evt-filter", "value"),
               Output("evt-query", "value"),
               Input({"type": "ui-events", "pid": ALL, "source": ALL}, "n_clicks"), Input("evt-clear", "n_clicks"),
-              Input("nav-events", "n_clicks"),
+              Input("nav-events", "n_clicks"), State("screen", "data"),
               prevent_initial_call=True)
-def _events_for_line(clicks, clear, _nav=0):
+def _events_for_line(clicks, clear, _nav=0, screen=None):
+    """到告警待辦（全廠或某條線）。L2（§2.6）：screen＝按下時所在的畫面——從產線頁「模型與版本」分頁（history）按「待辦」
+    分頁時篩選設「全部紀錄」（主管查處理過的件；取代 B5-1 的按鈕），其餘「待處理」；source 以 "inc:" 開頭（L3「到待辦處理
+    INC-xxxx」）→ 搜尋欄填那個編號、篩選「全部紀錄」（已關案的也找得到）。"""
     t = ctx.triggered_id
     if not ctx.triggered or not ctx.triggered[0].get("value"):
         return (no_update,) * 5
     if t in ("evt-clear", "nav-events"):
-        return "events", None, "全部製程", "active", ""
+        return "events", None, _events_scope(None), "active", ""
     if not isinstance(t, dict) or not any(clicks or []):
         return (no_update,) * 5
+    source = str(t.get("source") or "")
+    if source.startswith("inc:"):
+        return "events", t["pid"], _events_scope(t["pid"]), "all", source[len("inc:"):]
+    flt = "all" if source == "tab" and screen == "history" else "active"
+    return "events", t["pid"], _events_scope(t["pid"]), flt, ""
+
+
+def _events_scope(pid):
+    """告警待辦頁「目前篩選」的文字（_events_for_line 與 _sync_url 共用，L2）：沒有線→「全部製程」（字面不改：
+    test_navigation_ui 比對）；有線→「目前篩選：名稱」（登錄讀不到用代號）。"""
+    if not pid:
+        return "全部製程"
     try:
-        name = AssetStore(_REGISTRY).get_process(t["pid"])["display_name"]
+        name = AssetStore(_REGISTRY).get_process(pid)["display_name"]
     except (KeyError, ValueError):
-        name = t["pid"]
-    return "events", t["pid"], f"目前篩選：{name}", "active", ""
+        name = pid
+    return f"目前篩選：{name}"
+
+
+# L2 §2.6 壞網址的說明（url-notice；畫面文字，沒有程式比對）
+_URL_NOT_FOUND = "找不到這條產線：{pid}。可能已被移除或網址打錯；已移除的產線可到監控設定查看與還原。"
+_URL_REMOVED = "網址指的是已移除的「{name}」，所以改開它的「模型與版本」：這裡可以查看版本與稽核紀錄，也可以在下方還原。"
+_URL_NO_WIZARD = "建模精靈的進度不會存在網址裡（重新整理或用新分頁打開就會清空）；已改開監控設定，請從這裡重新開始。"
+
+
+def _url_target(want, wiz_proc):
+    """網址要的畫面 → 實際要開的畫面與說明（L2 §2.6 壞網址；只讀登錄，不寫任何東西）。回傳 (狀態, (標題, 說明) 或 None)。
+    - 產線在登錄裡找不到（KeyError）→ 首頁＋「找不到這條產線…」；
+    - 登錄讀不到（其他例外）→ 照網址開那條線、不說明（產線頁各區塊自己會寫讀不到的原因；不在這裡猜成「找不到」，Rule 12）；
+    - 已移除（軟刪除）的線、要的不是「模型與版本」→ 改開它的「模型與版本」＋說明；
+    - page=wizard 但這個分頁沒有進行中的精靈（wiz-proc 空）→ 監控設定＋說明；
+    - 其餘照網址。"""
+    if want["page"] == "line":
+        try:
+            p = AssetStore(_REGISTRY).get_process(want["line"])
+        except KeyError:
+            return {"page": "home", "line": None, "tab": None}, ("網址打不開指定的畫面",
+                                                                _URL_NOT_FOUND.format(pid=want["line"]))
+        except Exception:  # noqa: BLE001 —— 讀不到登錄由產線頁說明，這裡不猜
+            return want, None
+        if p.get("deleted") and want["tab"] != "versions":
+            return ({**want, "tab": "versions"},
+                    ("這條產線已被移除", _URL_REMOVED.format(name=p.get("display_name") or want["line"])))
+        return want, None
+    if want["page"] == "wizard" and not wiz_proc:
+        return {"page": "settings", "line": None, "tab": None}, ("建模精靈沒有進行中的進度", _URL_NO_WIZARD)
+    return want, None
+
+
+@app.callback(Output("url", "search"),
+              Output("screen", "data", allow_duplicate=True), Output("fleet-line", "data", allow_duplicate=True),
+              Output("evt-product", "data", allow_duplicate=True), Output("evt-scope", "children", allow_duplicate=True),
+              Output("evt-filter", "value", allow_duplicate=True), Output("evt-query", "value", allow_duplicate=True),
+              Output("hist-proc", "data", allow_duplicate=True), Output("bundle-store", "data", allow_duplicate=True),
+              Output("url-notice", "children"),
+              Input("url", "search"), Input("screen", "data"), Input("fleet-line", "data"),
+              Input("evt-product", "data"), Input("hist-proc", "data"),
+              State("wiz-proc", "data"), State("bundle-store", "data"),
+              prevent_initial_call="initial_duplicate")
+def _sync_url(search, screen, fleet_line=None, evt_product=None, hist_proc=None, wiz_proc=None, bundle=None):
+    """唯一寫網址（url.search）的 callback（L2 §2.6、設計 A §3.1；T-U7 鎖住）。兩個方向放在同一個函式：dash-renderer 把
+    「自己的輸出又觸發自己」剪掉，不會無限迴圈；拆成兩個 callback 會互相再觸發，順序依賴瀏覽器端排程（探針對照組）。
+
+    - 觸發者是畫面（screen、fleet-line、evt-product、hist-proc 變了）：目前畫面的狀態與網址**解析後**相同 → 不推網址（不推重複
+      歷史；不比字串——參數順序不同、空白寫成 %20 或 + 都是同一個畫面），只清掉 url-notice（畫面動過，說明已不適用：例如照
+      「沒有進行中的精靈」的說明按「新增監控製程」進到精靈，網址本來就是 ?page=wizard）；不同才輸出標準網址（pushState 一筆）
+      並清掉 url-notice。
+    - 觸發者是網址（初次載入 triggered_id=None、上一頁／下一頁、貼上的連結）：解析網址、經 _url_target 擋壞網址；與目前畫面
+      相同就只寫 url-notice；不同就寫畫面——產線頁趨勢分頁同時寫 bundle-store（fleet.line_bundle，與目前相同不寫），待辦
+      同時寫 evt-scope、evt-filter="active"、evt-query=""（與按「待辦」分頁一致）。**這個分支從不寫網址**：不多推歷史；壞網址
+      留在網址列，按上一頁也不會被推回來。
+    - 每個畫面輸出與目前值相同就回 no_update（不觸發下游重算，例如 fleet-line 相同就不重畫摘要）。"""
+    t = ctx.triggered_id
+    now = wb.page_state(screen, line=fleet_line, evt_line=evt_product, hist_line=hist_proc)
+    if t not in (None, "url"):  # 畫面 → 網址
+        if wb.parse_search(search) == now:
+            return (no_update,) * 9 + ("",)  # 狀態＝網址：不推歷史；說明（若有）已不適用，清掉
+        return (wb.url_search(now),) + (no_update,) * 8 + ("",)
+    target, note = _url_target(wb.parse_search(search), wiz_proc)  # 網址 → 畫面
+    out: list = [no_update] * 10
+    out[9] = wb.notice(note[0], note[1], "warning") if note else ""
+    if target == now:
+        return tuple(out)
+    page, pid, tab = target["page"], target["line"], target["tab"]
+    new_screen = wb.TAB_SCREENS[tab] if page == "line" else page
+    out[1] = no_update if new_screen == screen else new_screen
+    if new_screen == "fleet":
+        out[2] = no_update if pid == fleet_line else pid
+        new = _fleet.line_bundle(_REGISTRY, _MODELS_DIR, _DATA_DIR, pid)
+        out[8] = no_update if new == bundle else new
+    elif new_screen == "events":
+        line = pid if page == "line" else None
+        out[3], out[4], out[5], out[6] = line, _events_scope(line), "active", ""
+    elif new_screen == "history":
+        out[7] = no_update if pid == hist_proc else pid
+    return tuple(out)
+
+
+@app.callback(Output("line-tabs", "children"),
+              Input("screen", "data"), Input("fleet-line", "data"), Input("evt-product", "data"),
+              Input("hist-proc", "data"), Input("line-asset", "data"), Input("registry-refresh", "data"),
+              Input("events-refresh", "data"), prevent_initial_call=True)
+def _line_tabs(screen, fleet_line=None, evt_product=None, hist_proc=None, asset=None, _r=None, _e=None):
+    """產線頁的分頁列（L2 §2.6）：只在產線頁三個分頁顯示（wb.page_state 的 page="line"），其餘回 None（空白）。名稱讀登錄
+    （讀不到用代號、不拋錯）；待辦數直接數這條線未結（open＋ack）的待辦，讀不到傳 None（寫「件數讀不到」）；燈號只在趨勢
+    分頁顯示，只取 _fleet_detail 已算好的 line-asset，而且 pid 要是這條線（不同或沒有就不顯示）——line-asset 只在趨勢分頁
+    更新，帶到待辦／版本分頁會是舊的（規格 §0.1 D10）。**不得另跑 assets_overview**（T-U9）。不鎖整頁、不在 dcc.Loading 裡。"""
+    st = wb.page_state(screen, line=fleet_line, evt_line=evt_product, hist_line=hist_proc)
+    if st["page"] != "line":
+        return None
+    pid = st["line"]
+    try:
+        p = AssetStore(_REGISTRY).get_process(pid)
+        name, removed = p.get("display_name") or pid, bool(p.get("deleted"))
+    except Exception:  # noqa: BLE001 —— 分頁列只是導覽，讀不到名稱照樣顯示代號
+        name, removed = pid, False
+    try:
+        n_todo = sum(1 for i in IncidentStore(_INCIDENTS).list(product=pid) if i.get("status") in ("open", "ack"))
+    except Exception:  # noqa: BLE001 —— 讀不到（損壞、被鎖）寫「件數讀不到」，不寫 0
+        n_todo = None
+    lamp = asset if st["tab"] == "trend" and isinstance(asset, dict) and asset.get("pid") == pid else {}
+    return wb.line_tabs(pid, name, lamp.get("status"), n_todo, st["tab"], pending=bool(lamp.get("pending")),
+                        removed=removed)
 
 
 @app.callback(Output("event-evidence", "children"), Input({"type": "ui-evidence", "id": ALL}, "n_clicks"),

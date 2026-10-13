@@ -706,6 +706,7 @@ def layout() -> list:
     return [
         dcc.Store(id="fleet-line"),  # 目前選取的產線 process_id
         dcc.Store(id="fleet-detail-sig"),  # L1 §2.5：這條線的簽名（每 60 秒只讀簽名，變了才重畫摘要）
+        dcc.Store(id="line-asset"),  # L2 §2.6：分頁列的燈號＝_fleet_detail 已算好的 asset（{pid, status, pending}）
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "flex-start"}, children=[
             html.Div([html.H3("產線頁", style={"margin": "0 0 4px", "fontWeight": 500}),
                       html.Div("上方是這條產線目前的狀態與待辦線索，下方是完整趨勢與逐段證據。",
@@ -763,21 +764,24 @@ def register(app, *, registry_path: str, models_dir: str, incidents_path: str, w
             return no_update
         return no_update if sig == last else sig
 
-    @app.callback(Output("fleet-detail", "children"),
+    @app.callback(Output("fleet-detail", "children"), Output("line-asset", "data"),
                   Input("fleet-line", "data"), Input("events-refresh", "data"), Input("fleet-detail-sig", "data"),
                   Input("screen", "data"), Input('registry-refresh', 'data'), Input("src-result", "data"),
                   State(*_wb.CURRENT_USER), prevent_initial_call=True)
     def _fleet_detail(pid, _e, _sig, screen, _r=None, src=None, actor=None):
-        """產線頁上方（L1）：延後摘要、告警列、資料來源卡、模型資訊。tick 不再是 Input（改由 _fleet_tick 的簽名決定）。"""
+        """產線頁上方（L1）：延後摘要、告警列、資料來源卡、模型資訊。tick 不再是 Input（改由 _fleet_tick 的簽名決定）。
+        L2（§2.6）：另輸出 line-asset＝這條線已算好的燈號 {pid, status, pending}，給分頁列用（分頁列不另評分）。"""
         if screen not in _wb.LINE_SCREENS:
-            return no_update
+            return no_update, no_update
         if not pid:
             return html.Div("點上方任一產線 → 查看歷史健康記錄／告警歷史／模型資訊。",
                             style={"color": "#51607a", "background": "#f6f7f9", "padding": "14px",
-                                   "borderRadius": "10px", "marginTop": "8px"})
+                                   "borderRadius": "10px", "marginTop": "8px"}), None
         try:
             d = line_detail_data(registry_path, models_dir, incidents_path, pid, workspace_dir=workspace_dir,
                                  with_timeline=False)
         except Exception as e:  # 誠實降級，不吞錯
-            return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD})
-        return detail_panel(d, source_result=src, actor=actor)
+            return html.Div(f"❌ 載入產線失敗：{e}", style={"color": _BAD}), {"pid": pid, "status": None, "pending": False}
+        a = d.get("asset") or {}
+        return (detail_panel(d, source_result=src, actor=actor),
+                {"pid": pid, "status": a.get("status"), "pending": bool(a.get("pending"))})

@@ -1,5 +1,6 @@
 """Task-oriented presentation helpers; detector decisions stay in health_index."""
 import json
+from urllib.parse import parse_qs, urlencode
 
 from dash import dcc, html, Output
 from health_index.deploy import catalog, policy
@@ -20,17 +21,20 @@ NAV = [("nav-home", "home", "日常工作", "製程監控"),
        ("nav-analysis", "analysis", "工程工具", "歷史分析")]
 PARENTS = {"fleet": "home", "results": "home", "wizard": "settings", "history": "settings",
            "batchwiz": "analysis", "batchquick": "analysis", "segview": "analysis"}
+# 畫面流程定稿 L2（§2.6）：產線頁三個分頁共用的副標
+LINE_PAGE_SUBTITLE = ("這條產線的趨勢、待辦與模型版本分成三個分頁；網址帶著產線與分頁，可以存成書籤或傳給同事"
+                      "（對方要自己填目前使用者）。")
 TITLES = {"home": ("製程監控", "日常工作 / 狀態與下一步"),
           "events": ("告警待辦", "日常工作 / 查看證據、認領、留下處置紀錄"),
           "settings": ("監控設定", "工程工具 / 製程名冊與連續監控基準"),
           "analysis": ("歷史分析", "工程工具 / 離線分析與已保存的報告"),
           "data": ("資料管理", "加入資料、檢查或建立候選，再驗證並選擇首頁使用的版本。"),
           # 畫面流程定稿 L1（§2.1）：原「產線明細」與「異常證據」合成同一頁（產線頁）
-          "fleet": ("製程監控 / 產線頁", "這條產線的狀態、待辦線索與完整趨勢都在這一頁。"),
+          "fleet": ("製程監控 / 產線頁", LINE_PAGE_SUBTITLE),
           "batchwiz": ("歷史分析 / 訓練批次品質模型", "逐步設定：自行挑選基準批次、調整特徵，再驗證品質預測。"),
           'batchquick': ('歷史分析 / 訓練批次品質模型', '簡易設定：先選資料、確認合格基準，再建立模型與驗證。'),
           "wizard": ("監控設定 / 建立連續監控基準", "完成後登錄此製程的模型版本，供製程監控與歷史回播使用。"),
-          "results": ("製程監控 / 產線頁", "這條產線的狀態、待辦線索與完整趨勢都在這一頁。"),  # 舊名，只供相容（L1）
+          "results": ("製程監控 / 產線頁", LINE_PAGE_SUBTITLE),  # 舊名，只供相容（L1）
           "history": ("監控設定 / 模型版本紀錄", "追溯目前版本、驗收結果及歷史變更。"),
           "segview": ("歷史分析 / 時段差異比較", "比較參數曲線與統計差異；不建立監控模型或告警。")}
 
@@ -45,6 +49,93 @@ def run_key(bundle):
     排序後的 JSON（顯示名稱等不影響計算的欄位不算）；沒有 bundle（沒有現役模型）也是一個固定的鍵。"""
     b = bundle if isinstance(bundle, dict) else {}
     return json.dumps({k: b.get(k) for k in _RUN_KEY_FIELDS}, sort_keys=True, ensure_ascii=False, default=str)
+
+
+# ---------------- 畫面流程定稿 L2（§2.6）：網址與分頁 ----------------
+# 網址鍵與值一旦發出去（書籤、傳給同事）就不能改名：line／tab／page；tab 的值 events／versions（trend 省略）；page 的值就是
+# 畫面名（URL_PAGES）。T-U1 用固定字串鎖住。
+LINE_TABS = (("trend", "趨勢與異常"), ("events", "待辦"), ("versions", "模型與版本"))
+TAB_SCREENS = {"trend": "fleet", "events": "events", "versions": "history"}
+URL_PAGES = ("events", "settings", "data", "analysis", "wizard", "segview", "batchquick", "batchwiz")
+
+
+def _home_state():
+    return {"page": "home", "line": None, "tab": None}
+
+
+def page_state(screen, *, line=None, evt_line=None, hist_line=None):
+    """目前畫面 → 網址要表達的狀態 ``{"page", "line", "tab"}``（L2 §2.6；純函式）。產線頁三個分頁——fleet／results＋
+    fleet-line、events＋evt-product、history＋hist-proc——是 ``page="line"``；不帶線的告警待辦是 ``page="events"``；不帶線的
+    版本頁歸監控設定；URL_PAGES 裡的畫面照名字；其餘（home、沒有線的 fleet、None、未知）是首頁。"""
+    if screen in LINE_SCREENS and line:
+        return {"page": "line", "line": str(line), "tab": "trend"}
+    if screen == "events" and evt_line:
+        return {"page": "line", "line": str(evt_line), "tab": "events"}
+    if screen == "history":
+        if hist_line:
+            return {"page": "line", "line": str(hist_line), "tab": "versions"}
+        return {"page": "settings", "line": None, "tab": None}
+    if screen in URL_PAGES:
+        return {"page": screen, "line": None, "tab": None}
+    return _home_state()
+
+
+def url_search(state):
+    """狀態 → 標準網址查詢字串（每個狀態只有一種寫法；首頁＝""）。產線代號一律 urlencode（中文、空白、&、+、% 都安全）；
+    參數順序固定 line、tab；tab=trend 省略。"""
+    state = state if isinstance(state, dict) else {}
+    page = state.get("page")
+    if page == "line" and state.get("line"):
+        pairs = [("line", str(state["line"]))]
+        if state.get("tab") in ("events", "versions"):
+            pairs.append(("tab", state["tab"]))
+        return "?" + urlencode(pairs)
+    if page in URL_PAGES:
+        return "?" + urlencode([("page", page)])
+    return ""
+
+
+def parse_search(search):
+    """網址查詢字串 → 狀態（容錯、不拋例外；None、空字串、亂碼都可以）。有 line 就是產線頁（同時有 page 時以 line 為準；
+    重複的鍵取第一個）；tab 不是 events／versions 一律當趨勢；page 不在 URL_PAGES（含空的、亂打的、home）→ 首頁。
+    不查登錄：找不到的產線、沒有進度的精靈由 demo_app._url_target 處理。"""
+    q = parse_qs(str(search or "").lstrip("?"))
+    line = (q.get("line") or [""])[0]
+    if line:
+        tab = (q.get("tab") or ["trend"])[0]
+        return {"page": "line", "line": line, "tab": tab if tab in ("events", "versions") else "trend"}
+    page = (q.get("page") or [""])[0]
+    if page in URL_PAGES:
+        return {"page": page, "line": None, "tab": None}
+    return _home_state()
+
+
+def line_tabs(pid, name, status, n_todo, active, *, pending=False, removed=False):
+    """產線頁的分頁列（L2 §2.6）：「產線：名稱」＋燈號（基本燈號字與首頁相同 STATUS_LABELS；首頁另有的「○ 待啟用（vN）」
+    「停機門檻需設定」不帶；status=None＝不顯示：沒有這條線已算好的燈號，或不在趨勢分頁）＋三個分頁按鈕（順序固定：
+    趨勢、待辦、版本；目前分頁帶 aria-current="page"）。按鈕 id 沿用既有路由（不新增路由 callback）：趨勢 {"type":"line-tab","pid"}
+    （_open_line）、待辦 {"type":"ui-events","pid","source":"tab"}（_events_for_line）、版本
+    {"type":"ui-history","pid","source":"tab"}（_enter_history）——source="tab" 讓它們和首頁列的同類按鈕不同 id。
+    待辦數 n_todo=None＝讀不到，寫「件數讀不到」不寫 0。已移除的線只留「模型與版本」（還原入口在那裡）。
+    分頁只換頁，不得用 danger 樣式（T-D2 反向規則）。"""
+    head = [html.Strong(f"產線：{name}")]
+    if removed:
+        head += [html.Span("已移除", className="pg-status unknown"), html.Small("可在「模型與版本」查看紀錄與還原")]
+    elif status is not None:
+        head.append(html.Span(STATUS_LABELS.get(status, "未知"), className=f"pg-status {status}"))
+        if pending:
+            head.append(html.Small("待確認：最後一段單次超標"))
+    ids = {"trend": {"type": "line-tab", "pid": pid}, "events": {"type": "ui-events", "pid": pid, "source": "tab"},
+           "versions": {"type": "ui-history", "pid": pid, "source": "tab"}}
+    labels = dict(LINE_TABS)
+    labels["events"] = "待辦（件數讀不到）" if n_todo is None else f"待辦（{n_todo}）"
+    tabs = [html.Button(labels[key], id=ids[key], n_clicks=0,
+                        className="pg-line-tab active" if key == active else "pg-line-tab",
+                        **({"aria-current": "page"} if key == active else {}))
+            for key, _ in LINE_TABS if not removed or key == "versions"]
+    return html.Div([html.Div(head, className="pg-line-tabs-head"),
+                     html.Nav(tabs, className="pg-line-tabs-row", **{"aria-label": "這條產線的分頁"})],
+                    className="pg-line-tabs")
 
 
 def button(label, id, *, primary=False):
@@ -366,6 +457,8 @@ def shell(old_layout):
                                                              title="綁了資料來源的線由自動監控持續收資料；其他線是歷史資料回播")],
                                   className="pg-topbar-right")], className="pg-topbar"),
             html.Div(id="pg-page-subtitle", className="pg-page-subtitle"),
+            html.Div(id="url-notice"),  # L2 §2.6：網址打不開指定畫面時的說明（只由 _sync_url 寫；內層 wb.notice 已是 role=status）
+            html.Div(id="line-tabs"),  # L2 §2.6：產線頁分頁列（只由 _line_tabs 寫；不是產線頁時是空的）
             *screens,
             html.Footer("ProcessGuard · 虛擬量測提供判讀證據，處置由工程師依現場程序確認。", className="pg-footer"),
         ], id="pg-main", className="pg-main"),
@@ -1747,6 +1840,11 @@ def incident_notes(a):
     return out
 
 
+# 首頁「狀態」欄與產線頁分頁列共用的燈號文字（L2 從 overview 的區域變數提出來，內容一字不改）
+STATUS_LABELS = {"alarm": "需要確認", "healthy": "未觸發告警", "placeholder": "待建模", "data_unavailable": "無法判斷",
+                 "stale": "過期（自動監控未更新）"}
+
+
 def overview(data, search="", status="all", *, summary=True):
     all_assets = data["assets"]
     head = storage_notices(data.get("storage")) + ([status_summary(data)] if summary else [])
@@ -1769,8 +1867,7 @@ def overview(data, search="", status="all", *, summary=True):
     assets.sort(key=line_priority)  # G3 §4.1：與產線卡、「下一條需要確認」同一個排序鍵
     rows = []
     # P1-M6（C2）：stale＝即時線的自動監控超過停擺門檻沒有更新（灰色「過期」，不顯示最後一次的綠燈）
-    labels = {"alarm": "需要確認", "healthy": "未觸發告警", "placeholder": "待建模", "data_unavailable": "無法判斷",
-              "stale": "過期（自動監控未更新）"}
+    labels = STATUS_LABELS
     next_steps = {"alarm": "查看異常時間與偏移參數", "healthy": "追蹤趨勢與待結事件", "placeholder": "建立並驗收監控基準",
                   "data_unavailable": "先查資料來源與模型載入紀錄", "stale": "確認自動監控是否在執行（見上方自動監控列）"}
     for a in assets:
