@@ -390,6 +390,9 @@ def test_tu16_applied_line_draws_the_version_panel_once_and_lists_alarms(ready, 
     assert len([i for i in every if '"type": "ui-validation"' in str(i)]) == 1
     top = _text(detail)
     assert "t 約高於正常 3.2 個波動" in top and "t" in top and IncidentStore(str(inc)).list(product="P")[0]["id"] in top
+    # 期望值改變（L4，devlog 2026-10-14 L3）：告警列下的指路原本暫寫「資料管理 → 驗證與使用版本」（要先離開這條線、再重選
+    # 一次產線）；L4 有了「模型與版本」分頁與步驟條後改指那裡（按「去驗證」直接帶這條線過去）
+    assert "「模型與版本」分頁" in top and "資料管理 → 驗證與使用版本" not in top
 
 
 def test_tu16_applied_line_with_a_source_draws_the_version_panel_on_top(ready, monkeypatch):

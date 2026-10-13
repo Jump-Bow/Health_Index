@@ -123,10 +123,14 @@ _OUTS = {"_open_line": ("screen", "fleet-line", "bundle-store"),
          "_enter_history": ("hist-proc", "screen"),
          "_open_settings": ("screen", "settings-focus", "settings-search", "policy-line-focus"),
          "_enter_wizard": ("wiz-proc", "screen", "wstep"),
-         "navigate": ("screen", "dm-action", "rv-process"),
+         # rv-process 兩次＝產線選項與值同一次送出（L4 驗證回報：只送值時第一次進資料管理「監控製程」是空的）
+         "navigate": ("screen", "dm-action", "rv-process", "rv-process"),
          "_route": ("screen",),
          "_fleet_select": ("fleet-line", "bundle-store"),
          "_built_results": ("bundle-store", "screen", "fleet-line"),
+         # L4 步驟條：rv-process、dm-model 各兩次＝選項與值同一次送出（Dash 4 的下拉選單在選項還沒到時會把值清掉）
+         "_open_step": ("screen", "dm-action", "rv-process", "rv-process", "dm-model", "dm-model", "wiz-proc",
+                        "wstep"),
          "_sync_url": _SYNC_OUT}
 
 
@@ -237,6 +241,9 @@ class _Browser:
     def built(self, bundle):
         self.click(ui._built_results, "go-results", (1, bundle))
 
+    def step(self, pid, step):
+        self.click(ui._open_step, {"type": "ui-step", "pid": pid, "step": step}, ([1],))
+
 
 @pytest.fixture
 def nav(monkeypatch, tmp_path):
@@ -320,17 +327,21 @@ _CASES = [
     ("go-results", "?page=wizard", {"mode": "new"},
      lambda b: b.built({"bundle_path": "A-v2.joblib", "process_id": "A", "model_id": "m-A-v2"}), "?line=A"),
     ("btn-events-home", "?line=A&tab=events", None, lambda b: b.route("btn-events-home"), ""),
-    ("btn-hist-home", "?line=A&tab=versions", None, lambda b: b.route("btn-hist-home"), "?page=settings"),
+    # L4：版本頁的「← 監控設定」（btn-hist-home，L2 過渡期）拿掉，原本這裡的一例改成步驟條各步（_open_step）
+    ("ui-step-check", "?line=A&tab=versions", None, lambda b: b.step("A", "check"), "?page=data"),
+    ("ui-step-candidate", "?line=A&tab=versions", None, lambda b: b.step("A", "candidate"), "?page=data"),
+    ("ui-step-validate", "?line=A&tab=versions", None, lambda b: b.step("A", "validate"), "?page=data"),
+    ("ui-step-build", "?line=N&tab=versions", None, lambda b: b.step("N", "build"), "?page=wizard"),
     ("evt-clear", "?line=A&tab=events", None, lambda b: b.evt_clear(), "?page=events"),
     ("settings-resume", "?page=settings", {"mode": "new"}, lambda b: b.route("settings-resume"), "?page=wizard"),
     ("nav-data", "?line=A", None, lambda b: b.route("nav-data"), "?page=data"),
 ]
 
 # 寫導覽 Store（screen／fleet-line／evt-product／hist-proc）的 callback → 它在 _CASES 的例子。之後任何批次新增這種 callback
-# （例：L4 的步驟條 _open_step），同一批要把它加進 _CASES 與這張表（規格 §9；test_tu3_every_callback_that_navigates_has_a_case）。
+# （例：L4 的步驟條 _open_step，已加入），同一批要把它加進 _CASES 與這張表（規格 §9；test_tu3_every_callback_that_navigates_has_a_case）。
 _NAV_WRITERS = {
-    "_route": ("nav-home", "btn-fleet-home", "nav-analysis", "btn-events-home", "btn-hist-home", "settings-resume",
-               "nav-data"),
+    # 期望值改變（L4）：btn-hist-home 拿掉——分頁列與瀏覽器上一頁取代它（定稿 §2.7）；_route 不再有這個輸入
+    "_route": ("nav-home", "btn-fleet-home", "nav-analysis", "btn-events-home", "settings-resume", "nav-data"),
     "_open_line": ("ui-line", "line-tab"),
     "_events_for_line": ("ui-events-home", "ui-events-tab", "nav-events", "evt-clear"),
     "_enter_history": ("ui-history-tab", "hist-cta"),
@@ -339,6 +350,8 @@ _NAV_WRITERS = {
     "navigate": ("ui-validation",),
     "_fleet_select": ("fleet-open", "fleet-next"),
     "_built_results": ("go-results",),
+    # L4 步驟條；「去啟用」（step=activate）留在本頁只捲畫面、不導覽，所以不在 _CASES（tests/test_line_page_l4.py 鎖住它不換頁）
+    "_open_step": ("ui-step-check", "ui-step-candidate", "ui-step-validate", "ui-step-build"),
     "_batch_finish": (),  # 要先建批次模型，不放進 _CASES（規格 §0.1 D6）；走同一個「畫面→網址」分支，T-U7 鎖住沒有迴圈
     "_sync_url": (),      # 被測者本身
 }
@@ -348,7 +361,7 @@ _NAV_WRITERS = {
 def test_tu3_every_navigation_pushes_exactly_one_entry_and_back_returns(nav, name, start, wiz, act, want):
     """T-U3 WHY（對所有導覽 callback 參數化）：每按一次導覽，瀏覽器歷史剛好多 1 筆、網址就是新畫面的標準寫法（不會先推
     一個中間狀態）；按上一頁回到原畫面、歷史筆數不變（網址分支不推歷史）；回到產線頁時下方完整趨勢的模型是畫面上那條線的
-    （報告 U6-f「畫面停在上一條線」）；下一頁再回來。ui-step（步驟條）在 L4 才有，屆時加進這張表與 _NAV_WRITERS。"""
+    （報告 U6-f「畫面停在上一條線」）；下一頁再回來。ui-step（L4 步驟條）已加進這張表與 _NAV_WRITERS。"""
     b = nav(start, wiz=wiz)
     before, n = b.view(), len(b.history)
     act(b)

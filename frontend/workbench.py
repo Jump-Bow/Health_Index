@@ -138,6 +138,209 @@ def line_tabs(pid, name, status, n_todo, active, *, pending=False, removed=False
                     className="pg-line-tabs")
 
 
+# 畫面流程定稿 L4（§2.7）：「模型與版本」分頁的版本時間軸與步驟條。只重排既有紀錄（登錄的模型版本 v、工作區版本 rN），
+# 不新增資料、不重算；用語一律「工作區版本 rN」（§1.5 #28：「工作區 rN」的字面被 version_cells 與已存待辦比對，不改名）。
+CURRENT_MARK = "← 目前使用"
+
+
+def _time_key(value):
+    """排序用：紀錄時間換成同一個時區比（字串排序會把 +08:00 與 UTC 混著排錯）；沒有或讀不懂的排最後。"""
+    import pandas as pd
+    try:
+        t = pd.Timestamp(value) if value else None
+    except (TypeError, ValueError):
+        t = None
+    if t is None or pd.isna(t):
+        return (1, 0.0)
+    if t.tzinfo is None:  # 系統寫的紀錄時間都帶時區；萬一沒有，當成台灣時間比（只影響排序，畫面照 shown_time 標「未標時區」）
+        t = t.tz_localize("Asia/Taipei")
+    return (0, t.timestamp())
+
+
+def version_timeline(models, bindings, *, current_model_id, head_binding_id, audit=()):
+    """模型版本 v 與工作區版本 rN 排成一條（依實際時間；同時間 v 在 r 前，r 依版本號）。回傳列：
+    ``{at, when, kind（model／binding）, text, who, detail, current}``。
+
+    - 模型：建立（舊紀錄沒有分開啟用 → 「舊紀錄：建立即為現役」；有 ``pending_activation``／``activated_at`` → 存成待啟用）、
+      啟用（``activated_at``；效能未驗證加標示）、刪除（時間取稽核 ``delete_model``，沒有就排最後並寫未記錄）。
+    - 工作區版本（``ReplayWorkspace.history``）：``initial`` → 封存原登錄版本的快照 r0；``activate`` → 套用；``rollback`` →
+      回退（目標版本讀不到時不猜版本號）。執行人與理由取 ``approval``。
+    - ``bindings=None``＝工作區紀錄讀不到：只列 v（畫面由 ``version_timeline_view`` 寫明讀不到，不當成沒有）。
+    - 目前使用：有 ``head_binding_id`` → 那一筆 r；否則 ``current_model_id`` 的啟用列（沒有啟用時間就是它的建立列）；兩者
+      都沒有（例如使用版本無法判斷）→ 一列都不標。
+    """
+    from health_index.deploy.replay_workspace import evidence_label
+    rows = []
+
+    def add(at, kind, text, who="", detail="", key=None, order=0):
+        rows.append({"at": at, "when": _record_time(at), "kind": kind, "text": text, "who": str(who or ""),
+                     "detail": str(detail or ""), "key": key, "order": order, "current": False})
+
+    deleted_at = {}
+    for a in audit or ():
+        if a.get("action") == "delete_model" and a.get("model_id"):
+            deleted_at[a["model_id"]] = a.get("at")
+    for m in models or []:
+        n = m.get("version")
+        if m.get("pending_activation") or m.get("activated_at"):
+            how = "存成待啟用版本"
+        else:
+            how = "舊紀錄：建立即為現役"
+        add(m.get("created_at"), "model", f"建立 v{n}（{how}）", m.get("created_by"), m.get("note"),
+            key=("created", m.get("id")))
+        if m.get("activated_at"):
+            tag = UNVERIFIED_TAG if is_unverified(m) else ""
+            note = m.get("activation_note")
+            add(m["activated_at"], "model", f"啟用 v{n} 為現役{tag}", m.get("activated_by"),
+                f"理由：{note}" if note else "", key=("activated", m.get("id")), order=1)
+        if m.get("deleted"):
+            add(deleted_at.get(m.get("id")), "model", f"v{n} 已刪除", order=2)
+    revisions = {b.get("id"): b.get("revision") for b in bindings or []}
+    for b in bindings or []:
+        r, action = b.get("revision"), b.get("action")
+        approval = b.get("approval") or {}
+        note = approval.get("note")
+        reason = f"理由：{note}" if note else ""
+        if action == "initial":
+            text = f"封存原登錄版本的快照，記為工作區版本 r{r}"
+        elif action == "rollback":
+            target = revisions.get(b.get("rollback_id"))
+            text = (f"回退：改用工作區版本 r{target} 的內容，記為工作區版本 r{r}" if target is not None
+                    else f"回退到較早的版本（讀不到是哪一版），記為工作區版本 r{r}")
+        else:
+            text = f"套用工作區版本 r{r}（{evidence_label(b.get('evidence'), None)}）"
+            if b.get("title"):
+                reason = "　".join(x for x in (f"報告：{b['title']}", reason) if x)
+        add(b.get("created_at"), "binding", text, approval.get("actor"), reason, key=("binding", b.get("id")),
+            order=10 + int(r or 0))
+    rows.sort(key=lambda x: (_time_key(x["at"]), x["order"]))
+    if head_binding_id:
+        want = [("binding", head_binding_id)]
+    elif current_model_id:
+        want = [("activated", current_model_id), ("created", current_model_id)]
+    else:
+        want = []
+    for key in want:
+        hit = next((x for x in rows if x["key"] == key), None)
+        if hit is not None:
+            hit["current"] = True
+            break
+    return rows
+
+
+def _unreadable_file(exc):
+    """例外（含 ``raise … from`` 的原因鏈）裡讀不到的檔案路徑；沒有就回 None。"""
+    seen = set()
+    while isinstance(exc, BaseException) and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and exc.filename:
+            return str(exc.filename)
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def version_timeline_view(rows, *, bindings_error=None, head_unresolved=False):
+    """版本時間軸的畫面（標題、表格、目前使用的那一列加「← 目前使用」）。工作區紀錄讀不到或使用版本無法判斷時明講。
+    讀不到時寫白話，不照抄例外原文（L4 驗證回報：「[Errno 2] No such file or directory: …」現場看不懂）；讀得出是哪個
+    檔案時另列一行路徑。"""
+    notes = []
+    if bindings_error:
+        path = _unreadable_file(bindings_error)
+        notes.append(notice("工作區版本紀錄讀不到",
+                            ["工作區版本紀錄的檔案找不到或讀不了。下面只列模型版本 v；這不代表沒有套用過工作區版本。",
+                             html.Div(f"讀不到的檔案：{path}", style={"fontSize": "12px"}) if path else None],
+                            "unknown"))
+    if head_unresolved:
+        notes.append(html.P("目前使用的工作區版本無法判斷，所以時間軸不標「目前使用」。", className="pg-help"))
+    body = [html.Tr([html.Td(r["when"]), html.Td([r["text"], html.Strong(f"　{CURRENT_MARK}") if r["current"] else None]),
+                     html.Td(r["who"] or "—"), html.Td(r["detail"], style={"color": "#51607a"})],
+                    className="pg-current-row" if r["current"] else None) for r in rows]
+    table = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("時間", "做了什麼", "誰", "理由與說明")])),
+                        html.Tbody(body)],
+                       style={"width": "100%", "fontSize": "13px", "borderCollapse": "collapse", "marginTop": "6px"})
+    return html.Div([html.Div("版本時間軸（監控設定的模型版本 v 與資料管理的工作區版本 r 排在一起）",
+                              style={"fontWeight": 500, "marginTop": "12px"}), *notes,
+                     table if rows else html.P("還沒有任何版本紀錄。", className="pg-help")])
+
+
+def lifecycle_steps(pid, *, models, current_model_id, head, activatable=None):
+    """步驟條「這條線的模型怎麼更新」（L4，§2.7；第一版不算次數）：五步，每顆按鈕 id ``{"type":"ui-step","pid","step"}``
+    （demo_app._open_step 帶這條線過去）。另外只寫從紀錄判斷得出的兩種狀態：有待啟用版本 vN（比現役新、未刪除）、目前使用
+    工作區版本 rN。head：None＝沒有工作區使用版本；``{"unresolved": 原因}``＝無法判斷（寫無法判斷，不寫成沒有）。
+    activatable：``{模型 id: 能不能啟用}``，取自版本表「啟用」欄的同一個判斷（demo_app 讀版本表算好的結果，這裡不另算
+    規則）；「⑤」的按鈕依它寫「去啟用 vN」或「看 vN 為什麼還不能啟用」，沒給（判斷不到）寫中性的「看待啟用的 vN」。
+    沒有現役模型、也沒有工作區使用版本的線沒有原模型或報告可以驗證：「④」不給按鈕、寫原因。
+    回傳 ``{"states": [...], "steps": [{key, label, buttons: [{text, id}], note}]}``。"""
+    def btn(text, step):
+        return {"text": text, "id": {"type": "ui-step", "pid": pid, "step": step}}
+    live = [m for m in models or [] if not m.get("deleted")]
+    cur = next((m for m in live if m.get("id") == current_model_id), None)
+    floor = int(cur["version"]) if cur is not None else -1
+    pending = [m for m in live if m.get("pending_activation") and int(m.get("version") or 0) > floor]
+    unresolved = isinstance(head, dict) and "unresolved" in head
+    bound = isinstance(head, dict) and not unresolved
+    states = []
+    if pending:
+        states.append(f"有待啟用版本 v{max(int(m['version']) for m in pending)}")
+    if bound:
+        states.append(f"目前使用工作區版本 r{head.get('revision')}")
+    elif unresolved:
+        states.append("目前使用的工作區版本無法判斷（請到「④ 驗證」處理）")
+    has_model = current_model_id is not None
+    steps = [
+        {"key": "check", "label": "① 檢查新資料",
+         "buttons": [btn("去檢查", "check")] if has_model else [],
+         "note": (f"到資料管理「用原模型檢查」，會帶入{'原登錄版本' if (bound or unresolved) else '現役'} v{cur['version']}"
+                  f"（沒帶入時請在「已保存的連續模型版本」選 v{cur['version']}）。" if cur is not None else
+                  "到資料管理「用原模型檢查」。") if has_model else "目前沒有現役模型可以拿來檢查（待啟用版本要先啟用）。"},
+        {"key": "candidate", "label": "② 建新模型（候選）",
+         "buttons": [btn("去建候選", "candidate") if (live or bound or unresolved) else btn("去建第一個模型", "build")],
+         "note": "到資料管理「建立候選並比較」。" if (live or bound or unresolved) else "這條線還沒有模型，進建模精靈建第一個。"},
+        {"key": "compare", "label": "③ 和現役比較",
+         "buttons": [btn("去比較", "compare")] if (has_model or bound) else [],
+         "note": "候選建好後在同一處和現役比較。" if (has_model or bound) else "還沒有現役模型可以比較。"},
+        {"key": "validate", "label": "④ 驗證",
+         "buttons": [btn("去驗證", "validate")] if (has_model or bound or unresolved) else [],
+         "note": "到資料管理「驗證與使用版本」，已選好這條線（沒帶入時請在「監控製程」選這條線）。"
+         if (has_model or bound or unresolved) else
+         ("這條線還沒有現役模型，沒有原模型或報告可以驗證（待啟用版本要先啟用）。" if live else
+          "這條線還沒有模型，建好第一個模型後才有東西可以驗證。")},
+    ]
+    finish = []
+    if pending:
+        top = max(pending, key=lambda m: int(m["version"]))
+        ok = (activatable or {}).get(top.get("id"))
+        n = int(top["version"])
+        finish.append(btn(f"去啟用 v{n}" if ok else (f"看 v{n} 為什麼還不能啟用" if ok is False else f"看待啟用的 v{n}"),
+                          "activate"))
+    if bound or unresolved:
+        finish.append(btn("去回退", "rollback"))
+    if pending and (bound or unresolved):
+        note = "啟用在下方版本表（能不能啟用、原因寫在那一列）；這條線首頁用的是工作區版本，回退在資料管理「驗證與使用版本」。"
+    elif pending:
+        note = "啟用在下方版本表（能不能啟用、原因寫在那一列）。"
+    elif finish:
+        note = "回退在資料管理「驗證與使用版本」。"
+    else:
+        note = "目前沒有待啟用的版本，也沒有可以回退的工作區版本。"
+    steps.append({"key": "finish", "label": "⑤ 啟用或回退", "buttons": finish, "note": note})
+    return {"states": states, "steps": steps}
+
+
+def lifecycle_bar(info):
+    """步驟條的畫面：五步各一格（步驟名、按鈕、一句說明），上方一行目前狀態。按鈕只換頁，不用 danger 樣式（T-D2）。"""
+    cells = [html.Div([html.Div(s["label"], style={"fontWeight": 500}),
+                       html.Div([button(b["text"], b["id"]) for b in s["buttons"]], className="pg-toolbar"),
+                       html.Small(s["note"], className="pg-help")],
+                      className="pg-step", style={"flex": "1 1 160px", "minWidth": "150px"})
+             for s in info["steps"]]
+    states = info["states"]
+    return html.Div([html.Div("這條線的模型怎麼更新", style={"fontWeight": 500}),
+                     html.Div("　·　".join(states), style={"color": AMBER, "fontSize": "13px"}) if states else None,
+                     html.Div(cells, style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "marginTop": "6px"})],
+                    className="pg-panel", style={"marginTop": "12px"})
+
+
 def button(label, id, *, primary=False):
     return html.Button(label, id=id, n_clicks=0, className="pg-button primary" if primary else "pg-button")
 

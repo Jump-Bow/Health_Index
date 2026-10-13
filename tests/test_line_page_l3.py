@@ -565,6 +565,9 @@ def test_applied_line_case_shows_the_parameter_card_without_drawing_other_data(l
     text = _text(out)
     assert f"主因參數：{it['direction']['variable']}" in text and "這段平均" in text and "九月報告" in text
     assert not _graphs(out) and "不拿別的資料畫參數趨勢" in text
+    # 期望值改變（L4，devlog 2026-10-14 L3）：指路原本暫寫「資料管理 → 驗證與使用版本」（到了那裡要再選一次產線）；
+    # L4 之後改指這條線的「模型與版本」分頁（步驟條「去驗證」帶這條線過去）
+    assert "「模型與版本」分頁" in text and "資料管理 → 驗證與使用版本" not in text
     assert {"type": "ui-events", "pid": line.pid, "source": f"inc:{it['id']}"} in _ids(out)
 
 

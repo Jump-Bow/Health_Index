@@ -790,9 +790,10 @@ def _history_view():
             html.Div([html.H2("製程歷史 / 稽核", style={"margin": "0 0 4px", "fontWeight": 500}),
                       html.Div("模型版本、驗收快照、稽核 log、服役期事件（已軟刪除製程可在此還原）",
                                style={"color": "#51607a", "fontSize": "14px"})]),
-            _btn("← 監控設定", "btn-hist-home"),
+            # L4（§2.7）：「← 監控設定」（btn-hist-home）拿掉——分頁列與瀏覽器上一頁取代它（L2 過渡期到此為止）
         ]),
         html.Div(id="history-activate-feedback", role="status"),
+        dcc.Store(id="hist-step-scroll"),  # L4：步驟條「去啟用」clientside callback 的輸出（只捲畫面）
         dcc.Loading(html.Div(id="history-body", style={"marginTop": "12px"})),
     ]
 
@@ -860,7 +861,6 @@ for _child in app.layout.children:
               Input("nav-home", "n_clicks"),
               Input("btn-events-home", "n_clicks"), Input("nav-analysis", "n_clicks"),
               Input('nav-data', 'n_clicks'),
-              Input("btn-hist-home", "n_clicks"),
               Input("nav-segview", "n_clicks"), Input("btn-segview-home", "n_clicks"),
               Input("home-build-batch", "n_clicks"), Input("settings-resume", "n_clicks"),
               Input('bq-advanced', 'n_clicks'), Input('bw-quick', 'n_clicks'),
@@ -869,7 +869,7 @@ for _child in app.layout.children:
 def _route(*_):
     t = ctx.triggered_id
     return {"nav-home": "home",
-            "nav-analysis": "analysis", "btn-events-home": "home", "btn-hist-home": "settings",
+            "nav-analysis": "analysis", "btn-events-home": "home",
             'nav-data': 'data',
             "nav-segview": "segview", "btn-segview-home": "analysis", "home-build-batch": "batchquick",
             "settings-resume": "wizard",
@@ -1076,14 +1076,76 @@ def _enter_wizard(_new, _cta, _first=None, snapshot_id=None):
         return {"mode": "new", "preset": _wsd.dataset_name(snapshot_id, 1)}, "wizard", 1
     if not isinstance(t, dict) or not any(c for c in (_cta or []) if c):
         return no_update, no_update, no_update
+    return _build_entry(t["pid"])
+
+
+def _build_entry(pid):
+    """為既有製程建模／更換（build-cta；L4 步驟條「去建第一個模型」共用）→ (wiz-proc, screen, wstep)。"""
     try:
-        p = AssetStore(_REGISTRY).get_process(t["pid"])
+        p = AssetStore(_REGISTRY).get_process(pid)
     except ValueError:  # 登錄讀不到：競態下的保底
         return no_update, no_update, no_update
-    if _workspace_head({'process_id': t['pid']}):
+    if _workspace_head({'process_id': pid}):
         return no_update, 'data', no_update
-    return ({"mode": "build", "process_id": t["pid"], "dataset": p["dataset"], "display_name": p["display_name"]},
+    return ({"mode": "build", "process_id": pid, "dataset": p["dataset"], "display_name": p["display_name"]},
             "wizard", 1)
+
+
+@app.callback(Output("screen", "data", allow_duplicate=True), Output("dm-action", "value", allow_duplicate=True),
+              Output("rv-process", "options", allow_duplicate=True), Output("rv-process", "value", allow_duplicate=True),
+              Output("dm-model", "options", allow_duplicate=True),
+              Output("dm-model", "value", allow_duplicate=True), Output("wiz-proc", "data", allow_duplicate=True),
+              Output("wstep", "data", allow_duplicate=True),
+              Input({"type": "ui-step", "pid": ALL, "step": ALL}, "n_clicks"), prevent_initial_call=True)
+def _open_step(clicks):
+    """「模型與版本」分頁的步驟條（畫面流程定稿 L4 §2.7）：每一步帶著這條線過去，不用重選。
+    檢查 → 資料管理「用原模型檢查」並預選現役模型（選項與值同一次送出：Dash 4 的下拉選單在選項還沒到時會把值清掉；
+    讀不到模型名冊或現役不在選項裡就只切模式）；建候選、比較 → 「建立候選並比較」；驗證、回退 → 「驗證與使用版本」並選好
+    這條線（同 ui-validation：產線選項與值同一次送出；登錄讀不到就只切模式）；去建第一個模型 → 建模精靈（同 build-cta）；
+    去啟用（不能啟用時按鈕寫「看 vN 為什麼還不能啟用」）→ 不換頁（clientside 捲到版本表）。重新掛載的按鈕（值 0）不是點擊。"""
+    t = ctx.triggered_id
+    none = (no_update,) * 8
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not any(c for c in (clicks or []) if c):
+        return none
+    pid, step = t["pid"], t.get("step")
+    if step == "check":
+        options = value = no_update
+        try:
+            cur = AssetStore(_REGISTRY).get_process(pid).get("current_model_id")
+            from health_index.deploy.data_workspace import read_model_catalog
+            choices = _dw.model_options(read_model_catalog(_REGISTRY, _MODELS_DIR))
+            if cur and any(o["value"] == cur and not o.get("disabled") for o in choices):
+                options, value = choices, cur
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+        return "data", "check", no_update, no_update, options, value, no_update, no_update
+    if step in ("candidate", "compare"):
+        return "data", "candidate", no_update, no_update, no_update, no_update, no_update, no_update
+    if step in ("validate", "rollback"):
+        from frontend.replay_workspace import process_options
+        try:
+            procs, proc = process_options(_REGISTRY), pid
+        except (OSError, ValueError):
+            procs = proc = no_update
+        return "data", "validate", procs, proc, no_update, no_update, no_update, no_update
+    if step == "build":
+        wiz, screen, wstep = _build_entry(pid)
+        return screen, no_update, no_update, no_update, no_update, no_update, wiz, wstep
+    return none
+
+
+# L4：步驟條「去啟用 vN」——啟用就在這一頁下方的版本表，只捲過去（不換頁、不推歷史）；輸出寫到一個沒有人讀的 Store。
+app.clientside_callback("""function(clicks) {
+    var cc = (window.dash_clientside || {}).callback_context || {};
+    var t = (cc.triggered || [])[0];
+    if (!t || !t.value) return window.dash_clientside.no_update;
+    var id = JSON.parse(t.prop_id.slice(0, t.prop_id.lastIndexOf('.')));
+    if (id.step !== 'activate') return window.dash_clientside.no_update;
+    var el = document.getElementById('hist-versions');
+    if (el) { el.scrollIntoView({block: 'start'}); }
+    return window.dash_clientside.no_update;
+}""", Output("hist-step-scroll", "data"), Input({"type": "ui-step", "pid": ALL, "step": ALL}, "n_clicks"),
+                        prevent_initial_call=True)
 
 
 @app.callback(Output("hist-proc", "data"), Output("screen", "data", allow_duplicate=True),
@@ -2988,7 +3050,8 @@ def _del_proc(clicks, actors=None, reasons=None):
               Input("policy-refresh", "data"), State(*wb.CURRENT_USER), prevent_initial_call=True)
 def _history_body(pid, _r, _policy_refresh=0, actor=None):
     """製程歷史/稽核：版本清單（含 acceptance 快照）+ 稽核 log + 服役期事件；已刪製程給還原入口。
-    G1：啟用人與還原人的姓名欄帶入目前使用者（actor）。"""
+    G1：啟用人與還原人的姓名欄帶入目前使用者（actor）。
+    L4（§2.7）：head 區之後插入步驟條（已刪除的線不放）與版本時間軸（v 與工作區版本 rN 同一條）。"""
     if not pid:
         return ""
     try:
@@ -3007,15 +3070,23 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
         if 'unresolved' in bound:  # P0-3：使用版本無法判斷時明講，不整頁錯誤、不假裝知道是哪一版
             head.insert(0, wb.notice('使用版本無法判斷', f"{bound['unresolved'].rstrip('。')}。以下是原登錄版本歷史，不代表目前使用版本。", 'unknown'))
         else:
-            head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '以下是原登錄版本歷史；工作區的使用版本與回退紀錄請從資料管理查看。'))
+            head.insert(0, wb.notice(f"目前顯示工作區 r{bound['revision']}", '下方版本表是原登錄版本；工作區版本的套用與回退紀錄在「版本時間軸」。'))
         head.insert(1, wb.button('查看工作區使用版本', {'type': 'ui-validation', 'pid': pid}))
     if p["deleted"]:
         head.append(_restore_box(pid, actor))
+    unresolved = bool(bound) and 'unresolved' in bound
+    try:
+        bindings, bindings_error = _workspace_bindings(pid), None
+    except Exception as exc:  # P0-3：讀不到就明講（時間軸寫「讀不到」，不當成沒有套用過），不整頁錯誤
+        bindings, bindings_error = None, exc
+    rows = wb.version_timeline(h["models"], bindings, audit=h["audit"],
+                               current_model_id=None if bound else cur,
+                               head_binding_id=bound.get('binding_id') if bound and not unresolved else None)
     # 版本清單（含 acceptance 快照 + 是否現役 + 服役期事件數）
     inc_by = {}
     for it in h["incidents"]:
         inc_by[tuple(it.get("window", []))] = inc_by.get(tuple(it.get("window", [])), 0) + 1
-    vrows = []
+    vrows, activatable = [], {}
     from health_index.deploy import activation
     cur_rec = next((m for m in h["models"] if m["id"] == cur), None)
     for m in h["models"]:
@@ -3030,10 +3101,16 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
                             policy_snapshot=acc.get("policy"))
         pending = bool(m.get("pending_activation")) and not m["deleted"] and not p["deleted"]
         act = (_activation_panel(m, pid, where="history", actor=actor) if pending else "—")
+        if pending:
+            activatable[m["id"]] = _panel_allowed(act)
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
                               html.Td(str(m.get("golden_range"))), html.Td(accs), html.Td(fwer),
                               html.Td(wb.shown_time(m.get("created_at")) or "未記錄"), html.Td(m.get("created_by", "")),
                               html.Td(act)]))  # G2 V3：紀錄時間換台灣時間，不印原始 ISO
+    if not p["deleted"]:  # 步驟條「⑤」的按鈕文字用上面版本表「啟用」欄同一個判斷（activatable）
+        head.append(wb.lifecycle_bar(wb.lifecycle_steps(pid, models=h["models"], current_model_id=cur, head=bound,
+                                                        activatable=activatable)))
+    head.append(wb.version_timeline_view(rows, bindings_error=bindings_error, head_unresolved=unresolved))
     shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
         (m for m in reversed(h["models"]) if not m["deleted"]), None)
     diff_notes = _policy_diff_notes(shown.get("acceptance"), policy.line_ref(p)) if shown else []
@@ -3051,11 +3128,36 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
                         html.Tbody(arows)], style={"width": "100%", "fontSize": "12px", "borderCollapse": "collapse",
                                                    "marginTop": "10px"})
     return html.Div(head + [
-        html.Div("模型版本（含驗收快照——判斷是否該回退）", style={"fontWeight": 500, "marginTop": "12px"}), vtable,
+        html.Div("模型版本（含驗收快照——判斷是否該回退）", id="hist-versions",
+                 style={"fontWeight": 500, "marginTop": "12px"}), vtable,
         *diff_notes,
         html.Div(f"服役期事件：{len(h['incidents'])} 件", style={"fontSize": "13px", "color": "#51607a", "marginTop": "10px"}),
         html.Div("稽核 log（log 存取）", style={"fontWeight": 500, "marginTop": "12px"}), atable,
     ])
+
+
+def _workspace_bindings(pid):
+    """這條線的工作區版本紀錄（L4 時間軸用；ReplayWorkspace.history，新到舊）。讀不到時拋例外，由呼叫端明講。"""
+    from health_index.deploy.replay_workspace import ReplayWorkspace
+    return ReplayWorkspace(_DATA_DIR).history(_REGISTRY, pid)
+
+
+def _panel_allowed(panel):
+    """版本表「啟用」欄（``_activation_panel``）算好的「能不能啟用」（``activate-meta`` 的 allowed；找不到回 None）。
+    L4 步驟條「去啟用 vN」的文字讀同一個結果，不另算規則，兩處不會說法不一。"""
+    nodes = [panel]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, (list, tuple)):
+            nodes.extend(node)
+            continue
+        nid = getattr(node, "id", None)
+        if isinstance(nid, dict) and nid.get("type") == "activate-meta":
+            return bool((getattr(node, "data", None) or {}).get("allowed"))
+        kids = getattr(node, "children", None)
+        if kids is not None:
+            nodes.append(kids)
+    return None
 
 
 def _restore_box(pid, actor):
@@ -3514,8 +3616,8 @@ def _workspace_evidence_view(it, ev, where="events"):
             wb.notice("這件依資料管理的驗證報告開立",
                       f"報告「{ev.get('report_title') or ev.get('report_id')}」（{it.get('title_prefix') or '離線回播'}）。"
                       f"最嚴重時段（資料時間 {wb.incident_time(it, it.get('detected_at'))}）："
-                      "報告的列號是報告內的列號，這裡不拿別的資料畫參數趨勢、也不重算；逐段證據請到「資料管理 → 驗證與使用版本」"
-                      "查看該份報告。")]
+                      "報告的列號是報告內的列號，這裡不拿別的資料畫參數趨勢、也不重算；逐段證據請到這條線的「模型與版本」分頁，"
+                      "按步驟條的「去驗證」查看該份報告。")]  # L4：原暫寫「資料管理 → 驗證與使用版本」
     if it.get("kind") != "quality":
         body.append(wb.contributor_table(it.get("top_contributors") or []))
     body.append(_evidence_actions(it, where))

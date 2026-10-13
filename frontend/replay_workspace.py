@@ -30,6 +30,12 @@ ORANGE = '#c2410c'  # 與加強檢查「計算上限被調低」相同的橘色�
 _local = local_time  # 資料時間 → 「2026-09-10 15:39（台灣時間）」；與後端錯誤訊息同一寫法
 
 
+def process_options(registry_path):
+    """資料管理「監控製程」的產線選項（登錄損壞時丟 ValueError，由呼叫端決定怎麼說）。catalog 與帶著這條線過去的按鈕
+    （ui-validation、L4 步驟條）共用：Dash 4 的下拉選單在選項還沒到時會把值清掉，帶值過去的按鈕要把選項同一次送出。"""
+    return [dict(label=p['display_name'], value=p['id']) for p in AssetStore(registry_path).list_processes()]
+
+
 def default_range(frame, candidate):
     """預設驗證範圍（2026-10 P0-10，依時間判斷、不看是不是同一份快照）。回傳 (開始, 結束, 說明)。
 
@@ -362,7 +368,7 @@ def register(app, *, data_dir, registry_path, models_dir):
         sources = [dict(label='候選｜' + r['title'] + ' · ' + r['id'][:8], value='candidate:' + r['id']) for r in store.candidates()]
         sources += [dict(label='保留原模型｜' + r['title'] + ' · ' + r['id'][:8], value='report:' + r['id']) for r in store.reports()]
         try:
-            processes = [dict(label=p['display_name'], value=p['id']) for p in AssetStore(registry_path).list_processes()]
+            processes = process_options(registry_path)
         except ValueError:  # 登錄損壞：不整頁錯誤，選項明講（P0-3）
             processes = [dict(label='模型資料無法讀取', value='', disabled=True)]
         return sources, choices(store.snapshots()), choices(store.validations()), processes
@@ -535,7 +541,10 @@ def register(app, *, data_dir, registry_path, models_dir):
         except Exception as exc: return no_update, wb.notice('無法下載', str(exc), 'unknown')
 
     @app.callback(Output('screen', 'data', allow_duplicate=True), Output('dm-action', 'value', allow_duplicate=True),
-                  Output('rv-process', 'value', allow_duplicate=True), Input({'type': 'ui-validation', 'pid': ALL}, 'n_clicks'), prevent_initial_call=True)
+                  Output('rv-process', 'options', allow_duplicate=True), Output('rv-process', 'value', allow_duplicate=True),
+                  Input({'type': 'ui-validation', 'pid': ALL}, 'n_clicks'), prevent_initial_call=True)
     def navigate(clicks):
-        if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get('value'): return (no_update,) * 3
-        return 'data', 'validate', ctx.triggered_id['pid']
+        # 產線選項與值同一次送出（L4 驗證回報：只送值時，第一次進來「監控製程」是空的）；登錄讀不到時只切換模式
+        if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get('value'): return (no_update,) * 4
+        try: return 'data', 'validate', process_options(registry_path), ctx.triggered_id['pid']
+        except (OSError, ValueError): return 'data', 'validate', no_update, no_update

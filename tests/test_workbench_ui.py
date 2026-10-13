@@ -572,10 +572,18 @@ def test_history_rows_show_state_and_activation_by_current_rules(tmp_path, monke
         assert len(buttons) == 1 and buttons[0].disabled is disabled, v
     assert "較新的 v2 已是現役，這個版本不能再啟用" in str(_row(view, 1))
     assert _row(view, 2).children[1].children == "現役" and not _activate_buttons(_row(view, 2))
+    # L4 收尾（驗證回報）：同一頁上方步驟條「⑤」的按鈕捲到這張表，文字沿用這張表「啟用」欄同一個判斷（不另算規則）——
+    # 最新的待啟用 v4 未通過 → 「看 v4 為什麼還不能啟用」，不寫「去啟用 v4」（按了捲下來才發現按鈕不能按）；
+    # v4 刪掉後最新的是可啟用的 v3 → 「去啟用 v3」；改了設定、v3 變成未通過 → 文字跟著變
+    assert "看 v4 為什麼還不能啟用" in str(view) and "去啟用 v4" not in str(view)
+    s.soft_delete_model(f"{p['id']}__v4", by="王工程師")
+    assert "去啟用 v3" in str(ui._history_body(p["id"], 0, 0, "王工程師"))
     policy.update(ui._DATA_DIR, "acceptance_min_windows", 30, by="王工程師", reason="試行")
-    row3 = _row(ui._history_body(p["id"], 0, 1, None), 3)
+    view = ui._history_body(p["id"], 0, 1, None)
+    row3 = _row(view, 3)
     assert row3.children[1].children == "待啟用（未通過）" and _activate_buttons(row3)[0].disabled is True
     assert "至少要 30 段" in str(row3)
+    assert "看 v3 為什麼還不能啟用" in str(view) and "去啟用 v3" not in str(view)
 
 
 def test_settings_list_tells_pending_version_and_its_state():
