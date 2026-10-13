@@ -24,10 +24,9 @@
 
 1. 照 `README.md` §0 核對 git 與使用者資料。
 2. 下一批是 `README.md` §2.2 第一個 ⬜（UI-L2 進行中則接著做或重做 UI-L2）。**有 `specs/` 規格就照規格做**；沒有規格的批次照 `next_batches.md`＋設計章節，動工前先補規格。
-3. 順序：UI-L2 → UI-L3 → UI-L4 → UI-G4 → P1-6 B → P1-6 C2 → UI-G5a → UI-G5b → 17a 補測試與小修 → UI-W → 清理 → T7（T7 先設計）→ P2（先問 `pending_decisions.md` A 的 13 題，再寫規格）。
+3. 順序：UI-L2 → UI-L3 → UI-L4 → UI-G4 → UI-G4b（先設計）→ P1-6 B → P1-6 C2 → UI-G5a → UI-G5b → 17a 補測試與小修 → UI-W → 清理 → T7（T7 先設計）→ P2（先問 `pending_decisions.md` A 的 13 題，再寫規格）。
 
 ## 等使用者的事
 
 - P2 的 13 題（`pending_decisions.md` A）：P2 動工前要先問。
-- UI-G4 的 G4-1、G4-2（`pending_decisions.md` C）：不擋 G4 其餘部分。
 - IT 的 API 規格、11 月 Windows AD、真實資料（`pending_decisions.md` B）。
