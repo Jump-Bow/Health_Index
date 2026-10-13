@@ -25,6 +25,7 @@
 4. 改寫 `checkpoint.md`（目前停在哪裡、下一批是什麼）。
 5. 寫 `docs/devlog/YYYY-MM-DD.md` 一節（做了什麼／驗證／已知限制，照實寫）。
 6. 2～4 可以和該批程式放在同一個 commit，或緊接著一個 `docs(handoff)` commit。
+7. **問了使用者新的選擇、或使用者改了某個選擇**：同時更新 `decisions_log.md` 與獨立的選擇紀錄 `docs/design/user_choices.md`（總表＋各題詳細；寫明在哪裡生效、想改時怎麼做、難易度）。
 
 ### 0.4 用量快用完時（Claude 端規則；Codex 也建議照做）
 
@@ -46,6 +47,7 @@
 | `pending_decisions.md` | 還在等使用者決定的事（P2 的 U1–U11、外部資訊），附選項與建議 |
 | `post_p2_plan.md` | P2 之後的路線圖（尚未設計的項目、需要的輸入、建議順序） |
 | `decisions_log.md` | 使用者所有裁決的原始紀錄，**優先於任何設計文件中不同的地方** |
+| `../design/user_choices.md` | **使用者選擇紀錄（獨立文件）**：問過使用者的每個選擇——選項、使用者的選擇與原話、在哪裡生效、想改時怎麼做、改起來多難；另附 Claude 自行判斷的項目與暫定數值 |
 | `review_report.txt` | 2026-10-06 審查報告（純文字）；P0／P1／P2 編號、D1–D7 的出處 |
 | `next_batches.md` | P1 剩餘各批的範圍、驗收測試編號與行為驗證說明（Claude 每批交給實作者的同一份指示） |
 | `batch_protocol.md` | 每批標準流程（先寫測試→實作→全套測試→型別比對→變異驗證→獨立複審→日誌→commit） |

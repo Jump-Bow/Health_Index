@@ -14,5 +14,6 @@
 | [Health_Index 系統架構心智圖](architecture_mindmap.html) | 歷史架構快照 · 2026-07 v3 |
 | [功能設計 — Health_Index MVP](functional_design.md) | 設計規格，見狀態註記 · 見文件內文 |
 | [需求規格書 — Health_Index MVP](requirements_spec.md) | 設計規格，見狀態註記 · 見文件內文 |
+| [使用者選擇紀錄（哪些可以改、怎麼改）](user_choices.md) | 設計規格，見狀態註記 · 見文件內文 |
 
 > 此目錄由 `tools/build_docs_index.py` 產生；原始文件內容及結論保持獨立。
