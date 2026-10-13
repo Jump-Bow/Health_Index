@@ -12,7 +12,7 @@
 ## 工作樹狀態（若本檔沒有再更新就中斷，照這裡判斷）
 
 - **UI-L3 實作中**（沒有規格，照 `next_batches.md`＋設計 `designs/p1/uiflow_design_final.md` §3、§8.7；Claude 背景工作流程）。若本檔沒有再更新就中斷，工作樹裡 frontend／src／tests 未 commit 的改動是半成品：先看 `git diff`，判斷要接著做還是 `git checkout -- <那些檔>` 後重做（不要直接 commit）。
-- 同時進行（只寫文件，不動程式）：P3 第一波設計（`designs/p3/`）、使用者選擇紀錄（`docs/design/user_choices.md`）；完成前檔案若存在是草稿。
+- P3 第一波設計（P3-1、P3-7、P3-9、P3-10）已完成（`designs/p3/`）；使用者選擇紀錄已完成（`docs/design/user_choices.md`）。
 - 全套測試基線：1754 passed（71f296e）。
 - 新測試原則（使用者 2026-10-14）：不寫與既有測試重複的測試；實作與驗證只跑受影響的測試，commit 前跑一次全套（`batch_protocol.md` §1、§3）。
 
@@ -29,4 +29,5 @@
 
 ## 等使用者的事
 
+- P3 第一波設計的 16 題（`pending_decisions.md` D）：決定前 P3 不動工；不擋 P1。
 - IT 的 API 規格、11 月 Windows AD、真實資料（`pending_decisions.md` B）。

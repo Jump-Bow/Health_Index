@@ -1,0 +1,514 @@
+{
+ "R0.1.1": {
+  "title": "產線主檔（廠→區→線→設備、上線與停用流程）",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "系統現在只能登記「名稱＋示範資料＋區域」，沒有記錄這條線是誰負責、哪一班、多久評一次分，批次產線也進不了總覽。刪除產線時會把還沒處理完的告警自動關掉，而不是先要求交接。",
+  "missing": "(1) 廠→區→線→設備四層階層（現只有選填區域文字＋製程）；(2) 每線的製程型態（連續／批次）、資料連線設定（現只能選內建示範資料集）、評分週期、負責人、所屬班別與通知路由；(3) 固定上線步驟的正式狀態機（現只有 placeholder＝待建模）；(4) 停用時『有未結事件就擋下並列出、須逐件轉交或結案』——現行為相反：自動強制關案；(5) 批次產線無法登錄到產線總覽。",
+  "vreason": "我重新查證所有證據，結論成立。src/health_index/deploy/assets.py:83-102 的 create_process 記錄欄位只有 id/display_name/area/dataset/current_model_id/next_version/deleted/created_at/created_by。我在自己的目錄 scratchpad/p2/R0v 重跑探測腳本，真實輸出為『process record keys: [area, created_at, created_by, current_model_id, dataset, deleted, display_name, id, next_version]』與『statuses after delete: [(INC-0001, closed, process_deleted)]』，稽核紀錄 act"
+ },
+ "R0.1.2": {
+  "title": "變數字典與定義版本（tag、中文名、單位、量程、角色、化驗方法）",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "目前只在匯入時要求填單位，單位對不上就擋下；但沒有一本「儀表字典」記錄位號中文名、量程、屬於哪台設備，也沒有地方登記「換儀表、校正、改化驗方法」。這代表儀表一換，系統可能把它當成製程飄移來報警。",
+  "missing": "沒有獨立的變數字典：缺來源 tag 主檔、中文名稱、所屬設備、物理量程（且量程檢查未接線）、X 子角色（被控／操作／擾動／指示）、歷史庫擷取設定、Y 的化驗方法／實驗室／分析儀；沒有『定義版本＋生效時點』（換儀表、校正、改化驗方法無處登記），因此無法在定義變更時把該變數降級排除；沒有可核准的確定性換算式；沒有字典修改權限；模型卡不列各變數定義版本。",
+  "vreason": "結論成立，而且只是很薄的 PARTIAL。data_workspace.py:94-96 規定 X 必填單位，:183-186 單位不一致時阻擋。但『模型訓練時的單位』是使用者每次檢查時自己填的（declaration.model_units），模型本身沒有保存單位；candidate_workspace.py:159 也是拿這份宣告來比對。sanity_check 在 src 與 frontend 沒有任何呼叫端，只有 tests/test_dqi_x.py 在用，所以量程檢查確實沒接上。tag_map_for（demo.py:543-553）是 NOT VERIFIED 的檔案 stub。全庫找不到變數中文名、設備或量程字典。範圍：§3.1 Source（量項與單位）、§6.3『記錄確定性轉換』都已宣告，屬 M1–M3。"
+ },
+ "R0.1.3": {
+  "title": "產品階層（族→等級→配方版本）與換線層級宣告",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "系統只認一個「產品代號」，沒有「產品族、等級、配方版本」的分層，也不能每條線自己決定「換等級算不算換線」。所以 A1→A2→A1 這種情況，系統無法照現場習慣判斷要不要進入回歸觀察。",
+  "missing": "沒有產品族→等級→配方版本的登錄；每條線無法宣告『哪一層切換算換線』與『參照建在哪一層』；模型卡沒有『等級合併、靈敏度較低』揭露；未登錄等級沒有明確的『範圍未定義』狀態（只在單次檢查時被排除）；回歸觀察期判定寫死在 grade 層且不含維修型。批次路徑（批次精靈／簡易流程）完全沒有產品維度。",
+  "vreason": "結論成立，但實作很薄，接近 ABSENT：只有一層 GRADE_LABEL（interface.py:37），產品階層與每線宣告完全不存在。health.py:419-439 的 detect_reentry_campaigns 只有 api/server.py 在呼叫（:109,150,294,321,395），舊前端 frontend/app.py 才顯示回歸段。demo_app.py:52-53 的 clean_reentry 是依示範資料的真值區段上色，不是依產品階層判定。grep 配方／recipe 只命中 adapters/indpensim.py 與 deploy/lifecycle.py 的註解。因為『單一產品維度＋依產品切段＋grade 層回歸判定』確實存在，所以維持 PARTIAL。範圍：§3.1 Target 含『產品／配方』，§6.3 也有提，屬 M1–M3。"
+ },
+ "R0.1.4": {
+  "title": "與正式環境隔離的練習環境",
+  "status": "PARTIAL",
+  "scope": "NOT_MENTIONED",
+  "plain": "技術上可以另外開一套獨立資料夾給新人練，但系統本身沒有「練習模式」，畫面也不會標「練習」；一鍵示範訓練的結果會跟正式分析存在同一個清單裡。",
+  "missing": "沒有『練習 vs 正式』的環境概念：沒有練習模式開關、畫面上沒有『練習』標示、練習產生的候選／事件／處置標記不會被隔離出誤報統計與報表（目前也還沒有正式環境可比）；示範訓練結果會混入同一份歷史分析清單。",
+  "vreason": "結論成立。demo_app.py:46,49,1535 可以用環境變數另開一套獨立實例和資料目錄，這符合需求允許的『獨立實例＋獨立資料目錄』做法，所以算 PARTIAL，不是 ABSENT。但隔離要兩個變數都設才完整：只設 HEALTH_INDEX_MODELS_DIR 的話，_DATA_DIR 仍預設寫到專案 data/workspace（demo_app.py:49）。畫面上沒有『練習』標示，workbench.py:132-137 標的是『歷史資料／模擬』。示範訓練有 demo=True 旗標（batch_onboarding.py:204），但 save_analysis（batch_analysis.py:74-92）沒有保存這個旗標，所以示範結果會和正式分析混進同一個清單。grep 練習／practice／sandbox 在 frontend、src 與 docs/design"
+ },
+ "R0.2.1": {
+  "title": "角色 × 動作權限矩陣",
+  "status": "ABSENT",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "系統沒有帳號和權限，誰都可以刪產線、關告警、換模型，只靠自己輸入的名字留紀錄。設計文件明說權限不在這次範圍。",
+  "missing": "整個權限矩陣不存在：沒有登入與身分、沒有值班／現場工程師／模型負責人／主管／系統管理者等角色、沒有任何動作的授權檢查（刪製程、關案、套用、回退皆無限制）、沒有自核標記、沒有契約測試。",
+  "vreason": "我試著找被漏掉的實作，沒找到。我在 src、frontend、tools 搜尋 auth/token/login/permission/rbac/role/權限/核准/approve，命中的只有欄位角色（data_workspace.py:89-103、adapters/dataframe.py:243）、replay_workspace 的模型角色（reference/candidate），以及批次精靈的快取 token，都和授權無關。全系統沒有任何角色或動作檢查；套用與回退（replay_workspace.py:76-80）只要自填執行人。範圍：data_model_lifecycle.md:37 明確把權限排除在本 MECE 之外，判為 DECLARED_NOT_DONE。"
+ },
+ "R0.2.2": {
+  "title": "每線每班的通知路由（當班、升級鏈、代理、無人接收事件）",
+  "status": "ABSENT",
+  "scope": "DEFERRED_M4",
+  "plain": "目前系統不會把告警送給任何人，也沒有「這條線這一班該通知誰、找不到人再找誰」的設定，設計上排到最後階段（M4）才做。",
+  "missing": "沒有每線／每班的當班負責人、升級鏈、休假代理設定；沒有一鍵測試發送與結果紀錄；沒有收件人停用或升級鏈為空時的『無人接收』系統事件；沒有路由修改稽核。",
+  "vreason": "結論成立，但審查者漏了一個相關實作：src/health_index/deploy/alarms.py:127-163 有 AlarmSink 協定、ConsoleSink／FileSink 和 dispatch(only_persisted)，是一個通用的告警輸出出口。它沒有收件人、產線、班別、升級鏈或代理的概念，所以不改變 ABSENT 的判定，只能算未來接通知的掛點。notify.compose_notifications 只有 batch_avm/lifecycle.py:148,179 在呼叫，而 batch_avm.lifecycle 沒有被 frontend 或 deploy 匯入，這點我也確認了。範圍：§10 M4『通知串接另按既定優先序』加上 :37 的排除，判為 DEFERRED_M4。"
+ },
+ "R0.3.1": {
+  "title": "UTC 計時與班別日曆",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新的資料管理會把時間統一換成國際標準時間存起來，但告警紀錄還是用電腦本機時間；系統完全沒有「班別」的概念，所以無法算「每班誤報幾次」或做交接班摘要。",
+  "missing": "沒有班別日曆（每班起訖、夏令時班長）；所有『每班／上一班／每週』統計與換算都不存在；事件與名冊時間仍是本機時區，未統一 UTC；畫面沒有『依使用者設定時區顯示並標時區』的功能（新工作區固定顯示 UTC，舊頁面顯示本機時間）。",
+  "vreason": "結論成立。data_workspace.py:61-77 的 _clock 對沒帶時區的時間要求指定時區，再 tz_convert('UTC')。events.py:69,72-80 與 assets.py:27-29 用 datetime.now().astimezone()，存的是本機時區加偏移量的時間；有偏移量所以不會含糊，但不是一律 UTC，這和需求不符。grep 班別／shift／交接，命中的只有 pandas 的 .shift()，沒有班別日曆。範圍：時區屬於 §3.1 Source 與 §6.3（M1–M3）；班別日曆在設計文件中完全沒提。"
+ },
+ "R0.4.1": {
+  "title": "單一狀態表（狀態代碼→文字、顏色、圖示；主狀態＋徽章）",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "畫面大致做到「沒分數不會顯示成綠燈」，而且每個燈號都有文字；但同一個狀況在首頁叫「無法判斷」、在產線頁叫「資料源不可得」，顏色和字分散在好幾個檔案裡各寫各的。也還沒有「回歸觀察中」「維修中」這類小標籤。",
+  "missing": "沒有單一狀態表檔案，至少 4–5 套狀態文字與色碼各自定義，同一狀態在不同頁名稱不同；主狀態缺『注意』『降級評分（附排除的 tag）』『未監控（附原因：無參照／建立基準中／僅有試用參照）』；完全沒有附加徽章（回歸觀察期、需重驗、靜音中、維修窗中、追趕中）；沒有『色碼只能出現在狀態表』的靜態檢查與灰階驗收。",
+  "vreason": "我重跑 probe_r041.py，真實輸出為：『無法判斷 workbench.overview: True | fleet.line_cards: True』、『資料源不可得 workbench.overview: False | fleet.line_cards: True』、『待建模 workbench.overview: False | fleet.line_cards: True』。所以同一個資料不可得的製程，首頁只說『無法判斷』，產線頁同時出現『資料源不可得』和『無法判斷』兩種說法。顏色也各寫各的：fleet.py:19 待建模是 #b26a00、資料不可得是 #888；workbench.py:8-9 的 AMBER 是 #946200、GRAY 是 #637080；workbench.css 的 data_unavailable 用 #4b5a6b。demo_app.py:"
+ },
+ "R0.4.2": {
+  "title": "操作慣例表（按鈕命名位置、不可逆動作二次確認、步驟指示、手機可用、就地說明）",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "建模精靈有「第幾步／共幾步」和說明，換模型前也要先預覽、打勾、寫理由；但刪除產線按一下就刪，沒有跳出確認視窗。同一個功能在不同頁面按鈕名字不一樣，使用者要重新認。",
+  "missing": "沒有單一慣例表（按鈕名稱與位置未統一，同一動作至少 2–3 種叫法）；沒有共用確認元件，刪除／關案等不可逆動作沒有寫出影響的二次確認；沒有 DOM 盤點與『不可逆端點只能經確認元件觸發』的契約測試；375px 下事件頁認領未驗證。",
+  "vreason": "結論成立，但有一處描述要修正：刪除製程不是『一按即刪』。workbench.py:216-217 要先展開『移除…』，裡面寫著『移除會隱藏製程並關閉其未結事件』，再按『移除此製程』，等於有一道寫出影響的兩段式揭露。不過這不是共用確認元件，也沒有輸入確認；grep ConfirmDialog 或 confirm( 在 frontend 都是 0。關案（workbench.py:245-251）沒有確認框。套用／回退（replay_workspace.py:66-80）有預覽、勾選和理由，但是那一頁自己刻的。按鈕命名不一致的情形我也確認：workbench.py:222 叫『驗證／更換／回退』、:224 叫『換資料／驗證版本』。workbench.css 有 7 處 @media(max-width:760px)，但手機版沒有自動化測試。"
+ },
+ "R0.5.1": {
+  "title": "政策數值集中參數表（版本、核准人、生效時點、待裁定標 BLOCKED）",
+  "status": "PARTIAL",
+  "scope": "NOT_MENTIONED",
+  "plain": "偵測用的參數大多集中在一個設定檔，但「誤報上限、告警嚴重度怎麼分」這類要主管拍板的數字，散在好幾個程式裡寫死，也沒有記錄誰核准、何時生效。",
+  "missing": "沒有帶版本、核准人、生效時點的政策參數表；准入上限、嚴重度分級等分散在多個檔案寫死；靜音、升級、回歸觀察期、資料中斷、保存與備份等政策值根本不存在；沒有『引用待裁定數值的驗收列為 BLOCKED』機制；修改不產生新版本也不寫稽核；事件與模型卡查不到當時引用的政策版本。",
+  "vreason": "結論成立。config.py 是單一的 frozen 超參數設定，沒有版本、核准人和生效時點的欄位（grep version/approv/核准 為 0）。acceptance.py:106,109（target_fpr=0.05、spc_blind_max=0.15）、events.py:60-64（0.6/0.45）、demo.py:790（0.45/0.6）都寫死在程式裡。有一點可補充：candidate_workspace.py:210 封存候選時會用 config=asdict(model.config) 存下完整設定，所以候選紀錄查得到當時用的數值；但這是快照，不是有版本的政策表，事件也沒有引用。範圍：設計文件只在 :371 提到『上線前再確認誤報／漏報成本』，沒有政策參數表的治理，判 NOT_MENTIONED。"
+ },
+ "R1.1.1.1": {
+  "title": "匯入／接入驗收（結構與語意檢查、整批拒收、去重、不留半成品、驗收報告）",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "匯入檔案時，系統會擋下缺欄、非數字、時間重複或倒序、空白標籤，同一個檔案重複匯入也不會重複算，寫到一半當機也不會留下殘檔。但系統沒有一份「儀表字典」，所以單位填錯（例如數值整個放大 100 倍）或出現 -9999 照樣收下、不會提醒；批次資料則根本沒有匯入檢查，只能用內建示範資料。",
+  "missing": "沒有變數字典（R0.1.2）：不檢查 tag 對應、物理量程、擷取設定、定義版本，所以單位換錯（×100）與 -9999 照收；缺欄與時間亂序的錯誤訊息沒指名欄／列；拒收時不留驗收紀錄（只有畫面錯誤字串），接收報告也沒有『剔除數與原因』；批次資料完全沒有匯入／驗收入口；PI/LIMS 自動接入不存在。",
+  "vreason": "我在自己的暫存目錄 p2/R1v 重跑了 probe_import.py，結果全部重現：同一個檔案重新匯入得到同一個 snapshot ID，snapshots 表 1 筆、uploads 表 1 筆；少一個欄位會被拒收，但錯誤訊息只寫『缺少已指定的時間或資料欄位』，沒說是哪一欄；時間亂序或重複時也被拒收，訊息不指出是哪幾列；PI102 乘 100、含 -9999 都被接受，invalid_x 全為 0。引用的行號我已核對（data_workspace.py:76、114-115、133、138-139、281-296、343、414；frontend/batch_wizard.py:56-60、410-413；batch_onboarding.py:17），都正確。結構檢查、人工確認欄位對應、原子封存、相同內容去重確實做到了，但沒有變數字典的語意檢查、沒有剔除數與原因、拒收時也不留驗收紀"
+ },
+ "R1.1.1.2": {
+  "title": "逐變數、逐時段資料效度旗標與資料品質事件",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "儀表卡住不動、或跳出 -9999 這類通訊錯誤碼，系統不會判定成「儀表有問題」：實測卡值 60 筆被當成製程異常發出告警，-9999 則直接混進計算卻沒有任何提示。也沒有地方讓人登記「這支儀表已知故障」。結果是儀表問題會被誤當成製程偏移，現場會白跑一趟。",
+  "missing": "凍結／平線、超量程、尖峰跳變、通訊碼（-9999）偵測未接到任何評分路徑；沒有以旗標形式存在資料上、只剔除壞變數而保留其他變數；沒有指名 tag 的『資料品質事件』；沒有人工宣告／解除已知故障與其紀錄；批次路徑只有建模前參考視圖。驗收條件『卡值 k 週期→資料品質事件且同期無製程事件』實測失敗（反而產生製程告警）。",
+  "vreason": "重跑 probe_validity.py 的結果與審查者一致：TI101 卡值 60 筆時，起點 60 的窗判 pending、90 的窗判 alarm，reasons=['L2','L4']；-9999 所在的窗健康度 0.638、判 healthy，invalid_x 全 0；單一 NaN 讓整窗變成 unavailable（nonfinite_input）。sanity_check 在 src/frontend/tools 都沒有呼叫端（grep 只命中定義處和 mspc.py:69 的註解）。實際有運作的只有『窗內有缺值就整窗不可評』這一項，所以 PARTIAL 只是勉強成立，偏向『幾乎沒有』。範圍：L1 資料效度屬於既有判斷鏈的偵測器；§10 的 M1–M3 表沒有列逐變數旗標，只在 §10.1:283 寫了『缺 X 的完整窗為無法判讀』。"
+ },
+ "R1.1.2.1": {
+  "title": "時間戳 UTC 化、發生／進系統雙時間、重複亂序與時鐘跳動處理、重採樣規則",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "時間會統一換成國際標準時間，原本的時區也有記下來；但遇到時間重複、順序顛倒或日光節約時間的重複小時，系統是整份檔案退件，而不是依規則處理後告訴你處理了幾筆。也沒有記錄每筆資料是「何時進系統」，不同頻率的資料（例如每分鐘與每 5 分鐘）也不會自動對齊。",
+  "missing": "重複、亂序、夏令時採『整份拒收』而非依宣告規則處理並在驗收報告列出筆數與處理方式；沒有逐筆『進系統時間』（只有快照層級 created_at）；不偵測 DCS／LIMS 時鐘不同步（Y 根本未接）；沒有可宣告、可凍結的重採樣規則（平均／最後值／插值），不同頻率來源無法對齊；只支援單一寬表，跨來源對齊不存在；批次路徑靜默重排。",
+  "vreason": "重跑結果相同：亂序、重複的時間都被整份拒收（訊息為『timestamp must be non-null, unique and increasing』，沒有列號）；America/New_York 夏令時重複的小時被拒收；mapping 有保存 timezone=Asia/Taipei，資料只存 UTC；snapshot 的欄位沒有逐筆的進系統時間。data_workspace.py:176 寫明『本版不自動重取樣』。換算成 UTC、保存原時區這兩項有做到；依宣告規則處理異常時間、逐筆進系統時間、重採樣都沒有，所以判 PARTIAL。範圍：M1 的結束條件含『時間與對象分段』，§10.1:281 寫了時區與取樣間隔。"
+ },
+ "R1.1.2.2": {
+  "title": "化驗值 Y 依取樣時刻配對 X、X→Y 時滯、待化驗與未配對清單",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "化驗值要對回「取樣當時」的製程條件，這件事在新的資料管理流程完全還沒接上（化驗欄位只存原檔、不拿來用）。舊的示範畫面雖然會等化驗結果「出來後」才顯示，但建模時沒有考慮製程到取樣點的時間落差，也沒有「待化驗」狀態和「配不上的化驗清單」，品質相關的告警與下鑽因此還不可靠。",
+  "missing": "新資料管理流程完全不處理 Y；UI 實際走的建模路徑沒有『設定時滯』參數，也未凍結於模型；沒有『待化驗』狀態讓 G2/G3 輸出『無法判斷（待化驗）』；沒有缺取樣時刻或配不到 X 的『未配對清單』；沒有『設定時滯 vs 時滯＝0』的建模誤差對照報告；批次測試段的 Y 監控仍用事後才可得的 Y。",
+  "vreason": "已核對：新流程把 Y 只當保留欄位（data_workspace.py:35 RESERVED、139 y_status='not_evaluated'；score_snapshot 的 capabilities 中 quality_y/g1/g2/g3 都是 not_evaluated）。舊示範路徑 demo.py:349-353 用同一列的 X/Y 擬合 YHealthIndex，沒有時滯；時滯估計只在 FastAPI 的 server.py:207-210；batch_wizard.py:314 monitor_y_channel 拿測試區間的全部 c['y']，沒有依可得時間過濾。零星片段散在舊路徑和批次路徑，所以判 PARTIAL。範圍：§10 M4 寫『X／Y 可得性與修訂』，§10.1:286 寫 Y／Ŷ 尚未接入，歸 DEFERRED_M4。"
+ },
+ "R1.1.2.3": {
+  "title": "無觀測不填補、追蹤最後到達時間、資料中斷事件與恢復紀錄",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "缺資料時系統不會偷偷用前一筆補上，缺口所在的時段會標成「無法判讀」，這點有做到。但系統不會追蹤每條產線最後一次收到資料的時間，資料斷線時也不會發出「資料中斷」提醒或記下何時恢復——因為目前只有離線匯入檔案，還沒有連續收資料，儀表板上斷線的產線可能看起來一切正常。",
+  "missing": "沒有逐來源『最後到達時間』；沒有超時產生『資料中斷』系統事件、也沒有自動記錄恢復時間（目前只有離線檔案匯入，沒有持續收資料的程序）；缺口只以計數與分段原因呈現，未存成『無觀測』時段紀錄；一個缺值就讓整窗失效，未做到只排除該變數。",
+  "vreason": "重跑結果：刪掉 30 分鐘資料後 cadence_breaks=1，score_snapshot 的 breaks 在缺口處切段；單一 NaN 讓整窗 unavailable。from_frame 的 ffill 在 src/frontend/tools 中沒有呼叫端（grep 'from_frame(' 只命中定義）。『不填補』確實做到了。逐來源的最後到達時間、資料中斷事件、恢復紀錄，在 src 與 frontend 都找不到（grep 資料中斷／stale／heartbeat／last_ts 沒有結果），所以判 PARTIAL。範圍我同意標 IN_SCOPE，但要說明：已做到的『缺值窗無法判讀』屬 M1（§10.1:283）；缺少的『資料中斷事件』在 codex 文件中完全沒提到（grep 中斷／斷線 只命中任務中斷 :258/285/299），實際上要等 M4 的連續收資料才可能做。"
+ },
+ "R1.1.3.1": {
+  "title": "每個樣本的產線、產品、運轉狀態、campaign 序號與批次 ID／階段／結局標記",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "匯入時可以指定機台、產品、運轉模式（穩定生產／轉換／維修），A→B→A 也會被切成三段、不會把兩段 A 硬接在一起。但沒有自動編生產段序號、沒有「產品族→等級→配方」的分層；批次資料只是「每 N 分鐘切一批」，沒有真正的批號、階段與「正常完成／中止／離規」結果。標籤空白時整份檔案退件，而不是把那段標成「情境不明、無法判斷」。",
+  "missing": "沒有產品族→等級→配方階層（R0.1.3）；沒有『開停車』狀態；沒有自動 campaign 序號（新流程）；沒有逐樣本標籤來源；沒有由配方／工單 tag 自動帶入；標籤缺失時是整份退件，而非把該段標成『無法判斷（情境未知）』；批次缺真實批號、階段與『正常完成／中止／離規』結局欄位，IndPenSim 未接進 UI。",
+  "vreason": "重跑 probe_aba.py：A→B→A 切成 3 段（A 評、B 標 different_product、A 評），沒有 campaign 欄時 campaign_id 全為 'not_provided'。已核對：data_workspace.py:114-115 模式只接受 steady/transition/maintenance，沒有開停車；標籤空白時整份拒收（實測 blank_label REJECTED）。批次只有固定分鐘切出的 pseudo-batch；IndPenSim 有 batch_ids 和 normal/faulty，但 frontend 沒有任何地方引用 indpensim（grep 無結果）。範圍：M1 的『時間與對象分段』加上 §10.1:281 的機台／產品／模式，歸 IN_SCOPE。"
+ },
+ "R1.1.3.2": {
+  "title": "干預事件（維修、停機、換觸媒、原料切換等）的匯入、快速補登與時間軸",
+  "status": "ABSENT",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "完全沒有登錄維修、停機、換觸媒、換原料供應商等「干預事件」的功能，不能從外部紀錄匯入、也不能快速補登，時間軸上看不到。系統最多只能從「運轉模式＝維修」這個欄位知道那段在維修，但不知道做了什麼，「維修後回到 A 有沒有變」這個核心問題因此缺了關鍵線索。",
+  "missing": "整片葉未實作：沒有干預事件資料模型、外部紀錄匯入、≤3 欄快速補登表單、事件類型清單（維修、停機、換觸媒、清洗、改造、設定值變更、原料／供應商切換、計畫停機窗）、時間軸呈現，也沒有定義版本變更自動上時間軸。",
+  "vreason": "我用同義詞再找了一次可能漏掉的實作（停機／maintenance／換觸媒／清洗／setpoint／設定值／供應商／原料／intervention／annotation／註記／備註），範圍涵蓋 frontend 與 src。唯一像的是 frontend/workbench.py:250 的關案原因『已知情境，註記忽略』，但那是告警案件結案時選的原因，不是干預事件登錄；demo_app.py:751 的 annotation 是 campaign 色帶的標籤。確認 ABSENT。範圍：codex 在 §10.1:283 聲明『未供 campaign 時不宣稱已識別所有維修／re-entry 事件』，§6.3:156 要求『沒有維修紀錄時應揭露事件資訊不足』，算是有交代『維修事件辨識沒做』，所以我同意 DECLARED_NOT_DONE。但要注意，干預事件登錄這個功能本身（匯入、快速補登、類型、"
+ },
+ "R1.1.3.3": {
+  "title": "非 A 生產或干預後第一段 A 自動標為「回歸觀察期」",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "「換線或維修後第一段 A 要特別盯」是本專案的核心，但目前只有舊版分析程式能標出「換產品後回到 A」的那一段；維修後回到 A 標不出來，也沒有觀察期多長、到期自動解除。主畫面上的「乾淨回歸」顏色是用示範資料的標準答案畫的，不是系統自己判斷的；新的資料管理流程則完全沒有這個標記。",
+  "missing": "維修／停機後回到 A 不會被標記；沒有記錄觀察期起點與前段內容（B/C 或干預事件）；沒有觀察期長度設定與期滿自動解除；切換層級無法依 R0.1.3 宣告；主工作台與新資料流程都沒有這個標記，只有舊 API／舊前端的產品切換布林旗標。",
+  "vreason": "已核對：health.py:419-439 的 detect_reentry_campaigns 只認『換產品』這種切換，docstring 自己承認抓不到維修型；segment.py:31-37 的 add_campaign_ids 只在換產品時切，維修不會切。呼叫端只有 api/server.py（109/150/294/321/395），舊前端 app.py:84/273/301/552 用 '*' 標示。demo.py:430-437 的 clean_reentry 是用 golden_mask／drift_mask 真值畫的。新流程實測評分點沒有任何回歸欄位。只剩舊 API 的產品切換布林旗標，所以 PARTIAL 偏弱，可以接受。"
+ },
+ "R1.2.1": {
+  "title": "不可變快照（雜湊＋來源指紋）、只引用快照 ID、保存期限與被引用不得清除",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "從新「資料管理」匯入的資料會封存成不可修改的版本，有指紋可以驗證，被偷改會被發現；內容改了會變成新版本，舊版仍可打開。但沒有保存期限、也沒有刪除或清理功能，所以談不上保護「正在被模型或事件引用的資料不能刪」；舊的建模流程和批次精靈也還是用資料集名稱，不是用封存版本。",
+  "missing": "沒有保存期限（R0.5.1）與清除機制；沒有『被試用／現役／可回退版本或未結事件引用者不得刪除、並列出引用者』的保護；沒有刪除權限（R0.2.1）與清除稽核；舊建模、舊重放、批次精靈仍以資料集名稱而非快照 ID 引用資料。",
+  "vreason": "重跑結果：修改一格後重匯得到新快照，舊快照的雜湊不變、仍可讀；直接竄改快照檔後，讀取被拒（『檔案摘要不符，完整性檢查未通過』）；DataWorkspace 沒有任何 delete/purge/retention 方法。replay_workspace.py:174 的 r0 寫 snapshot_id=''；demo.py:964 的 _score_current 仍用 registry.build(model_rec['dataset']) 以資料集名稱取資料。不可變與指紋有做到；保存期限、引用保護、刪除權沒有，所以判 PARTIAL。範圍：§10.1:284 的 SHA256 artifact 與 M1 的快照，歸 IN_SCOPE。"
+ },
+ "R1.2.2": {
+  "title": "晚到、更正資料與情境改判以追加新版本處理並重判",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "補傳或更正的資料匯入後會變成另一個新版本，舊的報告也不會被覆蓋。但系統不知道新版本是在「更正」哪一版、誰在什麼時候為什麼更正，也不會列出哪些既有判斷受影響並重算；事後補登維修、改變告警解讀需要主管核准這類流程也還沒有。",
+  "missing": "新版本不連回被更正的版本，不記錄被誰、何時、因何取代；系統不會列出受影響的判定並重算成第 2 版結論、舊結論也不標『已被取代』；補傳 X 後『無法判斷→有分數、標補算時間』不存在；Y 更正與情境改判（含事後補登維修需核准、事件加註而不刪除）完全沒有。",
+  "vreason": "重跑確認：快照紀錄的欄位只有 created_at/data_path/data_sha256/id/identity/mapping/parse/summary/title/upload_id，沒有取代誰、誰改的、何時、原因。grep supersed／取代／更正／parent_snapshot 在 deploy/*.py 與資料工作區前端都沒有命中資料版本血緣；runner.py:216、234-235 遇到被修改的歷史是拋錯拒絕。只有『新內容就另存新版、舊報告不覆寫』這部分成立，所以 PARTIAL 偏弱。範圍：§6.2 是設計，§10 M4 列『X／Y 可得性與修訂』，§10.1:286 寫明 M2–M4 未完成，歸 DEFERRED_M4。"
+ },
+ "R2.1.1": {
+  "title": "每個基準版本要講清楚適用範圍（產線×產品×類型×連續/批次×變數），範圍外拒評",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "現在系統只靠工程師自己勾『我確認這是同一產品』，若填錯產品，A 產品的模型照樣拿去評 B 產品，會亂叫或誤以為有在監控；而且還沒分清楚『這是哪種基準、連續還是批次、哪個季節』。",
+  "missing": "範圍鍵缺『參照類型』『資料型態』『變數定義版本』『運轉區域』四個維度；跨產品/跨產線借用參照由系統拒絕（目前靠人工宣告，宣告 B 就能拿 A 模型評 B；舊路徑更直接評全部產品）；G1 Y 歷史基準與 campaign 間距離分佈沒有成為有版本 ID 的參照；『未監控（已累積 a/b）』與『可建模』待辦；以範圍鍵（而非製程 ID）保證現役唯一的性質測試。",
+  "vreason": "我重新查過一次，結論不變。score_snapshot（src/health_index/deploy/data_workspace.py:170-221）從頭到尾只用到 bundle.x_columns、window、config；沒有任何地方拿 bundle.product 去比對宣告的產品，資料只依操作者宣告的機台／產品切段（:187-189、:212），所以填『產品 B』就能拿 A 的模型去評 B。舊路徑 demo.py:906-910 把 product 設成 stem＝'procid__vN'，其實是模型編號，不是產品。目前真正擋得住的只有幾樣：模型欄位要一對一指定（:178-181）、每個製程同時只有一個現役（assets.py:123；replay_workspace.py:23-26 的 PRIMARY KEY(namespace,process_id)）。所以判 PAR"
+ },
+ "R2.2.1": {
+  "title": "一筆『正常樣本』怎麼算依製程型態而定，樣本不夠就拒建並講缺多少",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "連續製程十萬筆資料可能只等於幾十筆真正獨立的資料，系統沒有算這個，資料太少時大多只給警告照樣建模，上線後容易亂報；批次只看每批平均和波動，批內參數之間關係變了會看不到，這點只寫在報告註記裡。",
+  "missing": "連續製程考慮自相關的有效樣本數（估算與顯示）；以有效樣本數而非原始列數做建模門檻，且核心 fit 與舊精靈路徑也要拒絕（60×50 目前會建成）；批次以對齊整批軌跡為樣本的建模路徑接入 UI（IndPenSim 目前到不了精靈）；摘要特徵盲區標籤需出現在模型卡與告警頁；『宣告盲區 vs 實測』可證偽測試；Y 校準筆數不足時存成『不可上線』；模型資訊卡缺製程型態、分析單位、n、有效 n、p、Y 筆數、未完成批是否評分。",
+  "vreason": "我自己跑了探針（scratchpad/p2/R2a_verify/probe_n.py）。實際輸出：HealthIndex().fit(60×50) 成功，只出 DQIxGate degraded 警告（r=24）；fit_batch_model(6×50) 成功，degraded=True、r=2，也只有警告。在 src 與 frontend 用 grep 找『有效樣本|effective sample|n_eff』，結果為 0。候選路徑的最低列數是原始列數 max(3w, min_samples_per_dim×p, 30)（candidate_workspace.py:170、:190-192），沒有考慮自相關；codex 文件 §10.2 也自承這『不構成可靠性保證』。批次的盲區揭露只出現在 batch_analysis.py:29-30（已保存報告頁）。精靈的 _eligibil"
+ },
+ "R2.2.2": {
+  "title": "工程師圈選正常基準段：看得到產品色帶與事件、自動排除換線維修、檢查代表性與前後一致",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新的資料管理流程有要求填核對人、確認穩定與品質合格，也會擋掉跨產品的段；但舊的『新增監控製程』精靈可以把換線段一起圈進正常基準，也不用確認品質、不記誰圈的。兩條路都沒有檢查這段夠不夠有代表性、前後是否一致。",
+  "missing": "圈選畫面疊上干預紀錄與已知事件；『沒有未結事件』檢查；舊精靈路徑自動排除換線/維修/他產品並列出排除時數（目前整段照收）；工作區路徑是整段拒絕而非自動排除後列數；代表性摘要（占可用正常量比例、涵蓋 campaign 數、月份與負載範圍）與下限警示；連續與批次的前後段同質性檢定（趨勢、階躍、離群）及不過時強制填理由；批次依結局自動排除中止/離規批並列各原因排除數；版本保存擬合段與校準段的時間範圍；舊路徑須記錄選取人與確認依據。",
+  "vreason": "兩條路的狀況都重查過。舊路徑：golden_arg_from_spec（demo.py:108-131）把 range 原樣傳下去，dataframe.py:131-137 把區間整段設成 True，沒有排除換線或其他產品；build_model_for_process 的預設 by='未具名'（demo.py:892），demo_app.py:854-855 呼叫時也沒傳 by。工作區路徑：candidate_workspace.py:193-201 遇到跨產品、非穩態、跨 campaign、有缺口、缺值、常數欄會整段拒絕（不是自動排除），:221-222 要求勾選穩態與合格並填核對人與依據。候選預覽（frontend/candidate_workspace.py:204-226）只畫單一參數的灰線，加上訓練／比較兩個色框，沒有產品或狀態色帶，也沒有事件疊圖。批次 golden_elig"
+ },
+ "R2.2.3": {
+  "title": "選變數時看得到位號、中文名、單位、所屬設備，並自動排除不該當 X 的欄位",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "選要監控的參數時，畫面只看得到像 xmeas01 這種代碼，看不到『反應器出口溫度 TI-301』這種現場名稱，也不能一次勾整台設備；把品質量測勾成參數會被擋，但批號、計數器、幾乎不動的儀表或跟品質幾乎一樣的欄位都擋不住。",
+  "missing": "變數字典（位號、中文名稱、單位、所屬設備、物理量程、X 子角色）並在選變數畫面呈現；依設備一鍵勾選；自動排除 ID/計數器/時間衍生欄、近常數欄與 Y 的直接代理，並在建模報告列出被排除變數與原因；與 Y 相關係數過高的 X 警示；舊精靈與批次精靈也要套用同一套阻擋規則（目前只有資料管理匯入擋 Y 當 X）。",
+  "vreason": "normalize_frame（data_workspace.py:84-94）會擋三件事：X 和時間／機台／產品／模式／campaign／Y 等角色欄重疊、X 和保留欄重疊、X 沒填單位。除此之外沒有其他排除規則：沒有近常數、ID 型、計數器、Y 代理的檢查。候選路徑只擋 ptp==0（candidate_workspace.py:200-201）。在 src 與 frontend grep『中文名|位號|設備別|字典|equipment』，都沒有找到任何變數字典的實作。所以判 PARTIAL。補充一點：舊精靈與批次精靈的 X 清單由 adapter 預先定義，Y 結構上本來就選不到；所以『舊路徑也要擋 Y 當 X』這項缺口，實際風險比 mapper 寫的小，但近常數與代理照樣擋不住。範圍判 IN_SCOPE_M1_M3：§10.1 宣稱已提供欄位角色與 X 單位。但字典、中文名、設備、"
+ },
+ "R2.2.4": {
+  "title": "建模是一條現場工程師能自己走完、可中斷續做的導引流程，有三種入口且不動現役版本",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "現在建模做到一半如果重新整理網頁或重開系統，進度就沒了要重來；舊的『更換模型』一按就直接換掉正在用的模型；也還沒有『這個告警其實是新的正常狀態，直接拿來重建基準』的按鈕。新的資料管理流程倒是做到『先建候選、不動現役、會記來源版本』。",
+  "missing": "『接受為新常態』入口（含預填事件後時段與來源欄記事件編號）；衍生入口的『改參數』與『儀表校正偏移修正』；外部 CSV 資料從零新建連續模型；伺服器端自動保存進度、關瀏覽器或重啟後回到原步驟；草稿擁有者、他人唯讀、移交留紀錄；舊精靈『更換模型』改為只產生候選、不直接換現役；把選資料→圈基準→選變數→建立→驗收證據→送審串成同一工作區的固定步驟。",
+  "vreason": "我確認了幾件事。舊精靈的建模走 build_model_for_process，最後呼叫 record_build，會直接把 current 改到新版（assets.py:123）；只有已綁工作區版本的製程會被擋（demo_app.py:848-849）。工作區的衍生入口只產生 status='candidate'（candidate_workspace.py:250-252），而且 plan 會記錄 reference 和 reference_report_id。在 src 與 frontend grep『新常態|new_normal』，結果為 0。批次的進度存在模組層級的 dict（batch_wizard.py:44-51），連續精靈的 dcc.Store 沒有設 storage_type。mapper 漏掉一點：有『同一工作階段內』的續做。demo_app.py:168『繼續上次的"
+ },
+ "R2.3.1": {
+  "title": "上線前在沒用過的正常資料上量誤報",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "舊的建模精靈會拿你圈的正常段後半段測一次誤報，太高就不准存；但新的『資料管理』換版流程完全不算誤報，批次流程也沒算。報告沒有換算成『每週大約會誤報幾次』，主管簽核時看不出上線後會被吵幾次。",
+  "missing": "(1) 驗收段不是獨立、經確認正常且含『乾淨換線後回歸期』的資料，只是同一圈選段的後半，且只能用內建示範資料集（不能用匯入資料）；(2) 報告未並列選段內與驗收段誤報率及各自樣本數、時間範圍、時間外推/內插標示；(3) 未換算成每班/每週預期誤報次數，首屏沒有『正常運轉下每週約誤報幾次』；(4) 沒有驗收段時應顯示『代表性未驗證』——新工作區路徑只寫『未知』、批次路徑完全不算；(5) 首屏術語靜態檢查與可用性測試皆無；(6) 新工作區換版路徑（目前主要換版入口）完全沒有驗收段誤報率。",
+  "vreason": "我照每一行重新核對過，證據都對得上：acceptance.py:24-32 把圈選段切成前後兩半，:150-152 遇到無法判讀的窗就拒絕驗收，demo.py:918-921 只要誤報超標就硬擋不存檔，replay_workspace.py:134 的效能欄一律是 None。我想推翻成 ABSENT 但推不倒，因為舊精靈確實會在沒參與擬合、時間較晚的後半段量誤報，而且有一道會擋的關卡。不過這個證據比審查者描述的更弱。我實際跑 TEP，驗收段只有 300 列，切成 60 列一窗只有 5 個窗，0/5 就判定『PASS：可部署』。5 個窗的 0% 誤報，統計上撐不起『≤5%』的保證，畫面也沒顯示樣本數。另外驗收段不是『經確認為正常』的資料，只是使用者圈選段的後半，也不含換線回歸期。新的工作區換版路徑與批次路徑則完全不算誤報。範圍判定：§7.3（設計文件 :186-187）、§10.1（:286"
+ },
+ "R2.3.2": {
+  "title": "上線前證明真的抓得到隱性偏移",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "只有用內建示範資料（事先標好異常段）時，舊精靈才會顯示『抓到幾成已知異常』；用自己匯入的資料就一律寫『未知』。沒有『要偏多大、偏多久才抓得到』的表，也沒有在同樣誤報條件下跟傳統管制圖公平比誰先發現。",
+  "missing": "(1) 無共用注入產生器把『每支儀表都在規格內的多變量偏移』與『X→Y 映射偏移』注入到此版本自己的資料；(2) 與單變數 SPC 的比較不是誤報率對齊下的偵測延遲（只有 3σ 越界比例的粗略盲測旗標），無提前時間中位數；(3) 無最小可偵測偏移表（步階、0.5σ 緩慢斜坡的大小/時間/機率）；(4) 拿不出證據時沒有『偵測力未驗證』標示（舊精靈直接省略、模型卡不存在）；(5) 只對內建示範資料集有效，匯入資料、新工作區路徑、批次路徑皆無。",
+  "vreason": "我重新核對：acceptance.py:159-173 的『抓得到』只看已知異常段的告警窗比例是否 >0.5。跟 SPC 的比較只是 3σ 越界比例相減後是否 <0.15，不是在相同誤報率下比誰先發現。我用 grep 找注入產生器、最小可偵測、ARL、提前量，只找到 adapters 內各資料集自己的 _inject_*（tep.py:107、ccpp.py:80、steel.py:77），都不是套在『此版本自己資料』上的共用產生器。validation/benchmark.py 在 src/frontend 的 runtime 沒有被 import。我想推翻成 ABSENT，但舊精靈在內建 TEP 上確實會顯示『抓到 100% 已知異常』，算有部分成立，所以維持 PARTIAL。範圍判定：§7.3（:188 沒有偏移真值不能驗 recall 與是否早於 SPC）、§10.3（:309）、"
+ },
+ "R2.3.3": {
+  "title": "新舊模型在同一段資料上並排比較",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新候選和原模型確實會放在同一份資料、同一段時間並排比，設定不同還會拒絕比；但只告訴你『有幾段判斷不同』，沒列出換版後哪幾次告警會消失或多出來，也沒比誰提早發現。比的對象是原登錄模型，不一定是首頁目前正在用的版本。",
+  "missing": "(1) 只給『判斷不同的窗數』，沒有『換版後會消失或新增哪幾件告警、發生時間』的差異清單；(2) 沒有驗收段誤報率（資料未確認正常，只能稱告警比例）、沒有偵測提前量；可判時間比例僅以無法判讀窗數間接呈現；(3) 比較對象是原登錄模型而非目前現役（使用中）版本；(4) 批次模型完全沒有新舊並排比較。",
+  "vreason": "我重新核對：candidate_workspace.py:259-291 compare 用 plan 鎖定的同一快照、同一比較列評分，資料不符或設定不同就拒絕。_summary（:54-70）只給共同可判讀窗數、各自告警窗數與比例、判斷不同的窗數，沒有事件層級的差異清單，也沒有提前量。UI（frontend/candidate_workspace.py:88-140）多了一張兩條健康度曲線的疊圖，可以逐點 hover 看 X 觸發，但這不是『換版後會多報或少報哪幾件事件』的清單。比較對象方面：candidate_workspace.context 的參照模型一定來自 M1 報告所選的登錄模型（registry），候選不能再當參照，所以若首頁現役是工作區綁定的候選 r1，下一個候選仍是跟原登錄模型比，不是跟現役比。批次路徑沒有這個功能。範圍判定：§10 M2 的『與原版在同一比較集查看差異"
+ },
+ "R2.4.1": {
+  "title": "模型版本只有一套清楚的狀態規則",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新流程有『候選→驗證→套用→退回』，也防兩人同時改、重開機不跑掉；但沒有『試用』『需重新驗證』『退役』這些狀態，而且舊建模精靈一建好就直接變成正在用的版本，系統裡同時有兩套『目前版本』。新流程套用的版本只是離線回播畫面，不會開告警。",
+  "missing": "(1) 沒有單一狀態機與合法邊表：缺『已驗證（R2.3 證據齊全）』『試用』『需重驗』『非現役』『退役』狀態，也沒有逐一驗證合法/非法轉移的契約測試；(2) 試用（影子事件）、需重驗（照常開事件並帶標記、給負責人待辦）行為皆無；(3) 舊精靈與新工作區兩套現役來源並存，舊精靈仍『建好即現役』，違反『任何建立入口只產生候選』；(4) 工作區現役版本不評分、不開事件、不推播（僅離線回播），『生效時點』只對畫面有效；(5) 各轉移邊無權限控管；(6) 綁定以絕對路徑為鍵，搬移資料目錄後綁定靜默失效（F4）。",
+  "vreason": "我重新核對：replay_workspace.py:262-274 用 BEGIN IMMEDIATE 加 expected_revision 做樂觀鎖，:211 只有 technical_ready 的報告能啟用，:24-26 有 replay_heads 持久化；test_replay_workspace.py:82-92 驗證兩人同時提交只有一個成功。所以『候選→驗證→啟用→回退』這條路有實作。但沒有單一狀態機：試用、需重驗、退役都不存在。舊精靈對還沒綁定的製程仍是 record_build 建好就設成現役（assets.py:104-128 的 :120 p['current_model_id']=mid），這直接違反 codex 自己在 §9.2（設計文件:248）寫的『不保留建立就自動切 current 的副作用』。工作區的現役版本只是離線回播，不開事件（demo_app.py"
+ },
+ "R2.4.2": {
+  "title": "換上現役前要過關卡並由別人核准",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "舊建模精靈有一道『誤報超過 5% 就不准存』的關卡；新的換版流程只檢查資料能不能算，效能不知道也能套用。兩條路都沒有『建模的人不能自己核准』、例外放行要寫理由、試用期滿再轉正的機制，同一個人建模又自己套用，系統照樣接受。",
+  "missing": "(1) 兩條路徑各有一半：舊精靈有誤報上限卻無核准流程；新工作區有核准紀錄卻無效能門檻（效能未知照樣可啟用）；(2) 無『R2.3 證據齊全』檢查與最低偵測力要求；(3) 無『核准者不得是建模者本人』與『自核』勾選標記；(4) 無例外放行（理由＋放行人）；(5) 無試用期與期滿待辦（影子事件率 vs 預期、轉正/退回）；(6) 准入上限數值仍屬待使用者裁定（NOT VERIFIED）。",
+  "vreason": "我重新核對：舊精靈的 demo.py:918-921 是誤報上限硬擋，但這道關卡的實際樣本只有 5 個窗（實測），而且舊路徑沒有任何核准步驟。新路徑 replay_workspace.py:211 只看 technical_ready，:233-235 核准只要求勾選確認、加上任意填寫的執行人與理由，沒有比對建模者。codex 自己的測試夾具就是由同一個 actor='engineer' 建立、驗證、套用，而且通過（tests/test_replay_workspace.py:26、:39），等於自核被測試當成正常情境。我想推翻成 ABSENT：三項條件沒有任何一條路徑同時滿足其中兩項。但兩條路各有一塊零件（誤報上限、核准紀錄綁在證據上），所以維持 PARTIAL。範圍判定：設計文件 :37 把『權限』列為範圍外的支援能力，:309 明說不給正式驗收 PASS，§11 :332『候選退步應"
+ },
+ "R2.4.3": {
+  "title": "出狀況時能快速退回舊版本",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新流程可以選歷史版本一鍵退回，不重新訓練、會先核對檔案沒被改過，歷史紀錄也不改寫；但任何人填個名字就能退，退完不會通知模型負責人去複核，也沒有逾時升級。舊精靈則是刪掉現役模型就自動跳回最高版，不是指定退回。批次模型沒有退回功能。",
+  "missing": "(1) 回退後沒有給模型負責人的複核待辦、沒有時限與逾時升級給主管；(2) 無角色權限（任何人填名字即可回退）；(3) 工件遺失/雜湊不符時只拋錯，不產生系統事件；遺失檔時拋的是原始 FileNotFoundError；(4) 『下一個評分週期生效』只對離線回播畫面成立；(5) 無退役/需重驗狀態可保留或檢查；(6) 舊精靈路徑沒有指定回退；批次模型無回退。",
+  "vreason": "我重新核對：replay_workspace.py:203-231 回退＝新增一個 revision 指回已封存的證據，不重新擬合；_evidence→data_workspace.py:298-305 _bytes 會驗 SHA256；:154-181 r0 封存了首次切換前的狀態；test_replay_workspace.py:65-80 驗證回退後舊 registry 位元組不變。所以回退機制成立，判 PARTIAL。我更正審查者一點：『舊路徑刪現役模型就自動退到最高版』只存在於後端 assets.soft_delete_model 與 demo.delete_model，全 frontend 沒有呼叫者（UI 只有刪除製程，沒有刪除模型版本），所以實務上舊路徑在 UI 完全沒有回退，不是『自動退回』。另一點：工件遺失時 _bytes 的 path.read_bytes() 拋出原"
+ },
+ "R2.5.1": {
+  "title": "上線中的模型參數一律凍結不偷改",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "模型建好就封存，每次載入會用固定樣本重算確認答案沒變，評分時也不會自己去學新資料（不會溫水煮青蛙），取樣間隔不同還會拒絕評分。但沒有一張完整的『凍結設定清單』，每次評分也沒留下設定指紋，窗長這類設定不在檢查範圍內。",
+  "missing": "(1) 沒有一份完整的凍結參數清單（含變數定義版本、X→Y 時滯、重採樣規則、嚴重度與事件化規則、區域選用規則、軟測量適用域、campaign 間距離分佈、信心水準、隨機種子）及對應模型卡；(2) 每次評分未記錄參數雜湊，評分時無『參數雜湊與版本不符→拒絕並產生系統事件』機制（目前只擋取樣間隔）；(3) 無列舉所有 API 端點與 UI 回呼、證明無法改動現役凍結參數的契約測試；(4) 窗長不在指紋檢查內。",
+  "vreason": "我重新核對：bundle.py:76-97 verify 會重放固定樣本，比對健康度、子分數、Ŷ；:73-74 窗長刻意不放進指紋。在工作區路徑，整個 joblib 有做 SHA256 封存（data_workspace.py:281-305），所以 window 欄位實際上也受到檔案雜湊保護。但舊 registry 路徑只做指紋重放，不驗檔案雜湊，窗長被改不會被發現。score_timeline（demo.py:411）預設讀 bundle.window，但函式也接受呼叫端傳入的 window 與 persistence_k 覆寫。lifecycle.rebuild_model 與 assess_model_currency 在 src、frontend、tools 都沒有呼叫者（只有測試用到），未接線，所以目前不會就地覆蓋現役模型。沒有完整凍結清單，評分點也沒有參數雜湊，判 PARTI"
+ },
+ "R2.5.2": {
+  "title": "上線後持續追蹤模型是否還可信",
+  "status": "ABSENT",
+  "scope": "DEFERRED_M4",
+  "plain": "關案時可以標『誤報』，但系統不會依模型版本統計實際誤報有多少、預測準不準、無法判斷的時間佔多少，也不會在設備改造、換儀表、軟體升級或太久沒驗證時把模型標成『需重新驗證』並通知負責人。程式裡有一個『近期正常資料告警太多就建議重建』的功能，但沒有接到任何畫面。",
+  "missing": "幾乎全缺：(1) 依處置標記算各現役版本的實際誤報率與命中率；(2) Ŷ 預測區間實際覆蓋率、無法判斷/越域時間比例；(3) 與驗收時數字並列的參照資訊；(4) 任一觸發（指標超容忍度、登錄重大干預、變數定義版本變更、套件升級回放分數差、驗證過期）→ 轉『需重驗』並通知負責人；(5) 處置樣本不足時顯示『樣本不足（n=…）』。現有關案原因欄位、未接線的時效評估函式、載入時指紋重放只是零件，沒有一條會執行到的路徑產出本葉要求的結果。",
+  "vreason": "我試著找出被漏掉的實作，grep 了 coverage、覆蓋率、stale、過期、老化、currency、重驗、revalid、false_alarm、.stats(、roi，範圍含 src、frontend、batch_avm、api/server.py、tools。結果：events.stats()（:197-212）在 frontend 沒有呼叫者；roi.py 在 frontend 沒有被 import；assess_model_currency 沒有接線。唯一接近的畫面是 demo_app.py:1307-1331 歷史頁，它只顯示每個製程『服役期事件：N 件』與各版本的驗收快照，不分版本，也不換算誤報率或命中率。workbench.py:249 結案時能選『確認誤報』，但只是原料。batch_avm/lifecycle.py 是批次相位狀態機，跟模型可信度監測無關。所以找不到任"
+ },
+ "R3.1.1": {
+  "title": "隱性多變量偏移偵測（T²／SPE 分開判定，並在相同誤報下與 SPC 公平比較）",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "每支儀表都在規格內、但彼此關係變了的偏移，系統抓得到。不過它沒有把「主方向偏太遠」和「關係走樣」分成兩種警報，也沒有在誤報次數相同的條件下，證明它比傳統管制圖早多久發現。",
+  "missing": "告警層沒有 T²、SPE 各自的旗標或事件，首頁看不出是哪一項超限；codex 新工作區流程完全不顯示 T²/SPE；沒有「誤報率對齊後比較偵測延遲」的方法（沒有 EWMA，early_warning 一律為 null），R2.3.2 與 R3.5.2 沒有函式可引用。",
+  "vreason": "每一處引用我都重新查過，行號正確：mspc.py:73-81 分別算 T² 與 SPE，:63-64 各有自己的控制限，但 :104-106 的 is_anomaly 把兩者用 OR 合併；health.py:142 融合的 L2 只用 SPE，:219 硬閘 L2 用合併後的 is_anomaly，:299-308 FWER 的 L2 也只用 SPE。alarms.py:91 和 :107 的層判定同樣只看 SPE 或合併結果。T² 和 SPE 在任何告警或事件裡都沒有各自的旗標，只在工程師下鑽時把數值分開列出（demo.py:614-618、demo_app.py:1160-1161），批次逐批卡片也分開列（batch_wizard.py:849-850）。和 SPC 的比較：benchmark.py:123-139 用固定 3σ 的越界比例增量，誤報率沒有對齊、沒量偵測延遲，全 re"
+ },
+ "R3.1.2": {
+  "title": "製程參數正常、但參數與品質的對應關係改變時的偵測",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "「製程參數都正常、品質卻偏了」的情況，舊的建模流程和批次分析精靈抓得到，也會開品質事件。但從新的「資料管理」匯入的產線只看製程參數，不會比對品質量測和預測的落差。",
+  "missing": "從「資料管理」匯入、綁定到首頁的產線完全不做這項偵測。連續路徑的可信帶用訓練資料自己校準，不是保留下來的校準段，判定也是逐窗看超出多少，不是對系統性偏移做累積檢定。另外缺斜率改變的測試、缺「T²/SPE 不報」的驗證、缺常駐背景流程（M4）；批次 UI 只跑 TEP 切出的假批次，IndPenSim 沒接上。",
+  "vreason": "以下都已查證：y_health.py:52 用 calibrate_cp(X,y) 在訓練資料本身校準（in-sample，程式註解也這樣寫）；:73-88 的 map_health 逐窗計算殘差超出可信帶的平均量，不是累積檢定。批次路徑 residual.py 用交叉驗證殘差當基準，再跑 CUSUM/KS，在核心層算是較接近葉的要求。tests/test_residual_monitor.py:28-38 只測加性的緩慢偏差（creep），沒有斜率改變的情境，也沒驗證「T²/SPE 不報」。新流程 data_workspace.py:249 把 quality_y 與 g2 標成 not_evaluated，:477 寫明「未判定 Y 品質」。我另外找到比審查方所列更嚴重的一點：產線一旦經 codex 的 M3 流程提交使用版本（有 replay head），demo_app.py:94"
+ },
+ "R3.1.3": {
+  "title": "品質量測本身相對歷史的漂移（G1，不依賴製程參數）",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "「只看品質量測自己有沒有慢慢偏掉」的功能已經寫好，批次分析精靈裡看得到。但連續產線還沒接上；製程參數那邊算不出來時，品質這邊也跟著沒有結果。換化驗方法時系統不會分段，可能把換方法誤報成品質漂移。",
+  "missing": "連續產線和首頁儀表板都沒有 G1。UI 上 G1 要靠 X 評分成功才會跑，違反「X 缺失時仍要有結果」。沒有依產品分開保存、可追版本的固定 G1 基準，每次評分都臨時重建。換化驗方法或儀器時不會分段，也沒有「未監控（新方法累積中）」這個狀態。",
+  "vreason": "y_history.py:36-60 的基準在 fit 時建一次就固定（不滾動，這一點符合葉的要求）。:66-123 的 CUSUM/KS 只讀 Y。UI 唯一的呼叫點是 batch_wizard.py:271-287（monitor_y_channel），在 score_test_interval（:290-314）裡第 314 行才呼叫，前面 :298-307 若前處理不一致、時間區間不對或 X* 欄位不同都會先 raise，G1 就沒有結果。我另外發現 G1 的歷史 Y 也綁在 X 模型上：G1 用的基準 gy，就是 batch_wizard.py:246-253 建 X→Y 映射模型時挑出的 golden 批 Y（yg[ok]，存進 _MODELS）；fit_batch_model 失敗的話 G1 連基準都沒有。而且 golden 批至少要 20 筆（config.py:82），否"
+ },
+ "R3.1.4": {
+  "title": "預測品質值附區間，超出適用範圍時不顯示數字並標出原因參數（G3）",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "操作條件超出模型學過的範圍時，系統會加註「不可信」，但預測數字還是照樣顯示，現場可能照著錯的數字去調整。批次分析會指出主要是哪個參數跑出範圍，連續產線則沒有這個提示。",
+  "missing": "越域時兩條路徑都照樣顯示 Ŷ 數字，連續路徑的區間還很窄，看起來很準。連續路徑沒有 G3 旗標，也沒有造成越域的 X 變數；批次只給一個主因參數，不是完整清單。批次的交叉驗證區間不可用時 Ŷ 就沒有區間；連續路徑的帶寬多半是模型標準差近似，不是校準過的區間。另外沒有可查的模型卡，新流程也完全不算 Ŷ。",
+  "vreason": "以下都已查證：mapping.py:169-172 只有在 cv_.available 時才有區間，否則 lo=hi=None，違反「Ŷ 一律附預測區間」。applicability.py:67-96 判定 g3_alarm，但 top_param 只取 argmax 的一個參數，不是造成越域的完整清單。batch_wizard.py:847 越域時仍用 f\"{b['yhat']:.3f}\" 顯示數字；batch_analysis.py:133-134 保存的報告表格也照樣列出 Ŷ。連續路徑 demo.py:480-507 每窗都算 yhat_mean 與 yhat_band，越域只多一個 prediction_status 標記；demo_app.py:1000-1007 照樣畫出 Ŷ 曲線和可信帶，沒有 G3 旗標，也沒有越域變數清單。審查方重跑探針，數字吻合：越域批 yhat=16."
+ },
+ "R3.1.5": {
+  "title": "換線回來的 A 整段判定（以歷次回歸的正常差異為比較尺，給三種結論）",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "「換線回來的 A 是不是跟以前一樣」，目前只有舊的示範畫面會把整段資料拿去和基準比。系統沒有記住「以前每次回來本來就會差多少」來當比較尺，也不會給出「乾淨回歸、還有殘留偏移、資料還不夠」的結論。新畫面上的「乾淨回歸」只是依產品代號貼的標籤，可能跟告警的結果相反。",
+  "missing": "最核心的比較基準完全沒有：「以前每次回來的 A 彼此本來就差多少」的分佈。沒有「乾淨回歸／殘留偏移／資料尚不足」三種結論，也沒有最短長度規定；只有一個生產段可比時不會標低信心，結論也不附本次差距落在歷次差距的哪個位置。新主畫面和工作區流程都不做整段回歸判定，只剩舊的 API 示範。主畫面把產品代號相同的段直接標成乾淨回歸，跟告警互相矛盾。",
+  "vreason": "我同意 PARTIAL，但它已經在最低限度，接近 ABSENT。依需求樹 final_tree.md:131，回歸情境的標記屬 R1.1.3.3，三態判定才屬本葉；所以 health.py:419-439 的 detect_reentry_campaigns 不能算本葉的證據。本葉真正有做到的只有一條子句：「整段資料和 A 基準比較」，也就是 api/server.py:105-169 的 /analyze 與 /fwer 逐生產段計算健康度、告警與 FWER。但 server.py:84-94 的 _prepare 只接受 synthetic、tep、tep_tp、synthetic_hd 這幾個內建資料集，使用者匯入的資料跑不了；而且只有舊前端 frontend/app.py:49-80 會呼叫。另外三項關鍵要求都不存在：以「歷次生產段之間的正常差異」當比較尺、乾淨回歸／殘留偏移／資料"
+ },
+ "R3.2.1": {
+  "title": "告警線要用另一段正常資料校正到「每班幾次誤報」",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "告警線是用建模那段資料自己畫的，沒有另外拿一段正常資料來校正；換到同產品另一段正常資料，超線比例就從 1% 跳到約 4%～7%。系統也不會告訴主管「這條線每班大概會誤報幾次」。",
+  "missing": "T²/SPE 控制限與 HI 門檻未在獨立校準段上校準（現為擬合段自身分位＋寫死 0.6）；誤報目標未以現場單位（每班/每週事件數）宣告；模型報告未並列『名目 vs 校準段實測誤報率』與容差警示；連續路徑模型報告無 Ljung-Box 與區塊長度；無『依所有現役版本的全廠每日預期誤報數』彙總；UI 建出的模型把唯一有獨立校準的 FWER 軌關掉。",
+  "vreason": "I agree with PARTIAL, and the gap is wider than the mapper said. Re-checked: T² and SPE limits are the empirical 99% quantile of the same golden used for fitting (detectors/mspc.py:62-64). The HI threshold is hard-coded at 0.6 (config.py:112). The only calibration on separate data is the FWER split (health.py:56-116). The UI build path turns it off: demo.py:909 compute_fwer=False, and build_bundle"
+ },
+ "R3.2.2": {
+  "title": "超線要轉成「一件事件」：持續規則、跨偵測器合併、復發、換版",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "「連續兩段都異常才開案」與「同一條線同一類問題只開一件」有做到；但製程參數和品質量測同時出事會變成兩件，結案後再發生也看不出是舊問題復發，批次產線與新版「使用版本」流程則完全不會開事件。",
+  "missing": "同一產線上 T²/SPE/整段距離/G1/G2/G3 跨偵測器歸併為一件、事件下保留各子旗標與各自起訖；事件起訖與峰值持續更新；復發窗內再發生標『疑似復發、關聯事件#』；事件進行中換版不結案、歷程記錄『版本切換於 T』、誤報歸屬觸發版本；持續規則對誤報率/延遲的影響未在校準報告量測；批次路徑與新工作區路徑完全不產生事件。",
+  "vreason": "I agree with PARTIAL and DEFERRED_M4 (design doc line 234: formal alarm wiring is M4; line 312: the new flow adds no formal events). Re-ran exp1 E2: two process incidents → the same INC-0001; quality incident on the same line → separate INC-0002; recurrence after close → new INC-0003 with no recurrence, link, sub-flag or end-time fields. The mapper missed a more serious over-merge. frontend/demo_a"
+ },
+ "R3.2.3": {
+  "title": "維修／換線／試用／靜音由同一個抑制閘門決定",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "系統沒有「維修中／換線中先不要叫」的設定，也沒有「這件先靜音兩小時」；舊監控頁在生產其他產品的期間照樣亮紅燈、開待辦，而刪掉製程反而會把所有未結事件一起關掉。",
+  "missing": "單一閘門＋抑制表；(A) 非生產狀態與預排維修/換線窗的情境抑制（不開對外事件、從誤報率分母扣除、窗內偏離清單、窗結束仍持續則補開事件且起點為實際起點）；(B) 試用版影子事件與事件靜音；多重抑制各自到期；抑制時數依來源記錄；主管頁列出生效中抑制。",
+  "vreason": "Tried to find a missed implementation. grep for suppress|mute|snooze|silenc|靜音|抑制|shadow|影子|maintenance_window|blackout|inhibit|alarm_mask across src/frontend/tools returned 0 hits. The only nearby pieces: (a) the codex data workspace requires a mode column in steady/transition/maintenance (data_workspace.py:114-115) and excludes nonsteady/different_product rows when scoring (data_workspace.py:214"
+ },
+ "R3.3.1": {
+  "title": "每個結果是健康／偏移／無法判斷，分兩級嚴重度，壞一支表要能降級評分",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "資料有缺時系統會老實顯示「無法判斷」而不是亮綠燈，這點做得對；但只要一支儀表缺一筆，整段就全部不判，不會先排除那支壞表、用其他儀表繼續看；事件的「高／中／提示」是寫死的分數切點，不知道各自會誤報幾次。",
+  "missing": "『注意／異常』兩級各自依校準段校準誤報率並記入版本；完整的無法判斷原因清單（未監控、資料中斷、情境未知、非生產狀態、基準未合格、超出適用域、樣本不足、待化驗）；單支儀表失效時排除該變數並輸出『降級評分＋排除清單』、低於最少變數集合才輸出無法判斷；儀表校正/定義版本變更觸發降級。",
+  "vreason": "I agree with PARTIAL and IN_SCOPE_M1_M3 (design doc §3.3 lines 64-68 and §5.3 line 121 explicitly bring 'can't judge plus reason' into scope). One evidence correction: window status is not evaluated/unavailable. The dataclass default is 'evaluated', but runner.py:156 actually emits healthy/pending/alarm/unavailable. Re-ran exp1 E4: one variable missing one value → the whole window status=unavailab"
+ },
+ "R3.3.2": {
+  "title": "多個指標合成健康度時，單一指標明顯超限不能被平均掉",
+  "status": "PARTIAL",
+  "scope": "CORE_DETECTOR",
+  "plain": "「健康度」是三個分數的加權平均；畫面建出的模型又關掉了另一道把關檢查，所以只有一小段時間明顯超線時，平均後仍顯示 0.8 左右的健康、不會告警——這正是隱性偏移最容易被藏起來的方式。批次、連續、品質各自計分沒有混在一起，這點是對的。",
+  "missing": "融合後狀態未保證反映最嚴重的子統計量（UI 路徑 FWER 關閉、硬閘要過半樣本才觸發）；T² 未作為獨立判定旗標進入健康度（L2 子分數只用 SPE）；schema 檢查與跨型別/跨產線融合拋錯的契約測試。",
+  "vreason": "Re-ran exp2 and got the same numbers: 6 of 60 points with SPE at about 10× the limit → HI=0.827, all hard gates False, alarm without FWER=False, alarm with FWER=True (L2 p=0.005). 12 points at 3× → HI=0.779, still no alarm without FWER. A new data point: 3 points at 10× → no alarm even with FWER on (p_L2=0.0348, below 0.05 but Holm does not reject). The UI path has FWER off (demo.py:909), so clear"
+ },
+ "R3.4.1": {
+  "title": "每個事件下鑽到具體變數（依相對正常的倍數排序、G2/G3 分兩份、Y 給方向與偏離量）",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "舊監控頁點告警可以看到「前五名可疑參數」，但排序用原始數值，平常就跳動大的儀表容易被排到前面；一旦改用新的「使用版本」，連這個下鑽都看不到。批次精靈有分開列「推動品質的參數」和「跑出範圍的參數」，但各只給第一名。",
+  "missing": "X 類以『相對正常貢獻分佈的倍數』排序；高相關變數群組呈現；無主導變數時明說『無法定位』；操作變數主導時附控制器轉移註記；連續路徑 G2/G3 兩份清單；Y 類指出哪個 Y、方向與工程單位偏離量；改用『主要貢獻變數』用語；codex 使用版本（工作區綁定）後的變數下鑽。",
+  "vreason": "Confirmed that alarms.py:99-102 ranks variables by the window-average raw RBC. Re-ran exp3: normal RBC levels differ by up to 10.0× between variables; on healthy windows the raw rank-1 variable is most often xmeas01 (8/25). The claim that raw ranking 'favours instruments that normally fluctuate a lot' is only indirectly supported. exp3 does not show that xmeas01 has the highest normal RBC, and whe"
+ },
+ "R3.4.2": {
+  "title": "每個事件要標類型（儀器漂移／製程帶動／越域／疑似儀表），估起點並對照換料、改設定",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "系統只粗分「製程參數異常」與「品質量測偏移」兩類，不會判斷是不是儀表本身出問題，不會估算偏移大概從什麼時候開始，也不會對照當時有沒有換原料或改設定——現場因此不知道第一步該先校儀表、查原料還是調製程。",
+  "missing": "依子旗標組合判定類型（只有 G1＝量測本身漂移；Y 偏且 Ŷ 同向＝X 帶動；Y 偏但 Ŷ 不偏＝映射/化驗/未量測擾動；G3 越域；資料品質；疑似儀表）；無法區分時明說；X 事件偏移起點估計（非觸發點）；起點前後視窗內的設定值/操作模式/原料/定義版本變更比對與時間差、標『伴隨操作變更／伴隨原料切換／干預後』；類型正確率報告。",
+  "vreason": "Re-grep for onset|起漂|intervention|干預|原料|setpoint|疑似儀表|sensor_fault|instrument in deploy/frontend/batch_avm: the only hit is the fixed hint text for L4 in alarms.py:25, '檢查 setpoint / 進料 / 換批'. There is no data model or time-gap calculation for setpoint, feed or definition-version changes. Events only split into process/quality (events.py:35); the quality incident wording separates X→Y residual vs "
+ },
+ "R3.5.1": {
+  "title": "資料接入與評分要在背景自己跑、有心跳、停機後會補算",
+  "status": "ABSENT",
+  "scope": "DEFERRED_M4",
+  "plain": "系統目前不會自己定時去算：要有人打開網頁、點進「異常證據」，告警才會被算出來並開成待辦。半夜沒人看畫面的時候，等於沒有在監控。",
+  "missing": "背景常駐的資料接入、評分、資料中斷偵測與通知；定期心跳；每週期計算時間與資料→事件延遲紀錄；超節拍時降級並標『離線』；停機重啟的追趕政策（依序補算、標『補算』、已結束偏離標『停機期間發生』不推播、仍持續者只推一次）與追趕徽章。",
+  "vreason": "The mapper's grep missed dcc.Interval. frontend/demo_app.py:107 has a 60-second auto refresh (tick), and demo_app.py:251 and fleet.py:238,254 recompute the home/fleet light on it. But it is a browser-side timer: it only runs while someone has the page open on that screen ('if screen != ...: return no_update'), it does not open incidents (only _run at demo_app.py:959 does), and it writes no heartbe"
+ },
+ "R3.5.2": {
+  "title": "同樣輸入結果完全一致，並有一鍵「改程式後偵測力不退步」總體檢",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "同樣的資料算兩次，結果完全一樣，這點有做到；但「改了程式後抓偏移的能力有沒有變差」的總體檢，沒有用畫面上真正在用的判斷方式來考——測試全部通過，可是在 TEP 模擬資料上，畫面建出的模型 5 段偏移一段都沒抓到。",
+  "missing": "非退化套件收錄所有帶真值情境（儀表故障、golden 不誤報、隱性多變量、映射偏移、Y 儀器漂移、乾淨/殘留回歸、歸因與分類）並用 UI 實際判斷路徑評分；在誤報率對齊下比較相對單變數 SPC 的偵測延遲；一鍵執行並與上次結果並列；突變測試（放寬 SPE 界限 10 倍必失敗）；新增情境未登錄即失敗的清單檢查。",
+  "vreason": "Re-ran exp4: fitting twice gives MSPC parameters equal bit for bit, scoring twice gives identical results, sha256 d4fae25d9a33e0ab both times; the determinism half holds. The non-regression half is PARTIAL, but the mapper's key wording must be corrected. The plain_zh line 'the model built on screen missed all 5 drift segments' comes from exp5, whose model (golden=None, holdout FPR 0.12) would be b"
+ },
+ "R4.1.1": {
+  "title": "全廠總覽：以產線為單位、有事的線排最前",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "首頁有列出每條線的狀態、健康度和未結案件數，點一下就能進去；但批次產線看不到，排序只看燈號顏色，有案子還沒處理的線反而會排到最下面，也看不到「最後一筆資料是幾點」和維修中、需重新驗證這類標記。",
+  "missing": "(1) 批次產線不在總覽、沒有連續／批次並列與類型篩選；(2) 排序不是『待處理嚴重度→持續時間』，有未結事件但末窗健康的線會排在待建模與資料不可得之後（實測確認）；(3) 卡片不顯示產品（只顯示區域與資料源名稱）；(4) 完全沒有附加徽章（回歸觀察期、需重驗、靜音中、維修窗中、追趕中）；(5) 最後資料時間只有工作區綁定的線才有，舊 registry 線沒有，也沒有『資料中斷』這個主狀態（只有籠統的 data_unavailable）；(6) 沒有『注意』這一級，只有需要確認／未觸發。另：主代理 F4 已證實搬移資料目錄後首頁會無聲退回舊模型且無任何徽章或警告。",
+  "vreason": "I re-ran my own probe (scratchpad/p2/R45v/probe2.py) and the ordering problem reproduces. With three lines (待建模, 健康但有 3 件未結, 資料不可得), wb.overview orders them C-line → A-line → B-line, so the line with open events sinks to the bottom. The sort key at frontend/workbench.py:167 looks only at status and name. demo.py:981-1035 lists only AssetStore continuous processes, so batch lines never appear. On t"
+ },
+ "R4.1.2": {
+  "title": "產線明細頁：趨勢、告警歷史、模型資訊同一頁",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "點進一條線可以在同一頁看到健康趨勢、過去的告警和目前用哪個模型，這是北極星的雛形；但趨勢圖沒有門檻線、沒有標出換產品或維修的時段、不能切換「今天／這週」，也不能直接拿這次和上次同產品比，要回退模型還得跳到別的頁面。",
+  "missing": "頁內分頁；趨勢圖的門檻線、產品／狀態色帶、干預標記、缺口留白與補算標示；時間範圍一鍵切換（本班／一天／一週／本次 campaign）；不經事件即可任選兩段 campaign 疊圖；當時版本／最新版本切換；參照資訊缺核准人、實際 FAR、需重驗、歷史版本清單；回退按鈕不在明細頁內（要跳到資料管理）；已綁工作區的線看不到告警歷史；沒有網址路由，瀏覽器返回無法回到總覽原位置（NOT VERIFIED 捲動行為）。",
+  "vreason": "Confirmed. fleet.py:184-213 puts trend, alarm history and model info on one page: two sections plus a collapsed Details. The model info is folded by default (fleet.py:211). There are no in-page tabs and no threshold line on this page's trend. Lines bound to a workspace switch to bound_panel (replay_workspace.py:155-165), where the alarm history disappears and the user is told 「從事件頁查看」. Rollback is"
+ },
+ "R4.1.3": {
+  "title": "交接班時自動產生上一班摘要",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "系統沒有交接班摘要，接班的人登入後看不到上一班發生了什麼、誰在處理、模型有沒有被換過，只能靠口頭或紙本交接。",
+  "missing": "班別日曆、依班別自動產生上一班摘要（新開／已結／未結事件與負責人、進入回歸期或維修的線、模型變更、資料中斷與抑制）、首頁可見且每項可點入，全部沒有。",
+  "vreason": "I grepped 班別|上一班|交接|handover|值班 across src, frontend, tools and api .py files. The only hit is the doc-index text at tools/build_docs_index.py:27; there is no implementation. demo.event_overview (demo.py:798-803) does compute stats and ROI, but wb.event_list (workbench.py:234-268) reads only overview['incidents'], so those numbers are never shown. The design doc never mentions shift handover."
+ },
+ "R4.2.1": {
+  "title": "異常事件依路由推給當班負責人並逾時升級",
+  "status": "ABSENT",
+  "scope": "DEFERRED_M4",
+  "plain": "目前系統不會主動通知任何人，半夜出現異常只會顯示在畫面上；也沒有「沒人接就往上通知主管」的機制。程式裡雖然有寫好的信件內容格式，但沒有接到實際流程上。",
+  "missing": "依產線與班別的通知路由、一個評分週期內推送、內容含直達事件連結、注意級不推、被抑制不推、無人認領逾時依升級鏈升級、認領即停止升級，以及以模擬通道驗收的測試，全部沒有；現有的只是未接線的信件內容組裝函式。",
+  "vreason": "I looked for any wiring that the mapper might have missed and found none. compose_notifications is called only from batch_avm/lifecycle.py:148,179, and nothing in src or frontend imports lifecycle. ConsoleSink, FileSink and operator_view are referenced only from tests/test_alarms.py. Inside alarms.py, operator_view is called only by ConsoleSink (line 141), and ConsoleSink is used only in tests. Th"
+ },
+ "R4.2.2": {
+  "title": "透過郵件等管道送出通知，失敗要重試並示警",
+  "status": "ABSENT",
+  "scope": "DEFERRED_M4",
+  "plain": "郵件通知依專案決定暫緩，這部分本來就還不能做；但連「通知送不出去時畫面要警告大家」這種現在就能先做的保護也還沒有。",
+  "missing": "實際送達部分依專案裁決屬 BLOCKED；但葉中『現在就能驗收』的部分（以模擬通道製造拒收 → 總覽出現『通知失效』橫幅、事件標記未送達、留有重試紀錄）也完全沒有。",
+  "vreason": "Searching for smtplib or SMTP( in src, frontend, tools and api found no sending code. There is no failure banner, no undelivered marker and no retry. docs/operator_manual.html:41 states plainly that SMTP is not connected. Actual delivery is BLOCKED by the project's own ruling, but the simulated-channel failure UI, which could be built now, is also missing."
+ },
+ "R4.2.3": {
+  "title": "獨立看門狗：評分程式當掉時要有人知道",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "系統沒有「自己掛掉時會叫人」的機制；目前它只是回放歷史資料的展示版，還沒有在背景持續運算，所以若將來上線，程式停了會沒人知道，大家會誤以為「沒告警就是沒事」。",
+  "missing": "評分心跳、獨立於評分程序／主機的看門狗、逾時經獨立通道通知管理者與當班負責人、畫面顯示『系統不可用（自 hh:mm）』、恢復後把不可用區間寫入各線歷史與交接摘要，全部沒有；目前連常駐評分程序本身都不存在（屬 M4 前提）。",
+  "vreason": "Searching for heartbeat|心跳|watchdog|看門狗|liveness in .py files outside .venv and data returned 0 hits. The only item close to a near-miss is api/server.py:65 /health, which returns a static {'status':'ok'} for the API smoke test. It is not a heartbeat from a scoring job and is not watched by anything independent, so it does not count. There is no resident scoring process at all (workbench.py:132 sa"
+ },
+ "R5.1.1": {
+  "title": "事件有明確負責人：認領、移交、防兩人同時處理",
+  "status": "PARTIAL",
+  "scope": "NOT_MENTIONED",
+  "plain": "事件可以按一下認領、會記下是誰負責和當時用哪個模型版本；但不能移交給下一班的人，兩個人同時認領時後按的人會直接蓋掉前一個人而且不會提醒，還可以沒認領就直接結案。",
+  "missing": "完整狀態機（新→已認領→處理中→已結案、可重開）與合法轉移檢查；移交給他人（含交接班）並留紀錄、通知新負責人；兩人同時認領／移交／結案的衝突偵測（實測會靜默覆蓋）；依負責人篩選；認領停止升級（升級本身不存在）；依角色權限控管。",
+  "vreason": "My probe reproduces both mapper findings: a second ack by bob silently overwrites alice, and an event can be closed straight from open. The store has only the methods ack, close, list, open_incident, record_evidence, stats and unseen_windows; there is no transfer, reopen or assign. I also found a defect the mapper missed. The UI helper wb.act_on_incident(action='ack') on an already-closed event se"
+ },
+ "R5.1.2": {
+  "title": "單一事件可設有期限的靜音",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "目前沒有辦法暫時讓某一件已知的告警安靜一下；誤報多的時候，現場只能忍受或乾脆不看，系統也不會提醒大家記得恢復。",
+  "missing": "對單一事件設定有期限的靜音（原因必填、期限有上限、期滿自動恢復並留紀錄、寫入統一抑制表），以及把整條線／單一變數的需求導向維修窗登錄或故障宣告的引導，全部沒有。",
+  "vreason": "The mute/snooze/silence/靜音 grep hits nothing relevant: the 升級 and 重開 hits are drift.py MMD escalation and UI 「重開報告」 text, which are unrelated. IncidentStore has no mute method. Event cards offer only evidence, claim, note, reason and close (workbench.py:240-251)."
+ },
+ "R5.2.1": {
+  "title": "從事件一步下鑽到偏移的參數與前因後果",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "從告警待辦點一下可以看到「最該先查哪幾支儀表」，這是有用的第一步；但看不到那支儀表的走勢和正常範圍比較、看不到前面是不是剛換過產品或修過設備，也沒有把「品質被哪個參數帶偏」和「操作條件超出模型經驗」分開列。",
+  "missing": "G2 歸因與 G3 越域分成兩份清單（連續路徑沒有，批次只在離線精靈列第一名）；Y 類以工程單位表示的偏離量與方向；點變數看趨勢疊基準正常範圍；回歸觀察期／前段內容／干預與時間差的情境並陳；一鍵與上一段乾淨 A 疊圖；從事件一鍵到模型卡；證據應固定在當時資料而非重算。",
+  "vreason": "Confirmed. demo_app.py:1447-1474 expands, in one step on the events page, the top-8 X contributions plus the model version. Quality events also get mean Y, Ŷ and band half-width (workbench.py:68-84), but no direction and no engineering-unit deviation. Searching G2|G3|attribution|歸因 in demo.py, demo_app.py, workbench.py and fleet.py found nothing. The separate G2 and G3 lists exist only in the offl"
+ },
+ "R5.2.2": {
+  "title": "每個事件用一句白話說明意義和第一步該查什麼",
+  "status": "PARTIAL",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "部分畫面已改成白話（例如「製程參數需要確認，請核對當時操作紀錄」），但事件只分兩大類、建議都是同一句話；品質事件的標題還寫著「X→Y 殘差超界」這種統計用語，現場人員不容易一眼看懂該先打給誰。",
+  "missing": "與事件類型清單逐一對應的白話模板（G1 量測本身在漂請先校正分析儀、G2 品質變化可由某參數解釋、G3 預測暫不可信、資料品質某儀表疑似凍結請通知儀電、需重驗提醒），每類附第一步檢查；事件首屏仍有『X→Y 殘差超界』等術語，趨勢圖提示有 SPE／GSI。",
+  "vreason": "Confirmed. window_guidance (workbench.py:57-65) gives plain-language headings and suggestions by window, and the results page has an operator mode (demo_app.py:1139-1149, toggle at :381). However, event cards use one generic next-step sentence (workbench.py:261), and the quality-event headline is 「X→Y 殘差超界」 (demo_app.py:987-988), shown at workbench.py:257. quality_evidence still says 「conformal 校準"
+ },
+ "R5.3.1": {
+  "title": "結案必選處置類別並填說明，可轉為新常態",
+  "status": "PARTIAL",
+  "scope": "NOT_MENTIONED",
+  "plain": "結案時一定要寫處理說明，這點有做到；但處置原因只有三種、而且預設就幫你選好「完成處置」，事後也不能由主管抽查修正，系統因此算不出每個模型實際誤報多少；遇到「其實這是新的正常狀態」也沒有直接重建基準的入口。",
+  "missing": "六類固定處置清單（缺『儀表或資料問題』『計畫內作業』『接受為新常態』『無法確定』），且應強制主動選擇而非預設帶入；選『接受為新常態』時出現重建按鈕；主管依類別抽樣複核、修正寫入稽核（含前後值）；依處置標記計算各模型版本的實際誤報率。",
+  "vreason": "Confirmed. The note is required (workbench.py:104-105). There are only 3 reasons and the dropdown defaults to 'real' (workbench.py:248). close() accepts any reason string (probe: 'anything_goes' was stored). Calling close on an already-closed event overwrites the reason and note with no audit trail, through both the store and wb.act_on_incident (probe: 'UI act close on closed -> closed ignore thir"
+ },
+ "R5.3.2": {
+  "title": "結案後自動確認是否真的恢復，誤判可重開",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "案子結了之後，系統不會再回頭確認製程是不是真的恢復正常；如果事後發現當初判成「誤報」其實是真的偏移，也沒有辦法把案子重新打開更正。",
+  "missing": "結案後依後續 N 個週期分數自動標示『恢復已驗證／未恢復』、未恢復產生待辦給原負責人；重開功能（原因必填、寫入稽核、保留原標記並註記已被修正、觸發該版本誤報率重算），全部沒有。",
+  "vreason": "There is no recovery verification and no reopen feature. The closest behaviour I found is that wb.act_on_incident(action='ack') on a closed event flips it back to 'ack' (probe2). That is an unguarded side effect: it needs no reason, writes no audit, keeps the old close_reason with no 「已被重開修正」 marker, and is not offered by the UI for closed cards. It does not satisfy the leaf and is an integrity de"
+ },
+ "R6.1.1": {
+  "title": "管理報表：反應績效與回歸結果（附分母、可下鑽、批次與連續分開）",
+  "status": "ABSENT",
+  "scope": "NOT_MENTIONED",
+  "plain": "目前只看得到「還有幾件事件沒結」，主管要的平均處理時間、靜音與維修時數、哪種換線後最常留問題，都沒有報表；舊版原本有平均處理時間，這版反而拿掉了。",
+  "missing": "兩類報表都沒有。(a) 缺：分母欄、平均認領時間、靜音次數與時數、維修窗時數、未監控／無法判斷時數占比、依班別與月份檢視、數字下鑽與加總一致，以及引用 R2.5.2 的各版本誤報率、命中率、覆蓋率。已經在算的 MTTR 也沒顯示（比舊版退步）。(b) 回歸結果報表（產線×產品×前段類型、乾淨回歸與殘留比例、殘留持續時間、主要變數）完全沒有。批次與連續沒有分開統計（批次根本不產生事件）。沒有匯出報表。",
+  "vreason": "我不同意標 PARTIAL。審查者自己也寫了「兩類報表都沒有」，與 PARTIAL 自相矛盾。它列為已有的東西，沒有一樣算是交給主管看的管理報表：(1) IncidentStore.stats()（src/health_index/deploy/events.py:197-213）有算 MTTR 與誤報數，但只有後端算，畫面不顯示。demo_app.py:1183 呼叫 event_overview 後，只把結果交給 wb.event_list，而 workbench.py:234-268 只讀 overview['incidents']。在 frontend/*.py 內 grep mttr 為 0 筆。ROI 也只剩 demo_app.py:416-421 的輸入框。(2) 首頁「未結事件」數字（workbench.py:149-150）與 fleet.py:94 各線的未結數，依需求"
+ },
+ "R6.2.1": {
+  "title": "血緣：每個結論可正查、反查來源，模型卡完整，雜湊不符就拒用",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新的「資料管理」流程有把每份資料和模型打上指紋，被改過會拒用；但真正會發告警的舊流程，告警追不回當時用的那份資料，點進告警看到的是用現在資料重算的結果，模型資訊頁也沒列出完整設定。",
+  "missing": "結論沒有記錄 Y 版本、情境版本、參數表版本、程式版本（只有函式庫版本）。唯一會開事件的舊路徑，事件只用 created_at 字串連到模型，模型只連到資料集名稱與 golden 範圍、沒有快照雜湊，所以「事件→模型→訓練快照→來源檔」這條鏈斷了；事件下鑽是用現在的資料重算。沒有從快照或模型反查所有下游事件的影響分析。沒有符合 R2.5.1 清單的中文模型卡，也沒有「缺欄就建模失敗」。雜湊不符只在畫面顯示錯誤，不產生系統事件；沒有具名的「血緣斷裂」狀態，也沒有正式的完整性檢查工具。批次路徑完全沒有雜湊。",
+  "vreason": "審查者引用的行號我逐一核對過，全部正確。新工作區有一段實在的血緣：上傳記錄 sha256（data_workspace.py:341），快照記錄 data_sha256 與 upload_id（:409-412），每次讀取都驗摘要（:298-305），報告封存模型 sha256 與函式庫版本（:471-477），重開時用 _evidence 重新驗證（replay_workspace.py:144-151）。所以不是 ABSENT。但核心驗收條件沒達到：(a) 沒有程式版本。bundle.py:29-38 只記 python/numpy/sklearn/joblib，src/health_index/__init__.py:7 雖有 __version__，卻沒有任何地方寫入。(b) 唯一會開正式事件的舊路徑，事件只用 model_version＝created_at 字串對回模型（dem"
+ },
+ "R6.2.2": {
+  "title": "重建過去任一時點系統知道什麼、說了什麼，並與存檔比對",
+  "status": "PARTIAL",
+  "scope": "DEFERRED_M4",
+  "plain": "新流程存下來的報告重開時不會重算，這部分可信；但要問「上個月某天系統當時知道哪些資料、當時有沒有提醒」，目前做不到，舊告警點開也是用今天的資料重算。",
+  "missing": "沒有「T 時點系統已知資料」的查詢（X 沒有進系統時間或修訂版本，快照只有 created_at，沒有 as-of 解析）。沒有情境版本。不能針對某條線回放 T 時點的分數、事件、通知並和存檔比對、列出差異。沒有「當時版本／最新版本」切換。沒有在套件升級後用固定基準回放每個現役版本、產出分數差報告並標需重驗（現行指紋重放只會拒載）。沒有資料庫遷移程序。批次路徑全無。",
+  "vreason": "我同意 PARTIAL，但實作很薄。有做的部分：工作區報告重開時讀封存檔、不重算（data_workspace.py:436-438）；綁定有 revision 鏈與 created_at，可推知某個時點用的是哪個版本（replay_workspace.py:186-201）；函式庫層有 Y 可得時間截止（sources.py:88-116；demo.py:564-675 預設以窗末為 as_of_cursor）。我反證到的缺漏：(1) frontend/replay_workspace.py:253-254 的歷史下拉選單只用來挑回退目標（prepare 在 :262-266 呼叫 prepare_change(rollback_id=...)），不是「查看當時狀態」的功能。(2) as_of_time 在 frontend 與 api/server.py 都沒有呼叫端，server.p"
+ },
+ "R6.2.3": {
+  "title": "只能追加的稽核軌跡（前後值、理由、雜湊鏈）與證據包匯出",
+  "status": "PARTIAL",
+  "scope": "IN_SCOPE_M1_M3",
+  "plain": "新的「換版／回退」會記下誰、為什麼做；但舊的建模、刪除與事件關案紀錄可以被直接改掉而查不出來，檔案壞掉時甚至會整份紀錄被清空，也還沒有能交給品保的證據包。",
+  "missing": "舊流程（建模、換版、刪除、還原、事件認領與關案）的稽核不是只能追加：整檔重寫，可直接改，損毀時還會整包清空（P2 實證）。沒有前值與後值，關鍵動作的理由不是必填（刪除理由寫死）。事件處置會被覆寫而且不留痕，關案者身分可能遺失。沒有雜湊鏈，也沒有竄改驗證工具。沒有統一的稽核頁可依產線、人員、動作查詢。沒有證據包匯出。沒有權限矩陣與端點契約測試。只有新的工作區流程有必填執行人與理由，並封存帶指紋的紀錄。",
+  "vreason": "我在自己的暫存目錄獨立重跑，審查者的兩個實測都重現了。P2：registry.json 截斷後 list_processes()=0、audit_log()=0；下一次 create_process（dave）寫入後，原製程 L1 與它的稽核全部消失，只剩 ['L2'] 和一筆 dave 的紀錄。原因是 assets.py:45-50 把 JSON 損毀當成空名冊，:56-62 每次整檔重寫。P3：已認領的事件由 bob 關案後，ack_by 仍是 alice，Incident 沒有 closed_by 欄位，所以關案者身分不會被記錄。再關一次時，原因、備註與 mttr（3600→176400）都被覆寫（events.py:159-186）。UI 只對 open/ack 狀態顯示關案按鈕（workbench.py:244-251），但 act_on_incident（:95-106）本身不"
+ },
+ "R6.2.4": {
+  "title": "中繼資料與工件的一致排程備份與異機還原演練",
+  "status": "ABSENT",
+  "scope": "DECLARED_NOT_DONE",
+  "plain": "系統不會自己備份，只有手冊教人停機後手動整包複製，而且只能放回同一台電腦的同一個資料夾；換一台電腦還原，已設定的使用版本會不見。預設存放位置在暫存資料夾，這次已經真的被清空過一次。",
+  "missing": "系統內完全沒有備份功能。沒有排程備份，沒有寫入中的一致性線上備份（SQLite backup API 或暫停寫入的機制），也沒有宣告 RPO/RTO。沒有還原演練，演練紀錄（時間、耗時、結果與 RTO 並列）也無處可查。還原到另一台機器或另一路徑時，綁定因絕對路徑命名空間而失效，所以驗收條件『異機還原、血緣檢查 0 錯誤』目前在結構上做不到。正式程式沒有血緣完整性檢查工具。只有手冊上的停機手動複製程序，加上一個同路徑還原的測試。",
+  "vreason": "我試著找被漏掉的實作，沒有找到。在 src、frontend、tools 的 *.py 內 grep backup|備份|.backup( 為 0 筆。tools/ 底下只有 build_docs_index、verify_optional_data、verify_workspace_load、verify_workspace_operations 四支，都是負載或操作探針，不是備份工具。tools/verify_workspace_load.py:99 的 PRAGMA integrity_check 只檢查 SQLite 本身，不檢查血緣。_integrity 只出現在 tests/test_workspace_recovery.py:73-88。該測試的 docstring（:4-5）明說這是停機狀態下的複本，不代表可以複製運行中的資料庫；還原測試（:336 起）也只測原路徑。系統內"
+ }
+}
