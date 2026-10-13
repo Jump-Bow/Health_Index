@@ -1171,7 +1171,7 @@ def test_i4_stream_case_evidence_shows_what_was_saved_and_never_recomputes_on_th
     （``demo.window_detail``、``registry.build``）一被走到就失敗。品質種類同樣不重算，照實說沒有保存逐段品質數字。"""
     import json as _json
 
-    from frontend import demo_app as ui
+    from frontend import demo_app as ui, workbench as wb
     from health_index.adapters import registry
     env = _env(tmp_path, monkeypatch)
     line = _line(env, "A 線")
@@ -1191,9 +1191,13 @@ def test_i4_stream_case_evidence_shows_what_was_saved_and_never_recomputes_on_th
     assert "無法載入異常證據" not in out and "資料流待辦的證據不得" not in out, out
     assert "這件是即時資料流的待辦：顯示開案時保存的證據，不重算" in out
     assert f"主因參數：{it['top_cause']}" in out
-    shown = [out.index(f"Td('{name}'), Td('{float(score):.3f}')") for name, score in it["top_contributors"]]
-    assert shown == sorted(shown)  # 一起偏的參數與分數＝待辦存的那一份、照存的順序（不是另一次計算）
-    assert f"偏高偏低：{it['direction']['text']}" in out
+    # 一起偏的參數＝待辦存的那一份、照存的順序（不是另一次計算）。L3（T-I8）起表格只寫「在前 5 名中的占比」、不寫原始分數
+    # （沒有正規化，現場看不懂）——所以改核對名稱的順序與占比，原本比對 Td(分數) 的寫法換掉；意圖（顯示存的那一份）不變。
+    shown = [out.index(f"Td('{name}'), Td('{'—' if p is None else f'{p:.0f}%'}')")
+             for name, p in wb.contributor_shares(it["top_contributors"])]
+    assert len(shown) == len(it["top_contributors"]) and shown == sorted(shown)
+    # 偏高偏低：L3 起由主因卡寫「偏多少」（待辦存的同一筆 direction，不重算）；原本的「偏高偏低：<存的那句>」一行改成主因卡
+    assert wb.direction_detail(it["direction"], wb.incident_unit(it)) in out
     assert f"st-{line.binding['stream_id']}" in out and ev["model_label"] in out
     # 品質種類（資料流也可能開）：同樣不重算；待辦沒有保存逐段的品質數字就照實說，不拿別的資料補
     rows = _json.loads(Path(env.incidents).read_text(encoding="utf-8"))

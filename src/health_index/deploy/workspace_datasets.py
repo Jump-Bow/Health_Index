@@ -361,6 +361,31 @@ def snapshot_info(name: str, root: Any = None) -> dict | None:
                 timezone=(rec.get("mapping") or {}).get("timezone"), data_sha256=rec.get("data_sha256"))
 
 
+def declared_unit(name: Any, column: Any) -> str | None:
+    """資料裡這個參數宣告的單位（畫面流程定稿 L3 §3.1、T-I12：「偏多少」只有數字現場讀不懂）。唯讀、不解析資料檔。
+
+    - 自家資料版本 ``ws-…``：資料版本的欄位對應宣告的單位（匯入時每個參數都要填）；
+    - 資料流 ``st-…``：開這條資料流的綁定紀錄宣告的契約單位（``SourceCatalog.stream_units``）；
+    - 其他（示範資料）：沒有任何單位宣告 → ``""``（畫面寫「未宣告單位」）；
+    - 名稱或欄名沒有、資料版本／資料流的紀錄讀不到 → None（畫面不寫單位也不寫「未宣告」，不猜）。"""
+    if not name or not column:
+        return None
+    name, column = str(name), str(column)
+    if parse_name(name) is not None:
+        info = snapshot_info(name)
+        if info is None:
+            return None
+        return str((info.get("mapping") or {}).get("units", {}).get(column) or "").strip()
+    sid = parse_stream_name(name)
+    if sid is not None:
+        from .ingest import SourceCatalog
+        units = SourceCatalog(data_dir()).stream_units(sid)
+        return None if units is None else str(units.get(column) or "").strip()
+    if name.startswith((PREFIX, STREAM_PREFIX)):  # 格式不對的自家資料／資料流名稱：不當成示範資料
+        return None
+    return ""
+
+
 def describe(name: str) -> dict:
     """``catalog.describe`` 對 ``ws-`` 名稱的說明；畫面顯示資料源一律用標題（快照標題·機台），不印內部名稱。
     ``st-<資料流>``：資料來源標題（即時資料流）·機台。"""

@@ -1143,6 +1143,20 @@ class SourceCatalog:
         except SourceError:
             return None
 
+    def stream_units(self, stream_id: str) -> dict | None:
+        """這條資料流的參數單位（畫面流程定稿 L3 §3.1：「偏多少」附單位）：取開這條資料流的綁定紀錄（新到舊第一筆
+        stream_id 相同的）宣告的契約單位，鍵＝資料流欄名。找不到綁定紀錄或資料庫讀不到 → None（不猜）。唯讀。"""
+        try:
+            with self._ro() as con:
+                recs = self._records(con, "binding") if con is not None else []
+        except (SourceError, sqlite3.Error):
+            return None
+        mine = [b for b in recs if b.get("stream_id") == stream_id]
+        if not mine:
+            return None
+        latest = max(mine, key=lambda b: (str(b.get("at") or ""), int(b.get("revision") or 0)))
+        return dict((latest.get("contract") or {}).get("units") or {})
+
     def stream(self, stream_id: str, x_columns) -> StreamSource:
         meta = self.stream_meta(stream_id)
         return StreamSource(self.stream_path(stream_id), stream_id, meta["features"], x_columns)

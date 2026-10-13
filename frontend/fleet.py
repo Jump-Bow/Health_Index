@@ -496,8 +496,9 @@ def _deferred_view(rt: dict) -> html.Div:
 
 
 def _alarm_history_view(alarms: list) -> html.Div:
+    """產線頁告警列（L3 §3.2）：每件寫主因參數與偏高偏低（待辦已存的描述，不重算；有原單位數字時附單位），按鈕「看這個
+    參數的趨勢」在這一頁下方打開主因卡、參數趨勢與一起偏的參數（demo_app._line_evidence）。"""
     from frontend import workbench as wb
-    from health_index.deploy.episodes import direction_text
     if not alarms:  # G2 V16：待辦由自動監控開立（P1-M3），看這一頁不會開（舊句「開啟異常證據…才會記錄」已不成立）
         return html.Div("這條線目前沒有待辦。待辦由自動監控開立，看這一頁不會新增待辦。", className="pg-help")
     rows = []
@@ -511,17 +512,113 @@ def _alarm_history_view(alarms: list) -> html.Div:
                                    "padding": "1px 8px", "fontSize": "12px", "marginRight": "8px"}),
             *_task_tags(it),  # P1-M4b 收尾 (3)：逐件標示（效能未驗證、離線回播），與待辦卡片同一個來源
             html.Span({"open": "待認領", "ack": "處理中", "closed": "已關案"}.get(it['status'], it['status']) + "　", style={"color": "#51607a", "fontSize": "12px"}),
-            # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）
-            html.Span(f"偏移肇因 {cause}", style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
-            # L1（T-U16、P1-8）：偏高或偏低（待辦已存的描述，不重算）；舊待辦沒有就不寫
+            # 下鑽肇因：偏移的 X 參數或 Y 量測（本畫面存在的理由）；L3：用語「主因參數」（§1.5）
+            html.Span(f"主因參數 {cause}" if kind != "quality" else f"主因 {cause}",
+                      style={"color": _BAD, "fontWeight": 500, "fontSize": "13px"}),
+            # L1（T-U16、P1-8）／L3：偏高或偏低（待辦已存的描述，不重算；有原單位數字時附單位）；舊待辦沒有就不寫
             html.Div("偏高偏低：" + direction, style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"})
-            if (direction := (it.get("direction") or {}).get("text") or direction_text(it.get("direction"))) else None,
+            if (direction := wb.direction_line(it.get("direction"), wb.incident_unit(it))) else None,
             # G2 V3：資料時間依待辦的時區規則（沒有時差的資料標「資料未標時區」），不印原始 ISO 字串
             html.Div(f"健康 {_hi3(it['health'])}｜可信 {it['confidence']}｜"
                      f"{wb.incident_time(it, it.get('detected_at')) or '未記錄'}",
                      style={"color": "#51607a", "fontSize": "12px", "marginTop": "2px"}),
+            html.Button("看品質證據" if kind == "quality" else "看這個參數的趨勢", id={"type": "line-evidence", "id": it["id"]},
+                        n_clicks=0, className="pg-button"),
         ], style={"borderBottom": "1px solid #f0f2f6", "padding": "6px 0"}))
     return html.Div(rows)
+
+
+# ---------- L3（§3.2）：單一參數趨勢圖（純函數）----------
+TREND_BAND_NAME = "正常時大多數資料的範圍（平均 ± 3 個正常波動，不是規格界限）"
+TREND_IN_RANGE_NOTE = "最嚴重那一段的曲線在範圍內，但它和其他參數的關係變了"
+TREND_OTHER_PRODUCT = "其他產品（範圍帶不適用）"
+_TREND_OTHER = "rgba(120,120,120,0.14)"
+TREND_RELATION_NOTE = "這段平均沒有明顯偏離正常，異常在於它和其他參數的關係改變"
+_TREND_WORST = "rgba(180,35,50,0.12)"
+
+
+def _trend_x(values: list, kind: str) -> tuple[list, str]:
+    """趨勢圖橫軸（與完整趨勢同一口徑）：有時區 → 台灣時間的牆鐘寫法（不帶時差，Plotly 會忽略字串裡的時差）；沒有時區
+    → 原樣；列號 → 列號。標題寫明口徑（shown_time 規則：不猜）。"""
+    import pandas as pd
+    if kind != "time":
+        return list(values), "資料列號"
+    out, zones = [], set()
+    for v in values:
+        try:
+            t = pd.Timestamp(v) if v is not None else None
+        except (TypeError, ValueError):
+            t = None
+        if t is None or pd.isna(t):
+            out.append(v)
+            continue
+        zones.add(t.tzinfo is not None)
+        out.append(t.tz_convert("Asia/Taipei").tz_localize(None).strftime("%Y-%m-%d %H:%M:%S")
+                   if t.tzinfo is not None else t.strftime("%Y-%m-%d %H:%M:%S"))
+    title = {frozenset({True}): "時間（台灣時間）", frozenset({False}): "時間（資料未標時區）"}.get(frozenset(zones), "時間")
+    return out, title
+
+
+def trend_in_band(trend: dict, direction: dict | None) -> bool | None:
+    """最嚴重那一段的曲線都在「正常平均 ± 3 個正常波動」之內？沒有正常範圍（舊紀錄）或沒有有效值 → None。
+
+    L3 第一輪紅隊：「每個參數都在範圍內」描述的是最嚴重那一段；前後各 10 段常含其他產品的時段與零星雜訊，整條一起判
+    幾乎不會成立（使用者看不到這句）。有 ``worst_range`` 這個鍵（demo.variable_trend，那一段未降採樣的最小、最大值）就只看
+    它——值是 None（那一段全是缺值）→ None，不退回整條（整條在範圍內不代表最嚴重那一段在；L3 收尾）；沒有這個鍵（呼叫端
+    自己組的趨勢）才看整條。"""
+    d = direction or {}
+    m, sd = d.get("normal_mean"), d.get("normal_sd")
+    if "worst_range" in trend:
+        vals = list(trend["worst_range"] or [])
+    else:
+        vals = [v for v in trend.get("v") or [] if v is not None]
+    if m is None or sd is None or not float(sd) > 0 or not vals:
+        return None
+    lo, hi = float(m) - 3 * float(sd), float(m) + 3 * float(sd)
+    return all(lo <= float(v) <= hi for v in vals)
+
+
+def variable_trend_figure(trend: dict, direction: dict | None, *, unit: str | None = None) -> go.Figure:
+    """單一參數在異常前後的數值（L3 §3.2；設計 A §3.5）：數值線；有正常平均與正常波動時加「正常平均」虛線與「平均 ± 3 個
+    正常波動」淡底（圖例寫明不是規格界限）；最嚴重那一段淡紅底；其他產品的時段灰底（範圍帶不適用）。主因 |z| < 1（隱性
+    偏移）時加註：最嚴重那一段的曲線全在範圍內 →「最嚴重那一段的曲線在範圍內，但它和其他參數的關係變了」；那一段有點
+    超出範圍 → 只寫「這段平均沒有明顯偏離…關係改變」（不說成在範圍內）。
+    只畫、不判斷（數字來自 demo.variable_trend 與待辦已存的 direction）。"""
+    d = direction or {}
+    xs, xtitle = _trend_x(trend.get("x") or [], trend.get("x_kind") or "row")
+    ys = list(trend.get("v") or [])
+    name = d.get("variable") or trend.get("column") or "參數"
+    fig = go.Figure()
+    m, sd = d.get("normal_mean"), d.get("normal_sd")
+    if m is not None and sd is not None and float(sd) > 0 and xs:
+        lo, hi = float(m) - 3 * float(sd), float(m) + 3 * float(sd)
+        fig.add_trace(go.Scatter(x=[xs[0], xs[-1], xs[-1], xs[0]], y=[lo, lo, hi, hi], fill="toself", mode="lines",
+                                 line={"width": 0}, fillcolor="rgba(35,115,77,0.10)", name=TREND_BAND_NAME,
+                                 hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[xs[0], xs[-1]], y=[float(m), float(m)], mode="lines", name="正常平均",
+                                 line={"color": _OK, "dash": "dash"}, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name="數值", line={"color": _ACCENT}))
+    wx = trend.get("worst_x") or []
+    if len(wx) == 2 and wx[0] is not None and wx[1] is not None:
+        a, _t = _trend_x([wx[0], wx[1]], trend.get("x_kind") or "row")
+        fig.add_vrect(x0=a[0], x1=a[1], fillcolor=_TREND_WORST, line_width=0, layer="below",
+                      annotation_text="最嚴重的一段", annotation_position="top left")
+    for k, (o0, o1) in enumerate(trend.get("other_spans") or []):  # 其他產品的時段：灰底、註明範圍帶不適用（只標第一段的字）
+        if o0 is None or o1 is None:
+            continue
+        b, _t = _trend_x([o0, o1], trend.get("x_kind") or "row")
+        fig.add_vrect(x0=b[0], x1=b[1], fillcolor=_TREND_OTHER, line_width=0, layer="below",
+                      **({"annotation_text": TREND_OTHER_PRODUCT, "annotation_position": "bottom left"} if k == 0 else {}))
+    z = d.get("z")
+    if z is not None and abs(float(z)) < 1:
+        inside = trend_in_band(trend, d)
+        fig.add_annotation(text=TREND_IN_RANGE_NOTE if inside else TREND_RELATION_NOTE, xref="paper", yref="paper",
+                           x=0.5, y=1.08, showarrow=False, font={"color": _BAD, "size": 13})
+    u = str(unit or "").strip()
+    fig.update_layout(title=f"{name} 在異常前後的數值", height=320, legend={"orientation": "h", "y": -0.25},
+                      xaxis={"title": xtitle}, yaxis={"title": f"{name}（{u}）" if u else name},
+                      margin={"t": 70, "b": 40})
+    return fig
 
 
 def _task_tags(it: dict) -> list:
@@ -719,6 +816,9 @@ def layout() -> list:
         html.Details([html.Summary("切換其他製程"), html.Div(id="fleet-metrics", style={"margin": "14px 0"})], className="pg-optional-tools"),
         # L1 §2.5：真的有新資料要重畫時，舊內容半透明留著（不整塊消失）；半秒內畫完就不顯示轉圈
         dcc.Loading(html.Div(id="fleet-detail"), overlay_style={"visibility": "visible", "opacity": 0.6}, delay_show=500),
+        # L3（§3.2）：告警列「看這個參數的趨勢」的面板（在 fleet-detail 外：摘要每分鐘依簽名重畫時不會被清掉；換線清空）
+        dcc.Loading(html.Div(id="line-evidence", role="region", tabIndex=-1, **{"aria-label": "待辦的主因參數與趨勢"})),
+        dcc.Store(id="line-evidence-pid"),  # L3 收尾：上面的面板是在哪一條線打開的（同一條線再寫 fleet-line 不清空）
     ]
 
 

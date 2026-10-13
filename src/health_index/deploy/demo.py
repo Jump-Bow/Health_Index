@@ -800,6 +800,83 @@ def tag_map_for(models_dir: str, product: str) -> dict:
         return {}
 
 
+def variable_trend(name: str, data_column: str, start: int, end: int, *, pad_rows: int, max_points: int = 400,
+                   **build_kwargs) -> dict:
+    """單一參數在異常前後的原始數值（畫面流程定稿 L3 §3.1；設計 A §3.5）：讀 ``[start−pad_rows, end+pad_rows)`` 這段
+    的那一欄，超出資料範圍就截掉。不載模型、不評分（描述用的數字，不是另一個判斷；Rule 5）。
+
+    - ``st-<資料流>``：只讀這段的列（``workspace_datasets.stream_rows``；列號＝資料流列號，與自動監控已存分數一致），
+      尾端先用資料流目前的列數截（``stream_rows`` 對超出範圍的行為未驗證，不依賴它）；**不退回登錄的資料集**；
+    - 其他：``registry.build``（自家資料版本 ``ws-…`` 有程序內快取）。
+    - 長度超過 ``max_points`` 時分箱平均降採樣（只為畫圖；每箱取第一列的時間／列號），回傳 ``step``＝每箱幾列。
+    - L3 第一輪紅隊：前後各 10 段常跨到別的產品，用這個產品的正常範圍去框別的產品會像異常 → 回傳 ``other_spans``（產品欄
+      與最嚴重那一段第一列不同的連續列，各一組 [第一列的 x, 最後一列的 x]；產品欄缺值的列不標）；「曲線在不在範圍內」
+      只該看最嚴重那一段 → 回傳 ``worst_range``（那一段有效原始值的 [最小, 最大]，未降採樣；沒有有效值 None）。
+
+    Returns:
+        ``{"name", "column", "x"（時間字串或列號）, "x_kind"（"time"／"row"）, "v"（缺值為 None）, "rows"（實際讀的
+        [lo, hi)）, "worst"（[start, end]）, "worst_x"（最嚴重那一段第一列與最後一列的 x）, "worst_range",
+        "other_spans", "step", "downsampled"}``。欄名不在資料裡拋 KeyError（白話）。
+    """
+    import pandas as pd
+
+    from . import workspace_datasets as _wsd
+    start, end, pad = int(start), int(end), max(0, int(pad_rows))
+    if end <= start or start < 0:
+        raise ValueError("時段範圍不對")
+    lo, hi = max(0, start - pad), end + pad
+    sid = _wsd.parse_stream_name(name)
+    if sid is not None:
+        from .ingest import SourceCatalog
+        hi = min(hi, int(SourceCatalog(_wsd.data_dir()).stream_info(sid)["rows"]))
+        frame = _wsd.stream_rows(name, lo, hi) if hi > lo else pd.DataFrame()
+    else:
+        ds, _gt = registry.build(name, **build_kwargs)
+        hi = min(hi, len(ds.frame))
+        frame = ds.frame.iloc[lo:hi].reset_index(drop=True)
+    if data_column not in frame.columns:
+        raise KeyError(f"資料裡沒有「{data_column}」這個參數欄")
+    v = pd.to_numeric(frame[data_column], errors="coerce").to_numpy(dtype=float)
+    rows = np.arange(lo, lo + len(v))
+    ts = frame[TIMESTAMP] if TIMESTAMP in frame.columns and frame[TIMESTAMP].notna().any() else None
+    x_all = [str(t) if not pd.isna(t) else None for t in ts] if ts is not None else [int(r) for r in rows]
+
+    def _x(row: int):
+        i = row - lo
+        return x_all[i] if 0 <= i < len(x_all) else None
+    wv = v[max(0, start - lo):max(0, end - lo)]
+    wv = wv[np.isfinite(wv)]
+    worst_range = [float(wv.min()), float(wv.max())] if wv.size else None
+    other_spans: list = []
+    if GRADE_LABEL in frame.columns and 0 <= start - lo < len(frame) and not pd.isna(frame[GRADE_LABEL].iloc[start - lo]):
+        ref = str(frame[GRADE_LABEL].iloc[start - lo])
+        other = [not pd.isna(g) and str(g) != ref for g in frame[GRADE_LABEL]]
+        i = 0
+        while i < len(other):
+            if not other[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(other) and other[j + 1]:
+                j += 1
+            other_spans.append([x_all[i], x_all[j]])
+            i = j + 1
+    step = max(1, -(-len(v) // max(1, int(max_points))))  # 無條件進位
+    if step > 1:
+        keep = list(range(0, len(v), step))
+        with np.errstate(invalid="ignore"):
+            vals = [v[i:i + step] for i in keep]
+            v_out = [float(np.nanmean(b)) if np.isfinite(b).any() else None for b in vals]
+        x_out = [x_all[i] for i in keep]
+    else:
+        v_out = [float(a) if np.isfinite(a) else None for a in v]
+        x_out = list(x_all)
+    return {"name": name, "column": data_column, "x": x_out, "x_kind": "time" if ts is not None else "row",
+            "v": v_out, "rows": [int(lo), int(lo + len(v))], "worst": [start, end],
+            "worst_x": [_x(start), _x(end - 1)], "worst_range": worst_range, "other_spans": other_spans,
+            "step": int(step), "downsampled": step > 1}
+
+
 def window_detail(
     bundle_path: str,
     name: str,
@@ -871,7 +948,9 @@ def window_detail(
     raw_top = detail["rbc_ranking"][0][0] if detail.get("rbc_ranking") else None
     detail["rbc_ranking"] = [[tm.get(v, v), s] for v, s in detail["rbc_ranking"]]
     # P1-2（監控設計 §7.3）：主因參數本身偏高或偏低（描述，不是另一個告警判斷；待辦與通知用）
-    detail["direction"] = (direction_of(m.mean_, m.std_, X, cols.index(raw_top), variable=tm.get(raw_top, raw_top))
+    # L3（§3.1）：另存模型欄名、資料欄名（套用版本、資料流的欄位對應）與原單位數字，供「偏多少」與單一參數趨勢
+    detail["direction"] = (direction_of(m.mean_, m.std_, X, cols.index(raw_top), variable=tm.get(raw_top, raw_top),
+                                        column_name=raw_top, data_column=(feature_map or {}).get(raw_top, raw_top))
                            if raw_top in cols else None)
     detail["tag_mapped"] = bool(tm)
     detail["alarm"] = score.raw_alarm

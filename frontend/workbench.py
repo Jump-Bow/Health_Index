@@ -221,7 +221,8 @@ def channel_status(result):
 BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "dqi", "fit", "score", 'quick', 'save_batch', 'data_check', 'candidate_fit', 'candidate_compare', 'validation', 'version_preview', 'version_change', 'monitor_check',
                    # 畫面流程定稿 G1（§1.1）：補進鎖定的長計算，每個用自己的 op（短的不能解鎖長的）
                    "auto_golden", "upload", "parse", "save_snapshot", "source_bind", "bw_convert",
-                   "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview")
+                   "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview",
+                   "line_evidence")  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
 # 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
@@ -260,6 +261,7 @@ BUSY_LABELS = {
     "api_pull": ("向 API 抓資料並存成資料版本", "每 24 小時的資料發一次請求，範圍越長越久", False),  # 出處：ingest.pull_history（每段 24 小時）
     "wiz_api_pull": ("向 API 抓一段歷史資料", "每 24 小時的資料發一次請求，範圍越長越久", False),  # 出處：同 api_pull
     "dataset_preview": ("載入資料預覽", None, False),
+    "line_evidence": ("載入這個參數的趨勢與證據", None, True),
 }
 
 
@@ -327,12 +329,12 @@ def danger_action(summary, consequence, body):
 
 # ---------------- 畫面流程定稿 G1 §1.4：做完一步自動捲到結果（沿用 event-focus 的做法） ----------------
 # 結果區名單（T-S1 的期望值）。判斷規則的「已儲存」訊息不列：它就貼在剛按的儲存鈕下方（P0 收尾），本來就在視窗內；
-# 產線頁的 line-evidence 在 L1／L3 才出現。
+# 產線頁的 line-evidence（告警列「看這個參數的趨勢」的面板）在 L3 加入。
 AUTOSCROLL_TARGETS = ("build-result", "fwer-preview-result", "golden-readout",
                       "dm-upload-message", "dm-parse-message", "dm-save-message", "dm-eval-message",
                       "cw-fit-message", "cw-compare-message", "rv-report-body", "rv-preview", "rv-commit-message",
                       "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
-                      "window-detail", "event-evidence")
+                      "window-detail", "event-evidence", "line-evidence")
 
 
 def autoscroll_js(target):
@@ -364,12 +366,16 @@ def autoscroll_js(target):
 }""" % json.dumps(target))
 
 
+# 畫面流程定稿 §5 V5（L3）：時段明細原本寫「並前往告警待辦」卻沒有按鈕；待辦就在同一頁上方的分頁
+WINDOW_TODO_HINT = "到這一頁上方的「待辦」分頁處理。"
+
+
 def window_guidance(detail):
     ss = detail.get("soft_sensor") or {}
     if ss.get("y_flagged"):
-        return "品質量測需要確認", "alarm", "核對實際量測、預測差異與當時操作紀錄，並前往告警待辦。"
+        return "品質量測需要確認", "alarm", "核對實際量測、預測差異與當時操作紀錄，" + WINDOW_TODO_HINT
     if detail.get("alarm"):
-        return "製程參數需要確認", "alarm", "核對偏移參數、資料有效性與當時操作紀錄，並前往告警待辦。"
+        return "製程參數需要確認", "alarm", "核對偏移參數、資料有效性與當時操作紀錄，" + WINDOW_TODO_HINT
     if not ss.get("available") or ss.get("y_flagged") is None:
         return "X 未觸發；品質尚無法判斷", "unknown", "補足有效品質量測後重新判讀；先追蹤製程趨勢。"
     return "本窗未觸發告警", "info", "持續追蹤趨勢，並確認是否仍有待結事件。"
@@ -392,6 +398,141 @@ def quality_evidence(ss):
                    className="pg-evidence-table"),
         html.P("帶寬來源：" + ("conformal 校準帶" if ss.get("cp_available") else "模型標準差近似；不是 conformal 校準帶"), className="pg-help"),
     ])
+
+
+# ---------------- 畫面流程定稿 L3（§3.2–§3.4）：從待辦到參數 ----------------
+# 只讀待辦已存的 top_cause／direction／top_contributors（開案時用與證據頁同一算法算好），不重算。描述用的數字，不是另一個
+# 告警判斷（Rule 5）。單位在畫面顯示時依資料版本查（workspace_datasets.declared_unit），不存進待辦。
+OLD_RECORD_NOTE = "這件是較早開立的待辦，沒有保存原單位的數字"
+TREND_NOTE = "顯示最嚴重那一段的前後各 10 段。曲線在範圍內不代表沒事：系統看的是幾個參數之間的關係。"
+QUALITY_CARD_TEXT = "這件是品質量測偏移，不是單一參數偏移；請看下方品質證據。"
+RELATION_TEXT = "異常在於它和其他參數的關係改變——每個參數都還在正常範圍內也可能發生，這正是本系統要抓的情況。"
+
+
+def _with_unit(value, unit, sd=None):
+    """原單位數字＋單位；sd＝正常波動（位數依它決定，與 episodes.direction_text 同一個寫法）。"""
+    from health_index.deploy.episodes import number_text
+    u = str(unit or "").strip()
+    return number_text(value, sd) + (f" {u}" if u else "")
+
+
+def direction_line(direction, unit=None):
+    """告警列與待辦卡片的一行偏高偏低（L3）：有原單位數字就依目前查到的單位重寫（``episodes.direction_text``）；舊紀錄
+    照存的那一句（沒有就用 z 重寫）。direction 為 None 或沒有 z → None（不寫偏高偏低）。"""
+    from health_index.deploy.episodes import direction_text, has_values
+    if not direction:
+        return None
+    if has_values(direction):
+        return direction_text(direction, unit=unit)
+    return direction.get("text") or direction_text(direction)
+
+
+def direction_detail(direction, unit=None):
+    """主因卡的「偏多少」（§3.4）：偏高／偏低寫這段平均、正常約多少、差多少與幾個正常波動；|z| < 1（隱性偏移）寫「數值本身
+    沒有明顯偏高或偏低…關係改變」；舊紀錄只有 z → 照實寫沒有保存原單位的數字（不替舊紀錄編數字，Rule 12）。
+    unit：None＝沒查（不寫單位）；""＝資料沒有宣告單位（句尾寫「未宣告單位」）。"""
+    from health_index.deploy.episodes import has_values
+    if not direction or direction.get("z") is None:
+        return None
+    z = float(direction["z"])
+    if not has_values(direction):
+        if abs(z) >= 1:
+            return f"偏{'高' if z > 0 else '低'}約 {abs(z):.1f} 個正常波動（{OLD_RECORD_NOTE}）"
+        return f"數值本身沒有明顯偏高或偏低（約 {abs(z):.1f} 個正常波動；{OLD_RECORD_NOTE}）。" + RELATION_TEXT
+    v, m, sd = float(direction["value"]), float(direction["normal_mean"]), direction.get("normal_sd")
+    tail = "；未宣告單位" if unit is not None and not str(unit).strip() else ""
+    if abs(z) >= 1:
+        word = "高" if z > 0 else "低"  # 「高了多少」用存下的兩個數直接相減再依正常波動定位數（不是兩個已捨入的字串相減）
+        return (f"偏{word}：這段平均 {_with_unit(v, unit, sd)}，正常約 {_with_unit(m, unit, sd)}，{word}了 "
+                f"{_with_unit(abs(v - m), unit, sd)}（約 {abs(z):.1f} 個正常波動{tail}）")
+    return (f"數值本身沒有明顯偏高或偏低（這段平均 {_with_unit(v, unit, sd)}，正常約 {_with_unit(m, unit, sd)}，約 "
+            f"{abs(z):.1f} 個正常波動{tail}）。" + RELATION_TEXT)
+
+
+def instrument_card(item, *, unit=None):
+    """主因卡（§3.2）：主因參數（有位號對照時附資料欄名）、偏高或偏低、偏多少。資料取待辦**已存的** top_cause／direction。
+    品質種類不是單一參數偏移，照實說並指向下方品質證據。"""
+    direction = item.get("direction") or {}
+    if item.get("kind") == "quality":
+        return html.Div([html.Strong(f"主因：{item.get('top_cause') or '品質量測偏移'}"),
+                         html.P(QUALITY_CARD_TEXT, className="pg-help")], className="pg-instrument-card")
+    name = direction.get("variable") or item.get("top_cause") or "待查"
+    col = direction.get("data_column") or direction.get("column")
+    head = [html.Strong(f"主因參數：{name}" + (f"（資料欄 {col}）" if col and col != name else ""))]
+    if col and col == name:  # 有存欄名、而且和顯示名稱相同＝沒有位號對照
+        head.append(html.Small("　可請工程師設定位號對照"))
+    text = direction_detail(direction, unit)
+    return html.Div([html.Div(head), html.P(text, className="pg-help") if text else None],
+                    className="pg-instrument-card")
+
+
+def contributor_shares(contributors, n=5):
+    """一起偏的參數前 n 名與「在前 n 名中的占比」（%）；原始分數沒有正規化、現場看不懂，不顯示。總和不是正數 → 占比 None。"""
+    rows = [(str(c), float(v)) for c, v in list(contributors or [])[:n]]
+    total = sum(max(0.0, v) for _c, v in rows)
+    return [(c, (max(0.0, v) / total * 100.0) if total > 0 else None) for c, v in rows]
+
+
+def contributor_table(contributors, n=5):
+    rows = contributor_shares(contributors, n)
+    if not rows:
+        return html.P("開案時沒有保存一起偏的參數排行。", className="pg-help")
+    return html.Table([html.Thead(html.Tr([html.Th(f"一起偏的參數（前 {len(rows)} 名）"),
+                                           html.Th(f"在前 {len(rows)} 名中的占比")]))] +
+                      [html.Tr([html.Td(c), html.Td(f"{p:.0f}%" if p is not None else "—")]) for c, p in rows],
+                      className="pg-evidence-table")
+
+
+def incident_data_name(item, evidence=None):
+    """這件待辦的數字是從哪一份資料算的（查單位用）：static＝證據的資料集；stream＝那條資料流；workspace（資料管理報告）
+    與沒有證據的舊紀錄 → None（不查單位）。evidence＝已挑好的最嚴重證據（沒給就挑列號與待辦相同的最後一筆）。"""
+    if evidence is None:
+        w = list(item.get("window") or [])
+        evs = item.get("evidence") or []
+        hits = [e for e in evs if [(e.get("worst") or {}).get("start"), (e.get("worst") or {}).get("end")] == w]
+        evidence = (hits or evs or [None])[-1]
+    if not evidence:
+        return None
+    mode = evidence.get("source_mode")
+    if mode == "static":
+        return evidence.get("dataset")
+    if mode == "stream" and evidence.get("stream_id"):
+        from health_index.deploy.workspace_datasets import stream_dataset_name
+        try:
+            return stream_dataset_name(evidence["stream_id"])
+        except ValueError:
+            return None
+    return None
+
+
+def declared_unit(name, column):
+    """畫面用的單位查詢（workspace_datasets.declared_unit；讀不到就當沒查，不讓整個畫面失敗）。"""
+    from health_index.deploy.workspace_datasets import declared_unit as _declared
+    try:
+        return _declared(name, column)
+    except Exception:  # noqa: BLE001 —— 單位只是附加說明
+        return None
+
+
+def incident_unit(item, evidence=None):
+    """待辦主因參數的單位（依開案資料查；查不到 None）。"""
+    direction = item.get("direction") or {}
+    return declared_unit(incident_data_name(item, evidence), direction.get("data_column"))
+
+
+def data_span(start_ts, end_ts):
+    """時段的資料時間（§3.2、T-I13：列號對值班沒有意義）：「2026-01-01 09:00～10:00（台灣時間）」；同一天只寫一次日期，
+    時區標示依 shown_time（沒有時差的資料標「資料未標時區」）。沒有時間 → None。"""
+    a, b = shown_time(start_ts), shown_time(end_ts)
+    if not a:
+        return None
+    if not b or a == b:
+        return a
+    da, sa = a.split("（", 1) if "（" in a else (a, "")
+    db, sb = b.split("（", 1) if "（" in b else (b, "")
+    if sa == sb and da[:10] == db[:10] and len(db) > 11:
+        return f"{da}～{db[11:]}" + (f"（{sa}" if sa else "")
+    return f"{a}～{b}"
 
 
 def ordered_incidents(items, status="active"):
@@ -2041,7 +2182,6 @@ def episode_notes(item):
     - 偏高偏低（direction）的白話；
     - 異常期間（資料時間）；訊號已解除但未關案 →「異常已解除，請確認後結案」（不自動關案）；
     - 已關案、且**關案之後**的資料仍有超標（after_close.count > 0）→ 紅框提醒考慮重開（重看同一段歷史不會出現）。"""
-    from health_index.deploy.episodes import direction_text
     out = []
     if item.get("backfill"):  # 使用者裁決 Q-M2：第一次接手補評的舊資料照開，每件標示
         late = item.get("late_detection_s")
@@ -2055,7 +2195,7 @@ def episode_notes(item):
                 out.append(html.P(f"此待辦依驗證報告（停機門檻 {float(a):g} 分鐘）；這條線目前設定 {float(b):g} 分鐘。"
                                   "要用目前設定，請到資料管理重新驗證。", className="pg-help", style={"color": AMBER}))
             break
-    text = (item.get("direction") or {}).get("text") or direction_text(item.get("direction"))
+    text = direction_line(item.get("direction"), incident_unit(item))  # L3：有原單位數字時附單位
     if text:
         out.append(html.P(f"偏高偏低：{text}", className="pg-help"))
     ep = item.get("episode") or {}
@@ -2130,7 +2270,7 @@ def event_list(overview, names, status="active", product=None, query=""):
                    else f"處置紀錄：{item.get('close_note') or '未記錄'}", className="pg-help"),
             html.Div(actions, className="pg-actions"),
             history,
-        ], className=f"pg-event {item['severity']}"))
+        ], className=f"pg-event {item['severity']}", id=f"evt-card-{iid}"))  # L3：證據面板的「回到卡片」捲到這裡
     head = notice("按優先序處理待辦", f"目前符合條件 {len(items)} 件。先填姓名／工號，再認領；關案必須附處置紀錄；"
                   "已關案的若問題沒有解決，可填理由後按「重開此待辦」。")
     if not cards:

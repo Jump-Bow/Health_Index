@@ -230,30 +230,124 @@ def _quality_unknown(p: dict, cur: dict | None) -> bool:
     return cur is not None and bool(cur.get("y_evidence")) and p.get("y_map_health") is None
 
 
-def direction_text(direction: dict | None) -> str | None:
+UNIT_UNDECLARED = ""  # direction_text 的 unit：查過、資料沒有宣告單位（示範資料）→ 寫「未宣告單位」；None＝沒查（不寫）
+
+
+def _sd_decimals(sd, extra: int, value=None) -> int | None:
+    """依正常波動決定小數位數：寫到 ``sd / 10**extra`` 那一位（sd 不是正數 → None）。
+
+    上限（L3 收尾）：最多寫到小數第 ``extra + 2`` 位（畫面 4 位、存檔 5 位）；``value`` 本身很小、這樣寫不出 ``extra + 2``
+    位有效數字時，改為最多 ``extra + 2`` 位有效數字。理由：正常時完全不變的參數，mspc 存的 ``std_`` 只剩避免除以 0 的
+    1e-9，依它定位數會寫出十幾位小數（畫面一長串 0，待辦檔也存進 1e-9 量級的位數），那些位數沒有資訊；只設小數上限又會
+    把很小的數（例如偏移量 0.00003）寫成 0.0000，變成「高了 0.0000（約 1.5 個正常波動）」各說各話——所以很小的數看它自己
+    的有效位數（與沒有正常波動時的 4 位有效數字同一個口徑）。示範資料與 TEP 會變動的參數幾乎不受影響：TEP 正常波動最小的
+    xmeas01（約 0.004）原本寫到第 5 位，上限後第 4 位，仍細到正常波動的約 1/40。"""
+    import math
+    try:
+        sd = float(sd)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(sd) or sd <= 0:
+        return None
+    cap = extra + 2
+    try:
+        size = abs(float(value)) if value is not None else 0.0
+    except (TypeError, ValueError):
+        size = 0.0
+    if math.isfinite(size) and size > 0:
+        cap = max(cap, extra + 1 - math.floor(math.log10(size)))
+    return min(extra - math.floor(math.log10(sd)), cap)
+
+
+def number_text(value, sd=None) -> str:
+    """原單位數字的畫面寫法（畫面流程定稿 L3 §3.4）。有正常波動 ``sd`` 時寫到 sd 的百分之一那一位（L3 第一輪紅隊：TEP
+    有平均是波動上萬倍的參數，固定 4 位有效數字會把「這段平均」與「正常約」寫成同一個數、「高了 0」卻「約 3.9 個正常
+    波動」），但最多 4 位小數（數值本身很小時最多 4 位有效數字；見 _sd_decimals）；沒有 sd 時 4 位有效數字、一萬以上寫到
+    整數（不出現 1.523e+05）。"""
+    v = float(value)
+    dec = _sd_decimals(sd, 2, v)
+    if dec is not None:
+        return f"{v:.{max(0, dec)}f}"
+    return f"{v:.0f}" if abs(v) >= 1e4 else f"{v:.4g}"
+
+
+def has_values(direction: dict | None) -> bool:
+    """這筆偏高偏低有沒有保存原單位的數字（L3 起開立的待辦才有；舊紀錄只有 variable／z）。"""
+    if not direction:
+        return False
+    return direction.get("value") is not None and direction.get("normal_mean") is not None
+
+
+def _unit_part(unit) -> tuple[str, str]:
+    """(數字後面接的單位, 句尾的說明)。unit＝None 沒查 → 都不寫；""（UNIT_UNDECLARED）→ 句尾「未宣告單位」。"""
+    if unit is None:
+        return "", ""
+    unit = str(unit).strip()
+    return (f" {unit}", "") if unit else ("", "，未宣告單位")
+
+
+def direction_text(direction: dict | None, *, unit: str | None = None) -> str | None:
     """主因參數偏高／偏低的白話（§7.3；描述，不是另一個告警判斷）。
 
     ``|z| ≥ 1``：「約高於（低於）正常 3.2 個波動」；``|z| < 1``：數值本身沒有明顯偏高偏低，異常在於它和其他參數的
-    關係改變（隱性多變量偏移常見，排名第一的參數本身常常不偏）。"""
+    關係改變（隱性多變量偏移常見，排名第一的參數本身常常不偏）。
+
+    畫面流程定稿 L3（§3.1）：有保存原單位數字（``value``／``normal_mean``）時接「（這段平均 152.3 kg/h，正常約
+    120.1 kg/h）」；開頭的寫法不變（既有待辦、通知與測試都比對這幾個字）。``unit``：資料宣告的單位；
+    ``UNIT_UNDECLARED``（""）＝查過但沒有宣告（示範資料）→ 括號內寫「未宣告單位」；None＝沒查，不寫單位也不寫說明
+    （開案時存進待辦的那一句就是這種：開案當下不查單位，畫面顯示時才依資料版本查）。"""
     if not direction or direction.get("z") is None:
         return None
     z = float(direction["z"])
     name = direction.get("variable") or "這個參數"
+    nums = ""
+    if has_values(direction):
+        u, tail = _unit_part(unit)
+        sd = direction.get("normal_sd")
+        nums = (f"這段平均 {number_text(direction['value'], sd)}{u}，正常約 {number_text(direction['normal_mean'], sd)}{u}"
+                f"{tail}")
     if abs(z) >= 1:
-        return f"{name} 約{'高' if z > 0 else '低'}於正常 {abs(z):.1f} 個波動"
-    return (f"{name} 的數值本身沒有明顯偏高或偏低（約 {abs(z):.1f} 個正常波動），"
+        return f"{name} 約{'高' if z > 0 else '低'}於正常 {abs(z):.1f} 個波動" + (f"（{nums}）" if nums else "")
+    return (f"{name} 的數值本身沒有明顯偏高或偏低（{nums + '，' if nums else ''}約 {abs(z):.1f} 個正常波動），"
             "異常在於它和其他參數的關係改變")
 
 
-def direction_of(mean, std, X, column: int, *, variable: str) -> dict:
-    """主因參數的偏離方向：``z = (該窗平均 − 正常基準平均) / 正常基準標準差``（§7.3；只讀模型保存的統計量）。"""
+def _sig4(value: float) -> float | None:
+    import math
+    return float(f"{value:.4g}") if math.isfinite(value) else None
+
+
+def _to_sd(value: float, sd: float) -> float | None:
+    """存檔用：寫到正常波動的千分之一那一位（比畫面多一位，畫面上的差與 z 才對得起來）；沒有正常波動 → 4 位有效數字。
+    上限也比畫面多一位：最多 5 位小數（數值本身很小時最多 5 位有效數字；見 _sd_decimals），不把 1e-9 量級的位數寫進待辦檔。"""
+    import math
+    if not math.isfinite(value):
+        return None
+    dec = _sd_decimals(sd, 3, value)
+    return _sig4(value) if dec is None else round(float(value), dec)
+
+
+def direction_of(mean, std, X, column: int, *, variable: str, column_name: str | None = None,
+                 data_column: str | None = None) -> dict:
+    """主因參數的偏離方向：``z = (該窗平均 − 正常基準平均) / 正常基準標準差``（§7.3；只讀模型保存的統計量）。
+
+    畫面流程定稿 L3（§3.1，資料格式的加法變更）：另存 ``column``（模型欄名）、``data_column``（資料裡的欄名；資料管理
+    套用版本、資料流的欄位對應可能不同名，預設同 column）、``value``（這段有效值平均）、``normal_mean``、``normal_sd``
+    （模型保存的 ``mspc_.mean_``／``std_``，原單位）。value／normal_mean 寫到 normal_sd 的千分之一那一位（最多 5 位小數）、
+    normal_sd 存 4 位有效數字（偏離設計的「一律 4 位有效數字」：L3 第一輪紅隊在 TEP 量級重現平均與正常約被捨成同一個數，
+    見 _to_sd）。
+    z 的算法不變；value 與 z 出自同一次計算，畫面上
+    「偏多少」與「幾個正常波動」不會各說各話。舊紀錄沒有這些鍵，畫面照舊顯示（不替舊紀錄編數字）。"""
     import numpy as np
     col = np.asarray(X, dtype=float)[:, column]
     finite = col[np.isfinite(col)]
     sd = float(std[column])
     # P1-M2 驗證：窗內有缺值（但這一窗沒被判為無法判讀）時 np.mean 會是 nan，畫面變成「約 nan 個正常波動」；
     # 只用有效值；全部缺值或基準標準差為 0 時不給方向（不猜）。
-    z = (float(finite.mean()) - float(mean[column])) / sd if finite.size and np.isfinite(sd) and sd > 0 else float("nan")
-    out: dict = {"variable": variable, "z": round(z, 2) if np.isfinite(z) else None}
+    value = float(finite.mean()) if finite.size else float("nan")
+    z = (value - float(mean[column])) / sd if finite.size and np.isfinite(sd) and sd > 0 else float("nan")
+    out: dict = {"variable": variable, "z": round(z, 2) if np.isfinite(z) else None,
+                 "column": column_name, "data_column": data_column if data_column is not None else column_name,
+                 "value": _to_sd(value, sd), "normal_mean": _to_sd(float(mean[column]), sd), "normal_sd": _sig4(sd)}
     out["text"] = direction_text(out)
     return out

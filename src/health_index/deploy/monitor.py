@@ -802,7 +802,10 @@ def _workspace_detail(c: _Ctx, view: dict, pt: dict) -> dict:
         conf = round(float(bundle.health.confidence(X)), 4)
         layers = sum(1 for v in ev.layer_unhealthy.values() if v)
         return {"top_cause": str(top), "top_contributors": [[str(v), round(float(s), 4)] for v, s in rbc[:5]],
-                "n_layers_consistent": layers, "direction": direction_of(m.mean_, m.std_, X, cols.index(top), variable=top),
+                "n_layers_consistent": layers,
+                # L3（§3.1）：資料欄名＝這份資料版本的欄位對應（報告的模型欄名與資料欄名可能不同）
+                "direction": direction_of(m.mean_, m.std_, X, cols.index(top), variable=top, column_name=top,
+                                          data_column=fmap[top]),
                 "confidence": conf, "severity": severity_of(health, conf, layers)}
     except Exception:  # noqa: BLE001 —— 主因只是附加資訊；拿不到就照實寫「見報告」
         return fallback
@@ -1117,7 +1120,9 @@ def _window_body(bundle: Any, s: Any, tail: TailSeg, columns: list[str], *, stre
         body["layers"] = {k: bool(v) for k, v in ev.layer_unhealthy.items()}
         if ev.top_contributors:
             raw = ev.top_contributors[0][0]
-            body["direction"] = direction_of(m.mean_, m.std_, X, cols.index(raw), variable=str(tag_map.get(raw, raw)))
+            j = cols.index(raw)  # L3（§3.1）：資料欄名＝這一段實際讀的資料流欄（columns 與模型欄位同序）
+            body["direction"] = direction_of(m.mean_, m.std_, X, j, variable=str(tag_map.get(raw, raw)), column_name=raw,
+                                             data_column=columns[j])
     return body
 
 

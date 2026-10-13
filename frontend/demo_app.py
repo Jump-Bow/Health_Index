@@ -29,6 +29,7 @@ from flask import send_file
 from health_index.deploy import catalog, demo, policy, storage
 from health_index.deploy import workspace_datasets as _wsd
 from health_index.deploy.assets import AssetStore
+from health_index.deploy.episodes import has_values
 from health_index.deploy.events import IncidentChanged, IncidentStore
 from health_index.deploy.filelock import LockBusy
 
@@ -777,6 +778,7 @@ def _events_view():
                   html.Div(id="evt-scope"), wb.button("顯示全部產線", "evt-clear")], className="pg-toolbar"),
         html.Div(id="event-feedback", role="status", **{"aria-live": "polite"}),
         dcc.Store(id="event-focus"),
+        dcc.Store(id="evt-card-scroll"),  # L3：「回到卡片」clientside callback 的輸出（只捲畫面）
         dcc.Loading(html.Div(id="event-evidence", role="region", tabIndex=-1, **{"aria-label": "事件異常證據"})),
         dcc.Loading(html.Div(id="events-body")),
     ]
@@ -2539,7 +2541,8 @@ def _run(screen, bundle, name, window):
     worst_line = html.Span()
     if worst is not None:
         w = worst
-        worst_line = html.Div(f"② 最嚴重：窗 [{w['start']}:{w['end']}]　主因 {worst_top}　健康 {wb.hi3(w['health_index'])}"
+        where = wb.shown_time(w.get("ts")) or f"資料第 {w['start']}～{w['end']} 列"  # L3（T-I13）：資料時間，列號只在沒有時間時
+        worst_line = html.Div(f"② 最嚴重：{where} 起的一段　主因 {worst_top}　健康 {wb.hi3(w['health_index'])}"
                               f"　可信 {w['confidence']}（點下方時間線該紅點看完整肇因與製程參數）",
                               style={"color": _BAD, "fontSize": "13px", "fontWeight": 400, "marginTop": "4px"})
     # 增量8 ③ 品質維度（Y 側）：預測品質 Ŷ 偏移 / X→Y 殘差超界 → 防量產次級品
@@ -2699,12 +2702,14 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
                             and p.get("end") == end for p in (pts if isinstance(pts, list) else [])):
         return html.Span("這一點對不到即時資料流的哪一段（接續的資料流列號相同、時間也對不上），不猜；請重新點選一次。",
                          style={"color": "#ef6c00", "fontSize": "13px"})  # 不退回建模資料或另一條資料流（C1）
+    data_name = name  # L3：這一段的原始數值從哪一份資料讀（畫參數趨勢、查單位）
     try:
         if live is not None:  # P1-M6（§9.3、C1）：即時線用資料流本身下鑽（列號＝已存分數的 start／end），模型＝評這一段的模型
             from health_index.deploy.replay_workspace import ReplayWorkspace
             model = live.get("model") or {}
             root = str(ReplayWorkspace(_DATA_DIR).root) if model.get("kind") == "workspace" else _MODELS_DIR
-            d = demo.window_detail(os.path.join(root, model["path"]), _wsd.stream_dataset_name(live["stream_id"]),
+            data_name = _wsd.stream_dataset_name(live["stream_id"])
+            d = demo.window_detail(os.path.join(root, model["path"]), data_name,
                                    start, end, tag_map=demo.tag_map_for(_MODELS_DIR, name),
                                    feature_map=model.get("feature_map"))
         else:
@@ -2738,14 +2743,25 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
     label, tone, sop = wb.window_guidance(d)
     identity = f"{bundle.get('display_name') or name} · 窗 [{start}:{end}]"
     if role == "operator":  # 作業員視圖：只給紅綠/可信/源頭/動作，藏 GSI/T²/SPE/p-value/Ŷ 等術語（漸進揭露）
+        # L3（§3.2、T-I13）：時段用資料時間寫（列號只在工程師視圖）；T-I9：偏高偏低與同一張參數趨勢圖
+        src = live if live is not None else next(
+            (p for p in (pts if isinstance(pts, list) else []) if isinstance(p, dict)
+             and p.get("start") == start and p.get("end") == end), None) or {}
+        span = wb.data_span(src.get("start_ts") or src.get("ts"), src.get("end_ts") or src.get("evaluated_at"))
+        direction = d.get("direction") or {}
+        unit = wb.declared_unit(data_name, direction.get("data_column"))
+        dline = wb.direction_line(direction, unit)
         return _card([
-            html.H5(identity, style={"margin": "0 0 8px"}),
+            html.H5(f"{bundle.get('display_name') or name} · {span or '點選的'}這一段", style={"margin": "0 0 8px"}),
             wb.notice(label, sop, tone),
             html.Div(f"製程參數：{'已觸發' if d['alarm'] else '未觸發'}；適用域可信度 {d['confidence']}（低值須先確認外推風險）"),
             wb.quality_evidence(ss),
             html.Div(f"優先核對的製程參數：{top_var}"),
+            html.Div(f"偏高偏低：{dline}") if dline else None,
+            _evidence_trend(data_name, direction, [start, end], unit=unit) if direction else None,
             html.Div(f"模型版本：{d['model_version']}", className="pg-help"),
-            html.Div("切換導覽列的「工程師指標」可看完整統計與參數排序。",
+            # §5 V4（L3）：原本叫人「切換導覽列的工程師指標」，但那個切換在這一塊上方的展開區裡
+            html.Div("展開上方「判讀顯示與門檻試算（選用）」，選「工程師指標」可看完整數字與參數排行。",
                      style={"color": "#888", "fontSize": "12px", "marginTop": "6px"}),
         ])
     return _card([
@@ -3320,7 +3336,36 @@ def _line_tabs(screen, fleet_line=None, evt_product=None, hist_proc=None, asset=
 def _event_evidence(clicks):
     if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get("value"):
         return no_update
-    return _event_evidence_view(ctx.triggered_id["id"])
+    return _event_evidence_view(ctx.triggered_id["id"], where="events")
+
+
+@app.callback(Output("line-evidence", "children"), Output("line-evidence-pid", "data"),
+              Input({"type": "line-evidence", "id": ALL}, "n_clicks"), Input("fleet-line", "data"),
+              State("line-evidence-pid", "data"), prevent_initial_call=True, running=wb.busy_controls("line_evidence"))
+def _line_evidence(clicks, line=None, shown=None):
+    """產線頁告警列「看這個參數的趨勢」（L3 §3.2）：在這一頁下方打開同一個證據面板（底部是「到待辦處理」）。使用者按的短
+    計算 → 整頁鎖（op line_evidence）。換線 → 清空（不留別條線的面板）；告警列重畫出現的新按鈕（n_clicks＝0）不算按下。
+    line-evidence-pid＝面板是在哪一條線打開的：在產線頁再點同一條線的卡片、分頁列的「趨勢與異常」會照樣寫同一個 pid 到
+    fleet-line（Dash 對同值輸出仍觸發下游），新舊相同就不是換線，面板留著（L3 收尾）。"""
+    if ctx.triggered_id == "fleet-line":
+        return (no_update, no_update) if line == shown else ("", None)
+    if not isinstance(ctx.triggered_id, dict) or not ctx.triggered[0].get("value"):
+        return no_update, no_update
+    return _event_evidence_view(ctx.triggered_id["id"], where="line"), line
+
+
+# L3（§3.2、T-I11）：待辦頁證據面板的「回到 INC-xxxx 的卡片」——捲到那張卡（wb.event_list 的 evt-card-<編號>）。只捲畫面，
+# 不改任何資料；輸出寫到一個沒有人讀的 Store。
+app.clientside_callback("""function(clicks) {
+    var cc = (window.dash_clientside || {}).callback_context || {};
+    var t = (cc.triggered || [])[0];
+    if (!t || !t.value) return window.dash_clientside.no_update;
+    var pid = t.prop_id.slice(0, t.prop_id.lastIndexOf('.'));
+    var el = document.getElementById('evt-card-' + JSON.parse(pid).id);
+    if (el) { el.scrollIntoView({block: 'start'}); }
+    return window.dash_clientside.no_update;
+}""", Output("evt-card-scroll", "data"), Input({"type": "evt-card-back", "id": ALL}, "n_clicks"),
+                        prevent_initial_call=True)
 
 
 def _worst_evidence(it):
@@ -3376,58 +3421,120 @@ def _stream_provenance(it):
     return (same[0] if same else {}), stream, label
 
 
-def _stream_evidence_view(it):
+def _evidence_actions(it, where):
+    """證據面板底部（L3 §3.2、T-I11）：產線頁上 →「到待辦處理 INC-xxxx」（切到這條線的待辦分頁、搜尋這一件、篩選全部紀錄）；
+    待辦頁上 →「回到 INC-xxxx 的卡片」（面板在清單最上方，看完不用捲回去找卡）。"""
+    iid = it["id"]
+    if where == "line":
+        return html.Div([wb.button(f"到待辦處理 {iid}", {"type": "ui-events", "pid": it.get("product"),
+                                                          "source": f"inc:{iid}"}, primary=True)], className="pg-actions")
+    return html.Div([wb.button(f"回到 {iid} 的卡片", {"type": "evt-card-back", "id": iid})], className="pg-actions")
+
+
+def _trend_column(direction, tag_map=None):
+    """畫趨勢要讀的資料欄：L3 起的待辦存了 data_column；舊紀錄只有顯示名稱 → 依位號對照反查（查不到就用名稱本身）。"""
+    d = direction or {}
+    if d.get("data_column"):
+        return str(d["data_column"])
+    name = d.get("variable")
+    if not name:
+        return None
+    back = {str(v): str(k) for k, v in (tag_map or {}).items()}
+    return back.get(str(name), str(name))
+
+
+def _evidence_trend(name, direction, window, *, column=None, unit=None):
+    """參數趨勢區塊（L3 §3.2）：讀最嚴重那一段前後各 10 段的原始數值畫圖（demo.variable_trend，不載模型、不評分）。
+    讀不到（資料不見、舊待辦沒有欄名）就照實寫原因，不讓整個證據面板失敗、不拿別的資料補（Rule 12）。"""
+    column = column or _trend_column(direction)
+    if not name or not column or not window or len(window) != 2:
+        return html.P("這件待辦沒有保存可以畫趨勢的資料欄或時段，不畫趨勢。", className="pg-help")
+    start, end = int(window[0]), int(window[1])
+    try:
+        trend = demo.variable_trend(name, column, start, end, pad_rows=10 * max(1, end - start))
+    except Exception as exc:  # noqa: BLE001 —— 趨勢只是輔助，讀不到照實說
+        why = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc  # KeyError 轉字串會多一對英文引號
+        return html.P(f"這個參數的趨勢讀不到：{why}", className="pg-help", style={"color": "#b26a00"})
+    notes = [wb.TREND_NOTE]
+    if not has_values(direction):
+        notes.append("這件是較早開立的待辦，沒有保存正常範圍，只畫數值。")
+    if trend.get("downsampled"):
+        notes.append(f"資料點多，每 {trend['step']} 筆畫成一點（平均）。")
+    if trend.get("other_spans"):  # L3 第一輪紅隊：別的產品不能用這個產品的正常範圍框
+        notes.append("灰底是其他產品的時段，正常範圍帶只適用於這個產品。")
+    return html.Div([dcc.Graph(figure=_fleet.variable_trend_figure(trend, direction, unit=unit),
+                               config={"displayModeBar": False}),
+                     html.P("".join(notes), className="pg-help")])
+
+
+def _stream_evidence_view(it, where="events"):
     """資料流（stream）待辦的異常證據（畫面流程定稿 F0、§8.1 T-I4）：待辦的列號是資料流本身的列號，拿這條線登錄的
     資料集（建模資料）的同樣列號重算會指到別的資料。只顯示開案時保存的主因、一起偏的參數與偏高偏低（自動監控評這一段
-    時已用資料流本身算好），不重算；品質種類沒有保存逐段的品質數字，照實說並指路。"""
-    from health_index.deploy.episodes import direction_text
+    時已用資料流本身算好），不重算；品質種類沒有保存逐段的品質數字，照實說並指路。
+    L3（§3.2）：主因卡（偏多少附單位）＋這條資料流本身的參數趨勢（只讀那幾列）＋一起偏的參數占比。"""
     ev, stream, label = _stream_provenance(it)
     source = ev.get("data_source") or ("無法確定" if stream.startswith("無法確定") else "未記錄")
     if it.get("title_prefix"):
         label += f"（{it['title_prefix']}）"
     when = wb.incident_time(it, it.get("detected_at")) or "未記錄"
     line_name = (it.get("line") or {}).get("display_name") or it.get("product")
-    top = it.get("top_cause") or ev.get("top_cause") or "未記錄"
     drill = (f"要看這一段的詳細指標，請到這條線的產線頁，在下方「完整趨勢與逐段證據」的時間線上點資料時間 {when} 的那一段"
              "（用資料流本身的資料計算）。")
+    data_name = wb.incident_data_name(it, ev) if ev.get("stream_id") else None
     body = [html.H3(f"{it['id']} · 異常證據"),
             wb.notice("這件是即時資料流的待辦：顯示開案時保存的證據，不重算",
                       f"{line_name} · 資料來源「{source}」（資料流 {stream}）· 最嚴重時段"
                       f"（資料時間 {when}）· 模型 {label}。下面是自動監控評這一段時，用資料流本身的資料算好、隨待辦保存"
-                      "的結果；這裡不拿建模時登錄的資料重算，以免對到別的資料。"),
-            html.P(f"主因參數：{top}", className="pg-help")]
+                      "的結果；這裡不拿建模時登錄的資料重算，以免對到別的資料。")]
     if it.get("kind") == "quality":
-        body.append(wb.notice("品質量測偏移", "這件是品質量測偏移，不是單一參數偏移。待辦沒有保存逐段的品質數字"
-                              "（實際 Y、預測 Ŷ、可信帶）。" + drill, "warning"))
+        body += [wb.instrument_card(it),
+                 wb.notice("品質量測偏移", "這件是品質量測偏移，不是單一參數偏移。待辦沒有保存逐段的品質數字"
+                           "（實際 Y、預測 Ŷ、可信帶）。" + drill, "warning"), _evidence_actions(it, where)]
         return html.Section(body, className="pg-panel")
-    text = (it.get("direction") or {}).get("text") or direction_text(it.get("direction"))
-    if text:
-        body.append(html.P(f"偏高偏低：{text}", className="pg-help"))
-    causes = it.get("top_contributors") or ev.get("top_contributors") or []
-    if causes:
-        body.append(html.Table([html.Thead(html.Tr([html.Th("優先核對的製程參數"), html.Th("偏移貢獻")]))] +
-                               [html.Tr([html.Td(str(c)), html.Td(f"{float(v):.3f}")]) for c, v in causes],
-                               className="pg-evidence-table"))
-    else:
-        body.append(html.P("開案時沒有保存一起偏的參數排行。", className="pg-help"))
+    direction = it.get("direction") or {}
+    unit = wb.declared_unit(data_name, _trend_column(direction))
+    body.append(wb.instrument_card({**it, "top_cause": it.get("top_cause") or ev.get("top_cause") or "未記錄"},
+                                   unit=unit))
+    if data_name:
+        body.append(_evidence_trend(data_name, direction, it.get("window"), unit=unit))
+    else:  # 不知道是哪一條資料流（或沒記錄）：不畫，不猜
+        body.append(html.P("無法確定最嚴重時段在哪一條資料流，不畫趨勢（不猜）。", className="pg-help"))
+    body.append(wb.contributor_table(it.get("top_contributors") or ev.get("top_contributors") or []))
     body.append(html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。" + drill,
                        className="pg-help"))
+    body.append(_evidence_actions(it, where))
     return html.Section(body, className="pg-panel")
 
 
-def _event_evidence_view(incident_id):
+def _workspace_evidence_view(it, ev, where="events"):
+    """資料管理報告開的待辦（套用線，L3 §3.3）：主因卡照顯示（主因、偏高或偏低）；報告的列號是報告內的列號，拿別的資料
+    畫會對到別的地方 → 不畫趨勢、指路到那份報告。"""
+    body = [html.H3(f"{it['id']} · 異常證據"),
+            wb.instrument_card(it),
+            wb.notice("這件依資料管理的驗證報告開立",
+                      f"報告「{ev.get('report_title') or ev.get('report_id')}」（{it.get('title_prefix') or '離線回播'}）。"
+                      f"最嚴重時段（資料時間 {wb.incident_time(it, it.get('detected_at'))}）："
+                      "報告的列號是報告內的列號，這裡不拿別的資料畫參數趨勢、也不重算；逐段證據請到「資料管理 → 驗證與使用版本」"
+                      "查看該份報告。")]
+    if it.get("kind") != "quality":
+        body.append(wb.contributor_table(it.get("top_contributors") or []))
+    body.append(_evidence_actions(it, where))
+    return html.Section(body, className="pg-panel")
+
+
+def _event_evidence_view(incident_id, where="events"):
+    """待辦的異常證據（待辦卡「查看異常證據」與產線頁告警列「看這個參數的趨勢」共用；L3 §3.2）。由上而下：主因卡 →
+    參數趨勢（依最嚴重證據的 source_mode：static 讀證據的資料集、stream 讀那條資料流、workspace 不畫）→ 一起偏的參數
+    （在前 5 名中的占比，不顯示原始分數）→ 底部動作（where="line"：到待辦處理；"events"：回到卡片）。
+    static 仍用最嚴重證據的模型與窗重算（既有意圖：模型版本、品質證據，以及舊待辦沒存一起偏的參數時的排行）。"""
     try:
         it = next(i for i in IncidentStore(_INCIDENTS).list() if i["id"] == incident_id)
         ev = _worst_evidence(it)
         if (ev.get("source_mode") if ev is not None else it.get("source_mode")) == "stream":
-            return _stream_evidence_view(it)  # F0：資料流的列號不是登錄資料集的列號，不重算
+            return _stream_evidence_view(it, where)  # F0：資料流的列號不是登錄資料集的列號，不重算
         if ev is not None and ev.get("source_mode") == "workspace":
             # 資料管理報告的列號是段內列號：拿登錄資料集重算會指到別的資料，只指路、不重算
-            return wb.notice(f"{it['id']} · 異常證據",
-                             f"這件待辦依資料管理的驗證報告「{ev.get('report_title') or ev.get('report_id')}」開立"
-                             f"（{it.get('title_prefix') or '離線回播'}）。最嚴重時段（資料時間 "
-                             f"{wb.incident_time(it, it.get('detected_at'))}）的逐窗證據請到「資料管理 → 驗證與使用版本」"
-                             "查看該份報告；這裡不拿登錄資料重算，以免對到別的資料。")
+            return _workspace_evidence_view(it, ev, where)
         store = AssetStore(_REGISTRY)
         p = store.get_process(it["product"])
         models = store.list_models(it["product"], include_deleted=True)
@@ -3437,22 +3544,30 @@ def _event_evidence_view(incident_id):
             m = next((m for m in models if m["created_at"] == version), None) if version else store.current_model(it["product"])
         if m is None:
             raise ValueError("找不到事件對應的模型版本，請先查看模型歷史。")
-        d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), p["dataset"], *it["window"],
-                               tag_map=demo.tag_map_for(_MODELS_DIR, p["dataset"]))
+        dataset = (ev or {}).get("dataset") or p["dataset"]
+        tag_map = demo.tag_map_for(_MODELS_DIR, dataset)
+        d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), dataset, *it["window"], tag_map=tag_map)
         if d.get("status") == "unavailable":
             return wb.notice("此窗目前無法判讀", str(d.get("reasons") or d.get("verdict")), "unknown")
-        causes = d.get("rbc_ranking", [])[:8]
-        return html.Section([html.H3(f"{it['id']} · 異常證據"),
-            wb.notice("核對當時的製程與量測", f"{p['display_name']} · 資料窗 {it['window']}（資料時間 "
-                      f"{wb.incident_time(it, it.get('detected_at'))}）· 模型 v{m['version']}"
-                      + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version and ev is None
-                         else "。使用這件待辦最嚴重時段對應的模型重算。")),
-            html.P(f"原事件：{it.get('top_cause') or '待查'}", className="pg-help"),
-            wb.quality_evidence(d.get("soft_sensor") or {}) if it.get("kind") == "quality" else html.Div(),
-            html.Table([html.Thead(html.Tr([html.Th("優先核對的製程參數"), html.Th("偏移貢獻")]))] +
-                       [html.Tr([html.Td(c), html.Td(f"{v:.3f}")]) for c, v in causes], className="pg-evidence-table"),
-            html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。", className="pg-help"),
-        ], className="pg-panel")
+        direction = it.get("direction") or {}
+        column = _trend_column(direction, tag_map)
+        unit = wb.declared_unit(dataset, column)
+        body = [html.H3(f"{it['id']} · 異常證據"),
+                wb.notice("核對當時的製程與量測", f"{p['display_name']} · 最嚴重時段（資料時間 "
+                          f"{wb.incident_time(it, it.get('detected_at'))}）· 模型 v{m['version']}"
+                          + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version and ev is None
+                             else "。使用這件待辦最嚴重時段對應的模型重算。")),
+                wb.instrument_card(it, unit=unit)]
+        if it.get("kind") == "quality":
+            body.append(wb.quality_evidence(d.get("soft_sensor") or {}))
+        else:
+            body.append(_evidence_trend(dataset, direction, it.get("window"), column=column, unit=unit))
+        # 一起偏的參數：待辦存的那一份（開案時算的）；舊待辦沒存 → 用這次重算的排行
+        body.append(wb.contributor_table(it.get("top_contributors") or d.get("rbc_ranking") or []))
+        body.append(html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。",
+                           className="pg-help"))
+        body.append(_evidence_actions(it, where))
+        return html.Section(body, className="pg-panel")
     except Exception as exc:
         return wb.notice("無法載入異常證據", str(exc), "unknown")
 

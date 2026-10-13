@@ -441,7 +441,8 @@ def test_tn7c_idle_clear_counts_from_the_last_activity_including_typing_a_name()
 
 _OWNERS = {"auto_golden": "_auto_golden", "upload": "receive", "parse": "parse_file", "save_snapshot": "save_snapshot",
            "source_bind": "_source_action", "bw_convert": "_bw_convert", "segview": "_segview_run",
-           "api_test": "test", "api_pull": "save", "wiz_api_pull": "_wiz_api_pull", "dataset_preview": "_on_dataset"}
+           "api_test": "test", "api_pull": "save", "wiz_api_pull": "_wiz_api_pull", "dataset_preview": "_on_dataset",
+           "line_evidence": "_line_evidence"}  # L3：產線頁告警列「看這個參數的趨勢」（使用者按的短計算，整頁鎖）
 
 
 def _busy_owners():
@@ -698,7 +699,7 @@ def test_ts1_every_result_area_registers_autoscroll_and_exists():
     for target in ("build-result", "fwer-preview-result", "golden-readout", "dm-upload-message", "dm-parse-message",
                    "dm-save-message", "dm-eval-message", "rv-report-body", "rv-preview", "rv-commit-message",
                    "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
-                   "window-detail", "event-evidence"):
+                   "window-detail", "event-evidence", "line-evidence"):  # line-evidence：L3 產線頁的參數面板（§1.4 名單）
         assert target in wb.AUTOSCROLL_TARGETS, target
     for target in wb.AUTOSCROLL_TARGETS:
         assert target in layout_ids, target
