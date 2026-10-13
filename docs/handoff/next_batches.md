@@ -64,6 +64,12 @@
 - **範圍與驗收**：P1-6 批次 C2：monitor.status 的線狀態給資料流線同樣的 reentry_watch（carry 的目前段起點、原因、本段已評窗數），首頁顯示同 C1 的「換線回來觀察中」；資料流線燈號照監控定稿 M22 讀已存分數、不呼叫 _score_current，燈號逐位不變。時間依 shown_time 規則。驗收：T-R23b。監控設計中與使用者裁決（decisions_log.md 2026-10-08 各段，含 Q-M1～Q-M3 與主代理裁定「門檻／模型改變時以新設定從游標往前 k−1 窗重算計數、不直接歸零」）或每線停機門檻（已 commit；設計 docs/handoff/designs/p1/stopgap_design_final.md＋docs/handoff/designs/p1/stopgap_addendum.md，見 docs/design/data_model_lifecycle.md §6.3.1）不同之處，以裁決與已 commit 的程式為準。
 - **行為驗證（第二位檢查者在隔離環境實際操作）**：在暫存工作區：資料流線剛換回 A、還沒有完整時段時首頁出現觀察提示，燈號與加入前逐位相同；有 2 個完整時段後提示消失。
 
+## 15a P3-9-1（小修與舊程式清理；提前到 G5a 前）
+
+- **設計**：docs/handoff/designs/p3/P3-9_code_hygiene.md（P3-9-1；§4.1 排程理由；§12 紅隊處理表）
+- **範圍與驗收**：照設計 P3-9-1：文件索引工具改讀手寫的 devlog 彙總標題、輸出 LF、內容沒變不重寫（之後每批不必手動還原 `docs/devlog/README.md`）；pyproject 設 pytest `testpaths`；示範 API 讀 TEP 改用專案資料夾的 data/tep（找不到專案資料夾維持舊行為）；刪除沒有呼叫端的舊頁首、`_mini_btn`、`demo_app._asset_card` 等死碼（注意：通知模組留給 P3-3，不刪）；`frontend/assets/workbench.css` 的 `#scr-results` 死選擇器一併清。使用者裁決：P3 16 題照建議（decisions_log 2026-10-14）。驗收與測試編號見設計。
+- **行為驗證**：從別的資料夾啟動示範 API 仍讀得到 TEP；重跑文件索引工具不改動手寫的 devlog 索引；畫面上看不到任何差別（刪的是沒掛上畫面的程式）。
+
 ## 16 UI-G5a（P1-UI-G5a-用語白話）
 
 - **設計**：docs/handoff/designs/p1/uiflow_design_final.md（§1.5、§8.9、§9 G5a）
@@ -81,3 +87,9 @@
 - **設計**：docs/handoff/post_p2_plan.md（「P1 留下、尚未排批的小問題」一節）
 - **範圍與驗收**：P1 留下的待補測試與小修（docs/handoff/post_p2_plan.md 該節逐條）：P1-6 A2 證據頁與 CSV 是否傳入驗收紀錄、wb.reentry_model_flags、資料流證據頁「沒有判定資料」區塊、UI-G1「試抓不重試」說法、UI-G2 T-V8 開案時間與 _same_evidence 舊紀錄防護——這些程式目前正確，補的測試要確認拿掉功能時會紅（變異測試）。已確認的錯誤：demo_app._build 在「監控參數至少需選 2 個」提早返回時只回 4 個值、callback 有 5 個輸出（先寫會紅的測試）；頁首沒填目前使用者時，沒存檔與模型檔已存在兩個失敗出口也要提示「寫成未具名」。與使用者裁決（decisions_log.md 2026-10-10「畫面流程設計後」Q1–Q3）不同之處以裁決為準；畫面文字白話；偵測器數學不動；依定稿 §9 的依賴與順序，不提前做其他批次。
 - **行為驗證（第二位檢查者在隔離環境實際操作）**：在暫存 UI：建模精靈只勾 1 個參數按「建立模型」，畫面顯示「監控參數至少需選 2 個」而不是報錯；頁首沒填姓名時建模失敗的三個出口都有未具名提示。
+
+## 17b P3-7-a（拿掉化驗值的重複計算；提前到 UI-W 前）
+
+- **設計**：docs/handoff/designs/p3/P3-7_compute_cache.md（P3-7-a）
+- **範圍與驗收**：照設計 P3-7-a（`sources.py` 的 `y_arrivals_until`／`y_values_asof`；T-CC1；鋼廠同步與晚到 60／240 分鐘逐位元比對）。使用者裁決 P3-7-Q2 (a)。
+- **行為驗證**：鋼廠完整趨勢約 83→48 秒，數字逐位相同。
