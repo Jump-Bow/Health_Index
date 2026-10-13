@@ -13,6 +13,7 @@
 - 新測試放 `tests/`，每條 docstring 寫 **WHY**（為什麼這件事重要、壞掉時使用者會看到什麼）。
 - 先在**未改的程式**上跑，確認新測試是紅的（失敗原因要是預期的那一條，不是 import 錯誤）。
 - 既有測試若因規則改變要改期望值，逐條在測試內寫明原因；不得刪掉原本「原因要講對」之類的斷言。
+- **不寫重複的測試**（使用者 2026-10-14 指示）：寫新測試前先在 `tests/` 搜尋是否已有測試在檢查同一個行為。已有就不再寫一條；行為改變時**改那條既有測試**的期望值（寫 WHY），不另寫一條平行的。新測試只測本批**新增或改變**的行為。回報（與 devlog）裡每條新測試註明「既有測試沒有覆蓋這一點」或「與既有某條的差別」。規格（`specs/`）的測試計畫若與既有測試重複，以本條為準：不寫那條，註明對應的既有測試。
 
 ## 2. 實作
 
@@ -20,13 +21,16 @@
 - 不碰偵測器數學（`src/health_index/detectors/`、`health.py`）與 benchmark 判定。
 - 任何會 import `frontend.demo_app` 或建立工作區的腳本，先設 `HEALTH_INDEX_DATA_DIR`、`HEALTH_INDEX_MODELS_DIR` 到暫存目錄並 assert（`tests/conftest.py` 只保護 `tests/`）。
 
-## 3. 全套測試
+## 3. 測試範圍：改了什麼就測什麼；commit 前只跑一次全套
+
+- **實作中與修正時**（實作者、驗證者）：只跑**受影響的測試**——本批新增或改動的測試檔，加上 import 或呼叫本批改動的模組／函式的測試檔（用 `grep` 找出清單，回報實際跑了哪些檔與通過數）。不重複跑全套（使用者 2026-10-14 指示：測試修改的部分即可）。
+- **commit 前**：由負責 commit 的人跑**一次**全套，當作回歸關卡（CLAUDE.md「綠燈才 commit」）。理由：改共用程式常讓別的檔案的既有測試壞掉，只跑相關測試抓不到——例如 UI-G3 讓 3 個其他檔案的既有測試要改期望值、UI-G2 讓 `test_fwer_rule` 壞掉，都是全套才發現。全套只花時間（約 28 分鐘），不需要額外的人工。
 
 ```
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="src;." .venv/Scripts/python.exe -m pytest -p no:cacheprovider -q tests/
 ```
 
-- 約 25 分鐘。必須全綠。
+- 必須全綠。
 - 已知會因機器忙碌而偶發失敗的：`tests/test_fwer_rule.py::test_bundle_is_single_source_and_caches_match`（以計時判斷加強檢查開不開）。單獨重跑通過即可，並在報告註明。
 
 ## 4. 型別比對（淨新增必須 0）
