@@ -63,7 +63,7 @@ python docs/handoff/tools/mypy_compare.py docs/handoff/tools/mypy_baseline.txt <
 ## 7. 收尾與 commit
 
 - 確認使用者資料沒變（`data/workspace/catalog.sqlite3` 的 sha256 見 README §4；`data/models` 不存在）、改動檔都是 LF、`git diff --check` 乾淨。
-- devlog：`docs/devlog/YYYY-MM-DD.md` 加一節（做了什麼／驗證／已知限制，照實寫、不誇大，未驗證的標 NOT VERIFIED），`docs/devlog/README.md` 加或更新條目（**手改**，每日一列、標題彙總當天各批）。有改 `docs/` 文件時重跑 `.venv/Scripts/python.exe tools/build_docs_index.py` 更新搜尋頁 `docs/index.html`，之後把 `docs/devlog/README.md` 還原成手寫版（工具會蓋掉彙總標題），工具在 Windows 寫出的 CRLF 轉回 LF，只有時間戳改變、內容相同的分類 README 用 `git checkout --` 丟掉。
+- devlog：`docs/devlog/YYYY-MM-DD.md` 加一節（做了什麼／驗證／已知限制，照實寫、不誇大，未驗證的標 NOT VERIFIED），`docs/devlog/README.md` 加或更新條目（**手改**，每日一列、標題彙總當天各批）。有改 `docs/` 文件時重跑 `.venv/Scripts/python.exe tools/build_docs_index.py` 更新搜尋頁 `docs/index.html` 與分類索引，再跑一次加 `--check` 確認通過。P3-9-1 起工具以手寫的 `docs/devlog/README.md` 標題為準（只替還沒有列的新日期補一列、標題取當天檔內第一個 `# `，之後照上句手改成彙總）、輸出 LF、內容沒變的檔不重寫，所以不再需要還原手寫版、轉換行或丟掉只改時間戳的 README。
 - 更新 `docs/handoff/README.md` 的狀態表。
 - commit 訊息：中文，第一行 `feat|fix(範圍): 白話摘要（批次編號）`，內文寫使用者裁決、做了什麼、驗證（含 pytest 通過數與 mypy 淨新增 0），最後一行「未 [verified]：專案型別關卡基線本身不是綠的」。
-- **上傳**（2026-10-14 起）：commit 後推到私有專案 `jumpbow`（Jump-Bow/Health_Index）的 `fix/p0-2026-10` 與 `main`（只往前接、不強推；`git merge-base --is-ancestor jumpbow/main HEAD` 不成立就停下問）。推之前檢查這次要上去的範圍：沒有 >5 MB 的檔、沒有 `data/` 或 `.sqlite`／`.joblib`／`.xlsx` 等資料檔、沒有真實帳密或金鑰（測試用的假帳密 `pw-Basic-9q8w7e` 除外）。`origin`（jerry88277/Health_Index）是公開專案，**不推**。
+- **上傳**：**階段性不推**（使用者 2026-10-14 稍後改回初始指示），只有使用者指示時才推；推的時候：推到私有專案 `jumpbow`（Jump-Bow/Health_Index）的 `fix/p0-2026-10` 與 `main`（只往前接、不強推；`git merge-base --is-ancestor jumpbow/main HEAD` 不成立就停下問）。推之前檢查這次要上去的範圍：沒有 >5 MB 的檔、沒有 `data/` 或 `.sqlite`／`.joblib`／`.xlsx` 等資料檔、沒有真實帳密或金鑰（測試用的假帳密 `pw-Basic-9q8w7e` 除外）。`origin`（jerry88277/Health_Index）是公開專案，**不推**。

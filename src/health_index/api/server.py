@@ -17,6 +17,8 @@ MVP：資料源為合成連續製程（真實 TEP/PRONTO/Gas adapter 待資料�
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 from fastapi import FastAPI, HTTPException
 
@@ -78,6 +80,17 @@ def datasets() -> list[DatasetInfo]:
     return [DatasetInfo(id=k, name=v, n_vars=_DATASET_NVARS[k]) for k, v in _DATASETS.items()]
 
 
+def _tep_data_dir() -> str:
+    """示範 API 讀 TEP 的資料夾：找得到專案資料夾就用專案的 data/tep，從任何工作資料夾啟動都讀得到（P3-9-1，審查報告 A2）。
+
+    專案資料夾的判定照抄自動監控 ``deploy/monitor._project_root``：往上三層底下要有 ``src/health_index``，不成立（例如非
+    editable 安裝）就不猜，退回原本的相對路徑 ``tep.DEFAULT_DIR``。不採 monitor 的 ``os.chdir``——本模組會被 TestClient
+    與網頁行程載入，改工作資料夾會影響呼叫端（Rule 7）。每次呼叫時計算。
+    """
+    root = Path(__file__).resolve().parents[3]
+    return str(root / "data" / "tep") if (root / "src" / "health_index").is_dir() else tep.DEFAULT_DIR
+
+
 def _prepare(req: AnalyzeRequest):
     """共用前置：驗資料集→generate→segment→golden-A 上 fit HealthIndex（凍結）。
 
@@ -93,6 +106,7 @@ def _prepare(req: AnalyzeRequest):
             seed=req.seed,
             drift_strength=min(req.drift_strength, 1.0),
             time_preserving=(req.dataset_id == "tep_tp"),
+            data_dir=_tep_data_dir(),
         )
     elif req.dataset_id == "synthetic_hd":
         # 高維（p=40>30）+ 密集 Y → /softsensor 自動走 PLS（桶2a 可達示範，非僅單測 scaffolding）

@@ -15,6 +15,7 @@
 相位冪等（已完成者重入為 no-op），狀態可 JSON 存載 → resume-safe。G1×G3 同批＝**兩封獨立信**
 （#8 鎖定決策）：G3 於 middle/final 發、G1 於 y_measured 發，總計兩封且互知（``co_g3``），不合併不重送。
 隔離（Rule 3）：只依 batch_avm 內部 + notify（純組裝），不 import 主 HealthIndex/deploy 告警路徑。
+產品程式目前沒有呼叫端（2026-10 審查 A2）；保留給 P3-3 寄信與批次線上監控，不是死碼。
 """
 
 from __future__ import annotations

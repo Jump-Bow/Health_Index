@@ -28,3 +28,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]  # src=核心；"."=讓 repo 根的 frontend/ 可 import（M8 前端測試）
+testpaths = ["tests"]  # 不帶路徑跑 pytest 時只收 tests/（P3-9-1；否則會收到 data/ 底下第三方套件的測試）

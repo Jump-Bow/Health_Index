@@ -134,23 +134,6 @@ app.layout = html.Div(
         dcc.Store(id="run-key"),  # L1 §2.3：產線頁完整趨勢是哪一份（{key, at}）；5 分鐘內同一條線同一個模型不重算
         dcc.Location(id="url", refresh=False),  # L2 §2.6：網址（只由 _sync_url 寫；refresh=False＝改網址不重新載入整頁）
         dcc.Interval(id="tick", interval=60000, n_intervals=0),  # 自動刷新（60s）——盤面不需手動戳
-        html.Div(style={"display": "flex", "alignItems": "center", "justifyContent": "space-between",
-                        "borderBottom": "1px solid #e3e8ef", "paddingBottom": "12px", "marginBottom": "16px"},
-                 children=[
-                     html.Div([html.Span("P", style={"background": _ACCENT, "color": "#fff", "borderRadius": "7px",
-                               "padding": "2px 8px", "marginRight": "8px", "fontWeight": 500}), "ProcessGuard ",
-                               html.Span("製程健康監控", style={"color": "#51607a", "fontSize": "14px"})],
-                              style={"fontWeight": 500, "fontSize": "17px"}),
-                     html.Div([
-                         dcc.RadioItems(id="role-sel", value="operator", inline=True,
-                                        options=[{"label": " 一般（白話）", "value": "operator"},
-                                                 {"label": " 工程師（含統計指標）", "value": "engineer"}],
-                                        style={"display": "inline-block", "marginRight": "12px", "fontSize": "13px"}),
-                         _btn("產線總覽", "nav-fleet", style={"marginRight": "8px"}),
-                         _btn("批次精靈", "nav-batchwiz", style={"marginRight": "8px"}),
-                         _btn("段分析", "nav-segview", style={"marginRight": "8px"}),
-                         _btn("事件", "nav-events", style={"marginRight": "8px"}), _btn("總覽", "nav-home")]),
-                 ]),
         html.Div(id="scr-home"),
         html.Div(id="scr-settings", style={"display": "none"}),
         html.Div(id="scr-analysis", style={"display": "none"}),
@@ -238,47 +221,6 @@ def _analysis_view():
         ], className="pg-analysis-tools"),
         _ba.history_layout(),
     ]
-
-
-_STATUS = {"healthy": ("● 健康", _OK), "alarm": ("● 告警", _BAD), "placeholder": ("○ 待建模", "#b26a00"),
-           "data_unavailable": ("○ 資料源不可得", "#888"), "unknown": ("○ 未知", "#888")}
-
-
-def _mini_btn(label, idobj, *, primary=False):
-    st = {"padding": "4px 10px", "fontSize": "12px", "borderRadius": "7px", "marginRight": "6px", "marginTop": "6px",
-          "border": f"1px solid {_ACCENT}", "cursor": "pointer", "background": _ACCENT if primary else "#fff",
-          "color": "#fff" if primary else _ACCENT}
-    return html.Button(label, id=idobj, n_clicks=0, style=st)
-
-
-def _asset_card(r):
-    """單一製程卡（三態：綠健康／紅告警／黃待建模／灰不可得）+ 明確動作按鈕（避免整卡點擊與按鈕衝突）。"""
-    txt, col = _STATUS.get(r["status"], _STATUS["unknown"])
-    pid = r["process_id"]
-    hp = (f"健康度 {wb.hi3(r['health'])}　v{r['version']}" if r["health"] is not None
-          else ("尚未建立監控模型" if r["status"] == "placeholder" else "（資料源不可得，無法評分）"))
-    ai = r.get("active_incidents", 0)
-    acts = []
-    if r["status"] in ("healthy", "alarm"):
-        acts.append(_mini_btn("查看結果 →", {"type": "open-model", "pid": pid}, primary=True))
-        acts.append(_mini_btn("更換模型", {"type": "build-cta", "pid": pid}))
-    elif r["status"] == "placeholder":
-        acts.append(_mini_btn("建立模型 →", {"type": "build-cta", "pid": pid}, primary=True))
-    else:  # data_unavailable
-        acts.append(_mini_btn("重建模型", {"type": "build-cta", "pid": pid}))
-    acts.append(_mini_btn("歷史", {"type": "hist-cta", "pid": pid}))
-    acts.append(_mini_btn("刪除", {"type": "del-proc", "pid": pid}))
-    style = {"display": "inline-block", "width": "230px", "marginRight": "10px", "verticalAlign": "top",
-             "border": f"1px solid {col if r['status'] == 'alarm' else '#e3e8ef'}",
-             "borderRadius": "12px", "padding": "16px 18px", "background": "#fff"}
-    return html.Div([
-        html.Div(r["display_name"], style={"fontWeight": 500}),
-        html.Div(f"資料源 {wb.dataset_title(r['dataset'])}", style={"color": "#94a3b8", "fontSize": "11px"}),
-        html.Div(txt, style={"color": col, "fontSize": "14px", "margin": "4px 0"}),
-        html.Div(hp, style={"color": "#51607a", "fontSize": "12px"}),
-        html.Div(f"未結事件 {ai}" if ai else "", style={"color": _BAD, "fontSize": "12px"}),
-        html.Div(acts),
-    ], style=style)
 
 
 @app.callback(Output("home-summary", "children"), Output("home-metrics", "children"), Input("screen", "data"), Input("events-refresh", "data"),
@@ -524,13 +466,6 @@ def _policy_save(_clicks, values, actors, reasons, version, triggered=None):
 def _policy_saved_refresh(saved):
     """儲存成功 → 通知其他畫面（首頁、啟用區、清單）依新設定重算；時間戳與 policy-saved 相同，供重畫時對應。"""
     return (saved or {}).get("at") or no_update
-
-
-def _tile(k, v, small=False):
-    return html.Div([html.Div(k, style={"fontSize": "13px", "color": "#51607a"}),
-                     html.Div(v, style={"fontSize": "15px" if small else "24px", "fontWeight": 500,
-                                        "marginTop": "4px", "color": "#51607a" if small else "#0f172a"})],
-                    style={"background": "#f6f7f9", "borderRadius": "10px", "padding": "14px"})
 
 
 # ---------- Wizard（新建精靈）----------

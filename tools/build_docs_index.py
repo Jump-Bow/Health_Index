@@ -73,9 +73,23 @@ class VisibleText(HTMLParser):
             self.parts.append(data)
 
 
+def devlog_titles():
+    """讀手寫的 docs/devlog/README.md：每列 ``| [標題](YYYY-MM-DD.md) |`` → {檔名: 標題}。
+
+    每日標題以這份手寫目錄為準（一天常有好幾批，標題是當天各批的彙總）；工具只補上還沒有列的新日期，不蓋掉手寫標題
+    （P3-9-1，設計 P3-9 §3.6）。
+    """
+    readme = DOCS / 'devlog' / 'README.md'
+    if not readme.is_file():
+        return {}
+    rows = re.finditer(r'^\| \[(.+)\]\((\d{4}-\d{2}-\d{2}\.md)\) \|', readme.read_text(encoding='utf-8-sig'), re.M)
+    return {row[2]: row[1] for row in rows}
+
+
 def collect():
     records = []
     generated = {DOCS / 'README.md', DOCS / 'index.html'} | {DOCS / group / 'README.md' for group in GROUPS}
+    handwritten = devlog_titles()
     for path in sorted(DOCS.rglob('*')):
         if path.suffix not in ('.md', '.html', '.py') or path in generated:
             continue
@@ -108,6 +122,8 @@ def collect():
         else:
             heading = re.search(r'^# (.+)$', source, re.M)
             title = heading[1].strip() if heading else path.stem
+            if group == 'devlog' and path.name in handwritten:
+                title = handwritten[path.name]  # 手寫目錄有這天就用手寫標題；沒有（新的一天）才用檔內第一個標題
             body = source
         default_state = {'guides': '用途限定，見內文', 'design': '設計規格，見狀態註記',
                          'plans': '階段計畫紀錄', 'research': '研究參考，見採用註記',
@@ -138,7 +154,9 @@ def indexes(records):
         for row in (r for r in records if r['group'] == group):
             target = '../' + row['path'] if not row['path'].startswith(group + '/') else row['path'][len(group)+1:]
             lines.append(f"| [{row['title'].replace('|', '／')}]({target}) | {row['status']} · {row['scope']} |")
-        lines += ['', '> 此目錄由 `tools/build_docs_index.py` 產生；原始文件內容及結論保持獨立。', '']
+        footer = ('> 列表由 `tools/build_docs_index.py` 補齊；每日標題以本檔手寫為準。' if group == 'devlog' else
+                  '> 此目錄由 `tools/build_docs_index.py` 產生；原始文件內容及結論保持獨立。')
+        lines += ['', footer, '']
         result[DOCS / group / 'README.md'] = '\n'.join(lines)
     root = ['# 文件總覽', '', '**不知道檔名時，先開 [全文搜尋與原文預覽](index.html)。** 可離線使用，不需要啟動 Python 或網站。', '',
             '## 依你要做的事開始', '',
@@ -187,11 +205,13 @@ def main():
     stale = []
     for path, value in generated.items():
         if args.check:
-            if not path.exists() or path.read_text(encoding='utf-8') != value:
+            # 與下方實際寫入同一把尺（逐位元組，含換行）：CRLF 的產出檔要報過期，不能因讀檔時換行被統一而判成最新
+            if not path.exists() or path.read_bytes() != value.encode('utf-8'):
                 stale.append(path.relative_to(ROOT).as_posix())
-        else:
+        elif not path.exists() or path.read_bytes() != value.encode('utf-8'):
+            # 內容沒變就不寫（不動修改時間）；要寫時固定 LF（.gitattributes 規定 LF，Windows 預設會寫成 CRLF）
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(value, encoding='utf-8')
+            path.write_text(value, encoding='utf-8', newline='\n')
     if stale:
         raise SystemExit('Stale indexes: ' + ', '.join(stale))
     print(f'{len(records)} documents; {len(generated)} indexes ' + ('verified' if args.check else 'generated'))

@@ -314,6 +314,41 @@ def test_analyze_returns_monitored_variable_names():
     assert len(a["variables"]) == 10 and "x00" in a["variables"]
 
 
+class _StopGenerate(Exception):
+    """T9-10 用：記下 data_dir 後立刻停下，不真的讀 TEP 檔（沒下載資料的機器也要跑得到這條）。"""
+
+
+@pytest.mark.parametrize("dataset_id", ["tep", "tep_tp"])
+def test_t9_10_tep_uses_project_data_dir_from_any_working_folder(monkeypatch, tmp_path, dataset_id):
+    # T9-10 WHY（P3-9-1，設計 §3.7）：示範 API 以前用相對路徑 data/tep 讀 TEP，從專案資料夾以外啟動就報「TEP 資料未就緒…請下載」，
+    # 誤導使用者重新下載。(1) 從別的資料夾啟動也要讀專案的 data/tep（期望值由本測試檔位置算，不讀 server 的常數，避免同義反覆）；
+    # (2) 找不到專案資料夾（例如非 editable 安裝，往上三層底下沒有 src/health_index）時不能亂猜，維持舊的相對路徑。
+    # 兩段都對 tep 與 tep_tp 各跑一次（設計 §3.7「tep、tep_tp 兩種都是」）：只測 tep 時，tep_tp 漏傳 data_dir（例如日後把
+    # tep_tp 拆成另一個 generate 呼叫）照樣通過，從別的資料夾啟動、選「保留時間順序」的 TEP 又會報「請下載」（收尾複審指出）。
+    from pathlib import Path
+
+    from health_index.adapters import tep
+    from health_index.api import server
+
+    seen = []
+
+    def _fake_generate(*args, **kwargs):
+        seen.append(kwargs.get("data_dir"))
+        raise _StopGenerate
+
+    monkeypatch.setattr(server.tep, "generate", _fake_generate)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(_StopGenerate):
+        client.post("/analyze", json={"dataset_id": dataset_id, "seed": 0, "drift_strength": 1.0})
+    assert seen == [str(Path(__file__).resolve().parents[1] / "data" / "tep")]
+
+    seen.clear()
+    monkeypatch.setattr(server, "__file__", str(tmp_path / "a" / "b" / "c" / "d" / "server.py"))
+    with pytest.raises(_StopGenerate):
+        client.post("/analyze", json={"dataset_id": dataset_id, "seed": 0, "drift_strength": 1.0})
+    assert seen == [tep.DEFAULT_DIR]
+
+
 def test_tr26_reentry_fields_disclose_old_product_code_rule():
     # T-R26 WHY（使用者裁決 Q-R4、Q-R6；Rule 7）：示範 API 保留，但它的 is_reentry／reentry_campaigns 是舊規則——只看
     # 產品代號（產品＝A 且前一段不是 A），不看停機、機台與計算結果，和新版產線頁「換線回來的那一段」判定不同。
