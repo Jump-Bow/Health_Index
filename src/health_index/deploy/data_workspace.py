@@ -506,6 +506,24 @@ def rows_text(item):
     return f'{first}–{last} 之間'
 
 
+def match_rows(column, rows):
+    """報告一個時段的原檔列號 ``rows`` → 它在機台資料集裡的 ``(start, end)``（13a UI-G4b §3.4-7）。在 ``source_row`` 欄
+    ``column`` 找 ``rows[0]``：**恰好一處**，而且從那裡連續 ``len(rows)`` 列的原檔列號與 ``rows`` 逐筆相同才算對上；否則
+    None（不猜）。報告存的 start／end 是生產段內的位置，不能拿來對資料。"""
+    col = np.asarray(column)
+    want = np.asarray([int(r) for r in rows or []])
+    if not want.size:
+        return None
+    hits = np.flatnonzero(col == want[0])
+    if hits.size != 1:
+        return None
+    start = int(hits[0])
+    end = start + int(want.size)
+    if end > col.size or not np.array_equal(col[start:end], want):
+        return None
+    return start, end
+
+
 def interrupted_alarms(points):
     """超標（raw_alarm）而且同一段號內緊鄰的前一個或後一個時段無法判讀的時段數（第四步 Q3）。算的是「時段數」，
     不是被打斷的次數（已形成持續告警的時段也算）；揭露文字照此寫。無法判讀的時段會把連續計數歸零，這些超標是否其實
@@ -1072,6 +1090,79 @@ class DataWorkspace:
     def report(self, report_id):
         rec = self._get('reports', report_id)
         return json.loads(self._bytes(rec))
+
+    def report_window(self, report_id, index):
+        """檢查報告第 ``index`` 個時段的參數排行與主因（13a UI-G4b §3.3、§3.4；不寫任何檔、不改報告）。
+
+        判定照報告存的、不重算；只有觸發的時段才讀資料、載模型：以報告存的分數重建 ``WindowScore`` →
+        ``build_alarm_event(...).top_contributors``（＝產線頁 ``demo.window_detail`` 的 ``rbc_ranking``）＋``direction_of``
+        （＝其 ``direction``），與 ``monitor._workspace_detail`` 同一種做法，不重新評分。列號用原檔列號 ``source_rows``
+        逐筆對到 ``ws-<資料版本>-m<k>``；模型用報告封存的那一份（核對 sha256）。對不上、讀不到、被改過 → ValueError
+        照實說原因，不算。
+
+        Returns: ``dict(point, dataset, start, end, ranking, direction, feature_map)``；沒觸發或無法判讀時 dataset／start／
+        end／direction 為 None、ranking 為 []。"""
+        from . import workspace_datasets as wsd
+        from .alarms import build_alarm_event
+        from .bundle import BundleIntegrityError
+        from .episodes import direction_of
+        from .runner import WindowScore
+        report = self.report(report_id)
+        points = report['result']['points']
+        if isinstance(index, bool) or not isinstance(index, (int, np.integer)) or not 0 <= int(index) < len(points):
+            raise ValueError('找不到這個時段，請重新選擇。')
+        point = points[int(index)]
+        feature_map = dict(report['declaration'].get('feature_map') or {})
+        if not point.get('raw_alarm'):  # 沒觸發或無法判讀：不讀資料、不載模型（§3.2）
+            return dict(point=point, dataset=None, start=None, end=None, ranking=[], direction=None,
+                        feature_map=feature_map)
+        snap = report['snapshot']
+        if self._get('snapshots', snap['id']) != snap:
+            raise ValueError('資料版本與已保存報告不一致，無法對到這個時段的資料。')
+        machines = list((snap.get('summary') or {}).get('machines') or [])
+        machine = report['declaration'].get('machine')
+        if machine not in machines:
+            raise ValueError(f'報告記的機台「{machine}」不在這份資料版本裡，無法對到這個時段的資料。')
+        dataset = wsd.dataset_name(snap['id'], machines.index(machine) + 1)
+        try:
+            frame = wsd.build(dataset)[0].frame
+        except wsd.WorkspaceDataUnavailable as exc:  # 原訊息「找不到這條線的建模資料」在這裡指錯方向（§12 T-N8）
+            raise ValueError(f"這份報告的資料版本「{snap.get('title') or snap['id']}」讀不到："
+                             f"{str(exc.why or '').rstrip('。')}（資料管理資料夾：{exc.data_dir}）。請確認 HEALTH_INDEX_DATA_DIR "
+                             '指到當初匯入資料的資料夾，系統不會改用別的資料。') from None
+        rows = [int(r) for r in point['source_rows']]
+        span = match_rows(frame['source_row'].to_numpy(), rows)
+        if span is None:
+            shown = rows_text(dict(rows=len(rows), source_rows=rows[:5], last_row=rows[-1]))
+            raise ValueError(f'報告的這個時段（原檔第 {shown} 列）對不上資料版本裡的列，不顯示排行（不猜）。')
+        start, end = span
+        try:
+            self._bytes(report['model'])
+        except ValueError as exc:
+            raise ValueError(f'這份報告封存的模型檔核對沒有通過（{exc}），不計算排行。') from None
+        except OSError:
+            raise ValueError('這份報告封存的模型檔不見了或讀不到，不計算排行。') from None
+        try:
+            bundle = load(str(self.root / report['model']['path']))
+        except BundleIntegrityError:
+            raise ValueError('這份報告封存的模型在目前的程式環境重算不出建模時的結果（可能是套件版本變了或檔案損毀），'
+                             '不計算排行。') from None
+        cols = list(bundle.x_columns)
+        X = frame[[feature_map[c] for c in cols]].iloc[start:end].to_numpy(dtype=float)
+        score = WindowScore(start=int(point['start']), end=int(point['end']), health_index=point.get('health_index'),
+                            subscores=point.get('subscores') or {}, hard_gates=point.get('hard_gates') or {},
+                            raw_alarm=point.get('raw_alarm'), persisted_alarm=bool(point.get('persisted_alarm')),
+                            consecutive=int(point.get('consecutive') or 0), fwer=point.get('fwer'),
+                            status=point.get('status') or 'evaluated', reasons=list(point.get('reasons') or []))
+        ranking = [[str(c), float(s)] for c, s in build_alarm_event(bundle, score, X).top_contributors]
+        direction = None
+        if ranking:
+            top = ranking[0][0]
+            m = bundle.health.mspc_
+            direction = direction_of(m.mean_, m.std_, X, cols.index(top), variable=top, column_name=top,
+                                     data_column=feature_map[top])
+        return dict(point=point, dataset=dataset, start=start, end=end, ranking=ranking, direction=direction,
+                    feature_map=feature_map)
 
     def stop_gap_for(self, line):
         """這條線的停機門檻（P1-0）：``policy.resolve(DATA_DIR, 'stop_gap_minutes', line)`` →

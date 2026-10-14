@@ -16,20 +16,24 @@ from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_updat
 
 from health_index.deploy.data_workspace import (DataWorkspace, MAX_BYTES, RangeConfirmationRequired, _zone, clock_preview,
                                                 excursion_warning, fixed_zone_text, local_span, number_text,
-                                                read_model_catalog, split_codes, suspected_columns, zone_display, zone_trap)
+                                                read_model_catalog, rows_text, split_codes, suspected_columns, zone_display,
+                                                zone_trap)
 from health_index.deploy.replay_workspace import reason_text
 from health_index.deploy.bundle import load
+from health_index.deploy import demo
 
 try:
     from frontend import workbench as wb
     from frontend import candidate_workspace as cw
     from frontend import replay_workspace as rw
     from frontend import api_sources as api
+    from frontend import fleet
 except ImportError:
     import workbench as wb
     import candidate_workspace as cw
     import replay_workspace as rw
     import api_sources as api  # type: ignore[no-redef]
+    import fleet  # type: ignore[no-redef]
 
 
 def _field(label, component, help_text=None):
@@ -570,6 +574,9 @@ def layout():
             html.H2('已保存的檢查報告'),
             _field('選擇報告', _select('dm-report', placeholder='檢查完成後自動保存；重新開啟不會重算')),
             dcc.Loading(html.Div(id='dm-report-body')),
+            # 13a UI-G4b（§3.1）：點報告圖上的點或從這裡選一個時段，看這個時段是哪些參數偏了（只是查看，不改報告）
+            _field(WINDOW_FIELD, _select('dm-window', placeholder=WINDOW_PLACEHOLDER), WINDOW_HELP),
+            dcc.Loading(html.Div(id='dm-window-body', role='status')),
             wb.button('下載這份報告（JSON）', 'dm-export'),
             html.Div(id='dm-export-message', role='status'),
         ], className='dm-section', id='dm-existing-reports'),
@@ -608,15 +615,17 @@ def report_view(report):
     title, tone = labels[result['status']]
     figure = go.Figure()
     grouped = {}
-    for point in result['points']:
-        grouped.setdefault(point['segment'], []).append(point)
-    for i, points in enumerate(grouped.values()):
+    for k, point in enumerate(result['points']):  # k＝全報告序號（跨生產段連續；G4b 點圖用，customdata 第 4 格）
+        grouped.setdefault(point['segment'], []).append((k, point))
+    for i, items in enumerate(grouped.values()):
+        points = [p for _k, p in items]
         figure.add_trace(go.Scatter(x=[p['timestamp'] for p in points], y=[p['health_index'] for p in points], mode='lines+markers',
             name='X 健康度', legendgroup='x', showlegend=i == 0, connectgaps=False, line={'color': '#2457a7'},
             marker={'color': ['#b42332' if p['raw_alarm'] else '#2457a7' for p in points]},
             customdata=[[p['status'] + (f'：{reason_text(p)}' if p['raw_alarm'] is None and p['reasons'] else ''),
-                         p['source_rows'][0], p['source_rows'][-1]] for p in points],
-            hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<br>原列 %{customdata[1]}–%{customdata[2]}<extra></extra>'))
+                         p['source_rows'][0], p['source_rows'][-1], k, _hover_time(p)] for k, p in items],
+            hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<br>原列 %{customdata[1]}–%{customdata[2]}'
+                          '<br>%{customdata[4]}<extra></extra>'))
     figure.update_layout(template='plotly_white', height=330, margin=dict(l=45, r=20, t=20, b=45),
                          yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]), xaxis_title=cw.axis_time_title(p['timestamp'] for p in result['points']))
     d = report['declaration']
@@ -631,7 +640,11 @@ def report_view(report):
         wb.notice('品質未判定', '這份報告只檢查 X；Y、Ŷ、G1／G2／G3 尚未評估。零觸發不代表產品合格。', 'unknown'),
         *invalid_view(result, zone), interrupted_notice(result),
         wb.segment_rule_note(result, line_name=model.get('display_name')),
-        dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
+        # 13a UI-G4b（§3.1）：有觸發才加指路句；圖加 pattern id（點圖帶入 dm-window）
+        html.P(WINDOW_GUIDE.format(n=result['raw_alarm_windows'], m=result['persisted_alarm_windows']), className='pg-help')
+        if result.get('raw_alarm_windows') else None,
+        dcc.Graph(id={'type': 'dm-report-graph', 'report': report.get('id') or ''}, figure=figure, responsive=True,
+                  config={'displaylogo': False}),
         html.Details([html.Summary('核對紀錄與分段原因'),
             html.P(f"核對人：{d['actor']}；依據：{d['note']}"),
             html.P(f"無效值宣告：{declared_text(rec.get('mapping'))}（隨此資料版本保存）"),
@@ -639,6 +652,165 @@ def report_view(report):
             html.Pre(json.dumps(dict(settings=result['settings'], segments=result['segments'], model_sha256=model['sha256']),
                                 ensure_ascii=False, indent=2), className='dm-evidence')]),
     ])
+
+
+# ---------- 13a UI-G4b：檢查報告看單一時段的參數排行（設計 docs/handoff/designs/p1/uiflow_G4b_design.md §3）----------
+# 用詞（§3.6）：時間窗一律叫「時段」；「段」在報告區另指生產段。不寫「告警」：檢查報告沒有發出告警。
+WINDOW_FIELD = '看單一時段是哪些參數偏了'
+WINDOW_PLACEHOLDER = '點上圖的紅點，或在這裡選一個時段（持續觸發的排在最前面）'
+WINDOW_HELP = '點上圖的點，或在這裡選一個時段，看這個時段是哪些參數偏了。只是查看：不改報告、不開待辦。'
+WINDOW_GUIDE = ('有 {n} 個時段觸發（其中 {m} 個持續觸發）。點圖上的紅點，或在圖下方「看單一時段是哪些參數偏了」選一個，'
+                '看是哪些參數偏了。')
+WINDOW_CLICK_HINT = '點一下看這個時段是哪些參數偏了'
+WINDOW_STATES = ('持續觸發：請核對製程', '觸發（還沒達到持續觸發）', '沒有觸發', '無法判讀')
+WINDOW_TREND_NOTE = '顯示這個時段前後各 10 個時段。曲線在範圍內不代表沒事：系統看的是幾個參數之間的關係。'
+WINDOW_CHECK_NOTE = '先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。'
+WINDOW_NEXT_NOTE = ('這個畫面不會開待辦，也不會通知任何人。核對後：如果是儀表或資料的問題，修正後重新匯入再檢查；如果是刻意的'
+                    '製程調整、要用這份資料當新基準，就在上方「接下來要做什麼？」選「建立候選並比較」；如果確認是異常，請照現場的'
+                    '通報流程處理。')
+WINDOW_FAILED = '這個時段的參數排行算不出來'
+
+
+def _hover_time(point):
+    """報告圖 hover 新增的一行（§3.1，F-S3）：台灣時間；觸發的點再加「點一下看…」。橫軸與 %{x} 仍是 UTC（P0 收尾，不動）。"""
+    shown = wb.shown_time(point.get('timestamp')) or ''
+    return f'{shown}｜{WINDOW_CLICK_HINT}' if point.get('raw_alarm') else shown
+
+
+def window_value(index):
+    """時段序號 → 下拉的值（字串，比照驗證區 rv-window；序號 0 在兩邊都不會被當成沒有值）。"""
+    return str(int(index))
+
+
+def window_index(value):
+    """下拉的值 → 時段序號；只接受全是數字的字串或非 bool 的整數，其餘（None、''、'x'、True）→ None。'0' → 0。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, np.integer)):
+        return int(value) if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
+
+
+def window_state(point):
+    """時段的判定（四個字串之一；下拉選項與判定標題共用）。照報告存的 raw_alarm／persisted_alarm，不重算。"""
+    if point.get('raw_alarm') is None:
+        return WINDOW_STATES[3]
+    if point.get('raw_alarm') and point.get('persisted_alarm'):
+        return WINDOW_STATES[0]
+    if point.get('raw_alarm'):
+        return WINDOW_STATES[1]
+    return WINDOW_STATES[2]
+
+
+def _hi3(point):
+    value = point.get('health_index')
+    return '—' if point.get('raw_alarm') is None or value is None else f'{float(value):.3f}'
+
+
+def window_options(result):
+    """下拉選項：持續觸發 → 觸發還沒達到持續觸發 → 其他（沒觸發、無法判讀），同一組依報告順序（＝時間）。列出全部時段：
+    點圖點到的值一定在選項裡（選項外的值會被 Dropdown 清掉，G4 T-W4b）。"""
+    points = list((result or {}).get('points') or [])
+    rank = {WINDOW_STATES[0]: 0, WINDOW_STATES[1]: 1}
+    order = sorted(range(len(points)), key=lambda k: (rank.get(window_state(points[k]), 2), k))
+    return [dict(label=f"{wb.shown_time(points[k].get('timestamp')) or '時間未記錄'} · {window_state(points[k])} · "
+                       f"健康度 {_hi3(points[k])}", value=window_value(k)) for k in order]
+
+
+def window_from_click(click):
+    """報告圖的 clickData → 時段序號（customdata 第 4 格）；整數（或整數值的浮點數）才算，bool 與其他 → None；0 回 0。"""
+    try:
+        value = click['points'][0]['customdata'][3]
+    except (TypeError, KeyError, IndexError):
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, np.integer)):
+        return int(value) if value >= 0 else None
+    if isinstance(value, (float, np.floating)) and float(value).is_integer() and value >= 0:
+        return int(value)
+    return None
+
+
+def _window_name(column, feature_map):
+    data = (feature_map or {}).get(column)
+    return f'{column}（資料欄 {data}）' if data and data != column else str(column)
+
+
+def _window_trend(dataset, direction, start, end, unit):
+    """主因參數在這個時段前後各 10 個時段的數值（demo.variable_trend＋fleet.variable_trend_figure(picked=True)；不載模型）。
+    讀不到只把這一格換成原因，其他照顯示（同 L3 的 demo_app._evidence_trend）。"""
+    d = direction or {}
+    column = d.get('data_column') or d.get('column')
+    if not dataset or not column or start is None or end is None:
+        return html.P('沒有可以畫趨勢的資料欄或時段，不畫趨勢。', className='pg-help')
+    start, end = int(start), int(end)
+    try:
+        trend = demo.variable_trend(dataset, column, start, end, pad_rows=10 * max(1, end - start))
+    except Exception as exc:  # noqa: BLE001 —— 趨勢只是輔助，讀不到照實說
+        why = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc  # KeyError 轉字串會多一對英文引號
+        return html.P(f'這個參數的趨勢讀不到：{why}', className='pg-help', style={'color': '#b26a00'})
+    notes = [WINDOW_TREND_NOTE]
+    if trend.get('downsampled'):
+        notes.append(f"資料點多，每 {trend['step']} 筆畫成一點（平均）。")
+    if trend.get('other_spans'):
+        notes.append('灰底是其他產品的時段，正常範圍帶只適用於這個產品。')
+    return html.Div([dcc.Graph(figure=fleet.variable_trend_figure(trend, direction, unit=unit, picked=True),
+                               config={'displayModeBar': False}),
+                     html.P(''.join(notes), className='pg-help')])
+
+
+def _tied(ranking):
+    """排行第一名和第二名分數相同（含全部為 0；分數是 top_contributors 捨到小數第 4 位後的值，§8-1）。"""
+    return len(ranking) >= 2 and float(ranking[0][1]) == float(ranking[1][1])
+
+
+def _window_unit(info):
+    """主因參數的單位：只在觸發、不同分、要畫主因卡時查（同 L3：wb.declared_unit，讀不到當沒查）。"""
+    ranking, direction = info.get('ranking') or [], info.get('direction') or {}
+    if not (info.get('point') or {}).get('raw_alarm') or not ranking or _tied(ranking) or not direction:
+        return None
+    return wb.declared_unit(info.get('dataset'), direction.get('data_column') or direction.get('column'))
+
+
+def report_window_view(info, *, unit=None):
+    """一個時段的結果（§3.2）：標題（台灣時間、原檔列）→ 判定（照報告存的）→ 觸發時：主因卡＋趨勢（同分時改同分提醒）、
+    一起偏的參數、查核提醒與看完之後怎麼走。沒觸發與無法判讀只寫判定、不算排行。"""
+    point, ranking = info['point'], list(info.get('ranking') or [])
+    rows = [int(r) for r in point.get('source_rows') or []]
+    span = wb.data_span(point.get('timestamp'), point.get('end_timestamp')) or '時間未記錄'
+    where = f" · 原檔第 {rows_text(dict(rows=len(rows), source_rows=rows[:5], last_row=rows[-1]))} 列" if rows else ''
+    body = [html.H4(f'這個時段：{span}{where}')]
+    state = window_state(point)
+    if point.get('raw_alarm') is None:
+        why = reason_text(point)
+        body.append(wb.notice(state, f"{why or '這個時段無法判讀'}。無法判讀的時段沒有參數排行。", 'unknown'))
+        return html.Div(body)
+    if not point.get('raw_alarm'):
+        body.append(wb.notice(state, f'健康度 {_hi3(point)}（檢查當時的結果）。這個時段沒有觸發，不計算參數排行；要看是'
+                                     '哪些參數偏了，請選觸發的時段（圖上的紅點）。', 'info'))
+        return html.Div(body)
+    body.append(wb.notice(state, f'健康度 {_hi3(point)}（檢查當時的結果）', 'warning'))
+    if not ranking:  # 觸發的時段一定算得出排行；萬一沒有就照實說，不畫空的主因卡
+        body.append(wb.notice(WINDOW_FAILED, '這個時段沒有算出參數排行。', 'warning'))
+        return html.Div(body)
+    fmap = info.get('feature_map') or {}
+    if _tied(ranking):
+        top = [c for c, s in ranking if float(s) == float(ranking[0][1])]
+        names = '、'.join(_window_name(c, fmap) for c in top[:5]) + ('等' if len(top) > 5 else '')
+        body.append(wb.notice('這幾個參數分數相同，分不出哪個是主因',
+                              f'排行最前面的 {len(top)} 個參數（{names}）分數相同（四捨五入到小數第 4 位後），系統分不出'
+                              '哪一個是主因，請一起核對；參數少的模型常會這樣。各參數的曲線可以在上方「② 查看已保存的資料」'
+                              '選這份報告的資料版本與參數來看。', 'warning'))
+    else:
+        body.append(wb.instrument_card({'top_cause': ranking[0][0], 'direction': info.get('direction')}, unit=unit,
+                                       tag_hint=False))
+        body.append(_window_trend(info.get('dataset'), info.get('direction'), info.get('start'), info.get('end'), unit))
+    body.append(wb.contributor_table(ranking))
+    body.append(html.P(WINDOW_CHECK_NOTE + WINDOW_NEXT_NOTE, className='pg-help'))
+    return html.Div(body)
 
 
 def model_options(catalog):
@@ -969,6 +1141,41 @@ def register(app, *, data_dir, registry_path, models_dir):
             return report_view(store().report(report_id))
         except Exception as exc:
             return wb.notice('報告無法讀取', str(exc), 'warning')
+
+    @app.callback(Output('dm-window', 'options'), Output('dm-window', 'value'), Input('dm-report', 'value'))
+    def window_choices(report_id):
+        """13a UI-G4b：換報告時重做選時段的選項並清掉選擇（同一次回應）；讀不到就空的（原因由 display_report 說明）。"""
+        if not report_id:
+            return [], None
+        try:
+            return window_options(store().report(report_id)['result']), None
+        except Exception:  # noqa: BLE001 —— 報告讀不到時 display_report 已顯示原因
+            return [], None
+
+    @app.callback(Output('dm-window', 'value', allow_duplicate=True),
+                  Input({'type': 'dm-report-graph', 'report': ALL}, 'clickData'), State('dm-report', 'value'),
+                  prevent_initial_call=True)
+    def pick_window(clicks, report_id):
+        """13a UI-G4b：點報告圖上的點 → 帶入那個時段（比照 next_step 讀 pattern 輸入：Dash 傳進來的是 list）。點到的不是
+        目前報告的圖（換報告載入中點到舊圖）、或重新掛載時 clickData 是 None → 不動作。"""
+        t = ctx.triggered_id
+        if not isinstance(t, dict) or t.get('report') != (report_id or ''):
+            return no_update
+        index = window_from_click(ctx.triggered[0].get('value'))
+        return no_update if index is None else window_value(index)
+
+    @app.callback(Output('dm-window-body', 'children'), Input('dm-window', 'value'), State('dm-report', 'value'),
+                  prevent_initial_call=True, running=wb.busy_controls('report_window'))
+    def show_window(value, report_id):
+        """13a UI-G4b：選的時段的判定與參數排行（DataWorkspace.report_window；只讀、不改報告）。任何錯誤都照實說。"""
+        index = window_index(value)
+        if index is None or not report_id:
+            return ''
+        try:
+            info = store().report_window(report_id, index)
+            return report_window_view(info, unit=_window_unit(info))
+        except Exception as exc:  # noqa: BLE001 —— 同 display_report：讀不到或算不出照實說，報告本身照常
+            return wb.notice(WINDOW_FAILED, str(exc), 'warning')
 
     @app.callback(Output('dm-download', 'data'), Output('dm-export-message', 'children'), Input('dm-export', 'n_clicks'),
                   State('dm-report', 'value'), prevent_initial_call=True)

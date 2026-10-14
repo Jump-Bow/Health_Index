@@ -543,6 +543,9 @@ TREND_IN_RANGE_NOTE = "最嚴重那一段的曲線在範圍內，但它和其他
 TREND_OTHER_PRODUCT = "其他產品（範圍帶不適用）"
 _TREND_OTHER = "rgba(120,120,120,0.14)"
 TREND_RELATION_NOTE = "這段平均沒有明顯偏離正常，異常在於它和其他參數的關係改變"
+# 13a UI-G4b（§3.3-4）：資料管理檢查報告「選的這個時段」（不一定最嚴重；picked=True 時用這兩句與另一個標題）
+TREND_PICKED = "選的這個時段"
+TREND_IN_RANGE_NOTE_PICKED = "這個時段的曲線在範圍內，但它和其他參數的關係變了"
 _TREND_WORST = "rgba(180,35,50,0.12)"
 
 
@@ -587,12 +590,15 @@ def trend_in_band(trend: dict, direction: dict | None) -> bool | None:
     return all(lo <= float(v) <= hi for v in vals)
 
 
-def variable_trend_figure(trend: dict, direction: dict | None, *, unit: str | None = None) -> go.Figure:
+def variable_trend_figure(trend: dict, direction: dict | None, *, unit: str | None = None,
+                          picked: bool = False) -> go.Figure:
     """單一參數在異常前後的數值（L3 §3.2；設計 A §3.5）：數值線；有正常平均與正常波動時加「正常平均」虛線與「平均 ± 3 個
     正常波動」淡底（圖例寫明不是規格界限）；最嚴重那一段淡紅底；其他產品的時段灰底（範圍帶不適用）。主因 |z| < 1（隱性
     偏移）時加註：最嚴重那一段的曲線全在範圍內 →「最嚴重那一段的曲線在範圍內，但它和其他參數的關係變了」；那一段有點
     超出範圍 → 只寫「這段平均沒有明顯偏離…關係改變」（不說成在範圍內）。
-    只畫、不判斷（數字來自 demo.variable_trend 與待辦已存的 direction）。"""
+    只畫、不判斷（數字來自 demo.variable_trend 與待辦已存的 direction）。
+    picked=True（13a UI-G4b，檢查報告選的時段）：淡紅底標「選的這個時段」、隱性偏移註記寫「這個時段…」、標題「{name} 在這個
+    時段前後的數值」——選的不一定最嚴重，報告也沒有發出告警；預設 False 時行為逐字不變。"""
     d = direction or {}
     xs, xtitle = _trend_x(trend.get("x") or [], trend.get("x_kind") or "row")
     ys = list(trend.get("v") or [])
@@ -611,7 +617,7 @@ def variable_trend_figure(trend: dict, direction: dict | None, *, unit: str | No
     if len(wx) == 2 and wx[0] is not None and wx[1] is not None:
         a, _t = _trend_x([wx[0], wx[1]], trend.get("x_kind") or "row")
         fig.add_vrect(x0=a[0], x1=a[1], fillcolor=_TREND_WORST, line_width=0, layer="below",
-                      annotation_text="最嚴重的一段", annotation_position="top left")
+                      annotation_text=TREND_PICKED if picked else "最嚴重的一段", annotation_position="top left")
     for k, (o0, o1) in enumerate(trend.get("other_spans") or []):  # 其他產品的時段：灰底、註明範圍帶不適用（只標第一段的字）
         if o0 is None or o1 is None:
             continue
@@ -621,10 +627,12 @@ def variable_trend_figure(trend: dict, direction: dict | None, *, unit: str | No
     z = d.get("z")
     if z is not None and abs(float(z)) < 1:
         inside = trend_in_band(trend, d)
-        fig.add_annotation(text=TREND_IN_RANGE_NOTE if inside else TREND_RELATION_NOTE, xref="paper", yref="paper",
+        in_range = TREND_IN_RANGE_NOTE_PICKED if picked else TREND_IN_RANGE_NOTE
+        fig.add_annotation(text=in_range if inside else TREND_RELATION_NOTE, xref="paper", yref="paper",
                            x=0.5, y=1.08, showarrow=False, font={"color": _BAD, "size": 13})
     u = str(unit or "").strip()
-    fig.update_layout(title=f"{name} 在異常前後的數值", height=320, legend={"orientation": "h", "y": -0.25},
+    title = f"{name} 在這個時段前後的數值" if picked else f"{name} 在異常前後的數值"
+    fig.update_layout(title=title, height=320, legend={"orientation": "h", "y": -0.25},
                       xaxis={"title": xtitle}, yaxis={"title": f"{name}（{u}）" if u else name},
                       margin={"t": 70, "b": 40})
     return fig

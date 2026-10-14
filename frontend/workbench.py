@@ -426,7 +426,8 @@ BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "d
                    # 畫面流程定稿 G1（§1.1）：補進鎖定的長計算，每個用自己的 op（短的不能解鎖長的）
                    "auto_golden", "upload", "parse", "save_snapshot", "source_bind", "bw_convert",
                    "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview",
-                   "line_evidence")  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
+                   "line_evidence",  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
+                   "report_window")  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
 # 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
@@ -466,6 +467,7 @@ BUSY_LABELS = {
     "wiz_api_pull": ("向 API 抓一段歷史資料", "每 24 小時的資料發一次請求，範圍越長越久", False),  # 出處：同 api_pull
     "dataset_preview": ("載入資料預覽", None, False),
     "line_evidence": ("載入這個參數的趨勢與證據", None, True),
+    "report_window": ("計算這個時段是哪些參數偏了", "通常 1 秒內", True),  # 出處：G4b 設計 §7 實測（冷約 0.5 秒以內、暖 0.1–0.2 秒）
 }
 
 
@@ -539,7 +541,8 @@ AUTOSCROLL_TARGETS = ("build-result", "fwer-preview-result", "golden-readout",
                       "dm-upload-message", "dm-parse-message", "dm-save-message", "dm-eval-message",
                       "cw-fit-message", "cw-compare-message", "rv-report-body", "rv-preview", "rv-commit-message",
                       "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
-                      "window-detail", "event-evidence", "line-evidence", "dm-check-next", "cw-next", "rv-next")
+                      "window-detail", "event-evidence", "line-evidence", "dm-check-next", "cw-next", "rv-next",
+                      "dm-window-body")  # 13a UI-G4b：檢查報告選時段後的參數排行
 
 
 def autoscroll_js(target):
@@ -681,9 +684,10 @@ def direction_detail(direction, unit=None):
             f"{abs(z):.1f} 個正常波動{tail}）。" + RELATION_TEXT)
 
 
-def instrument_card(item, *, unit=None):
+def instrument_card(item, *, unit=None, tag_hint=True):
     """主因卡（§3.2）：主因參數（有位號對照時附資料欄名）、偏高或偏低、偏多少。資料取待辦**已存的** top_cause／direction。
-    品質種類不是單一參數偏移，照實說並指向下方品質證據。"""
+    品質種類不是單一參數偏移，照實說並指向下方品質證據。
+    tag_hint=False（13a UI-G4b，資料管理檢查報告）：不加「可請工程師設定位號對照」——那個畫面不套位號表，設了也不會變。"""
     direction = item.get("direction") or {}
     if item.get("kind") == "quality":
         return html.Div([html.Strong(f"主因：{item.get('top_cause') or '品質量測偏移'}"),
@@ -691,7 +695,7 @@ def instrument_card(item, *, unit=None):
     name = direction.get("variable") or item.get("top_cause") or "待查"
     col = direction.get("data_column") or direction.get("column")
     head = [html.Strong(f"主因參數：{name}" + (f"（資料欄 {col}）" if col and col != name else ""))]
-    if col and col == name:  # 有存欄名、而且和顯示名稱相同＝沒有位號對照
+    if tag_hint and col and col == name:  # 有存欄名、而且和顯示名稱相同＝沒有位號對照
         head.append(html.Small("　可請工程師設定位號對照"))
     text = direction_detail(direction, unit)
     return html.Div([html.Div(head), html.P(text, className="pg-help") if text else None],

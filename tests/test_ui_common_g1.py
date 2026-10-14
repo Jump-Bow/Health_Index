@@ -442,7 +442,9 @@ def test_tn7c_idle_clear_counts_from_the_last_activity_including_typing_a_name()
 _OWNERS = {"auto_golden": "_auto_golden", "upload": "receive", "parse": "parse_file", "save_snapshot": "save_snapshot",
            "source_bind": "_source_action", "bw_convert": "_bw_convert", "segview": "_segview_run",
            "api_test": "test", "api_pull": "save", "wiz_api_pull": "_wiz_api_pull", "dataset_preview": "_on_dataset",
-           "line_evidence": "_line_evidence"}  # L3：產線頁告警列「看這個參數的趨勢」（使用者按的短計算，整頁鎖）
+           "line_evidence": "_line_evidence",  # L3：產線頁告警列「看這個參數的趨勢」（使用者按的短計算，整頁鎖）
+           # 13a UI-G4b WHY：檢查報告選一個時段算參數排行是使用者按的新計算，要有自己的鎖、鎖在對的 callback
+           "report_window": "show_window"}
 
 
 def _busy_owners():
@@ -699,7 +701,8 @@ def test_ts1_every_result_area_registers_autoscroll_and_exists():
     for target in ("build-result", "fwer-preview-result", "golden-readout", "dm-upload-message", "dm-parse-message",
                    "dm-save-message", "dm-eval-message", "rv-report-body", "rv-preview", "rv-commit-message",
                    "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
-                   "window-detail", "event-evidence", "line-evidence"):  # line-evidence：L3 產線頁的參數面板（§1.4 名單）
+                   "window-detail", "event-evidence", "line-evidence",  # line-evidence：L3 產線頁的參數面板（§1.4 名單）
+                   "dm-window-body"):  # 13a UI-G4b WHY：選時段後的排行結果在報告下方、常在畫面外，要捲過去
         assert target in wb.AUTOSCROLL_TARGETS, target
     for target in wb.AUTOSCROLL_TARGETS:
         assert target in layout_ids, target
