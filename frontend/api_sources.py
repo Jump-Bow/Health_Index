@@ -260,9 +260,9 @@ def specs_view(data_dir) -> html.Div:
 def register(app, *, data_dir) -> None:
     """「從 API 取得」的 callbacks（切換來源種類、帶入已存設定、試抓、存設定並抓成資料版本）與資料來源清單。"""
     try:
-        from frontend.data_workspace import declaration_fields, preview_extras, save_message, snapshot_choices
+        from frontend.data_workspace import declaration_fields, preview_extras, prefill_unconfirmed, save_message, snapshot_choices
     except ImportError:  # script 直跑
-        from data_workspace import declaration_fields, preview_extras, save_message, snapshot_choices  # type: ignore[no-redef]
+        from data_workspace import declaration_fields, preview_extras, prefill_unconfirmed, save_message, snapshot_choices  # type: ignore[no-redef]
 
     states = [State(f"dm-api-{k.replace('_', '-')}", "value") for k in _FIELDS]
 
@@ -359,6 +359,7 @@ def register(app, *, data_dir) -> None:
                   Input("dm-api-save", "n_clicks"), State("dm-parsed", "data"), State("dm-api-loaded", "data"), *states,
                   State("dm-api-from", "value"), State("dm-api-to", "value"), State("dm-api-by", "value"),
                   State("dm-api-reason", "value"), *mapping_states,
+                  State("dm-prefill", "data"), State("dm-prefill-confirm", "value"),
                   prevent_initial_call=True,
                   running=wb.busy_controls("api_pull") + [(Output("dm-import-fields", "disabled"), True, False)])
     def save(n, parsed, loaded, *values):
@@ -366,7 +367,12 @@ def register(app, *, data_dir) -> None:
             return (no_update,) * 7
         form = _form(values[:len(_FIELDS)])
         start, end, by, reason = values[len(_FIELDS):len(_FIELDS) + 4]
-        mapping_values = values[len(_FIELDS) + 4:]
+        tail = len(_FIELDS) + 4 + len(mapping_states)
+        mapping_values = values[len(_FIELDS) + 4:tail]
+        prefill, prefill_confirm = (list(values[tail:]) + [None, None])[:2]  # G4：直接呼叫（測試）沒傳＝沒有帶入
+        blocked = prefill_unconfirmed(prefill, prefill_confirm, "存 API 設定並抓成資料版本")
+        if blocked:  # 畫面流程定稿 G4 §6 B5-3：與「保存資料版本」同一個關卡（存的是同一份畫面上的欄位設定）
+            return (wb.notice("尚未保存", blocked, "warning"), no_update, no_update, no_update, no_update, no_update, no_update)
         out = save_and_pull(data_dir, form, start=start, end=end, by=by, reason=reason, parsed=parsed, loaded=loaded,
                             mapping_values=mapping_values, declaration_fields=declaration_fields)
         if out["kind"] == "range":
@@ -376,7 +382,8 @@ def register(app, *, data_dir) -> None:
             return (wb.notice(out["title"], out["text"], "warning"), no_update, no_update, no_update, no_update, no_update,
                     out.get("loaded", no_update))
         rec = out["snapshot"]
-        msg = html.Div([wb.notice("已從 API 抓成資料版本", out["text"]), save_message(rec)])
+        msg = html.Div([wb.notice("已從 API 抓成資料版本", out["text"]), save_message(rec),
+                        wb.next_buttons("save", ref=rec["id"], snapshot=rec["id"])])
         return (msg, rec["id"], uuid4().hex, snapshot_choices(DataWorkspace(data_dir).snapshots()), {"display": "none"}, [],
                 out["loaded"])
 

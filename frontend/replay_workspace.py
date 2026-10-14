@@ -24,6 +24,32 @@ def selection(report, role, process, history):
     return dict(report=report, role=role, process=process, history=history)
 
 
+def panel_state(action):
+    """「接下來要做什麼？」→（驗證區 rv-panel 的 style、② 查看已保存的資料 dm-source-preview 的 style、① 加入另一份資料
+    是否展開）。show 與 data_workspace.next_step 共用同一份規則。"""
+    return ({}, {'display': 'none'}, False) if action == 'validate' else ({'display': 'none'}, {}, True)
+
+
+def pick_source(value, snapshot_id, source_values, snapshot_values, current_source=None, current_snapshot=None):
+    """驗證區「要驗證的模型來源」「本次驗證資料」要寫入的值（畫面流程定稿 G4 §6 B5-4／B5-5；純函式）。回 (來源值,
+    資料版本值)，不動的是 no_update。選項裡沒有（已刪或讀不到）→ 兩個都不動；與目前相同 → 那一個不寫（寫了會讓 setup
+    重設驗證範圍、changed_contract 清掉核對勾選）。auto_source 與 data_workspace.next_step 共用。"""
+    if value not in (source_values or []) or snapshot_id not in (snapshot_values or []):
+        return no_update, no_update
+    return (no_update if value == current_source else value, no_update if snapshot_id == current_snapshot else snapshot_id)
+
+
+def auto_source(last_candidate, triggered, source_values, snapshot_values, current_source=None, current_snapshot=None):
+    """驗證區自動帶入剛建好或剛比較完的候選與它建立時用的資料版本（畫面流程定稿 G4 §6 B5-4）。只在 dm-last-candidate
+    這次有改變時帶入；其他觸發（dm-refresh 等每次寫入都會有）一律不動，以免蓋掉使用者手動選的來源與資料。
+    剛完成的檢查報告**不**在這裡帶入：檢查完成不改驗證區的選擇；要驗證那份報告時按檢查結果裡的「下一步：保留原模型，
+    驗證…」，由 data_workspace.next_step 直接帶入。"""
+    if 'dm-last-candidate.data' not in triggered or not last_candidate:
+        return no_update, no_update
+    return pick_source('candidate:' + last_candidate['id'], last_candidate['snapshot_id'], source_values, snapshot_values,
+                       current_source, current_snapshot)
+
+
 ORANGE = '#c2410c'  # 與加強檢查「計算上限被調低」相同的橘色（醒目但不是錯誤）
 
 
@@ -190,6 +216,7 @@ def layout():
     return html.Div([
         dcc.Store(id='rv-plan'), dcc.Download(id='rv-download'),
         html.Section([
+            html.Div(id='rv-next', role='status'),
             html.H2('③ 驗證資料與模型'),
             wb.notice('先完成工程檢查，再選擇首頁使用的資料與版本',
                 '保留原模型也能換資料。候選則可與原模型同段比較。這裡的「可使用」僅指離線回播；真實製程效能仍待驗證。'),
@@ -359,19 +386,26 @@ def register(app, *, data_dir, registry_path, models_dir):
 
     @app.callback(Output('rv-panel', 'style'), Output('dm-source-preview', 'style'), Output('dm-import-section', 'open'), Input('dm-action', 'value'))
     def show(action):
-        return ({}, {'display': 'none'}, False) if action == 'validate' else ({'display': 'none'}, {}, True)
+        return panel_state(action)
 
     @app.callback(Output('rv-source', 'options'), Output('rv-snapshot', 'options'), Output('rv-report', 'options'),
-                  Output('rv-process', 'options'), Input('dm-refresh', 'data'), Input('registry-refresh', 'data'), Input('screen', 'data'))
-    def catalog(_r, _rr, screen):
-        if screen != 'data': return (no_update,) * 4
+                  Output('rv-process', 'options'), Output('rv-source', 'value'), Output('rv-snapshot', 'value'),
+                  Input('dm-refresh', 'data'), Input('registry-refresh', 'data'), Input('screen', 'data'),
+                  Input('dm-last-candidate', 'data'), State('rv-source', 'value'), State('rv-snapshot', 'value'))
+    def catalog(_r, _rr, screen, last_candidate=None, current_source=None, current_snapshot=None, triggered=None):
+        # G4 §6 B5-4：剛建好／剛比較完的候選與它的資料版本自動帶入（auto_source）；options 與 value 同一次回應。
+        # triggered 是給測試直接傳的（Dash 不會傳）；不在 callback 裡（test_storage_ui）→ 空集合、不帶入。
+        if screen != 'data': return (no_update,) * 6
         sources = [dict(label='候選｜' + r['title'] + ' · ' + r['id'][:8], value='candidate:' + r['id']) for r in store.candidates()]
         sources += [dict(label='保留原模型｜' + r['title'] + ' · ' + r['id'][:8], value='report:' + r['id']) for r in store.reports()]
         try:
             processes = process_options(registry_path)
         except ValueError:  # 登錄損壞：不整頁錯誤，選項明講（P0-3）
             processes = [dict(label='模型資料無法讀取', value='', disabled=True)]
-        return sources, choices(store.snapshots()), choices(store.validations()), processes
+        snapshots = choices(store.snapshots())
+        picked = auto_source(last_candidate, wb.triggered_props() if triggered is None else set(triggered),
+                             [o['value'] for o in sources], [o['value'] for o in snapshots], current_source, current_snapshot)
+        return (sources, snapshots, choices(store.validations()), processes, *picked)
 
     @app.callback(Output('rv-contract', 'children'), Output('rv-map', 'data'), Output('rv-map', 'dropdown'),
                   Output('rv-start', 'value'), Output('rv-end', 'value'), Output('rv-range-note', 'children'),

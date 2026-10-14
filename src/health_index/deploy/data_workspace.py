@@ -1024,7 +1024,10 @@ class DataWorkspace:
         裁決 Q-M3：只把那一格當無效值，位置記在 summary['undeclared_text']；整欄都是文字則擋下）。
 
         ``range_columns``（P1-M7 收尾）：確認時看過的提醒點名了哪些參數。給了而這次疑似越界的參數不同（例如提醒之後資料
-        變了）→ 不保存、重新提醒，確認不帶過沒被點名的參數。"""
+        變了）→ 不保存、重新提醒，確認不帶過沒被點名的參數。
+
+        2026-10 畫面流程定稿 G4（§6 B5-3）：另記原檔表頭 ``header``（欄名清單，依原檔順序；不在身分裡，舊紀錄沒有這個鍵）供
+        『表頭完全相同就帶入欄位設定』比對。"""
         parse = dict(sheet=sheet, header_row=header_row, encoding=encoding, delimiter=delimiter)
         raw = self.read_upload(upload_id, **parse)
         spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
@@ -1046,7 +1049,8 @@ class DataWorkspace:
         data_path, digest = self._seal(_json(dict(schema_version=1, columns=columns)).encode(), '.json')
         identity = _digest(_json(dict(upload=upload_id, mapping=spec, parse=parse, data_digest=digest)).encode())
         rec = dict(id=uuid4().hex, identity=identity, created_at=_now(), title=str(title or '匯入資料').strip()[:100],
-                   upload_id=upload_id, mapping=spec, parse=parse, summary=summary, data_path=data_path, data_sha256=digest)
+                   upload_id=upload_id, mapping=spec, parse=parse, summary=summary, data_path=data_path, data_sha256=digest,
+                   header=list(raw.columns))
         if suspected:  # 不在身分裡：只記錄保存時有人確認過（可追溯）
             rec['range_confirmation'] = dict(confirmed=True, columns=suspected)
         with self._connect() as con:

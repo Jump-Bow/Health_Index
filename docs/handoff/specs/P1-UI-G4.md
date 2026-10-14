@@ -980,3 +980,5 @@ WIRING = {
 | 審 2 nit | §3.0-1 把「L2–L4 已 commit」當停下條件，但設計 G4 只依賴 G1。 | **採用**：§0、§3.0-1 改成「正常照順序；使用者指示提前時也可做，progress_log 記一筆」。 |
 | 審 2 nit | 行為驗證沒提醒 pattern id 的按鈕不好用自動化點。 | **採用**：§7 加操作提醒（JSON 字串 id、主控台點法）。 |
 | 審 2 nit | (1) §3.1 沒列 `TypeError`／`KeyError` 的紅；(2) 新純函式 `unit_rows` 與 `save_snapshot` 參數同名；(3) catalog 行號應為 359–369。 | (1) **採用**。(2) **採用**：規格尚未實作，直接改名 `units_table`（§9 註明）；`header` 鍵名維持（§3.2 註明與 `header_row` 不同）。(3) **不採用**：讀碼 `replay_workspace.py:358` 是 `catalog` 的 `@app.callback`、368 是 `return`，358–368 含裝飾器是對的；規格本來就以函式名定位。 |
+
+> 實作註記（2026-10-14，G4 收尾）：`candidate_catalog` 實際有 **5** 個輸出（本規格 §3.5.4 與 T-W4e 寫 4 個）——收尾時加了 `cw-reference.placeholder`，讓報告下拉的提示字依有無報告說對的話（新增 `candidate_workspace.reference_placeholder`）。T-W2e、T-W3 另各加一例（X1、X3 變異）。見 devlog 2026-10-14 P1-UI-G4 一節。

@@ -2,7 +2,8 @@
 import json
 from urllib.parse import parse_qs, urlencode
 
-from dash import dcc, html, Output
+from dash import Output, ctx, dcc, html
+from dash.exceptions import MissingCallbackContextException
 from health_index.deploy import catalog, policy
 from health_index.deploy.activation import (ACTIVATE_UNVERIFIED, CAN_ACTIVATE_UNVERIFIED, EVIDENCE_FLAG,
                                             EVIDENCE_UNVERIFIED, PERFORMANCE_UNVERIFIED, UNVERIFIED_ACK_TEXT,
@@ -533,11 +534,12 @@ def danger_action(summary, consequence, body):
 # ---------------- 畫面流程定稿 G1 §1.4：做完一步自動捲到結果（沿用 event-focus 的做法） ----------------
 # 結果區名單（T-S1 的期望值）。判斷規則的「已儲存」訊息不列：它就貼在剛按的儲存鈕下方（P0 收尾），本來就在視窗內；
 # 產線頁的 line-evidence（告警列「看這個參數的趨勢」的面板）在 L3 加入。
+# G4：資料管理「下一步」捲到目的區塊最上方（區塊標題之前）的「接續上一步」提示（data_workspace.next_step 寫）。
 AUTOSCROLL_TARGETS = ("build-result", "fwer-preview-result", "golden-readout",
                       "dm-upload-message", "dm-parse-message", "dm-save-message", "dm-eval-message",
                       "cw-fit-message", "cw-compare-message", "rv-report-body", "rv-preview", "rv-commit-message",
                       "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
-                      "window-detail", "event-evidence", "line-evidence")
+                      "window-detail", "event-evidence", "line-evidence", "dm-check-next", "cw-next", "rv-next")
 
 
 def autoscroll_js(target):
@@ -567,6 +569,33 @@ def autoscroll_js(target):
     });
     return w.dash_clientside.no_update;
 }""" % json.dumps(target))
+
+
+# ---------------- 畫面流程定稿 G4 §6 B5-5：資料管理結果訊息內的「下一步」 ----------------
+# 鍵＝產生結果的動作（按鈕 id 的 from）；值＝((要切到的 dm-action, 按鈕文字), …)。
+NEXT_STEPS = {
+    "save": (("check", "下一步：用原模型檢查這份資料"),),
+    "check": (("candidate", "下一步：用這份資料建立候選（新基準）"),
+              ("validate", "下一步：保留原模型，驗證並換首頁使用的資料")),
+    "compare": (("validate", "下一步：驗證這個候選並選擇首頁使用版本"),),
+}
+
+
+def next_buttons(source, *, ref, snapshot):
+    """結果訊息內的「下一步」按鈕列（§6 B5-5）。按下由 data_workspace.next_step 切換「接下來要做什麼？」、帶入剛產生的
+    物件（ref＝資料版本／檢查報告／候選的 id，snapshot＝它所屬的資料版本 id）並捲到那一步。id 帶 from：同一頁上檢查結果
+    與比較結果都有「驗證」按鈕，不能撞 id。"""
+    return html.Div([button(label, {"type": "dm-next", "action": action, "from": source, "ref": ref, "snapshot": snapshot},
+                            primary=True) for action, label in NEXT_STEPS[source]], className="pg-actions")
+
+
+def triggered_props():
+    """這次 callback 是被哪些輸入觸發的（{'dm-last-report.data', …}）。不在 callback 裡（測試或其他程式直接呼叫，例如
+    test_storage_ui 呼叫 replay_workspace.catalog）回空集合、不拋例外。"""
+    try:
+        return set(ctx.triggered_prop_ids)
+    except MissingCallbackContextException:
+        return set()
 
 
 # 畫面流程定稿 §5 V5（L3）：時段明細原本寫「並前往告警待辦」卻沒有按鈕；待辦就在同一頁上方的分頁

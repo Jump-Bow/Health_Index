@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytz
 import plotly.graph_objects as go
-from dash import Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
 from health_index.deploy.data_workspace import (DataWorkspace, MAX_BYTES, RangeConfirmationRequired, _zone, clock_preview,
                                                 excursion_warning, fixed_zone_text, local_span, number_text,
@@ -307,10 +307,135 @@ def interrupted_notice(result):
                      '所以這些超標是否其實持續存在，系統無法判斷；請查看曲線，必要時處理儀表後重新匯入。', 'warning')
 
 
+# ---------- 畫面流程定稿 G4（§6 B5-3、B5-5）：重讀欄位保留、同表頭帶入、下一步 ----------
+ROLE_IDS = ('dm-time', 'dm-machine-col', 'dm-product-col', 'dm-mode-col', 'dm-campaign-col', 'dm-y-col', 'dm-features')
+ROLE_KEYS = ('timestamp', 'machine_column', 'product_column', 'mode_column', 'campaign_column', 'y_column', 'features')
+PREFILL_CONFIRM_LABEL = '我已逐欄核對帶入的欄位角色、參數、單位與無效值代碼'
+PREFILL_DETAIL = ('這份檔案的欄位名稱與順序，和這份已保存的資料版本完全相同，所以帶入了它的：時間、機台、產品、操作模式、'
+                  '生產段與品質量測欄位的選擇，選了哪些製程參數，以及各參數的單位與儀表無效值代碼。沒有帶入、請自己確認：'
+                  '資料版本名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、無模式欄位時的模式、量測下限與上限。'
+                  '逐欄核對後，勾選保存按鈕上方的「' + PREFILL_CONFIRM_LABEL + '」才能保存；再讀一次欄位時，只要帶入的參數還在，'
+                  '這段提醒與勾選框都會留著。')
+NEXT_TARGETS = {'check': 'dm-check-next', 'candidate': 'cw-next', 'validate': 'rv-next'}
+NEXT_HINTS = {  # 按下時「已嘗試帶入」，不宣稱一定選上（之後使用者可能換掉，或選項裡找不到）——請使用者先核對
+    ('check', 'save'): '接續剛保存的資料。按下時已把上方「選擇資料版本」設成剛保存的那份，請先核對選到的是不是它。'
+                       '接著在下方選「已保存的連續模型版本」，核對參數對應、單位與取樣設定，填核對依據並勾選後按「用所選模型檢查」。',
+    ('candidate', 'check'): '接續剛完成的檢查。按下時已把上方「選擇資料版本」設成剛檢查的資料，並讓下方「這份資料的原模型'
+                            '檢查報告」選那份報告；請先核對兩處選到的是不是它們（報告欄空著時請自己選）。確認後按「帶入建議時間」。',
+    ('validate', 'check'): '接續剛完成的檢查。按下時已把「要驗證的模型來源」設成那份檢查報告（保留原模型）、「本次驗證資料」'
+                           '設成剛檢查的資料版本；選項裡找不到時不會更改，請先核對兩處選到的是不是它們。再確認時間範圍與參數'
+                           '對應，填核對依據並勾選後按「執行工程驗證並保存」。',
+    ('validate', 'compare'): '接續剛完成的比較。按下時已把「要驗證的模型來源」設成這個候選、「本次驗證資料」設成它建立時用的'
+                             '資料版本；選項裡找不到時不會更改，請先核對兩處選到的是不是它們。再確認時間範圍與參數對應，'
+                             '填核對依據並勾選後按「執行工程驗證並保存」。',
+}
+
+
+def codes_text(values):
+    """已保存的無效值代碼（數字是 float、文字是 str）→ 單位表「儀表無效值代碼」那一格的寫法（與 split_codes 可以來回）。
+    沒宣告 → ''（**不是**預設代碼：上次刻意刪掉預設代碼的參數，帶入後也要是空的）。"""
+    return '、'.join(v if isinstance(v, str) else number_text(v) for v in values or [])
+
+
+def prefill_source(records, header):
+    """新檔表頭與哪一份已存資料版本**完全相同**（§6 B5-3）：欄名與順序都相同才算。records＝DataWorkspace.snapshots()
+    （新的在前），回最新一份相符的紀錄；沒有 → None。本批之前保存的資料版本沒有記表頭（沒有 'header' 鍵），永遠不相符。"""
+    header = list(header or [])
+    if not header:
+        return None
+    return next((r for r in records or [] if r.get('header') == header), None)
+
+
+def column_choices(parsed, current, records, previous=None):
+    """讀完欄位後各角色選單要選什麼、帶入提醒怎麼處理（§6 B5-3；純函式，columns callback 的本體）。
+
+    parsed＝dm-parsed（不可為 None）；current＝ROLE_IDS 各選單目前的值（同順序）；records＝DataWorkspace.snapshots()；
+    previous＝畫面上現有的帶入（dm-prefill）。回 (values, prefill)：values 與 ROLE_IDS 同順序；prefill＝新的帶入來源
+    （dict）、沿用的 previous（**同一個物件**；columns 據此讓四個帶入輸出不動）或 None（收起提醒）。
+    1. 檔案上傳（有 upload_id、不是 API 試抓），而且目前選的製程參數在新欄位清單裡**一個都沒有**（含還沒選），
+       而且有一份已存資料版本的表頭與這次完全相同 → 帶入最新那一份的欄位角色與製程參數；單位與代碼放在 prefill，
+       由 units_table 帶入單位表。
+    2. 其他情況 → 保留目前選擇中仍在新欄位清單裡的（交集，不再一律清空）；時間、機台、產品沒有可保留的值時，
+       照原本規則依欄名自動挑。這時畫面上已有帶入（previous），而且保留下來的製程參數裡還有帶入的參數 → 沿用 previous
+       （帶入的單位與代碼還在單位表裡，「要勾核對才能保存」不能因為重讀而消失）；帶入的參數一個都不在了 → None。"""
+    names = list(parsed.get('columns') or [])
+    current = list(current) + [None] * (len(ROLE_IDS) - len(current))
+    kept_features = [c for c in (current[6] or []) if c in names]
+    source = None
+    if parsed.get('upload_id') and not parsed.get('api') and not kept_features:
+        source = prefill_source(records, names)
+    if source is not None:
+        mapping = source.get('mapping') or {}
+        features = [c for c in mapping.get('features') or [] if c in names]
+        values = [mapping.get(k) if mapping.get(k) in names else None for k in ROLE_KEYS[:6]] + [features]
+        units, codes = mapping.get('units') or {}, mapping.get('invalid_codes') or {}
+        prefill = dict(snapshot_id=source['id'], title=source.get('title') or '',
+                       units={c: str(units.get(c) or '') for c in features},
+                       codes={c: codes_text(codes.get(c)) for c in features})
+        return values, prefill
+    pick = lambda choices: next((c for c in names if c.lower() in choices), None)  # 與原本 columns 的規則相同
+    auto = [pick(['time', 'timestamp', '時間']), pick(['machine', 'machine_id']), pick(['product', 'grade_label'])]
+    values = [current[i] if current[i] in names else (auto[i] if i < 3 else None) for i in range(6)] + [kept_features]
+    carried = set((previous or {}).get('units') or {})
+    return values, (previous if previous and carried & set(kept_features) else None)
+
+
+def prefill_note(prefill):
+    """帶入時的橘字提醒（§6 B5-3）；沒有帶入 → ''。"""
+    if not prefill:
+        return ''
+    return html.Div([html.P(f"已從「{prefill['title']}」帶入欄位設定，請逐欄核對。", style={'color': ORANGE, 'fontWeight': 600}),
+                     html.P(PREFILL_DETAIL, className='pg-help')])
+
+
+def prefill_unconfirmed(prefill, confirm, button='保存資料版本'):
+    """帶入的設定還沒勾核對 → 擋下保存的說明文字；不必擋 → None（§6 B5-3，P0-11 Q1「由匯入者核對」）。
+    「保存資料版本」（save_snapshot）與「存 API 設定並抓成資料版本」（api_sources 的 save）共用：兩個出口存的是同一份
+    畫面上的欄位設定。button＝要再按的那顆按鈕的文字。"""
+    if not prefill or 'confirmed' in (confirm or []):
+        return None
+    return (f"這次的欄位設定是從「{prefill.get('title') or '已保存的資料版本'}」帶入的。請逐欄核對欄位角色、製程參數、單位與"
+            f"無效值代碼，勾選「{PREFILL_CONFIRM_LABEL}」後再按一次「{button}」。本次未保存。")
+
+
+def units_table(features, old, parsed=None, prefill=None):
+    """單位表（units callback 的本體；純函式）。同名參數保留已填的單位、代碼、上下限（原本行為）；沒填過、而且這次是
+    帶入的參數 → 單位與代碼取帶入來源（上下限不帶）；其餘 → 單位空白、代碼預設 DEFAULT_CODES_TEXT（原本行為）。
+    原檔最小／最大一律依這次的 parsed 重算。（名稱刻意不叫 unit_rows：save_snapshot 的參數已叫 unit_rows。）"""
+    previous = {r['source']: r for r in old or []}
+    extremes = (parsed or {}).get('raw_range') or {}
+    carried = prefill or {}
+
+    def extreme(column, k):
+        v = extremes.get(column)
+        return f'{number_text(v[k])}（第 {v[k + 1]} 列）' if v else '—'
+    rows = []
+    for c in features or []:
+        if c in previous:
+            p = previous[c]
+            unit, codes, low, high = p.get('unit', ''), p.get('codes', DEFAULT_CODES_TEXT), p.get('low', ''), p.get('high', '')
+        elif c in (carried.get('units') or {}):
+            unit, codes, low, high = carried['units'][c], (carried.get('codes') or {}).get(c, ''), '', ''
+        else:
+            unit, codes, low, high = '', DEFAULT_CODES_TEXT, '', ''
+        rows.append(dict(source=c, unit=unit, codes=codes, raw_min=extreme(c, 0), raw_max=extreme(c, 2), low=low, high=high))
+    return rows
+
+
+def section_styles(action):
+    """「接下來要做什麼？」選了哪一項 →（③ 用既有模型檢查 dm-existing、已保存的檢查報告 dm-existing-reports、
+    候選區 cw-panel）的 style。choose_action 與 next_step 共用同一份規則（下一步要在同一次回應裡讓區塊顯示，捲動才看得到）。"""
+    hidden = {'display': 'none'}
+    if action == 'validate':
+        return hidden, hidden, hidden
+    return (hidden, hidden, {}) if action == 'candidate' else ({}, {}, hidden)
+
+
 def layout():
     return html.Div([
         dcc.Store(id='dm-upload-id'), dcc.Store(id='dm-parsed'), dcc.Store(id='dm-refresh'),
         dcc.Store(id='dm-model-info'), dcc.Download(id='dm-download'),
+        dcc.Store(id='dm-prefill'), dcc.Store(id='dm-last-report'), dcc.Store(id='dm-last-candidate'),  # G4 §6 B5-3／B5-4（只存在這個分頁的記憶體）
         wb.notice('換資料：檢查 → 視需要建立候選 → 驗證與選擇使用版本', '匯入與檢查不會重訓或自動啟用。完成工程驗證並預覽確認後，才會切換首頁的離線回播資料與模型。'),
         html.P('支援連續 X 模型的資料檢查、候選建模、工程驗證與回退。真實製程效能、Y 品質與批次模型不在此流程中。', className='pg-help'),
         html.Div(id='dm-catalog-message', role='status'),
@@ -336,6 +461,7 @@ def layout():
                 html.Div(id='dm-parse-message', role='status'),
                 html.Div(id='dm-preview'),
                 html.H3('確認資料的意義'),
+                html.Div(id='dm-prefill-note', role='status'),
                 html.Div([
                     _field('資料版本名稱', dcc.Input(id='dm-title', type='text', placeholder='例如：A 線 9 月資料')),
                     _field('時間欄位', _select('dm-time', placeholder='必選真實採樣時間'),
@@ -384,6 +510,8 @@ def layout():
                 html.Div([dcc.Checklist(id='dm-range-confirm', options=[{'label': '我確認這是儀表量程，不是規格界限',
                                                                          'value': 'confirmed'}], value=[])],
                          id='dm-range-confirm-box', style={'display': 'none'}),
+                html.Div([dcc.Checklist(id='dm-prefill-confirm', options=[{'label': PREFILL_CONFIRM_LABEL, 'value': 'confirmed'}],
+                                        value=[])], id='dm-prefill-box', style={'display': 'none'}),
                 wb.button('保存資料版本', 'dm-save', primary=True),
                 wb.button('存 API 設定並抓成資料版本', 'dm-api-save', primary=True),
                 html.Div(id='dm-save-message', role='status'),
@@ -414,6 +542,7 @@ def layout():
                 value='check', className='cw-action-choice'),
         ], className='dm-section'),
         html.Section([
+            html.Div(id='dm-check-next', role='status'),
             html.H2('③ 用既有模型檢查'),
             html.Fieldset([
                 _field('已保存的連續模型版本', _select('dm-model', placeholder='先選擇模型，包含可用歷史版本')),
@@ -533,9 +662,44 @@ def register(app, *, data_dir, registry_path, models_dir):
     @app.callback(Output('dm-existing', 'style'), Output('dm-existing-reports', 'style'), Output('cw-panel', 'style'),
                   Input('dm-action', 'value'))
     def choose_action(action):
-        hidden = {'display': 'none'}
-        if action == 'validate': return hidden, hidden, hidden
-        return (hidden, hidden, {}) if action == 'candidate' else ({}, {}, hidden)
+        return section_styles(action)
+
+    @app.callback(Output('dm-action', 'value', allow_duplicate=True),
+                  *[Output(NEXT_TARGETS[a], 'children') for a in ('check', 'candidate', 'validate')],
+                  Output('dm-existing', 'style', allow_duplicate=True), Output('dm-existing-reports', 'style', allow_duplicate=True),
+                  Output('cw-panel', 'style', allow_duplicate=True), Output('rv-panel', 'style', allow_duplicate=True),
+                  Output('dm-source-preview', 'style', allow_duplicate=True),
+                  Output('dm-import-section', 'open', allow_duplicate=True),
+                  Output('dm-snapshot', 'value', allow_duplicate=True), Output('dm-last-report', 'data', allow_duplicate=True),
+                  Output('rv-source', 'value', allow_duplicate=True), Output('rv-snapshot', 'value', allow_duplicate=True),
+                  Input({'type': 'dm-next', 'action': ALL, 'from': ALL, 'ref': ALL, 'snapshot': ALL}, 'n_clicks'),
+                  State('dm-snapshot', 'value'), State('rv-source', 'options'), State('rv-snapshot', 'options'),
+                  State('rv-source', 'value'), State('rv-snapshot', 'value'), prevent_initial_call=True)
+    def next_step(clicks, current_snapshot=None, source_options=None, snapshot_options=None, current_source=None,
+                  current_rv_snapshot=None):
+        """結果訊息內的「下一步」（畫面流程定稿 G4 §6 B5-5）：切換「接下來要做什麼？」、在同一次回應裡讓目的區塊顯示
+        （與 choose_action／replay_workspace.show 同一份規則），在目的區塊最上方寫「接續上一步」（§1.4 自動捲動的目標），
+        並重新帶入剛產生的物件：建立候選＝資料版本＋檢查報告（dm-last-report，由 candidate_catalog 選上）；用原模型檢查＝
+        資料版本；驗證＝直接寫驗證區的來源與資料版本（rw.pick_source：選項裡沒有就不動、與目前相同就不寫）。
+        重新掛載的按鈕（n_clicks 0）不動作。"""
+        t = ctx.triggered_id
+        if not isinstance(t, dict) or not ctx.triggered[0].get('value'):
+            return (no_update,) * 14
+        action, source, ref, snapshot = t.get('action'), t.get('from'), t.get('ref'), t.get('snapshot')
+        text = NEXT_HINTS.get((action, source))
+        if text is None:
+            return (no_update,) * 14
+        hint = wb.notice('接續上一步', text)
+        hints = [hint if a == action else '' for a in ('check', 'candidate', 'validate')]
+        bring_snapshot = snapshot if action in ('check', 'candidate') and snapshot != current_snapshot else no_update
+        last_report = dict(id=ref, snapshot_id=snapshot) if (action, source) == ('candidate', 'check') else no_update
+        if action == 'validate':  # 檢查報告＝保留原模型；比較＝那個候選
+            picked = rw.pick_source(('report:' if source == 'check' else 'candidate:') + str(ref), snapshot,
+                                    [o['value'] for o in source_options or []], [o['value'] for o in snapshot_options or []],
+                                    current_source, current_rv_snapshot)
+        else:
+            picked = (no_update, no_update)
+        return (action, *hints, *section_styles(action), *rw.panel_state(action), bring_snapshot, last_report, *picked)
 
     @app.callback(Output('dm-upload-id', 'data'), Output('dm-sheet', 'options'), Output('dm-sheet', 'value'),
                   Output('dm-upload-message', 'children'), Input('dm-upload', 'contents'), State('dm-upload', 'filename'),
@@ -577,31 +741,38 @@ def register(app, *, data_dir, registry_path, models_dir):
         except Exception as exc:
             return None, '', wb.notice('解析失敗', str(exc), 'warning')
 
-    role_ids = ['dm-time', 'dm-machine-col', 'dm-product-col', 'dm-mode-col', 'dm-campaign-col', 'dm-y-col', 'dm-features']
-    @app.callback([Output(id, 'options') for id in role_ids] + [Output('dm-time', 'value'), Output('dm-machine-col', 'value'),
-        Output('dm-product-col', 'value'), Output('dm-features', 'value')], Input('dm-parsed', 'data'))
-    def columns(parsed):
-        names = (parsed or {}).get('columns', [])
-        pick = lambda choices: next((c for c in names if c.lower() in choices), None)
-        return [names] * len(role_ids) + [pick(['time', 'timestamp', '時間']), pick(['machine', 'machine_id']),
-               pick(['product', 'grade_label']), []]
+    @app.callback([Output(i, 'options') for i in ROLE_IDS] + [Output(i, 'value') for i in ROLE_IDS]
+                  + [Output('dm-prefill', 'data'), Output('dm-prefill-note', 'children'),
+                     Output('dm-prefill-box', 'style'), Output('dm-prefill-confirm', 'value')],
+                  Input('dm-parsed', 'data'), *[State(i, 'value') for i in ROLE_IDS], State('dm-prefill', 'data'))
+    def columns(parsed, time=None, machine=None, product=None, mode=None, campaign=None, y=None, features=None,
+                previous=None):
+        """讀完欄位：重讀時保留交集、表頭與已存資料版本完全相同時帶入（畫面流程定稿 G4 §6 B5-3，規則見 column_choices）。
+        讀取失敗或試抓沒有資料（dm-parsed＝None）→ 全部不動：保留畫面上的選擇，不清空。
+        沿用畫面上的帶入（帶入的參數還在）→ 橘字、勾選框與勾選狀態都不動：重讀不能讓「要勾核對才能保存」消失。"""
+        if not parsed:
+            return [no_update] * (2 * len(ROLE_IDS) + 4)
+        try:
+            records = store().snapshots()
+        except Exception:  # 資料工作區讀不到：不帶入，照交集規則（讀不到的原因由頁面頂端 dm-catalog-message 說明）
+            records = []
+        values, prefill = column_choices(parsed, (time, machine, product, mode, campaign, y, features), records, previous)
+        names = list(parsed.get('columns') or [])
+        if prefill is not None and prefill is previous:
+            carried = [no_update] * 4
+        else:  # 新的帶入（要重新核對）或收起提醒
+            carried = [prefill, prefill_note(prefill), {} if prefill else {'display': 'none'}, []]
+        return [names] * len(ROLE_IDS) + values + carried
 
     @app.callback(Output('dm-clock-check', 'children'), Input('dm-parsed', 'data'), Input('dm-time', 'value'),
                   Input('dm-timezone', 'value'))
     def clock_check(parsed, time_col, zone):
         return clock_view(parsed, time_col, zone)
 
-    @app.callback(Output('dm-units', 'data'), Input('dm-features', 'value'), State('dm-units', 'data'), State('dm-parsed', 'data'))
-    def units(features, old, parsed=None):
-        previous = {r['source']: r for r in old or []}
-        extremes = (parsed or {}).get('raw_range') or {}
-
-        def extreme(column, k):
-            v = extremes.get(column)
-            return f'{number_text(v[k])}（第 {v[k + 1]} 列）' if v else '—'
-        return [dict(source=c, unit=previous.get(c, {}).get('unit', ''), codes=previous.get(c, {}).get('codes', DEFAULT_CODES_TEXT),
-                     raw_min=extreme(c, 0), raw_max=extreme(c, 2), low=previous.get(c, {}).get('low', ''),
-                     high=previous.get(c, {}).get('high', '')) for c in features or []]
+    @app.callback(Output('dm-units', 'data'), Input('dm-features', 'value'), State('dm-units', 'data'), State('dm-parsed', 'data'),
+                  State('dm-prefill', 'data'))
+    def units(features, old, parsed=None, prefill=None):
+        return units_table(features, old, parsed, prefill)
 
     @app.callback(Output('dm-range-confirm', 'value'), Input('dm-units', 'data'), prevent_initial_call=True)
     def reset_range_confirmation(rows):
@@ -615,15 +786,19 @@ def register(app, *, data_dir, registry_path, models_dir):
           ('dm-title','value'),('dm-time','value'),('dm-timezone','value'),('dm-cadence','value'),('dm-machine-col','value'),
           ('dm-machine-fixed','value'),('dm-product-col','value'),('dm-product-fixed','value'),('dm-mode-col','value'),
           ('dm-mode-fixed','value'),('dm-campaign-col','value'),('dm-y-col','value'),('dm-features','value'),('dm-units','data'),
-          ('dm-range-confirm','value')]],
+          ('dm-range-confirm','value'),('dm-prefill','data'),('dm-prefill-confirm','value')]],
         prevent_initial_call=True, running=wb.busy_controls('save_snapshot') + [(Output('dm-import-fields', 'disabled'), True, False)])
     def save_snapshot(n, parsed, upload_id, sheet, header, encoding, delimiter, title, time, zone, cadence, machine_col,
-                      machine, product_col, product, mode_col, mode, campaign_col, y_col, features, unit_rows, range_confirm=None):
+                      machine, product_col, product, mode_col, mode, campaign_col, y_col, features, unit_rows, range_confirm=None,
+                      prefill=None, prefill_confirm=None):
         if not n:
             return (no_update,) * 6
         try:
             parse = dict(sheet=sheet, header_row=header, encoding=encoding, delimiter=delimiter)
             validate_preview(parsed, upload_id, parse)
+            blocked = prefill_unconfirmed(prefill, prefill_confirm)  # §6 B5-3：帶入的設定要匯入者逐欄核對並勾選
+            if blocked:
+                raise ValueError(blocked)
             spec = dict(timestamp=time, timezone=zone, sample_seconds=cadence, machine_column=machine_col, machine=machine,
                         product_column=product_col, product=product, mode_column=mode_col, mode=mode,
                         campaign_column=campaign_col, y_column=y_col, features=features,
@@ -631,7 +806,8 @@ def register(app, *, data_dir, registry_path, models_dir):
                         **declaration_fields(unit_rows))  # 2026-10 P0-11：逐參數無效值代碼與量測極限
             rec = store().create_snapshot(upload_id, spec, title=title, range_confirmed='confirmed' in (range_confirm or []), **parse)
             # 保存後收起勾選框並清掉確認：下一次保存要重新確認
-            return save_message(rec), rec['id'], uuid4().hex, snapshot_choices(store().snapshots()), {'display': 'none'}, []
+            return (html.Div([save_message(rec), wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])]), rec['id'], uuid4().hex,
+                    snapshot_choices(store().snapshots()), {'display': 'none'}, [])
         except RangeConfirmationRequired as exc:  # 使用者裁決 Q5：醒目提醒＋顯示勾選框，沒勾不保存
             return wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {}, no_update
         except Exception as exc:
@@ -763,14 +939,14 @@ def register(app, *, data_dir, registry_path, models_dir):
         return []
 
     @app.callback(Output('dm-eval-message', 'children'), Output('dm-report', 'value'), Output('dm-refresh', 'data', allow_duplicate=True),
-        Output('dm-report', 'options', allow_duplicate=True),
+        Output('dm-report', 'options', allow_duplicate=True), Output('dm-last-report', 'data'),
         Input('dm-evaluate', 'n_clicks'), *[State(id, prop) for id, prop in [('dm-snapshot','value'),('dm-model','value'),
         ('dm-model-info','data'),('dm-feature-map','data'),('dm-eval-machine','value'),('dm-eval-product','value'),
         ('dm-model-cadence','value'),('dm-anchor','value'),('dm-actor','value'),('dm-note','value'),('dm-confirm','value')]],
         prevent_initial_call=True, running=wb.busy_controls('data_check'))
     def evaluate(n, snapshot_id, model_id, info, rows, machine, product, cadence, anchor, actor, note, confirmed):
         if not n:
-            return (no_update,) * 4
+            return (no_update,) * 5
         try:
             validate_model_selection(info, model_id, snapshot_id)
             review = dict(machine=machine, product=product, feature_map={r['model']: r.get('source') for r in rows or []},
@@ -778,10 +954,12 @@ def register(app, *, data_dir, registry_path, models_dir):
                           sample_seconds=cadence, anchor=anchor, actor=actor, note=note,
                           confirmed='confirmed' in (confirmed or []), expected_model_sha256=info['sha256'])
             report = store().evaluate(snapshot_id, registry_path, models_dir, model_id, review, request_id=uuid4().hex)
-            return wb.notice('檢查完成並已保存報告', '下方報告固定使用本次資料及模型。首頁、現役模型與正式告警均未改動。'), report['id'], uuid4().hex, report_choices(store().reports())
+            return (html.Div([wb.notice('檢查完成並已保存報告', '下方報告固定使用本次資料及模型。首頁、現役模型與正式告警均未改動。'),
+                              wb.next_buttons('check', ref=report['id'], snapshot=snapshot_id)]),
+                    report['id'], uuid4().hex, report_choices(store().reports()), dict(id=report['id'], snapshot_id=snapshot_id))
         except Exception as exc:  # P1-0：停機門檻衝突時附「設定這條線的停機門檻」按鈕
             return (html.Div([wb.notice('檢查未完成', str(exc), 'warning'), wb.stop_gap_fix_button(exc, 'data')]), no_update,
-                    uuid4().hex, no_update)
+                    uuid4().hex, no_update, no_update)
 
     @app.callback(Output('dm-report-body', 'children'), Input('dm-report', 'value'))
     def display_report(report_id):

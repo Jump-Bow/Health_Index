@@ -53,6 +53,35 @@ def choices(records):
             for r in records]
 
 
+def auto_reference(report_ids, snapshot_id, current, last_report, *, fresh):
+    """「這份資料的原模型檢查報告」要不要自動選（畫面流程定稿 G4 §6 B5-4）。回要寫入的值，或 no_update（不動）。
+
+    report_ids＝這份資料（snapshot_id）的檢查報告 id；last_report＝dm-last-report（{id, snapshot_id}，剛完成或剛按「下一步」
+    的那份）；fresh＝這次是 dm-last-report 改變觸發的。
+    1. fresh 而且剛完成的那份屬於這份資料 → 選它（剛完成的優先，即使原本選了別份）。
+    2. 目前選的仍是這份資料的報告 → 不動（不蓋掉使用者手動選的）。
+    3. 剛完成的那份屬於這份資料 → 選它。
+    4. 這份資料只有一份報告 → 選它。
+    5. 其他（沒有、或多份且不是剛完成的）→ 目前有值就清成 None，沒值就不動；說明由 reference_info 寫。"""
+    last = (last_report or {}).get('id') if (last_report or {}).get('snapshot_id') == snapshot_id else None
+    last = last if last in report_ids else None
+    if fresh and last:
+        return no_update if last == current else last
+    if current in report_ids:
+        return no_update
+    if last:
+        return last
+    if len(report_ids) == 1:
+        return report_ids[0]
+    return no_update if current is None else None
+
+
+def reference_placeholder(n_reports):
+    """「這份資料的原模型檢查報告」下拉沒選時的提示字。還沒有報告 → 叫人先去檢查；已有報告 → 請選一份（與旁邊
+    cw-reference-info「這份資料有 N 份檢查報告，請選一份」說同一件事，不叫人再去做一次檢查）。"""
+    return '請選一份檢查報告' if n_reports else '先切換「用原模型檢查」，完成一次檢查'
+
+
 def time_readout(start, end, compare_start, compare_end):
     """候選時間輸入框的台灣時間對照（P0 收尾，最終驗收：輸入框是 UTC，使用者要自己換算）。空白的欄位不列。"""
     parts = []
@@ -74,12 +103,13 @@ def layout():
     return html.Div([
         dcc.Store(id='cw-plan'), dcc.Download(id='cw-download'),
         html.Section([
+            html.Div(id='cw-next', role='status'),
             html.H2('③ 用新資料建立候選模型'),
             wb.notice('先試建，確認後再評估是否更換', '候選是待評估的新基準，未啟用。先完成這份資料的原模型檢查，再沿用它的參數與設定建立候選。'),
             html.Ol([html.Li('選原模型報告，帶入建議時間，再看曲線調整。'),
                      html.Li('確認訓練段穩態、產品合格，建立候選。'),
                      html.Li('用較晚資料比較新舊模型，保存結果供工程師審查。')], className='cw-steps'),
-            field('這份資料的原模型檢查報告', dcc.Dropdown(id='cw-reference', placeholder='先切換「用原模型檢查」，完成一次檢查')),
+            field('這份資料的原模型檢查報告', dcc.Dropdown(id='cw-reference', placeholder=reference_placeholder(0))),
             html.Div(id='cw-reference-info', role='status'),
             wb.button('帶入建議時間', 'cw-suggest'),
             html.Div(id='cw-suggest-message', role='status'),
@@ -243,18 +273,33 @@ def register(app, *, data_dir):
     range_ids = ['cw-train-start', 'cw-train-end', 'cw-compare-start', 'cw-compare-end']
 
     @app.callback(Output('cw-reference', 'options'), Output('cw-candidate', 'options'), Output('cw-comparison', 'options'),
-                  Input('dm-snapshot', 'value'), Input('dm-refresh', 'data'), Input('screen', 'data'))
-    def candidate_catalog(snapshot_id, refresh, screen):
+                  Output('cw-reference', 'value'), Output('cw-reference', 'placeholder'),
+                  Input('dm-snapshot', 'value'), Input('dm-refresh', 'data'), Input('screen', 'data'),
+                  Input('dm-last-report', 'data'), State('cw-reference', 'value'))
+    def candidate_catalog(snapshot_id, refresh, screen, last_report=None, current=None, triggered=None):
+        # G4 §6 B5-4：剛完成的檢查報告自動選上（auto_reference）；options 與 value 同一次回應（Dropdown 不會清掉值）。
+        # 提示字跟著有沒有報告改（reference_placeholder）。triggered 是給測試直接傳的（Dash 不會傳）。
         w = store()
         reports = [r for r in w.reports() if r['snapshot_id'] == snapshot_id]
         refs = [dict(label=f"{r['title']} · 原模型 {r['model_id']} · {wb.shown_time(r['created_at'], seconds=True)}",
                      value=r['id']) for r in reports]
-        return refs, choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), choices(w.comparisons())
+        fresh = 'dm-last-report.data' in (wb.triggered_props() if triggered is None else set(triggered))
+        value = auto_reference([r['id'] for r in reports], snapshot_id, current, last_report, fresh=fresh)
+        return refs, choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), choices(w.comparisons()), value, \
+            reference_placeholder(len(reports))
 
     @app.callback(Output('cw-reference-info', 'children'), Output('cw-param', 'options'), Output('cw-param', 'value'),
                   Input('cw-reference', 'value'), Input('dm-snapshot', 'value'))
     def reference_info(report_id, snapshot_id):
         if not report_id or not snapshot_id:
+            try:
+                n = len([r for r in store().reports() if r['snapshot_id'] == snapshot_id]) if snapshot_id else 0
+            except Exception:
+                n = 0
+            if n >= 2:  # G4 §6 B5-4：多份時不猜，說明為什麼沒自動選
+                return wb.notice(f'這份資料有 {n} 份檢查報告，請選一份',
+                                 '剛完成的檢查會自動選上；這份資料只有一份檢查報告時也會自動選上。其他時候請自己選要沿用哪一份'
+                                 '（各份可能用了不同的原模型或核對設定）。'), [], None
             return wb.notice('先選原模型檢查報告', '若沒有選項，請先用原模型檢查上方所選資料，保存報告後再回來。'), [], None
         try:
             report, _, _, _ = store().context(report_id, snapshot_id)
@@ -326,6 +371,7 @@ def register(app, *, data_dir):
 
     @app.callback(Output('cw-fit-message', 'children'), Output('cw-candidate', 'options', allow_duplicate=True),
                   Output('cw-candidate', 'value'), Output('dm-refresh', 'data', allow_duplicate=True),
+                  Output('dm-last-candidate', 'data'),
                   Input('cw-fit', 'n_clicks'), State('cw-plan', 'data'),
                   State('dm-snapshot', 'value'), State('cw-reference', 'value'), *[State(i, 'value') for i in range_ids],
                   State('cw-title', 'value'), State('cw-actor', 'value'), State('cw-note', 'value'), State('cw-confirm', 'value'),
@@ -336,8 +382,9 @@ def register(app, *, data_dir):
             w = store(); approval = dict(actor=actor, note=note, stable='stable' in (confirmed or []), qualified='qualified' in (confirmed or []))
             candidate = w.build_candidate(plan_id, plan_inputs(snapshot_id, report_id, start, end, cstart, cend), approval, title=title)
             return wb.notice('候選已保存，未啟用', '下一步：在下方按「用較晚資料比較」。現役模型不變。'), \
-                choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), candidate['id'], uuid4().hex
-        except Exception as exc: return wb.notice('候選建立未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex
+                choices([c for c in w.candidates() if c['snapshot_id'] == snapshot_id]), candidate['id'], uuid4().hex, \
+                dict(id=candidate['id'], snapshot_id=snapshot_id)
+        except Exception as exc: return wb.notice('候選建立未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex, no_update
 
     @app.callback(Output('cw-candidate-info', 'children'), Output('cw-compare', 'disabled'),
                   Input('cw-candidate', 'value'), Input('dm-snapshot', 'value'))
@@ -360,6 +407,7 @@ def register(app, *, data_dir):
 
     @app.callback(Output('cw-compare-message', 'children'), Output('cw-comparison', 'options', allow_duplicate=True),
                   Output('cw-comparison', 'value'), Output('dm-refresh', 'data', allow_duplicate=True),
+                  Output('dm-last-candidate', 'data', allow_duplicate=True),
                   Input('cw-compare', 'n_clicks'), State('cw-candidate', 'value'),
                   State('dm-snapshot', 'value'), prevent_initial_call=True, running=wb.busy_controls('candidate_compare'))
     def compare_candidate(n, candidate_id, snapshot_id):
@@ -367,8 +415,11 @@ def register(app, *, data_dir):
             w = store(); candidate = w.candidate(candidate_id)
             if candidate['snapshot_id'] != snapshot_id: raise ValueError('候選與目前資料版本不同，請重新選擇。')
             report = w.compare(candidate_id)
-            return wb.notice('比較已保存', '下方結果只描述差異；沒有自動評定較佳模型或啟用。'), choices(w.comparisons()), report['id'], uuid4().hex
-        except Exception as exc: return wb.notice('比較未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex
+            return (html.Div([wb.notice('比較已保存', '下方結果只描述差異；沒有自動評定較佳模型或啟用。'),
+                              wb.next_buttons('compare', ref=candidate_id, snapshot=candidate['snapshot_id'])]),
+                    choices(w.comparisons()), report['id'], uuid4().hex,
+                    dict(id=candidate_id, snapshot_id=candidate['snapshot_id']))
+        except Exception as exc: return wb.notice('比較未完成', str(exc), 'warning'), no_update, no_update, uuid4().hex, no_update
 
     @app.callback(Output('cw-comparison-body', 'children'), Input('cw-comparison', 'value'))
     def display_comparison(identity):
