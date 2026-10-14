@@ -29,11 +29,11 @@
 
 ### 0.4 用量快用完時（Claude 端規則；Codex 也建議照做）
 
-- 每批開始前先看用量；**本週用量達 95% 時不再開新批**，把 `checkpoint.md` 寫成當下狀態：
+- 每批開始前先看用量；**本週用量達 80% 時不再開新批**（使用者 2026-10-14 由 95% 改為 80%），把 `checkpoint.md` 寫成當下狀態：
   - 正在做的批次、已做到哪一步（測試寫了沒、實作到哪、驗證結果）。
   - 工作樹若有未完成的改動：`git diff > docs/handoff/wip/<批次>.patch`（新檔另列），連同 `checkpoint.md` 一起 commit（只 commit 文件與 patch，不 commit 半成品程式）。
 - 接手者看到 `wip/*.patch` 時：先讀 `checkpoint.md` 判斷要套用 patch 繼續，還是從頭重做該批。
-- **達 95% 後 Claude 改寫「實作規格」**（使用者 2026-10-11 指示）：不再實作，改為替剩下的批次逐批寫 `specs/<批次>.md`——要改哪些檔案與函式、新的函式簽名與資料流、畫面元件 id 與 callback 的輸入輸出、畫面文字原文、資料格式是否相容、每條測試的情境／斷言／WHY／變異目標、既有測試要改的期望值、行為驗證步驟、不確定處。每份規格都以當時最新 commit 的程式為準，並經獨立檢查者審過「照這份做會不會做出不同架構」。寫完一份就 commit 一份，用完前寫到哪裡記在 `checkpoint.md`。
+- **達 80% 後 Claude 改寫「實作規格」**（使用者 2026-10-11 指示；門檻 2026-10-14 由 95% 改為 80%）：不再實作，改為替剩下的批次逐批寫 `specs/<批次>.md`——要改哪些檔案與函式、新的函式簽名與資料流、畫面元件 id 與 callback 的輸入輸出、畫面文字原文、資料格式是否相容、每條測試的情境／斷言／WHY／變異目標、既有測試要改的期望值、行為驗證步驟、不確定處。每份規格都以當時最新 commit 的程式為準，並經獨立檢查者審過「照這份做會不會做出不同架構」。寫完一份就 commit 一份，用完前寫到哪裡記在 `checkpoint.md`。
 - **接手者（Codex）的規則**：`specs/` 裡有該批規格時**照規格做**，規格與設計文件不同處以規格為準（規格是對著現在的程式寫的）；照規格做不下去（程式已變、規格有誤、遇到規格標 NOT VERIFIED 的前提不成立）就停下，在 `progress_log.md` 記下原因並問使用者，不要自行換做法。沒有規格的批次照 `next_batches.md`＋設計章節做，動工前先補一份規格。
 
 ## 1. 本資料夾的檔案
@@ -41,12 +41,13 @@
 | 檔案 | 內容 |
 |---|---|
 | `README.md`（本檔） | 起點、批次狀態表、每批做法摘要、資料安全、使用者偏好 |
-| `checkpoint.md` | **目前停在哪裡**（每批結束與用量達 95% 時更新） |
-| `specs/` | 各批**實作規格**（Claude 用量達 95% 後撰寫；有規格的批次照規格做，見 §0.4） |
+| `checkpoint.md` | **目前停在哪裡**（每批結束與用量達 80% 時更新） |
+| `specs/` | 各批**實作規格**（Claude 用量達 80% 後撰寫；有規格的批次照規格做，見 §0.4） |
 | `progress_log.md` | Claude／Codex 共用的進度紀錄（每批一列，新的在上） |
 | `pending_decisions.md` | 還在等使用者決定的事（P2 的 U1–U11、外部資訊），附選項與建議 |
 | `post_p2_plan.md` | P2 之後的路線圖（尚未設計的項目、需要的輸入、建議順序） |
 | `decisions_log.md` | 使用者所有裁決的原始紀錄，**優先於任何設計文件中不同的地方** |
+| `owner_confirmations.md` | **待專案初始人確認的事項**：開發過程中動到使用者資料或環境的事件（發生什麼、影響、使用者的決定、還原方法、確認欄） |
 | `../design/user_choices.md` | **使用者選擇紀錄（獨立文件）**：問過使用者的每個選擇——選項、使用者的選擇與原話、在哪裡生效、想改時怎麼做、改起來多難；另附 Claude 自行判斷的項目與暫定數值 |
 | `review_report.txt` | 2026-10-06 審查報告（純文字）；P0／P1／P2 編號、D1–D7 的出處 |
 | `next_batches.md` | P1 剩餘各批的範圍、驗收測試編號與行為驗證說明（Claude 每批交給實作者的同一份指示） |
@@ -105,8 +106,8 @@
 | 11 | UI-L3 | 從待辦一步到儀表（偏高偏低、偏多少、單一儀表趨勢） | uiflow §3 | — | ✅ 171156b |
 | 12 | UI-L4 | 版本時間軸（v 與 r 同一條）與步驟條 | uiflow §2.7 | — | ✅ 7cf90bc |
 | 13 | UI-G4 | 重選與下一步 | uiflow §6；**規格 specs/P1-UI-G4.md** | 已裁決（G4-1 選 B：原設計的按鈕不做、另開 13a；G4-2 選 A：舊資料版本不補） | ✅ 2bb828e |
-| 13a | UI-G4b | 檢查報告加「看單一時段的參數排行」（沿用產線頁的 `demo.window_detail`），解決 T4「報告看不到是哪個參數」 | **設計完成**（`designs/p1/uiflow_G4b_design.md`，2 位獨立紅隊並修訂；沒有待決題；直接照設計實作，不另寫規格） | 已裁決（G4-1 選 B） | ⬜ |
-| 14 | P1-6 B | 監控寫入回歸段原因、待辦加註 | reentry §10 B；**規格 specs/P1-6-B.md** | — | 🟨 |
+| 13a | UI-G4b | 檢查報告加「看單一時段的參數排行」（沿用產線頁的 `demo.window_detail`），解決 T4「報告看不到是哪個參數」 | **設計完成**（`designs/p1/uiflow_G4b_design.md`，2 位獨立紅隊並修訂；沒有待決題；直接照設計實作，不另寫規格） | 已裁決（G4-1 選 B） | 🟨 |
+| 14 | P1-6 B | 監控寫入回歸段原因、待辦加註 | reentry §10 B；**規格 specs/P1-6-B.md** | — | ✅ e6e693b |
 | 15 | P1-6 C2 | 首頁觀察中（資料流線） | reentry §10 C2 | — | ⬜ |
 | 15a | P3-9-1 | 小修與舊程式清理（文件索引工具讀手寫 devlog 標題、pytest testpaths、示範 API 讀專案的 data/tep、刪死碼）——排在 G5a 前，免得死碼裡的字被盤點進用語批 | `designs/p3/P3-9_code_hygiene.md`（P3-9-1） | 已裁決（P3 照建議） | ⬜ |
 | 15b | R0.4.1-a | 狀態表與色碼集中（色調、形狀、灰階可讀；待確認加 ◇）——P3-10 缺口功能 | `designs/p3/gap/GAP-R0.4.1_status_table.md`（a 批） | 已裁決（E 照建議） | ⬜ |
@@ -174,7 +175,7 @@
 
 ## 4. 資料安全（一定要遵守）
 
-- 不得修改使用者資料：`data/workspace/`（`catalog.sqlite3` 的 sha256 應為 `af899543cf1631d27ab7b55e4e46519ed3f3ed79819f6440d494c64e0f808f6e`）、`data/models/`（目前不存在）、`%TEMP%\health_index_demo_models`、`C:\Users\Asus\.health_index\`（使用者舊資料，第一次開新版前要照 `docs/guides/deploy_guide.md` §2.5a 用 import-legacy 搬）。
+- 不得修改使用者資料：`data/workspace/`（`catalog.sqlite3` 的 sha256 應為 `db4e8043b8e454e1615c3375c0a7fb977530f5e24298a1500f8c82bc8f8e7967`——2026-10-14 起的新基準：檔頭寫入計數被意外改了 1、內容沒變，使用者決定維持現狀，見 `owner_confirmations.md` 第 1 件；更早的設計與規格檔裡記的 `af899543…` 是當時的驗證紀錄）、`data/models/`（目前不存在）、`%TEMP%\health_index_demo_models`、`C:\Users\Asus\.health_index\`（使用者舊資料，第一次開新版前要照 `docs/guides/deploy_guide.md` §2.5a 用 import-legacy 搬）。
 - `tests/conftest.py` 只保護 `tests/`。**任何其他會 import `frontend.demo_app` 或建立工作區的腳本**，先把 `HEALTH_INDEX_DATA_DIR`、`HEALTH_INDEX_MODELS_DIR` 設到暫存目錄並 assert。
 - 不得建立指向 repo `data/` 的連結（junction／symlink）；要用示範資料就複製唯讀副本。
 - 測試伺服器用指定 port，結束時**只停自己的 PID**（這台電腦還跑著使用者其他服務，例如 `D:\專案\股票資料` 的 MCP 伺服器）。

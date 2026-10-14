@@ -20,6 +20,7 @@
 - 最小改動（Rule 2/3），沿用既有寫法（Rule 11）；畫面文字白話。
 - 不碰偵測器數學（`src/health_index/detectors/`、`health.py`）與 benchmark 判定。
 - 任何會 import `frontend.demo_app` 或建立工作區的腳本，先設 `HEALTH_INDEX_DATA_DIR`、`HEALTH_INDEX_MODELS_DIR` 到暫存目錄並 assert（`tests/conftest.py` 只保護 `tests/`）。
+- **不得在 pytest 以外的臨時腳本 import `tests/` 底下的模組**：測試檔常在最上層 import `frontend.demo_app`，在 pytest 外載入就沒有 conftest 的保護（2026-10-14 P1-6 B 收尾時曾因此改到使用者 `data/workspace/catalog.sqlite3` 的檔頭寫入計數 639→640，內容沒變）。要用測試的資料夾具，就寫成 pytest 測試、在暫存複本裡用 pytest 跑。
 
 ## 3. 測試範圍：改了什麼就測什麼；commit 前只跑一次全套
 
