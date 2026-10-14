@@ -345,3 +345,9 @@ P0 九個 commit 已完成（分支 fix/p0-2026-10，最新 3470448；pytest tes
   - 使用者選：**「是，這樣就好（建議）」**。
   - 影響：第三波裁決「下放說明的等料問題補充在網頁上」的兩處落地位置確認——(1) 現在：文件中心收錄的 `docs/design/user_choices.md` R1.1.1.2-Q3「等料取捨（給之後想改的人）」；(2) A7 卡值檢查（後一個 commit a）做好後：產線頁「儀表問題紀錄」的等料收合區（GAP-R1.1.1.2 §3.5-C）。A7 的 a 動工前不必再問。**和計畫的衝突（Rule 7，記錄者擇定）**：`trial_first_plan.md` §3.4 檢查點 2 的指南整體更新原本列了「「等料」說明」；使用者沒選「也放進試用指南」，所以指南不抄等料說明，最多在卡值變灰的說明裡一句指到產線頁「儀表問題紀錄」（已改該處；主代理可改回）。
 - 已同步：`pending_decisions.md`（H 節開頭標已答、新增 H7）、`docs/design/user_choices.md`（R1.1.1.2-Q3、W-交付節奏、W-不上傳、新增 W-自動選段、「還沒回答」第 1、2 節、附錄 C-1 第 18 次）、交接 README §5（與 §2.2 A4、A7、A9 列）、`checkpoint.md`、`progress_log.md`、`trial_first_plan.md`（開頭裁決一節、§3.1、§3.4、§7）。`user_choices.md` 在文件中心，commit 前要重跑 `tools/build_docs_index.py`（`docs/index.html` 由負責 commit 的人重產）。
+
+## 使用者指示（2026-10-14 深夜，暫停）
+- **時刻**（台灣時間）：2026-10-14 深夜，TF-3 還在進行中時（`324026c` 23:37 commit 之前，依處理順序推定；確切時刻依 Claude 對話紀錄，不在 repo，NOT VERIFIED）。文字訊息，不是提問視窗。
+- **原話**：「這批或是階段做完先暫停」
+- **Claude 的處理**：讓進行中的 A3 TF-3 與檢查點 1 準備（走查清單 `checkpoints/A4_checkpoint1.md`、髒資料產生程式 `tools/trial_sim/gen_dirty.py`、`tools/trial_sim/README.md` 一節；**未經獨立審查、未 commit**）做完；TF-3 跑全套（1893 passed）、commit 為 `324026c`；同步交接文件到「暫停」狀態（`checkpoint.md`、交接 README §0 與 §2.2、`progress_log.md`、`specs/README.md`、`trial_first_plan.md`、`pending_decisions.md`、TF-3 §8.4 的設計註記、`docs/design/user_choices.md` 新增 W-暫停）。**之後不開新批、不推送**；本機領先 `jumpbow/fix/p0-2026-10`（`fe99dd3`），未推。
+- **恢復時**：使用者說「繼續」後，照 `checkpoint.md`「接手時的步驟」從 A4 檢查點 1 開始（先派 2 位審查走查清單）；恢復時在本檔記一筆、刪掉交接 README §0 開頭的暫停提示、改寫 `checkpoint.md` 開頭。

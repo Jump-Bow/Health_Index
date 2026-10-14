@@ -64,7 +64,7 @@
 
 | 子項 | 內容（摘要） | 分級（P3-10 §3.6.2） | HEAD 現況 | 由誰負責 |
 |---|---|---|---|---|
-| R2.1.1-a | B 的資料呼叫 A 的參照被拒 | 必要 | **部分**：靜態線、建模精靈建的資料流線、資料管理檢查報告都把其他產品的時段排除（`demo.py:_timeline_scope`、`sources.py:segment_ids`、`data_workspace.py:score_snapshot` 的 `different_product`）；但**資料管理套用、又綁了即時資料來源的線（D2b）不排除**：`monitor.py:_scorer_grades` 對工作區評分者回 None，`tail_segments` 把 None 交給 `applicable_mask`，結果所有產品都被評分 | P3-10-c 驗證；D2b 的缺口由本設計 e 批順帶修正（§3.3「燈號」第 7 點；不是偵測器數學） |
+| R2.1.1-a | B 的資料呼叫 A 的參照被拒 | 必要 | **部分**：靜態線、建模精靈建的資料流線、資料管理檢查報告都把其他產品的時段排除（`demo.py:_timeline_scope`、`sources.py:segment_ids`、`data_workspace.py:score_snapshot` 的 `different_product`）；但**資料管理套用、又綁了即時資料來源的線（D2b）不排除**：`monitor.py:_scorer_grades` 對工作區評分者回 None，`tail_segments` 把 None 交給 `applicable_mask`，結果所有產品都被評分 | P3-10-c 驗證；D2b 的缺口由本設計 e 批順帶修正（§3.3「燈號」第 7 點；不是偵測器數學）→ 已由 TF-3（324026c）先做：`_scorer_grades` 對工作區評分者回 `[declaration.product]`，評分摘要加 `APPLIED_GRADES_RULE`（只對有宣告產品的套用線；回退到 r0 的快照沒有宣告，照舊），換區段寫說明；TE-10＝`tests/test_tf3_live_side.py::test_ttf3_1_*`（候選、原模型、原模型記 A、D 三種）與 `test_ttf3_2_*`（升級前已綁定），r0 由 `test_ttf3_6_*` 守。e 批改用 `buildable.covered_of` 時**沿用這兩條、不另寫**，`covered_of` 對套用的線必須排在模型的 `applicable_products` 之前（D3）。 |
 | R2.1.1-b | 現役版本數 0 或 1 的性質測試 | 必要 | 不變式已有（`assets.py:AssetStore._recompute_current`、`replay_workspace` 的 PRIMARY KEY）；沒有性質測試 | P3-10-c 補測試 |
 | **R2.1.1-c** | **新產品顯示「未監控（已累積 a/b）」而不是綠燈；達標出現「可建模」待辦** | **必要** | **沒有**（見 §1.3） | **本設計** |
 | R2.1.1-d | 兩個區域版本 | 限期（觸發 LINE2） | 沒有 | 上線後限期 |
@@ -351,7 +351,7 @@ def last_row(frame) -> dict | None:
 | `fleet._line_card`、`_realtime_view`、`_deferred_view`、`demo_app._live_result`、`line-asset`→`wb.line_tabs` | 讀狀態字典；`_line_card` 第二行在沒有分數時，除了待建模、停機門檻、過期，一律寫「（資料源不可得）」 | 照狀態表；小字見 §3.4。`_line_card` 第二行對這兩種狀態改寫 `running_other_notes` 的第一句，不得落到「（資料源不可得）」（對齊-2 我自己發現：兩者的 `health` 都是 None） |
 | `fleet.next_attention_line` | alarm 或 healthy＋待確認 | 不變（新代碼不在其中；`pending` 已清掉） |
 
-7. **D2b 線的評分範圍**（R2.1.1-a 的缺口，§1.2）：`monitor._scorer_grades` 對工作區評分者改回 `covered_of(...)`＝`[declaration.product]`。其他產品的時段改為不評分、不開待辦，與同一條線的檢查報告一致。這只改「哪些時段要評」，不是偵測器數學；`docs/design/user_choices.md` 的 Q-M1（D2b）要記一筆（§4）。
+7. **D2b 線的評分範圍**（R2.1.1-a 的缺口，§1.2）：`monitor._scorer_grades` 對工作區評分者改回 `covered_of(...)`＝`[declaration.product]`。其他產品的時段改為不評分、不開待辦，與同一條線的檢查報告一致。這只改「哪些時段要評」，不是偵測器數學；`docs/design/user_choices.md` 的 Q-M1（D2b）要記一筆（§4）。→ 已由 TF-3（324026c）先做：`_scorer_grades` 對工作區評分者回 `[declaration.product]`，評分摘要加 `APPLIED_GRADES_RULE`（只對有宣告產品的套用線；回退到 r0 的快照沒有宣告，照舊），換區段寫說明；TE-10＝`tests/test_tf3_live_side.py::test_ttf3_1_*`（候選、原模型、原模型記 A、D 三種）與 `test_ttf3_2_*`（升級前已綁定），r0 由 `test_ttf3_6_*` 守。e 批改用 `buildable.covered_of` 時**沿用這兩條、不另寫**，`covered_of` 對套用的線必須排在模型的 `applicable_products` 之前（D3）。
 
 ### 3.4 畫面文字原文
 
@@ -527,7 +527,7 @@ def last_row(frame) -> dict | None:
 | TE-7 | 計數與篩選：一條在跑 D、一條健康 A、一條待建模 → `n_monitored==1`、`n_other_product==1`；計數格仍是 4 格，「未監控」格值為 2、下面一行「待建模／待啟用 1 · 在跑其他產品 1」；全廠橫幅含「1 未監控（在跑其他產品）」；「需要處理」篩選含在跑 D 的線；篩選選單有「未監控（在跑其他產品）」，選了只剩那一條；只剩在跑其他產品的線時橫幅不是「已監控產線未觸發告警」 | 沒在看的線不能被算進「監控中、沒事」（技術紅隊指出的漏網處）；計數格不能多一格把版面擠亂 | 計數照舊、篩選漏掉、多加第 5 格 → 紅 |
 | TE-8 | `watched_elsewhere`：L 在跑 D、D 標 `elsewhere(L2)`、L2 現役模型認得 D → 狀態 `watched_elsewhere`、狀態框「＠ 由其他產線監控」、小字「產品 D 由「L2」監控」；不算進 `n_other_product`、不在「需要處理」、沒有未結待辦時排在「其餘」；**L 有未結待辦（或待辦數讀不到）時排在「有未結待辦」組、而且在「需要處理」裡**；L2 被移除 → 回到 `other_product` 並寫「已移除」；L2 沒有現役模型 → `other_product`，小字「交給產線「L2」（L2 還沒有現役模型）」 | 有人在看的不能寫成沒人看（避免灰燈疲乏）；沒人在看的也不能寫成有人在看（Rule 12）；換線前留下的未結待辦不能被藏到最後（對齊-2，技術紅隊） | 不看目標線是否存在、不看它有沒有現役；有待辦也排到最後 → 紅 |
 | TE-9 | 套用的線：報告宣告產品 A、結果最後一段是穩態 D（`different_product`）→ `other_product`，covered＝{A}，小字是「資料最後一段是產品 D」 | 真實產線最可能走的路也不能沿用綠燈（使用者 Q2-真實產線） | 套用的線不判斷 → 紅 |
-| TE-10 | D2b：套用＋綁來源的線，資料流裡 D 的時段 → `not_applicable`、不評分、不開待辦；A 的時段照常評分 | 不得跨產品借用參照（R2.1.1-a） | `_scorer_grades` 仍回 None → 紅 |
+| TE-10 | D2b：套用＋綁來源的線，資料流裡 D 的時段 → `not_applicable`、不評分、不開待辦；A 的時段照常評分 | 不得跨產品借用參照（R2.1.1-a） | `_scorer_grades` 仍回 None → 紅→ 已由 TF-3（324026c）先做：`_scorer_grades` 對工作區評分者回 `[declaration.product]`，評分摘要加 `APPLIED_GRADES_RULE`（只對有宣告產品的套用線；回退到 r0 的快照沒有宣告，照舊），換區段寫說明；TE-10＝`tests/test_tf3_live_side.py::test_ttf3_1_*`（候選、原模型、原模型記 A、D 三種）與 `test_ttf3_2_*`（升級前已綁定），r0 由 `test_ttf3_6_*` 守。e 批改用 `buildable.covered_of` 時**沿用這兩條、不另寫**，`covered_of` 對套用的線必須排在模型的 `applicable_products` 之前（D3）。 |
 | TE-11 | 優先順序：自動監控過期（`stale`）或評分失敗（`data_unavailable`）時，最後一列是 D 也不顯示 other_product | 資料停了就不知道現在在跑什麼 | 先判 other_product → 紅 |
 | TE-12 | 換線前是待確認、之後換 D → `other_product`，小字有「換線前最後一段單次超標（待確認），要等產品 A 回來才能確認」，而且這句是待確認徽章的樣子（開頭 ◇、琥珀色調，`wb.badge("pending", text=…)`）；有未結待辦的線仍排在「有未結待辦」組 | 待確認的資訊不能因改狀態而消失；灰階下找「這條線有事」靠的是 ◇（§3.3 第 4 點；對齊-2 現場紅隊） | 拿掉小字、拿掉 ◇ 或改成灰字 → 紅 |
 | TE-13 | 在跑標了「不用監控」的產品：L 在跑 B、B 標 `ignored` → 仍是 `other_product`、琥珀「↹ 未監控（在跑其他產品）」，小字有「產品 B 已標不用監控（{by}，{at}：{reason}）」；算進計數格「未監控」；排序組與「需要處理」篩選照 §9「Q2 補充」的回答（選 (a) 時：沒有未結待辦就排「其餘」、不在「需要處理」；有未結待辦照舊在前） | 照實不藏（真的沒有人在看）；也不讓已經有人決定過的事一直佔前排，免得值班學到「琥珀不用理」（對齊-2，現場紅隊 must） | 標了就改成綠燈或灰燈；小字不寫誰標的；照 (a) 卻仍排在前面 → 紅 |
@@ -584,7 +584,7 @@ def last_row(frame) -> dict | None:
 
 ### 6.5 既有測試（e 批可能要改期望值；實作時跑全套確認，每條寫 WHY）
 
-依 `docs/design/user_choices.md` P0-9-Q2 列的燈號相關測試：`tests/test_demo.py`（燈號三條）、`tests/test_workbench_ui.py`、`tests/test_fleet.py`、`tests/test_line_page_l1.py`、`tests/test_line_page_l2.py`（`STATUS_LABELS`；R0.4.1-a 會先改成狀態表）、`tests/test_ui_priority_shell_g3.py`（T-H1、T-H1c）、`tests/test_reentry_home.py`、`tests/test_assets_demo.py`（首頁說明含「待建模」組名）；另外 `tests/test_monitor_stream.py::test_d2b_applied_line_with_a_source_scores_new_data_with_the_workspace_model`（D2b 評分範圍，夾具若有其他產品會受影響）與斷言 `light` 欄位完整相等的監控測試（`light` 多了 `last_row`）。只有夾具最後一列是模型不認得的產品、比對排序說明全文、或比對 `light` 全部欄位的測試會受影響；探針顯示示範資料預設情況不受影響（§7）。
+依 `docs/design/user_choices.md` P0-9-Q2 列的燈號相關測試：`tests/test_demo.py`（燈號三條）、`tests/test_workbench_ui.py`、`tests/test_fleet.py`、`tests/test_line_page_l1.py`、`tests/test_line_page_l2.py`（`STATUS_LABELS`；R0.4.1-a 會先改成狀態表）、`tests/test_ui_priority_shell_g3.py`（T-H1、T-H1c）、`tests/test_reentry_home.py`、`tests/test_assets_demo.py`（首頁說明含「待建模」組名）；另外 `tests/test_monitor_stream.py::test_d2b_applied_line_with_a_source_scores_new_data_with_the_workspace_model`（TF-3 實跑：資料流只有宣告的產品，期望值不需改）（D2b 評分範圍，夾具若有其他產品會受影響）與斷言 `light` 欄位完整相等的監控測試（`light` 多了 `last_row`）。只有夾具最後一列是模型不認得的產品、比對排序說明全文、或比對 `light` 全部欄位的測試會受影響；探針顯示示範資料預設情況不受影響（§7）。
 
 ### 6.6 給 P3-10 證據帳的對應
 

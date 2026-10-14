@@ -64,7 +64,7 @@
 |---|---|---|
 | 移除產線 | `{"type":"del-proc","pid"}` | 現況沒有任何關卡 → `wb.danger_action` 兩步：先按「移除…」展開紅框（後果：「這條線會從首頁隱藏，未結的 N 件待辦會被關閉（關案原因：產線移除），之後還原產線這些待辦不會自動重開」）＋姓名（必填、已帶入）＋理由（**選填**；不新增必填要求）→ 紅色最終鈕「以 王小明 的名義移除 1號反應器」 |
 | 這條線改回全系統預設、清除殘留設定 | `policy-line-reset`、`policy-line-clear` | 兩步紅框；姓名與理由沿用該區既有欄位 |
-| 資料來源「重新開始收」、已綁定時改綁 | `src-rebase`、已綁定時的 `src-bind` | 兩步紅框；後果「舊資料流還沒評到的 N 列不再評」 |
+| 資料來源「重新開始收」、已綁定時改綁 | `src-rebase`、已綁定時的 `src-bind` | 兩步紅框；後果「舊資料流還沒評到的 N 列不再評」→ TF-3（324026c）起**第一次綁定也是兩步紅框**（後果：只顯示收進來的新資料、看不到綁定前那份資料的歷史、還沒評過的不補評、不能解除）；T-D2 的「沒綁時不紅」改掉（試用優先 A 第一段，`specs/TF-3.md` §11 D1）。 |
 | 啟用為現役 | `{"type":"activate-model","pid"}` | **不再加一層**（已有姓名、理由必填，未驗證還要勾「我了解」）：按鈕改紅色、文字帶版本與名字「以 王小明 的名義把 v4 設為現役」，後果寫在按鈕正上方 |
 | 套用／回退使用版本 | `rv-commit` | **不再加一層**（已是預覽→勾選→套用）：既有 commit-enable callback 依預覽改文字與紅色：「以 王小明 的名義回退到 r0」或「以 王小明 的名義套用 r2」 |
 
@@ -332,7 +332,7 @@ docstring 與註解不在範圍。
 | T-K3 | `_fleet_detail`、`_fleet_tick`、`_fleet_metrics`、`_home_metrics` 沒有 `ui-busy-*` | 每分鐘整頁鎖會讓值班無法操作 |
 | T-K4 | page_lock 為假的 op（`segview`、`api_test`、`api_pull`、`wiz_api_pull`、`dataset_preview`）：clientside 函式在只有它們忙碌時不設 `inert`；`_segview_run` 的 running 停用方法與參數欄 | 6 分鐘的計算不能讓整個分頁看不到告警；程式一開不能就鎖住 |
 | T-D1 | §1.3 兩步動作：最終鈕 class 含 `danger`、在預設隱藏的紅框內；最終鈕文字含姓名與對象 | 第一下不能直接執行；按下前必然看到是以誰的名義 |
-| T-D2 | 危險 id 清單（`del-proc`、`activate-model`、`policy-line-reset`、`policy-line-clear`、`src-rebase`、`rv-commit`、已綁定時的 `src-bind`）都有 `danger`；**反向**：`ui-validation`、`ui-step`、`ui-history`、`ui-events`、`line-tab`、`hist-cta` 不得有 `danger` | 會執行的不能漏紅；只換頁的塗紅會讓紅色失去警示作用 |
+| T-D2 | 危險 id 清單（`del-proc`、`activate-model`、`policy-line-reset`、`policy-line-clear`、`src-rebase`、`rv-commit`、已綁定時的 `src-bind`（TF-3 起含沒綁時的 `src-bind`））都有 `danger`；**反向**：`ui-validation`、`ui-step`、`ui-history`、`ui-events`、`line-tab`、`hist-cta` 不得有 `danger` | 會執行的不能漏紅；只換頁的塗紅會讓紅色失去警示作用 |
 | T-D3 | `_del_proc` 沒填姓名不移除；有填就移除且稽核記此人；理由空白也可移除 | 移除會關掉未結待辦，不能無名；不新增必填理由 |
 | T-D4 | `rv-commit` 文字與樣式跟著預覽（回退／套用＋版本＋姓名），兩者都紅；`activate-model` 紅色且文字含版本與姓名，不包兩步紅框 | 同一顆鍵容易把回退當套用；已有關卡的不再多一層 |
 | T-S1 | §1.4 名單上每個結果區都有註冊捲動 callback，id 存在於版面 | 漏註冊就不會捲 |
