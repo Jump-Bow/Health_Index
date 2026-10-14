@@ -449,6 +449,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
 
 ### P3-10-G-R1.1.2.3-a 停送記成事件＋首頁與產線頁上方不沿用燈號
 
+- **2026-10-15 動工前補遺**：本批已提前到試用優先 A 第一段第 5 步（交接 README §2.2 A5）。動工前要擇定的選擇、提前的代價、與 `324026c` 程式的對照，寫在下一小節「P3-10-G-R1.1.2.3-a 動工前補遺」；**與本小節或本檔其他各節不同處，以補遺為準**。
 - **範圍**：§3.1 規則、§3.2 表與摘要、§3.3 表中標 -a 的各列（`monitor.py` 全部；`workbench.overview`、`fleet` 的上方摘要、`demo_app._live_result`）、§3.4-A、B、C、D、F（首頁部分）、G；§3.7 的結構掃描與 M2 加一行。
 - **改動檔案**：`src/health_index/deploy/monitor.py`；`frontend/workbench.py`、`frontend/fleet.py`、`frontend/demo_app.py`；`tests/test_outage_events.py`（新）；`tests/test_monitor_stream.py`（M20 改名改期望值、M2 加一行，各寫 WHY）；文件：`docs/operator_manual.html`（§3.4-F 首頁部分）、`docs/guides/deploy_guide.md` 自動監控一節加一句「綁了資料來源的產線超過停機門檻＋監控間隔沒收到新資料，會記一件資料停送、首頁燈號變灰；資料時間落後很多時另有黃字說明燈號是那個時間的狀態」、`docs/design/data_model_lifecycle.md` L457 那段改寫（停送改由事件處理、黃字改成延遲說明，指向本設計）、`docs/handoff/designs/p1/monitor_design_final.md` §6.5-7（L364）與 M20（L699）各加一行「由 GAP-R1.1.2.3 取代」；`docs/design/user_choices.md`：「先認識幾個詞」加「資料停送」、P0-8-Q1 與 B-停機門檻每條線的「改了會影響什麼」加一句「（Q1 選 (a) 時）改停機門檻也會改資料停送的時限」、Q-M4 加「真實來源要取實際記錄值或帶品質旗標」、附錄 A（Claude 自行判斷）加三項：畫面用語「資料停送」、舊黃字改寫保留、門檻衝突的線不記停送；重產 `docs/index.html`（batch_protocol §7）；devlog、README 狀態表、progress_log、checkpoint。
 - **驗收測試**：T-OUT-1～T-OUT-11、T-OUT-13～T-OUT-15、改寫後的 M20、M2 加的斷言（§6）。
@@ -456,6 +457,148 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
 - **依賴**：Q1、Q2 裁決；P1 全部完成（含 P1-6 B、C2、UI-G5b）。
 - **建議時機**：P1 全部完成、P3-9-2（型別關卡轉綠）之後、P2-Q1 之前；或 P2 進行中任何不改 `monitor.py` 的批次之間。理由：(1) `monitor.py` 在 P1-6 B、C2 後才穩定；(2) 型別關卡轉綠後本批 commit 可以帶 `[verified]`；(3) 用語定稿後才寫新字串。
 - **提前的選項**（不是建議，視 B 第 1 項的答案）：如果 11 月試點的線會綁即時來源，可以把 -a 提前到 P1-6 C2 之後、UI-G5a 之前；代價是新字串會被 G5a／G5b 再盤點一次，commit 不能帶 `[verified]`（型別關卡還沒轉綠），且要與當時的 P1 批次協調 `workbench.py`。
+
+### P3-10-G-R1.1.2.3-a 動工前補遺（2026-10-15）
+
+- **為什麼有這一節**：-a 已提前到試用優先 A 第一段第 5 步（交接 README §2.2 A5；`trial_first_plan.md` 第 3 版 §3.3 第 5 步、§3.7、§6 第 5 點、§10）。`codex_readiness.md` 第 18 列評 D1（時段用字、上方摘要顏色、`_track_outage` 的回傳沒定）；交接 README §0.4：「有選擇沒定的批，動工前把決定寫進該批設計」。本節逐條擇定，實作者照本節做，不必自己決定會影響畫面或存檔的做法。**本節與本檔其他各節不同處，以本節為準**（本節對著 `324026c` 的程式寫，其他各節對著 `067e863`）；優先順序仍是 `decisions_log.md` ＞ 本節 ＞ 本檔其他各節。
+- **依據**：分支 `fix/p0-2026-10`，HEAD `a6f0f0d`；程式＝`324026c`（`git diff 324026c a6f0f0d -- src frontend tests` 沒有差異）。下面的行號一律是 `324026c` 的。撰寫時只讀檔與 `git log`／`git diff`，**沒有跑程式、測試，也沒有開畫面**。
+- **已裁決、不再問**：Q1 (a)、Q2 (a)（`decisions_log.md`「使用者裁決（2026-10-14，P3-10 缺口功能第一波設計的 12 題）」：「Q2 (a) 不開待辦，只記停送紀錄、首頁變灰並寫起始時間與建議」）；提前到第一段（同檔「使用者裁決（2026-10-14 稍後：卡值確認、第一段、交付、最優先、推送）」第 2 點）。§5 開頭「使用者還沒回答 Q1、Q2 前不動工」已不適用。
+- **複審狀態**：本節是撰寫者自己的擇定，**還沒有經獨立檢查**。計畫 §3.7 要求顏色（補-2）與回傳格式（補-4、補-5）至少給 1 位沒參與的檢查者看過；本檔第二版也還沒複審（§10 第 14 項），建議同一位檢查者順便抽查 §12 標「採用」的項目是否真的改到。
+
+**白話（給使用者）**：資料停送時，首頁那條線的狀態字是「無法判斷」、灰色（和現在的「無法判斷」一樣），理由那一行以「資料停送：」開頭，寫出最後一筆資料的時間，以及停送前最後一段的結果（用字和「過期」那一句相同，例如「健康」）。告警中的線，狀態下面加紅字「停送前：持續告警」。產線頁上方與「完整趨勢」的第一行改成「資料停送，目前狀態未知（停送前最後一段：…）」，也是灰色。「人工放檔時，放完約 35 分鐘後變成這樣屬正常」這一句寫在操作手冊與檢查點 2 的試用指南，**首頁不寫**（理由見補-9；您要首頁也寫，說一聲即可，約多 0.1 批）。
+
+#### 擇定清單
+
+**補-1 停送句裡「停送前最後一段」的時段結果用字**
+
+- 擇定：沿用「過期」那一句現在的字——`alarm`＝「持續告警」、`pending`＝「待確認（單次超標）」、`healthy`＝「健康」、`unavailable`＝「無法判讀」；燈號狀態是 `none`（還沒有可評分的時段）時 `before` 為 `None`，那一段子句不寫（§3.4-A；headline 見補-6）。
+- 做法：把 `monitor.stream_asset` 第 2138 行的區域對照表提成模組常數 `_VERDICT_ZH`（內容一字不改），過期句與 `outage_text` 都從它取。`demo_app._live_result` 第 932 行的對照（「需要確認（持續告警）」等）不動：那是燈號字，不是時段結果字。
+- 理由：(1) 首頁「建議下一步」格與產線頁上方第二行，「過期」與「停送」會輪流出現在同一個位置，兩套字會讓人以為是兩種結果；(2) R0.4.1-b（P1 與 P2 之間第 0a 列，在本批之後）本來就要把過期句改成狀態表的時段結果字（「健康」→「未超標」、「待確認（單次超標）」→「單次超標」；GAP-R0.4.1 §3.9、§4.3 的 R1.1.2.3 列），共用一個常數，0a 只改一處、兩句一起換，不會漏改。
+- 不採「現在就用 0a 的字」：狀態表與圖例（R0.4.1-a、-b）都還沒做，畫面上會同時有三套字（過期句「健康」、首頁狀態欄「未觸發告警」、停送句「未超標」）。
+
+**補-2 顏色**
+
+- 擇定：**灰**，不新增任何色碼：
+  - 首頁狀態欄：不改。`pg-status data_unavailable` 在 `frontend/assets/workbench.css` 已經是灰（字 `#4b5a6b`、底 `#e9edf2`，和 R0.4.1 狀態表「無法判斷」同一個色調）。
+  - 產線頁上方摘要第一行（`fleet._deferred_view`）：用這個函式本來就依狀態取的 `_STATUS["data_unavailable"]` 的色（`#888`，灰；`fleet.py` 第 25 行）。
+  - 「完整趨勢與逐段證據」的摘要句（`demo_app._live_result`）：停送時改用 `_fleet._STATUS["data_unavailable"][1]`（同一個灰；`demo_app` 第 38、46 行已 import `fleet as _fleet`）；不是停送的其他非紅綠狀態照舊 `#b26a00`。
+  - 兩處理由那一行：照舊（`fleet` `#946200`、`demo_app` `#b26a00`）。
+  - 首頁狀態欄下的「停送前：持續告警」：`wb.RED`（`#b42332`，狀態表的告警色）。
+- 理由：(1) 使用者的用字就是灰：`decisions_log.md` Q2 (a)「首頁變灰」、`trial_first_plan.md`「使用者已裁決」第 2 條「R1.1.2.3-a 停送變灰」，本檔 §0 第 2 點、§9 也是對使用者說「變灰色」；(2) §3.3 的 `demo_app` 列與 §3.4-D 寫「顏色同『無法判斷』（橘）」只對 `_live_result` 成立——`_deferred_view` 的「無法判斷」現在就是灰，那句寫錯了；(3) 這套程式裡琥珀／橘是「待確認、單次超標、要注意」，「現在狀態未知」用它會讀成待確認；R0.4.1-a 會把「無法判斷」定成灰，`#b26a00` 在它的退役色清單裡，現在用橘、15b 又要改一次。
+- 代價：`_live_result` 裡停送是灰、其他「無法判斷」仍是橘，到 R0.4.1-a（交接 README §2.2 第 15b 列）統一。`#888` 對白底約 3.5:1（計算值，低於 4.5:1），是 `fleet` 現有「無法判斷／過期」的顏色，不是本批新加的退步，由 R0.4.1-a 換掉。
+
+**補-3 狀態字與理由句的開頭**
+
+- 狀態欄字樣：`wb.STATUS_LABELS["data_unavailable"]`「無法判斷」，不加變體（不寫「無法判斷（資料停送）」）。理由：GAP-R0.4.1 §3.2 定案停送的主狀態仍是 `data_unavailable`，原因代碼 `data_outage` 由 R0.4.1-c 登記；交接 README §2.2 A5 與計畫 §3.3 第 5 步都寫「狀態顯示『無法判斷』」。產線頁分頁列讀同一個狀態，不改。
+- 理由句：§3.4-A 兩個範本都以「資料停送：」開頭，一字不改。首頁「建議下一步」格與產線頁兩處用 `shown_time` 的寫法（補-6）；`stream_asset` 回的 `unavailable_reason` 是 `_short` 的寫法，給本批沒改的讀者（產線卡，見「對照時發現的」第 2 點）。
+
+**補-4 `_track_outage` 的呼叫與回傳**
+
+- 呼叫：`_process_line` 第 565 行改成 `_collect(c, binding, key=key, ref=ref, eff=eff)`（三個必填的關鍵字參數；`_collect` 沒有別的呼叫者，`grep` 確認）。`_collect` 的兩個出口（略過：第 650–657 行；真的收：第 676–683 行）都先把要回傳的 dict 組好（下稱 `out`），再 `out["outage"] = _track_outage(c, key, ref, eff, binding, info, out, skip=…)` 後回傳。`skip`＝`"down"`（第 643 行 `spec_id in c.down` 那一支）、`"backoff"`（第 645 行那一支）或 `None`，**只當參數傳、不寫進 `out`**（`out` 會整包存成線狀態的 `source`）。`skip="down"` 記 (`unreachable`,`unavailable`)；`"backoff"` 依 `info["last_error"]["code"]`（§3.1）。
+- 回傳：**只回摘要**（不回事件本體），存在線狀態的 `source.outage`。五種形狀，鍵固定、不多不少：
+  - **S1 停送中**：`{"open": True, "id", "since", "since_kind", "last_data_ts", "last_data_kind", "detected_at", "cause", "cause_code", "threshold_minutes", "stop_gap_minutes", "interval_minutes"}`。值照事件本體：`cause`／`cause_code`＝`causes[-1]` 的 `kind`／`code`；三個數值＝`threshold` 的 `minutes`、`stop_gap_minutes`、`interval_minutes`（float）；時間是事件裡的 ISO 字串，不轉格式。這一輪讀不到游標（`info == {}`）時多一個 `"error"`（字同 S4）。
+  - **S2 沒有停送中**：`{"open": False}`。**恢復的那一輪也回 S2**（不帶剛關掉的事件編號：畫面只需要知道現在有沒有停送中；已恢復的紀錄由 -b 讀表）。
+  - **S3 門檻衝突、而且沒有停送中**：`{"open": False, "not_tracked": "stop_gap_conflict", "sample_seconds": float, "stop_gap_minutes": float}`，不論本輪有沒有收到新資料（-b 的資料來源卡據此寫「暫不記錄」）。已經有停送中時回 S1、不帶 `not_tracked`（收到新資料才關，§3.1）。
+  - **S4 沒有停送中、本輪沒收到新資料、讀不到游標**：`{"open": False, "error": "這一輪讀不到資料流游標，停送無法判斷"}`。
+  - **S5 接住 §3.1「錯誤處理」的四種例外**：`{"open": None, "error": f"{type(exc).__name__}: {exc}"}`，並 `log.warning`（含 `line_key`）；寫表在 `with c.con:` 裡，失敗時整筆回滾。
+- 同一輪的判斷先後：有停送中 → 收到新資料就關（S2），沒收到就照 §3.1 決定要不要追加原因（S1）；沒有停送中 → 門檻衝突（S3）→ 收到新資料（S2）→ 讀不到游標（S4）→ 超過時限就開事件（S1）→ 其他（S2）。
+- 理由：(1) `fleet._monitor_signature` 的 `light_now` 會帶 `data_outage`（＝S1 加 `before`，補-5），所以摘要只放開事件時固定下來的值，只在開、原因改變、恢復時變（T-OUT-11）；(2) `stream_asset` 只認 `open is True`：S4、S5 是「不知道有沒有停送」，就不改燈號（維持本批之前的行為），和 §3.1「降級、不讓這條線本輪失敗」一致；(3) `skip` 不存檔：線狀態不多一個每輪都會變、畫面又用不到的欄位。
+
+**補-5 `stream_asset` 的停送分支**
+
+- 位置：第 2147–2149 行（本輪 `error`／`config` 失敗）之後、第 2151 行 `if state == "alarm":` 之前。過期（第 2141 行）仍在最前，不動。
+- 條件：`((body or {}).get("source") or {}).get("outage")` 的 `open is True`，而且燈號狀態是 `alarm`、`pending`、`healthy`、`unavailable`、`none` 之一（`contract`、`stop_gap_conflict`、`collect_only` 不套用）。
+- 回傳：`{**base, "status": "data_unavailable", "unavailable_reason": outage_text(o, kind="reason"), "data_outage": o}`，其中 `o = {**摘要, "before": state if state != "none" else None}`。`base` 已有 `stream=True`、`health=None`、`alarm=None`、`pending=False`、`evidence_time`＝燈號的 `evidence_time`（停送前最後一段的資料時間）。**不回** `reentry_watch`、`reentry_watch_error`、`stop_gap_conflict`。
+- 其他分支一字不改（過期句只改成從 `_VERDICT_ZH` 取字，字面相同）。
+
+**補-6 `outage_text`**
+
+- 簽名：`outage_text(summary: dict, *, kind: str, evidence_time=None, fmt=_short) -> str`。§3.3 寫的 `verdict=None` **不加**：停送前的字只有一個來源，由 `summary["before"]` 經 `_VERDICT_ZH` 取（呼叫端不能傳別的字進來）。
+- `kind`（-a）：`reason`（§3.4-A）、`notice`（B）、`next_step`（C）、`headline`（D）；其他值拋 `ValueError`（程式錯誤，大聲失敗）。`record` 屬 -b。
+- 時間：每個時間都寫成 `fmt(值) or "未記錄"`（`wb.shown_time(None)` 回 `None`、`_short(None)` 回「未記錄」，統一成「未記錄」）。數字用 `:g`。
+- 字面照 §3.4-A～D，另定兩處：
+  - `reason`、`since_kind == "last_arrival"`、`before is None`：「資料停送：{since} 起沒有收到新資料（最後一筆資料 {last_data}{cause_clause}）。現在的狀態未知。」
+  - `headline`、`before is None`：「資料停送，目前狀態未知」（括號整段不寫）；`before` 有值時照 §3.4-D，`{evidence_time}` 由呼叫端傳。
+- `fmt`：monitor 層（`stream_asset` 的 `unavailable_reason`、只收資料的線的 `notices`）用 `_short`；畫面層（首頁理由、`_deferred_view`、`_live_result`）一律 `fmt=wb.shown_time`。
+
+**補-7 首頁 `workbench.overview`（第 2286 行）**
+
+- 主按鈕：第 2322 行 `elif state == "stale":` 改成 `elif state == "stale" or a.get("data_outage"):`——同一個字「查看製程」、同一個去處（`ui-line`）。次要鈕「資料來源」的條件（第 2332–2335 行）不變，停送的線本來就符合。
+- 建議下一步：`a.get("data_outage")` 時，那一格第一個元素用 `monitor.outage_text(a["data_outage"], kind="next_step")`，取代 `next_steps["data_unavailable"]`「先查資料來源與模型載入紀錄」。
+- 同一格的理由（第 2354 行）：停送時改放 `outage_text(…, kind="reason", fmt=shown_time)`，不放 `unavailable_reason`（同一句的 `_short` 寫法，不重複）。其他元素與順序不動（「資料末窗 …」照舊出現）。
+- 狀態欄：`a["data_outage"]["before"] == "alarm"` 時 `status_cell = html.Div([status_cell, html.Small("停送前：持續告警", style={"color": RED})])`，放在第 2340 行 `pending` 那段之後（停送分支 `pending=False`，兩者不會同時出現）。
+- 「換線回來觀察中」：第 2342 行改成停送時不呼叫 `reentry_watch_note`（明寫，不靠 `stream_asset` 沒回那兩個鍵）。
+- 不改：`STATUS_LABELS`、`line_priority`（停送屬第 1 組）、`status_summary`、`monitor_line_notes`。`monitor` 用函式內 import（照本檔第 1170 行既有寫法）。
+
+**補-8 產線頁**
+
+- `fleet._deferred_realtime`（第 47 行）多回 `"data_outage": asset.get("data_outage")`（`line_detail_data` 第 86、114 行兩個呼叫處都經過它）。
+- `fleet._deferred_view`（第 487 行）：有 `data_outage` 時，第一行（第 495 行）的字改成 `outage_text(o, kind="headline", evidence_time=rt.get("evidence_time"), fmt=wb.shown_time)` 接原本的版本 `ver`，顏色與字級沿用這一行的 `col`（灰）與樣式；第 499 行那一行改放 `kind="reason"`（`fmt=wb.shown_time`，樣式照舊）；第 501 行「換線回來觀察中」停送時不放。
+- `demo_app._live_result`（第 901 行）：`asset.get("data_outage")` 時，第 936 行的 `msg` 改成 `f"{title}：" + outage_text(…, kind="headline", evidence_time=asset.get("evidence_time"), fmt=wb.shown_time)`，第 937–938 行的顏色改補-2 的灰；第 959 行那一行改放 `kind="reason"`（樣式照舊）。第 910–915 行「還沒有任何評分段」的早退不改（那時 `before` 是 `None`，首頁與上方摘要照樣顯示停送）。
+- **不改**：`_realtime_view` 的即時分支（第 455–458、469–470 行）與 `live_realtime`（第 264 行）——正式畫面唯一的呼叫是 `line_detail_data(…, with_timeline=False)`（第 903–904 行），只走 `_deferred_view`；它們只剩 `with_timeline=True` 的舊呼叫與單元測試，留給批次 19 清理（§3.3 寫「實作時若仍在用，照同一規則改」，查證結果是正式畫面沒在用）。產線卡 `_line_card`（第 365 行）也不改（見「對照時發現的」第 2 點）。
+
+**補-9 人工放檔那一句**（計畫 §3.4 檢查點 2「人工放檔」通過標準、§3.7、§10）
+
+- 擇定：**畫面不加**。寫在 (1) 本批的操作手冊段落（§3.4-F 首頁部分，「確認是計畫停機或大修，可以不處理」之後加一句：「人工放檔（把匯出檔手動放進資料夾）時，放完約『停機門檻＋自動監控間隔』（預設 35 分鐘）後出現這個是正常的；下一次放檔、收到新資料就恢復。」）；(2) 檢查點 2 的試用指南（計畫 §3.4 檢查點 2 的指南清單已列）。檢查點 2 的通過標準是「畫面的建議文字或指南至少一處」，(2) 就滿足。
+- 理由：(1) 畫面要只對資料夾來源寫，摘要得多存一個來源種類（存檔多一欄）；不分種類寫，API 來源也會看到「人工放檔」；(2) 試點、正式上線的來源預期是持續匯出（API 或排程匯出），首頁常駐「…出現屬正常」會讓人習慣性忽略真的停送；人工放檔預期只在試用時發生，試用者手上有指南。**(2) 的前提 NOT VERIFIED**：試點的線會不會綁持續更新的來源是詢問單 Q-C12，還沒問到（計畫 §7.2 第 5 題、`decisions_log.md` 2026-10-14「複核後補列」）；若答案是試點只用人工放檔，(2) 不成立，改成首頁也寫（約 0.1 批，見下一點），並回報使用者。
+- 想改成畫面也寫：約 0.1 批（摘要加來源種類、`next_step` 的 `no_new_data` 句加一句、T-OUT-13 加斷言）。
+
+**補-10 改寫後的延遲黃字（§3.4-G）**
+
+- 第 1505–1509 行的判斷照舊（資料時間落後超過停機門檻＋監控間隔），字改成 §3.4-G，**只在 `source.outage` 的 `open` 不是 `True` 時加**（S5 `open=None` 時照樣顯示：不知道有沒有停送，就不藏）。時間用 `_short`，數字用 `:g`。
+
+**補-11 試用指南：本批不改**
+
+- 照 TF-3 的前例（`specs/TF-3.md` §8.2：試用指南跟著交付節奏，留到檢查點 2）。本批在 `progress_log.md` 列「檢查點 2 指南待辦」：`docs/guides/restricted_network_trial.md` 第 280、974 行引用的舊黃字（改成 §3.4-G 的字，並接著說明約 35 分鐘後會變成停送）、停送的說明、人工放檔那一句（補-9）。計畫 §3.4 檢查點 2 的指南清單已經涵蓋，這裡只是把行號交過去。
+
+**補-12 新字串交 UI-G5a 盤點**（交接 README §2.2 第 16 列「本批要盤點 A1～A9 新加的字串」）
+
+- 本批 devlog 列出全部新字串：`outage_text` 的四種（§3.4-A～D，含原因子句與三句建議）、§3.4-G 延遲黃字、「停送前：持續告警」、操作手冊段落（§3.4-F 加補-9 那一句）、`deploy_guide.md` 那一句。
+- 新字串照 §3.4 一律用「產線」；同一畫面的按鈕「查看製程」、標題「製程狀態」等到 UI-G5b 才統一，這段期間會混用（§4.1 第 16–17 列已預期）。
+
+**補-13 既有測試受影響時**
+
+- 時間基準照 §6 開頭六點。除 M20 之外，若有既有測試因為「注入的時間相隔超過時限、中間又沒有新資料」而開出停送，讓燈號或提醒的斷言失敗：先照 §3.1 判斷那個情境是不是真的停送——是，就改期望值並在測試寫 WHY；那條測試不是在測停送（例如退避），就把注入時間改到不超過時限並寫 WHY。兩種都列在 commit 訊息。**不准為了讓測試過而改 §3.1 的規則或 `stream_asset` 的判斷順序**（§6 開頭第 1 點的風險）。
+
+#### 提前做的代價（計畫 §6 第 5 點要求寫進本節）
+
+1. **依賴放寬**：上面 -a 小節的「依賴」寫「P1 全部完成（含 P1-6 B、C2、UI-G5b）」；改用同一小節的「提前的選項」（P1-6 C2 之後、UI-G5a 之前）。P1-6 B（`e6e693b`）、C2（`1966c88`）已完成；UI-G5a、G5b、P3-9-2 都還沒做。
+2. **主按鈕字面**：G5b 之前是現在的「查看製程」；停送和過期共用那一支，G5b 改字時一起改，不另追。
+3. **新字串由 G5a 再盤點一次**（補-12）。
+4. **commit 不帶 `[verified]`**：P3-9-2（型別關卡轉綠）排在 P1 與 P2 之間；照 TF-3 的做法，mypy 淨新增 0 才 commit，commit 訊息寫明「未 [verified]：型別基線仍有既有錯誤（P3-9-2 處理）」。
+5. **時程說法過時**：本檔 §0、§8.1-8、§10 第 11 項的「大概趕不上 11 月試點」已不適用：-a 在第一段，照計畫 §3.7 推估在檢查點 2（約 10/21～10/24，NOT VERIFIED）之前完成。
+6. **檢查點 1（A4）在本批之前**：走查看到的是舊行為（停送時首頁沿用燈號＋舊黃字），屬預期，不記成缺口；停送由檢查點 2 驗。
+7. **之後要對齊本批的批**（本批 commit 之後）：
+   - A7 卡值批（R1.1.1.2-a，含 a2）：rebase 到本批之後；施工圖在本批 commit 後做一次相容核對（行號與判斷順序：過期 → 本輪失敗 → 停送 → 其他；GAP-R1.1.1.2 §4.3 已寫停送分支在它的 `unavailable` 之前；`_finish_stream` 的提醒也兩批同改，延後黃字只在 `source.outage.open` 不是 `True` 時加，補-10）。首頁主按鈕那一支（補-7）卡值批會再加自己的條件。
+   - A8 b1（R1.1.1.2-b1，原 17g；`codex_readiness.md` 第 18 列點名）：照交接 README §2.2 A8 列在 A7 commit 後做相容核對；它的「宣告檔損壞時本輪不評分」與首頁琥珀提醒同樣落在 `stream_asset`、`overview`，判斷順序同上。
+   - 15b R0.4.1-a：狀態表收停送的灰、「停送前：持續告警」的紅；重數狀態字與顏色（計畫 §6 第 6 點）。
+   - 15c R2.1.1-e：同改 `stream_asset`，順序同上（它的 `other_product` 只在原本算出 `healthy` 時套用，`data_unavailable` 優先；GAP-R0.4.1 §3.2 對齊定案）。
+   - 0a R0.4.1-b：只改 `_VERDICT_ZH` 一處（補-1）。
+   - 0b -b（停送紀錄）：照舊在 A7 之後，欄位順序對齊 A7 的「儀表問題紀錄」（§4.3）。
+   - R0.4.1-c：登記原因代碼 `data_outage`。
+8. **行為驗證多一步**：綁定資料來源要走 TF-3 的紅框兩步（展開看後果、填姓名，再按紅色按鈕）。
+
+#### 與 TF-1～TF-3 改過的程式的交界（對照 `324026c`）
+
+- 計畫 §6 第 5 點寫「它和 TF-3 都改 `workbench.py` 與產線頁上方摘要（`fleet`）」，**與事實不符**：`git show --stat 324026c` 顯示 TF-3 改的是 `monitor.py`、`demo_app.py`、`data_sources.py`、`data_workspace.py`，沒有改 `workbench.py`、`fleet.py`。改這兩檔的是 TF-1（`884e788`：`workbench.direction_detail` 與 `triggered_props` 附近）與 TF-2（`090d65e`：`workbench.data_span` 附近、`fleet._model_info_view`），都是下鑽說法與建模期間的寫法，**不在**本批要改的 `overview`、`_deferred_view`、`_deferred_realtime`、`_monitor_signature` 裡。本節照 `324026c` 的行號寫（補-5～補-8），不必另外對齊。
+- 本檔基準 `067e863` 之後，本批要改的函式有改過的只有：P1-6 B（`e6e693b`）改了 `_live_result`；C2（`1966c88`）改了 `_finish_stream` 的參數（加 `reentry_watch`、`reentry_watch_error`）並在 `stream_asset` 加 `_watch_fields`——§4.1 已預期（C2 先做）。（獨立檢查更正：原寫 `_finish_stream` 的參數是 P1-6 B 改的，`git show` 查是 C2。）
+- TF-3 在 `monitor.py` 改的（`_workspace_scorer`、`_scorer_grades`、`_stream_line` 的評分鍵、`_changes`、`_epoch_note`、`_mark_text`）本批都不碰。執行時有一處交會：套用的線讀不到宣告的產品時，`_workspace_scorer` 拋 `ValueError`，`_process_line` 回 `_line_error(…, "config", …)`；這發生在 `_collect` 之後，所以停送事件照常寫進表。**但線狀態不是「保留上一輪」**（獨立檢查更正）：同一輪第 567 行 `_workspace_line` 已經用 `_finish_line`（第 1854–1865 行）把線狀態覆寫成 `mode="workspace"` 的版本，沒有 `source`、也沒有 `light`，`_line_error` 只改 `last`。所以這一輪 `source.outage` 整個不在（§8.1-9「保留上一輪的線狀態」對這條路徑也不成立），首頁走 `stream_asset` 第 2132–2135 行（`mode` 不是 `stream`），理由是「自動監控還沒有評過這條線收進來的新資料…」，不是「本輪沒有評分」；另有 `monitor_line_notes` 的紅字「自動監控：資料管理套用的版本無法讀取…」。狀態仍是「無法判斷」，不會沿用綠燈，所以本批不改；修好後下一輪 `_track_outage` 從表讀回停送中的事件，摘要照常出現。（這條路徑上首頁還會出現 `_workspace_line` 的「新資料不會即時評分」琥珀色小字（`_stream_line` 第 1303 行的過濾在這條路徑沒跑到），是 TF-3／D2b 既有行為，不屬本批。）
+- TF-3 (b) 的「5 分鐘內不重算」：同一分頁下方「完整趨勢」最多 5 分鐘仍是事件開關之前的摘要句，上方摘要（60 秒簽名）已經變了；按 F5 就一致。任何燈號變化都是這樣（既有行為），本批不另處理。
+
+#### 對照時發現、本檔其他各節沒寫的（照實告知；本批不改）
+
+1. **產線頁頂端的全廠橫幅數字也會變**：`demo.assets_overview` 第 1931 行的 `n_placeholder` 把 `data_unavailable` 也算進「待建模／待啟用」。停送的線在產線頁橫幅會讓「監控中」−1、（告警線）「告警」−1、「待建模／待啟用」+1。這是所有「無法判斷」的線現在就有的行為（§8.1-2 只寫了首頁頂端）；R2.1.1-e 會把這一格改成「未監控」、R0.4.1-a 會重數。寫進本批 devlog 與檢查點 2 的已知限制。
+2. **產線卡**（產線頁上方的卡片格，`fleet._line_card`）：停送的線顯示「○ 資料源不可得」「（資料源不可得）」，下一行才是「資料停送：…」的理由（`_short` 寫法）。原因是「連得上但沒有新資料」時，「資料源不可得」不精確。§3.3 沒有列這個函式；本批不改（產線卡的字由 R0.4.1-a 從狀態表重畫），檢查點 2 走查照實記。
+3. `_collect_only_line`（第 686 行）的線狀態現在沒有 `notices` 這個鍵；本批只在停送中（S1）時加 `notices`＝[§3.4-B 的句子]，其他時候照舊不放（簽名在開、關時各變一次；T-OUT-8、T-OUT-11）。
+
+#### 仍 NOT VERIFIED
+
+1. 本節所有行號與「沒改過」的判斷：只讀 `324026c` 的檔案與 `git log`／`git diff`，沒有跑程式、測試或畫面。
+2. 除 M20 外有沒有既有測試會因注入時間而開出停送：用注入時間跑自動監控的測試有 9 個檔；`test_monitor_stream.py` 讀過的兩段（第 555–569 行退避、第 632 行過期）推得不受影響，其餘沒有逐條讀。以 commit 前全套為準（補-13）。
+3. 產線頁全廠橫幅數字的變化（上一段第 1 點）是讀程式推得。
+4. `#888` 對白底約 3.5:1 是用 sRGB 公式算的，沒有在畫面量。
+5. §10 原列各項照舊（第 11 項改看第一段進度，見「提前做的代價」第 5 點）。
+6. 本節與本檔第二版都還沒有獨立複審（見本節開頭）。
 
 ### P3-10-G-R1.1.2.3-b 產線頁停送紀錄
 

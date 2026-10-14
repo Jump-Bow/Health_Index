@@ -112,6 +112,8 @@ SPEED_PLAN = [
     ("P04", None, "A", "RUN", "normal"),
 ]
 SHIFT_N, SHIFT_SIZE = 3, 4.0  # 速度檔的平均值偏移：3 支參數各加 4×scale
+UNIT = {"flow": "m3/h", "temp": "degC", "press": "bar", "level": "%", "analyzer": "pH", "switch": "unitless"}
+T1_MIN = 0.5                  # 「靠 t1 的參數」：對潛在因子 t1 的負荷絕對值 ≥ 這個值（走查判主因用；A4 清單 §7 第 1 條）
 
 
 # ---------------------------------------------------------------- 產生數值
@@ -582,6 +584,7 @@ def speed(out: Path, args) -> list:
         save(out / name, data)
         rec = file_record(out / name, data, n, len(head), purpose, sized=True, ts=S["ts"], binding=binding)
         rec["scenarios"] = _speed_scenarios(S, n)
+        rec["units_by_column"] = _units(params)
         files.append(rec)
     return files
 
@@ -724,10 +727,26 @@ def _dirty_answers(D, Dd, params, mode, n_fit, n_all, args, blank_rows, code_row
                                        note="每支量測值落在正常段（S03 模式 steady 的列）最小～最大值之內的比例；"
                                             "min_over_params＝最低的那一支（PI1405 有 -9999、不計）"),
             slowdrift_S04_last_hour_in_sd=drift_end,
+            t1_group=_t1_group(params),
         ),
-        recommended=RECOMMENDED,
+        recommended=dict(RECOMMENDED, units_by_column=_units(params)),
         default_flow_prediction=DEFAULT_FLOW,
     )
+
+
+def _units(params) -> dict:
+    """每個參數建議填的單位（依種類；走查時照填，或用主控台設單位表）。和 RECOMMENDED.units 同一套。"""
+    return {p["name"]: UNIT[p["kind"]] for p in sorted(params, key=lambda p: p["name"])}
+
+
+def _t1_group(params) -> dict:
+    """「靠 t1 的參數」名單（讀負荷，不看資料）：大幅與小幅關係改變只改 FI1503.PV 對 t1 的負荷，所以它和這群參數的關係
+    都會變。走查判 S08、S12 的主因：主因卡前 3 名有 FI1503.PV 或這群裡的任一支（A4 清單 §7 第 1 條）。"""
+    rows = [dict(column=p["name"], loading_t1=round(float(p["load"][0]), 3)) for p in params
+            if p["name"] not in NON_PV and abs(float(p["load"][0])) >= T1_MIN]
+    rows.sort(key=lambda r: (-abs(r["loading_t1"]), r["column"]))
+    return dict(threshold=T1_MIN, changed=PARTNER, columns=rows,
+                note=f"對潛在因子 t1 的負荷絕對值 ≥ {T1_MIN} 的量測值（含 {PARTNER} 本身）；由產生程式的負荷直接列出")
 
 
 # 文字（白話；expect＝依目前程式與計畫判準預期系統怎麼反應；basis＝依據；status＝驗證狀態）
@@ -849,7 +868,7 @@ FILE_SCENARIOS = [
 RECOMMENDED = dict(
     machine="整份資料的固定機台填 L2（檔案沒有機台欄）",
     timezone="Asia/Taipei", sample_seconds="60（--cadence 改了就照改）",
-    product_column="產品", mode_column="模式（只有 dirty_L2_raw.xlsx 沒有；那一份見 F-raw）",
+    product_column="產品", mode_column="模式（只有 dirty_L2_raw.xlsx 沒有；那一份見 dirty.file_scenarios 裡 file＝dirty_L2_raw.xlsx 那一項）",
     units="每個參數都要填；隨便填但同一套要一致（例如流量 m3/h、溫度 degC、壓力 bar、液位 %、分析 pH、開關與設定值 unitless）",
     invalid_codes="保留預設 -9999、-99999、99999（PI1405.PV 會命中 -9999）",
     deselect=[SP_COL, SW_RUN, SW_DUTY],
@@ -865,8 +884,9 @@ DEFAULT_FLOW = [
          basis="workspace_datasets.auto_golden、_flat_hint（TF-2 (f)）", status=PROBE),
     dict(step="照提示取消那 3 個（61 個參數）→ 自動建議",
          predict="挑 S00 整段 [0:2160]（產品 B；這段不到最少列數 1,220 的 2 倍，整段建議、不發「結果不可信」）；讀數要寫「產品 B」。"
-                 "照預設建出來的是產品 B 的模型（檔案從 B 開始，§3.4 要測的正是這一點）",
-         basis="auto_golden（TF-2 (c)）", status=PROBE),
+                 "照預設建出來的是產品 B 的模型（檔案從 B 開始，§3.4 要測的正是這一點）。後果（讀程式，NOT VERIFIED）：模型的"
+                 "適用產品取自訓練列（只有 B），啟用後這條線只評 B，A 的時段（九成以上，含 S12 大幅偏移）都不評分——不擋、但結果錯",
+         basis="auto_golden（TF-2 (c)）；demo 建模寫 applicable_products；monitor._scorer_grades", status=PROBE),
     dict(step=f"只取消 {SP_COL}、{SW_RUN}（{FLAT_FIRST} 留著，62 個參數）→ 自動建議",
          predict="跳過 S00（TI1210.PV 在那段不動；畫面不會說為什麼跳過），改在 A 的乾淨段 [2880:11940]（S03 的 steady＋S04 慢漂移）裡找；"
                  "穩定優先、長度優先都退回最前面 1,240 列 [2880:4120]（約 20.7 小時），並發「結果不可信」警告（TF-2 (a) 要照實顯示）",

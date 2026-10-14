@@ -112,9 +112,32 @@ set PYTHONIOENCODING=utf-8
 
 - 輸出資料夾要先建好；放在 repo 裡會被拒絕（尤其不要放進 `data/`）。產生的檔不進版本控制，要用就重跑。
 - 開發機約 3～4 分鐘，輸出 12 個檔、約 110 MB。
-- 選項：`--set dirty|speed|feed`（只產其中一組；預設 `all`）、`--params 64`（髒資料的參數欄數，含 1 欄設定值、2 欄開關）、`--cadence 120`（每 2 分鐘一筆；預設 60）、`--days`（整條時間軸天數；預設 60 秒 45 天、120 秒 90 天）、`--seed 11`、`--transition-hours 8`（模式欄公式「開機後幾小時內標 transition」，指南的例子是 8）、`--speed-params 22,60`、`--rows100k-params 8`。改了參數，列號與時間就和下面的表不同，一律以 `answers.json` 為準。
+- 選項：`--set dirty|speed|feed`（只產其中一組；預設 `all`）、`--params 64`（髒資料的參數欄數，含 1 欄設定值、2 欄開關）、`--cadence 120`（每 2 分鐘一筆；預設 60）、`--days`（整條時間軸天數；預設 60 秒 45 天、120 秒 90 天）、`--seed 11`、`--transition-hours 8`（模式欄公式「開機後幾小時內標 transition」，指南的例子是 8）、`--speed-params 22,60`、`--rows100k-params 8`。改了參數，列號與時間就和下面的表不同，一律以 `answers.json` 為準。分幾次只產其中一組時，**每組放不同的輸出資料夾**：每次都會重寫那個資料夾的 `answers.json`，放同一個會蓋掉前一組的答案。
 - `--set feed`（預設的 `all` 也包含）會 import 同資料夾的 `gen_data.py`（和 `gen_feed2.py` 同一種做法）。
-- **可重現**：亂數種子固定；.xlsx 的壓縮檔時間與文件屬性固定成 2026-01-01。2026-10-14 在開發機（Python 3.10.11、numpy 2.2.6、pandas 2.3.3、openpyxl 3.1.5）連跑兩次，11 個資料檔逐位元相同（sha256 寫在 `answers.json` 的 `files`）。不同版本的套件會不會一樣，沒試過（NOT VERIFIED）。
+- **可重現**：亂數種子固定；.xlsx 的壓縮檔時間與文件屬性固定成 2026-01-01。2026-10-14 在開發機（Python 3.10.11、numpy 2.2.6、pandas 2.3.3、openpyxl 3.1.5）連跑兩次，11 個資料檔逐位元相同。不同版本的套件會不會一樣，沒試過（NOT VERIFIED）。
+- **核對要拿下面的參考值比**：`answers.json` 的 `files[].sha256` 是同一次執行算的，拿來核對一定相同，看不出和參考是否不同。`--set` 只產其中一組時，各檔的值不變（每組各用自己的種子）。
+
+  參考 sha256（預設參數；2026-10-15 審查者在開發機連跑兩次、清單修正者改過 `gen_dirty.py` 之後再跑一次，三次逐位元相同；同版本套件）：
+
+  ```
+  e0391d7be8389f52357165608f62c6a5c941d5794132ef2bade4fccedf3de872  L1_2026-09.csv
+  7233f7a06cb7972b7fbe3af6c1f73ad44ca132635cbb76fd67f67a502241d583  L1_2026-10a.csv
+  b2329706b48fbfce2333670946355db370f9975d4091f31b12d176a0cc2f5e25  L1_2026-10b.csv
+  3c4a0122cd7c37009c414bec360ace0ce4c13f2102d0e29ed9b0367ecd284fc9  L1_2026-10c.csv
+  61ec27dabaee5e911e100471513154acf1b2cf0062875e9787180c29de9b804d  dirty_L2_mode.xlsx
+  2a78a814f919e631cf52bdc34b6154f0213f6f3e0c327648b2840c97b8aa11a2  dirty_L2_mode_nodim.xlsx
+  8c7128ad5d1a1b237e4088b580c9cb542a14ee42356fe7c026f8aa1360c7811f  dirty_L2_mode_over10mb.xlsx
+  2d8f60ee951efcec7ff291375e8b77952cbefd519d408d3dae5e2f655ea07f41  dirty_L2_raw.xlsx
+  f5ef37c17ccea1b5fcc95a4fd60a4733cf31eb19e248d8ec497284fdb42ddc33  dirty_L2_golden_drift.xlsx
+  2207fe1fd1c4634d03ee10877c4d782a9d116d4665e1c67998316b15018d05bd  dirty_L2_prod_blank.xlsx
+  f9e3d04732e47ded72a844ed93903fdb95a84d811f16593cd7e6d2cd7211f1ed  dirty_L2_prod_runstop.xlsx
+  4f72017ecdd5bd0a2a7e78a33b503b8730f61277ff03ea306b4fe6518387e2ee  speed_22p_fit.xlsx
+  ac1f8e577fbf979819dbe685af5b050551b85061df2a4d7cf0cd17aa52a30499  speed_60p_fit.xlsx
+  9ae9f7316ef7f5384c42b46d19edb80db95043eb6a0d70e6ca4e2a5f00f6fafb  speed_8p_100k.xlsx
+  5a90b23f006fefa6664fc9ee7a66c4b2ed29b30f93f1414f466c8790b90dcace  L1_feed_D.csv
+  ```
+
+  前 4 個是 `gen_data.py`、`gen_feed2.py` 的輸出。存成文字檔後在輸出資料夾用 `sha256sum -c --ignore-missing 那個檔` 核對。不同時不算錯（例如套件版本不同），但列號與時間要改照當次的 `answers.json`，並在記錄寫明。
 
 ### 產生的檔（預設參數；2026-10-14 實跑）
 
@@ -180,8 +203,8 @@ set PYTHONIOENCODING=utf-8
   - `sub_scenarios[]`：段內的小情境（卡值、-9999、線性插補、短缺口、只在最早一段不動）。`columns[]`：欄位層級的情境（設定值、開關、量化、壓縮、兩位小數；`repeat_ratio_in_golden_top8`＝正常段裡相鄰兩筆一樣的比例最高的 8 支，檢查點 2 看卡值誤判用）。
   - `restarts[]`：每次開機的真實升溫列（`true_warmup`）和公式標 transition 的列（`formula_transition`）。
   - `product_blank_file`、`product_runstop_file`、`golden_drift_file`：另出那三份的差別與預期。
-  - `measured`：實際量到的數字——建議的正常基準段列號、`FI1503.PV` 與 `FIC1101.PV` 的相關係數（正常段、小幅、大幅）、偏移段每支落在正常範圍內的比例、慢漂移最後一小時偏了幾個標準差。
-  - `recommended`：匯入與建模建議怎麼填。`default_flow_prediction[]`：照預設操作（第①關全選、第②關自動建議）每一步預期會看到什麼。
+  - `measured`：實際量到的數字——建議的正常基準段列號、`FI1503.PV` 與 `FIC1101.PV` 的相關係數（正常段、小幅、大幅）、偏移段每支落在正常範圍內的比例、慢漂移最後一小時偏了幾個標準差；`t1_group`＝「靠 t1 的參數」名單（對潛在因子 t1 的負荷絕對值 ≥ 0.5 的量測值，預設參數時 20 支、含 `FI1503.PV`；直接讀產生程式的負荷）。S08、S12 只改 `FI1503.PV` 對 t1 的負荷，所以它和這群參數的關係都會變；走查判主因用（清單 §7 第 1 條）。
+  - `recommended`：匯入與建模建議怎麼填；`units_by_column`＝每個參數建議填的單位（照種類：流量 `m3/h`、溫度 `degC`、壓力 `bar`、液位 `%`、分析 `pH`、設定值與開關 `unitless`）。速度檔在 `files[]` 各自那一項也有 `units_by_column`。`default_flow_prediction[]`：照預設操作（第①關全選、第②關自動建議）每一步預期會看到什麼。
 - `feed_D`：`L1_feed_D.csv` 的真相、預期、綁定時「只收這個時間之後」怎麼填。
 - 每一項情境都有 `truth`（埋了什麼）、`expect`（依目前程式與計畫判準，預期系統怎麼反應）、`basis`（依據）、`status`：「讀程式」＝讀目前程式推得；「探針」＝直接呼叫專案函式確認過，但**沒有走畫面**；「NOT VERIFIED」＝要到走查才知道。
 
@@ -198,7 +221,7 @@ set PYTHONIOENCODING=utf-8
 - `read_table` 的秒數（開發機，不含畫面）：主檔 23.8 秒、**nodim 35.4 秒**（另一次 41.2 秒；比有尺寸的同一份慢約 1.5～1.8 倍）、22 參數 26.2 秒、60 參數 23.3 秒、8 參數 10 萬列 17.7 秒。
 - 照 `workspace_datasets.auto_golden` 的選段邏輯重現自動建議（沒走 `build` 與畫面）：
   - 第①關全選 64 個 → 擋下，最後一句點名 `FIC1101.SP、TI1210.PV、XV1301.ST`（最早一段乾淨資料 S00 裡不動的參數）。
-  - 照提示取消這 3 個 → 挑 S00 整段 `[0:2160]`，**產品 B**，不發「結果不可信」。
+  - 照提示取消這 3 個 → 挑 S00 整段 `[0:2160]`，**產品 B**，不發「結果不可信」。讀程式推論的後果（NOT VERIFIED）：模型的適用產品取自訓練列（只有 B），啟用後這條線只評 B，A 的時段（含 S12）都不評分——不擋、但結果錯（「安靜的陷阱」；清單步驟 2 第 2c 小步走到底）。
   - 只取消設定值與兩個開關（`TI1210.PV` 留著）→ 默默跳過 S00，在 A 的 `[2880:11940]` 裡退回最前面 1,220 列 `[2880:4100]`，並發「結果不可信」（穩定優先、長度優先一樣）。
   - 正常基準段規則（`candidate_workspace.training_problems`）：自選 S00、全選 → `訓練參數沒有變異：FIC1101.SP、TI1210.PV、XV1301.ST 在這段從頭到尾同一個值。…`；自選建議的 `[2880:9780]`、61 個參數 → 沒有問題；選段跨過 S17 的 10 分鐘掉筆 → `…不可跨缺口或 campaign。`
 
