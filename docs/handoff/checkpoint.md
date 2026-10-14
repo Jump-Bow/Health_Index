@@ -30,4 +30,4 @@
 ## 等使用者的事
 
 - IT 的 API 規格、11 月 Windows AD、真實資料（`pending_decisions.md` B）。
-- 真實產線會不會接即時資料流／走「套用」、最多同時監控幾條產線、P3-10「② 刻意不同」兩項（`pending_decisions.md` B；都不擋 P1）。
+- API 取數方式（定時拉取或其他）：等 IT 回覆規格時一併決定（`pending_decisions.md` B）。
