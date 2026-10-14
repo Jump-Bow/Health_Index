@@ -101,3 +101,44 @@
 ### R2.3.1 每週預期誤報次數（`designs/p3/gap/GAP-R2.3.1_weekly_false_alarms.md`）
 
 - P3-10-G-R2.3.1（一批，初稿的 -a、-b 合併）：驗收紀錄多存三樣東西——取樣間隔（沿用 demo.sample_seconds）、段內／段外實際評分的時間範圍（只看至少有一段完整時段的區段）、段外在基準段之前／之後的段數（新增關鍵字參數 selection_last_row）。重疊檢查拒絕三種情況：段外與訓練列重疊、段外與段內重疊、段內與訓練列重疊；訓練列沒記錄時也拒絕。activation.weekly_view 是現場單位的唯一定義：先判代表性與能不能估，再做換算。建模精靈第④關由 demo_app._build 把兩句話的首屏結論框放在建模標題正下方（pg-notice 樣式，第一句用短句表）。驗收卡表格加時間範圍與外推／內插、加算法說明，刪掉卡片底部的重複提示框；own_data_notes 刪掉前兩條。acceptance_brief 加每週件數或「代表性未驗證」，自家資料舊版本讀 provenance 的取樣間隔。改動檔：acceptance.py、activation.py、workbench.py、demo_app.py、fleet.py、新測試 tests/test_weekly_false_alarms.py（T-WF-1～11）、既有 2 條測試改期望值（test_acceptance_outside T5-3、test_workspace_datasets T-W14），另更新 user_choices 與操作手冊。依賴：UI-G4 已 commit；G5a、G5b 已完成；若 P3-1-b2 已完成，首屏要帶 events。規模估計：程式 170–240 行、測試約 280 行（NOT VERIFIED）。時機依 Q3（建議 G5b 之後、UI-W 之前）。
+
+## 第三波設計的批次（設計完成，2026-10-14；排程等 `pending_decisions.md` G 節）
+
+### R1.1.3.1 標籤來源（`designs/p3/gap/GAP-R1.1.3.1_label_source.md`）
+
+- 批 1 R1.1.3.1-1 擋下時的訊息與出路（小，約半天～1 天）：新增 LabelProblem 例外與 label_problem_advice（出路句的唯一來源）；normalize_frame 的空白與模式值訊息改成「列號範圍＋原檔時間」；出路依手動匯入、API 抓歷史、檔案資料流、API 資料流分開寫；_classify 機台空白補出路句；同時改試用指南（L535–538、L600、檔案資料來源一節）與操作手冊。測試 T-LS8、T-LS9（含「照訊息的時間重新開始收，真的救得回來」）。建議排在 P1 內、G5b 之後、UI-W 之前（記為 17e）；能不能趕在 11 月試點前完成不保證。
+- 批 2 R1.1.3.1-2 資料管理：標籤從哪裡來、分成幾次生產（小，約 1 天）：sources.run_numbers、workspace_datasets.production_runs（列出前 10 次與最後 10 次）、data_workspace.label_sources（與 normalize_frame 同語意）；create_snapshot 新增不進身分的 saved_by（只有手動匯入寫）；save_message(rec, frame=None) 加生產次數，並對人工指定的模式、產品給提醒與出路，未具名時加小字；② 加一個預設收起的區塊，摘要列直接寫重點。API 資料版本的「誰」用最早一筆抓取紀錄。測試 T-LS1～T-LS7。建議排在 P1 做完、P2 開始前，0c 之後（記為 0d）。
+- 批 3 R1.1.3.1-3 產線頁與綁定表單（小，約半天～1 天）：產線頁「資料來源」一節加一塊可展開的來源說明。示範線寫一句（示範情境內建、全部當穩定生產）；ws- 線與套用線寫一句指向資料管理 ②；綁過資料來源的線依 bindings_history 列出每條資料流（新的在前），檔案資料流的固定值歸給資料版本保存人。綁定表單加一行 label_source_short，人工指定時加橘字提醒。不改任何時間線圖。測試 T-LS12、T-LS13。建議緊接批 2（記為 0e）。
+- 批 4 R1.1.3.1-4（只有 Q1 選 (b) 才做；中型）：標籤空白或看不懂的列標成「情境未知」、其餘照收，手動匯入維持擋下；會動到評分範圍、換線回來、首頁狀態、R2.1.1、R0.4.1-c。做法概要見 §3.7，動工前要補規格並經紅隊。
+- 批 3 加做（只有之後改選 J2 才做，約多半批）：產線頁顯示「第幾次生產」，做法是自動監控每輪累加（run_acc），見 §3.8。
+
+### N3 環境身分（`designs/p3/gap/GAP-N3_environment_identity.md`）
+
+- P3-10-G-N3-a1 環境身分核心（約 0.6～0.7 批，推估）：新模組 deploy/environment.py（read 讀時拿同一把鎖、declare、describe、banner_text、basis、same_period、stamp_note、stamp_text、只有兩項的 preflight、指令列 show／declare 加 --confirm）；Incident.opened_env 與 upsert_episode(opened_env=)；監控的 _Ctx／RunReport／執行紀錄 env_code（在 _run_lines 一開頭讀），每輪輸出只在第一輪、身分改變或異常時印，紀錄檔只寫一次；每頁的標示列與右上角標籤；監控設定頁唯讀的環境身分區；狀態表三個徽章；部署指南與試用指南（env.cmd、試點升版先宣告試點、還原後先宣告再開監控）。測試 T-EN1～T-EN6。依賴：R0.4.1-a、UI-G5a／G5b 之後。
+- P3-10-G-N3-a2 顯示與匯出（約 0.4 批，推估）：待辦卡片與產線頁告警列的身分小字（比對基準是試點或正式時才加）；待辦 CSV 最後一欄 opened_env；monitor status 第一行顯示環境身分；首頁「自動監控的電腦或資料夾和本畫面不同」黃字（比電腦名稱與資料夾）；操作手冊。測試 T-EN7～T-EN9。依賴 a1。
+- P3-10-G-N3-b 併進 P2-K1：kpi_summary(env=) 的主數字、by_env、讀不到時暫停（paused）；demo.event_overview(env=) 過濾效益卡並另列 roi_other；P2-K2 的說明文字。測試 TK-N3 五個情境：正式、效益卡、試點、需重新宣告、讀不到。若 K1 先落地，改成 K1 之後一個約 0.3 批的小批。
+- 建議時機（Q1 (a)）：P2-Q4 之後、P2-K1 之前連做 a1、a2，前面約 23 批（推估）。N3-c (ii)、N3-d 不寫程式：部署規定在 a1 寫入，現場確認在 P3-8（§3.7.2）。若 Q2 選 (a) 網頁宣告：照 §3.8，約多 0.3 批，並在 G1 測試名單登記。
+
+### N11 逾期與大量關案可見（`designs/p3/gap/GAP-N11_overdue_visibility.md`）
+
+- P3-10-G-N11-a「逾期」看得到：policy 加三項逾期時限（OPS_KEYS，加在 SETTINGS 最後；P2-G4 之後就排在 g1_fa_alpha 後面）。events 加 overdue_limits、overdue_of（從第一次開案算；有人認領也照算；狀態等於待認領才算「沒人認領」；no_limits 優先於 no_opened_at），close 加 overdue_limits 參數、在關案歷程記 overdue，ack 加 note 參數（認領註記）。notices 加 KIND_ROLE_ZH（兩欄）、role_text、NOT_TODO_ZH；status_table 加 BADGES['overdue']。assets_overview 加 now 參數（沒給就不算），每條線多三個 active_overdue* 欄位，全廠數取各線加總。workbench：event_list（now、limits、limits_error；卡片標記與說明句、『已逾期』篩選、提示框件數、輸入框提示字）、act_on_incident、status_summary（『未結事件』格的小字）、incident_notes、todo_rules_panel、policy_panel（小標題、head、scope_note）。demo_app：_home_metrics 傳 now，另改 evt-filter、_events_body、_event_action、_policy_save。測試：新 tests/test_todo_overdue.py（T-OD-1～9、14），test_policy.py 兩條改期望值；另改手冊與 user_choices。依賴 P2-K1、P2-N1、P2-G3、GAP-R0.4.1-a、UI-G5a／G5b。估計程式約 260～340 行、測試約 300～380 行（NOT VERIFIED）。
+- P3-10-G-N11-b 主管數字：kpi_summary 加 overdue_limits、overdue_error 參數。三樣數字：逾期未關（N3 落地時另列其他身分期間的件數）；本月逾期後才關（讀歷程裡每一筆由人關案，任一筆逾期就算一件）；集中關案（從歷程算，同一人 60 分鐘內 5 件以上，被算進來的件相隔 ≤60 分鐘就合成一次；跨月時明細寫這一次的全部件數與其中本月件數）。event_overview 傳參數。event_kpis 在『待處理』『本月關案』兩格加小字、加說明與明細（待辦編號做成按鈕，source 用 kpi: 前綴；效能未驗證件數用 wb.unverified_task_label 算），各產線表多一欄。_events_for_line 認得 kpi: 前綴。測試：test_event_kpis.py 加 T-OD-10～13，T-OD-6 擴充。依賴 N11-a、P2-K1、P2-K2；建議緊接 N11-a。估計程式約 150～210 行、測試約 230～280 行（NOT VERIFIED）。
+
+### R1.1.1.2 卡值與尖峰（`designs/p3/gap/GAP-R1.1.1.2_stuck_spike.md`）
+
+- P3-10-G-R1.1.1.2-a 卡值檢查與儀表問題紀錄（約 1.5 個一般批次）：validity.py（純函式）＋validity_context.py、判斷規則設定「卡值倍數」、資料來源凍結整列規則、資料流 carry 承接卡值起點、靜態時間線／首頁燈號（_current_window_detail）／下鑽（資料流讀已存結果）／資料管理（history 參數、分角色指名、20% 提醒）／段外驗收（段內與偏移群組不檢查）接上、首頁建議下一步與主按鈕、policy_diff_notes 依設定項分開寫、epoch 說明（資料流／靜態分開）、產線頁「儀表問題紀錄」與「誤判時怎麼辦」、CSV 加欄、建模訊息提醒；不改 detectors/、health.py、runner.py、tail_segments、normalize_frame、模型檔格式。測試 T-DQ1～T-DQ16。
+- P3-10-G-R1.1.1.2-b1 逐支儀表「不檢查卡值」的例外（約 1 個一般批次）：instrument_faults.json 存放（損壞時本輪不評分）、所有線都能標、不限時間、進評分摘要、首頁琥珀提醒。測試 T-KF1、T-KF3、T-KF5、T-KF6、T-KF7。建議與 a 連著插進 P1（17d 之後、18 UI-W 之前），見 Q5。
+- P3-10-G-R1.1.1.2-b2 已知故障宣告（約 0.5～1 個一般批次）：只有綁了資料來源的線可以宣告；從宣告當下最新一筆資料之後生效（看資料時間，不看電腦時間），解除時留紀錄；建模基準段與宣告期間重疊時擋下；首頁寫「已 N 天」、理由截短。測試 T-KF2、T-KF4、T-KF6。建議等試點後回答 Q3、API 有規格時再做，最晚 P3-10-c 之前。
+- （只有 Q3 選 (b) 時）P3-10-G-R1.1.1.2-c 其他儀表照常監看：另做設計，約 1～2 批。
+
+### P3-1-f 資料流期間的已知事件（`designs/p3/P3-1f_stream_events.md`）
+
+- P3-1-f1 資料流期間事件的讀取與歸屬（後端，只存不算、不影響標示）：monitor.stream_coverage／stream_windows／stream_normal（只讀）；known_events.choose_chain、_stream_part（R1～R7、R9～R13 的每件結果與計數）、stream_where、stream_freshness；封存檔 stream（counted=false）；若 b1 沒有待啟用版本指紋規則則一併實作。測試 T-KF-1～8、10、11a、12、13、16、17。依賴：核心 a、b1、b2、e。
+- P3-1-f2 併入計分與畫面：R8 合成件等待、R12 資料流正常期門檻、R13 偏差加註併入核心三態；讀取出錯改為整次失敗；事件表欄、結果卡、產線頁與版本列提醒文字、操作手冊一段、同步核心設計 §4.4 列。測試 T-KF-9、11b、14、15、18、19。依賴：f1。
+- 排程（照現有）：核心 a → b1 → b2 → e → f1 → f2；Q-f0 若答「主要用套用」，則 f1、f2 先不做，改回頭討論 P3-1-g。
+
+### T7 兩段比較讀自家資料（`designs/p1/uiflow_T7_design.md`）
+
+- T7-a 後端（約 1 個標準批）：新增 demo.compare_target、demo.compare_choices（停機門檻必填，§3.2.3）、reentry.segment_bounds 包裝、workspace_datasets.stream_tail；segment_view 加 10 步把關（自家資料要選時段、兩段不重疊、同產品、排除非穩態與無效值、比較段不超過基準 1/10 只取開頭、穩態偵測法與小波法上限 1,000 筆、最少筆數、切不出穩態段就擋下），不再白算正常段，加 notes、trend 等新鍵，舊的 note 拿掉 Holm 句。改既有 test_segment_view.py（4 條）與 test_line_stop_gap.py T9；新測試 T-SC1–T-SC9、T-SC8b–d、T-SC18–T-SC20。
+- T7-b1 畫面核心（約 1 個標準批）：產線頁上方加「比較兩段時間」按鈕，套用線、沒有現役模型的線改灰字；seg-ctx（session Store）、_open_compare、_segview_sources、_segview_choices；_open_line 加 seg-back（宣告在 State 之後）；回產線與到待辦；各種「無法比較」與「讀不到」的說明；表格依 Q1(a)（差異分數、中文統計名、偏高偏低）；進階選項收起，統計量預設 3 種；計算中提示改字；手冊與試用指南。新測試 T-SC10–T-SC17；改 T-U3、T-U8、G1 running 集合、T-K4 docstring。
+- T7-b2 圖與文件（約半批）：圖改用 trend 畫差最多的 3 個參數（依平均、中位數挑），加基準範圍帶與兩條平均線、時間軸用資料時間；必要時從 fleet.variable_trend_figure 抽共用小函式（以 13a 落地後的版本為準）；手冊補「圖怎麼看」。新測試 T-SC21。
