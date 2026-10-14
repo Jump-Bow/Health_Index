@@ -351,3 +351,6 @@ P0 九個 commit 已完成（分支 fix/p0-2026-10，最新 3470448；pytest tes
 - **原話**：「這批或是階段做完先暫停」
 - **Claude 的處理**：讓進行中的 A3 TF-3 與檢查點 1 準備（走查清單 `checkpoints/A4_checkpoint1.md`、髒資料產生程式 `tools/trial_sim/gen_dirty.py`、`tools/trial_sim/README.md` 一節；**未經獨立審查、未 commit**）做完；TF-3 跑全套（1893 passed）、commit 為 `324026c`；同步交接文件到「暫停」狀態（`checkpoint.md`、交接 README §0 與 §2.2、`progress_log.md`、`specs/README.md`、`trial_first_plan.md`、`pending_decisions.md`、TF-3 §8.4 的設計註記、`docs/design/user_choices.md` 新增 W-暫停）。**之後不開新批、不推送**；本機領先 `jumpbow/fix/p0-2026-10`（`fe99dd3`），未推。
 - **恢復時**：使用者說「繼續」後，照 `checkpoint.md`「接手時的步驟」從 A4 檢查點 1 開始（先派 2 位審查走查清單）；恢復時在本檔記一筆、刪掉交接 README §0 開頭的暫停提示、改寫 `checkpoint.md` 開頭。
+
+## 使用者指示（2026-10-15，恢復）
+- 「請繼續」→ 解除 10/14 深夜的暫停。照交接 README §2.2 從 A4 檢查點 1 起做：先派 2 位獨立審查者審 `checkpoints/A4_checkpoint1.md` 與 `tools/trial_sim/gen_dirty.py`，修正後再走查；其餘規則不變（90% 門檻、每批全套＋commit、不推）。
