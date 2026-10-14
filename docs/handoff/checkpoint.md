@@ -25,10 +25,9 @@
 
 1. 照 `README.md` §0 核對 git 與使用者資料。
 2. 下一批是 `README.md` §2.2 第一個 ⬜（P1-6 B 進行中則接著做或照規格重做）。**有 `specs/` 規格就照規格做**；沒有規格的批次照 `next_batches.md`＋設計章節，動工前先補規格。
-3. 順序：P1-6 B → UI-G4b（設計完成後） → P1-6 C2 → P3-9-1 → UI-G5a → UI-G5b → 17a 補測試與小修 → P3-7-a → UI-W → 清理 → T7（T7 先設計）→ P3-9-2 型別關卡轉綠 → P2（照 `README.md` §2.3）→ P3（照 §2.4）。
+3. 順序：P1-6 B → UI-G4b（設計已完成）→ P1-6 C2 → P3-9-1 → R0.4.1-a → UI-G5a → UI-G5b → 17a 補測試與小修 → P3-7-a → R2.2.4-a → R2.3.1 → UI-W → 清理 → T7（先設計）→ P3-9-2 → R0.4.1-b → R1.1.2.3-a、-b → R2.2.4-b、-c → P2（照 `README.md` §2.3）→ P3（照 §2.4）。
 
 ## 等使用者的事
 
-- P3-10 缺口功能第一波設計的 12 題（`pending_decisions.md` E；多為「要不要提前到 P1」的排程題）。
 - IT 的 API 規格、11 月 Windows AD、真實資料（`pending_decisions.md` B）。
 - API 取數方式（定時拉取或其他）：等 IT 回覆規格時一併決定（`pending_decisions.md` B）。
