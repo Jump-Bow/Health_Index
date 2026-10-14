@@ -710,7 +710,8 @@ pause
    一種做法（沒有實測，NOT VERIFIED；各廠的狀態文字不同）：假設時間在 A 欄（Excel 的日期時間儲存格；是文字時這個算法算不出來）、運轉狀態在 E 欄、資料從第 2 列開始。
    1. 在 E 欄右邊插入兩欄（右鍵 → 插入）：F1 打「開機時間」、G1 打「模式」。
    2. F2 填 `=IF(AND(E2="RUN",E1="STOP"),A2,IF(ISNUMBER(F1),F1,""))`（記下最近一次 STOP 轉回 RUN 的時間）。
-   3. G2 填 `=IF(E2="STOP","maintenance",IF(E2<>"RUN","待確認",IF(AND(ISNUMBER(F2),A2-F2<8/24),"transition","steady")))`。
+   3. G2 填 `=IF(E2="STOP","maintenance",IF(E2<>"RUN","待確認",IF(ISNUMBER(F2),IF(A2-F2<8/24,"transition","steady"),"steady")))`。
+      （2026-10-14 更正：上一版的公式把兩個條件寫在同一個 `AND` 裡，檔案開頭第一次停機以前的 RUN 列會算出 `#VALUE!`。新公式已用 Excel 實測：開頭的 RUN＝steady、停機＝maintenance、開機後 8 小時內＝transition、其他狀態＝待確認。用舊公式做過的，請把 G 欄重算一次再貼成值，並篩一次 `#VALUE!` 確認沒有剩下。）
       `8/24` 是「開機後 8 小時內算轉換中」，8 只是例子，照現場的答案改。
    4. 選取 F2、G2，往下拉到最後一列。
    5. 把 G 欄「複製 →（右鍵）選擇性貼上 → 值」，再把 F 欄整欄刪掉。
