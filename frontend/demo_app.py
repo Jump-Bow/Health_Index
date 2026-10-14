@@ -2756,7 +2756,9 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
             (p for p in (pts if isinstance(pts, list) else []) if isinstance(p, dict)
              and p.get("start") == start and p.get("end") == end), None) or {}
         span = wb.data_span(src.get("start_ts") or src.get("ts"), src.get("end_ts") or src.get("evaluated_at"))
-        direction = d.get("direction") or {}
+        # TF-1：製程參數沒觸發的段不列參數排行、不畫主因趨勢（比照 13a 檢查報告）；觸發的段照舊
+        triggered = bool(d.get("alarm"))
+        direction = (d.get("direction") or {}) if triggered else {}
         unit = wb.declared_unit(data_name, direction.get("data_column"))
         dline = wb.direction_line(direction, unit)
         return _card([
@@ -2764,7 +2766,7 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
             wb.notice(label, sop, tone),
             html.Div(f"製程參數：{'已觸發' if d['alarm'] else '未觸發'}；適用域可信度 {d['confidence']}（低值須先確認外推風險）"),
             wb.quality_evidence(ss),
-            html.Div(f"優先核對的製程參數：{top_var}"),
+            html.Div(f"優先核對的製程參數：{top_var}") if triggered else html.P(wb.WINDOW_NOT_TRIGGERED, className="pg-help"),
             html.Div(f"偏高偏低：{dline}") if dline else None,
             _evidence_trend(data_name, direction, [start, end], unit=unit) if direction else None,
             html.Div(f"模型版本：{d['model_version']}", className="pg-help"),

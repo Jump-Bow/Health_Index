@@ -603,6 +603,9 @@ def triggered_props():
 
 # 畫面流程定稿 §5 V5（L3）：時段明細原本寫「並前往告警待辦」卻沒有按鈕；待辦就在同一頁上方的分頁
 WINDOW_TODO_HINT = "到這一頁上方的「待辦」分頁處理。"
+# TF-1：點到製程參數沒觸發的段，一般檢視不列參數排行（比照 13a 檢查報告；沒觸發的段排出來的「主因」「關係改變」會把健康
+# 講成有問題）。主詞寫「製程參數」：化驗值已觸發、製程參數沒觸發的段，同一張卡上方寫「品質量測需要確認」，不能說整段沒觸發。
+WINDOW_NOT_TRIGGERED = "這一段的製程參數沒有觸發，不列參數排行；要看是哪些參數偏了，請點時間線上黃色或紅色的點（有觸發的時段）。"
 
 
 def window_guidance(detail):
@@ -666,7 +669,7 @@ def direction_detail(direction, unit=None):
     """主因卡的「偏多少」（§3.4）：偏高／偏低寫這段平均、正常約多少、差多少與幾個正常波動；|z| < 1（隱性偏移）寫「數值本身
     沒有明顯偏高或偏低…關係改變」；舊紀錄只有 z → 照實寫沒有保存原單位的數字（不替舊紀錄編數字，Rule 12）。
     unit：None＝沒查（不寫單位）；""＝資料沒有宣告單位（句尾寫「未宣告單位」）。"""
-    from health_index.deploy.episodes import has_values
+    from health_index.deploy.episodes import NEAR_CONSTANT_TEXT, has_values, near_constant
     if not direction or direction.get("z") is None:
         return None
     z = float(direction["z"])
@@ -676,12 +679,14 @@ def direction_detail(direction, unit=None):
         return f"數值本身沒有明顯偏高或偏低（約 {abs(z):.1f} 個正常波動；{OLD_RECORD_NOTE}）。" + RELATION_TEXT
     v, m, sd = float(direction["value"]), float(direction["normal_mean"]), direction.get("normal_sd")
     tail = "；未宣告單位" if unit is not None and not str(unit).strip() else ""
+    # TF-1：正常期間幾乎不變動 → 不寫「約 N 個正常波動」（N 是除以偵測器下限的結果，會寫成約 10 億）
+    count = NEAR_CONSTANT_TEXT if near_constant(direction) else f"約 {abs(z):.1f} 個正常波動"
     if abs(z) >= 1:
         word = "高" if z > 0 else "低"  # 「高了多少」用存下的兩個數直接相減再依正常波動定位數（不是兩個已捨入的字串相減）
         return (f"偏{word}：這段平均 {_with_unit(v, unit, sd)}，正常約 {_with_unit(m, unit, sd)}，{word}了 "
-                f"{_with_unit(abs(v - m), unit, sd)}（約 {abs(z):.1f} 個正常波動{tail}）")
-    return (f"數值本身沒有明顯偏高或偏低（這段平均 {_with_unit(v, unit, sd)}，正常約 {_with_unit(m, unit, sd)}，約 "
-            f"{abs(z):.1f} 個正常波動{tail}）。" + RELATION_TEXT)
+                f"{_with_unit(abs(v - m), unit, sd)}（{count}{tail}）")
+    return (f"數值本身沒有明顯偏高或偏低（這段平均 {_with_unit(v, unit, sd)}，正常約 {_with_unit(m, unit, sd)}，"
+            f"{count}{tail}）。" + RELATION_TEXT)
 
 
 def instrument_card(item, *, unit=None, tag_hint=True):

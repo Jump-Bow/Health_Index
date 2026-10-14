@@ -278,6 +278,26 @@ def has_values(direction: dict | None) -> bool:
     return direction.get("value") is not None and direction.get("normal_mean") is not None
 
 
+# TF-1：正常期間幾乎不變動的參數。偵測器（mspc）為了不除以 0，在正常波動上加 1e-9；正常期間完全不動時，存下的正常波動
+# 只剩這個下限加上浮點捨入誤差（實測最多約為數值大小的 2.3e-12 倍：10 萬列），z＝差值 ÷ 它，畫面會寫成「約 10 億個波動」。
+NEAR_CONSTANT_TEXT = "正常期間幾乎不變動，無法換算成幾個正常波動"
+_NEAR_CONSTANT_RATIO = 1e-8  # 正常波動不到數值大小的一億分之一（數值小於 1 時以 1 計）：下限 1e-9 的 10 倍、捨入誤差的 4000 倍以上
+
+
+def near_constant(direction: dict | None) -> bool:
+    """這筆偏高偏低的正常波動是不是只剩偵測器的下限（TF-1）：``normal_sd < 1e-8 × max(1, |normal_mean|)``。
+    是 → 「幾個正常波動」沒有意義，畫面改寫 ``NEAR_CONSTANT_TEXT``。只看有保存原單位數字的紀錄（``has_values``）；
+    舊紀錄沒有 normal_sd、或欄位不是數字 → False（照舊顯示，不猜）。只改說法，不改 z 與偵測（Rule 5）。"""
+    import math
+    if direction is None or not has_values(direction):  # direction is None：讓型別檢查知道下面不是 None（行為同 has_values）
+        return False
+    try:
+        sd, mean = float(direction["normal_sd"]), float(direction["normal_mean"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return math.isfinite(sd) and math.isfinite(mean) and 0 < sd < _NEAR_CONSTANT_RATIO * max(1.0, abs(mean))
+
+
 def _unit_part(unit) -> tuple[str, str]:
     """(數字後面接的單位, 句尾的說明)。unit＝None 沒查 → 都不寫；""（UNIT_UNDECLARED）→ 句尾「未宣告單位」。"""
     if unit is None:
@@ -306,6 +326,10 @@ def direction_text(direction: dict | None, *, unit: str | None = None) -> str | 
         sd = direction.get("normal_sd")
         nums = (f"這段平均 {number_text(direction['value'], sd)}{u}，正常約 {number_text(direction['normal_mean'], sd)}{u}"
                 f"{tail}")
+    if near_constant(direction):  # TF-1：正常期間幾乎不變動，z 是除以下限的結果，不寫「約 N 個波動」
+        if abs(z) >= 1:
+            return f"{name} {'高' if z > 0 else '低'}於正常（{nums}；{NEAR_CONSTANT_TEXT}）"
+        return f"{name} 的數值本身沒有明顯偏高或偏低（{nums}，{NEAR_CONSTANT_TEXT}），異常在於它和其他參數的關係改變"
     if abs(z) >= 1:
         return f"{name} 約{'高' if z > 0 else '低'}於正常 {abs(z):.1f} 個波動" + (f"（{nums}）" if nums else "")
     return (f"{name} 的數值本身沒有明顯偏高或偏低（{nums + '，' if nums else ''}約 {abs(z):.1f} 個正常波動），"
