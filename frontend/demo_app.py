@@ -482,7 +482,7 @@ _DONE_PENDING_TEXT = ("待啟用版本已保存。啟用前，首頁顯示原本
 _OWN_NOTE = ("自家資料沒有「標準答案」：系統不知道哪段真的正常、哪段真的偏移。這次能檢查的是「你確認正常的那段資料，"
              "後半段會不會亂報」；抓不抓得到偏移，目前沒有辦法驗證，畫面會標「偵測力未驗證」。品質（Y）這一版不評估。")
 _OWN_RULE = ("自家資料的正常基準段必須是同一產品、同一生產段、穩態、連續不中斷、沒有無效值的一段（和資料管理「建立候選」"
-             "同一套規則），不提供勾選生產批次。自動建議只會在「沒有無效值、穩態、取樣不中斷、段內每個參數都有變化」的最早一段"
+             "同一套規則），不提供勾選生產批次。自動建議只會在「沒有無效值、穩態、取樣不中斷、段內勾選的每個參數都有變化」的最早一段"
              "夠長的資料裡找；建議段符合這些規則，但建模仍可能因其他原因失敗，畫面會照實說原因。")
 
 
@@ -1137,7 +1137,9 @@ def _wiz_bind(wp, created=None, triggered=None):
         return no_update, True, {"display": "none"}, [paused, info] if paused else info, no_update, hidden
     if not wp or wp.get("mode") == "new":
         info = "新製程：命名並選擇資料來源，建立後加入製程監控，可回播歷史資料。"
-        source = "workspace" if _wsd.is_own((wp or {}).get("preset")) and not taken_back else no_update
+        # TF-2 (d)：試用包沒有示範資料時，預設改選「資料管理裡的資料版本」（收回時照舊不重設，G3）
+        own_first = _wsd.is_own((wp or {}).get("preset")) or not demo.demo_data_ready()
+        source = "workspace" if own_first and not taken_back else no_update
         return no_update, False, name_show, [paused, info] if paused else info, source, shown
     info = (f"為製程「{wp['display_name']}」建立／更換模型 · 資料源 {wb.dataset_title(wp['dataset'])}（鎖定）。"
             "更換＝以新黃金段建立新的待啟用版本；啟用為現役之前，首頁仍用目前的版本，啟用後舊版轉為歷史版本。")
@@ -1164,6 +1166,8 @@ def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
             triggered = ctx.triggered_id
         except MissingCallbackContextException:  # 不在 callback 裡（直接呼叫）：沒有觸發者
             triggered = None
+        if "wiz-proc.data" in wb.triggered_props():  # TF-2 (d)：沒有示範資料時 _wiz_bind 也改寫 wiz-source，兩個輸入
+            triggered = "wiz-proc"  # 同一次觸發；以「新增產線」為準（G2 V8），不靠 Dash 排的順序
     wp = wp or {}
     own = source in ("workspace", "api")
     bound = wp.get("dataset") if wp.get("mode") == "build" else wp.get("preset")
@@ -1410,8 +1414,8 @@ def _golden_modes(name, mode=None):
 @app.callback(Output("wiz-confirm", "value"), Output("wiz-confirm-actor", "value"), Output("wiz-confirm-note", "value"),
               Input("wiz-proc", "data"), Input("dataset", "value"), Input("golden-mode", "value"),
               Input("golden-range", "value"), Input("auto-runs", "data"), Input("window", "value"),
-              State(*wb.CURRENT_USER), prevent_initial_call=True)
-def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=None, current_user=None):
+              Input("feature-sel", "value"), State(*wb.CURRENT_USER), prevent_initial_call=True)
+def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=None, _feats=None, current_user=None):
     """第②關的人工確認確認的是「這份資料的這一段」：進精靈、換資料、改選段時一律清空，不能沿用到另一段。
 
     P1-M4 收尾：改選段包含換選段方式、自選區間時拉滑桿、重新自動建議、自動建議時改每段筆數（自家資料的建議段長度
@@ -1423,7 +1427,8 @@ def _reset_wiz_confirm(_wp, _name, mode=None, _rng=None, _auto=None, _window=Non
     except Exception:  # noqa: BLE001 - 直接呼叫（沒有 callback context）：一律清空（偏安全）
         fired = set()
     auto = mode in ("auto", "auto_long")
-    keep = {"golden-range"} if auto else {"window"}  # 這兩種觸發不改變選到的段
+    # 這些觸發不改變選到的段（TF-2 (f)：自動建議依勾選的參數，改勾選會改變建議段；自選區間不會）
+    keep = {"golden-range"} if auto else {"window", "feature-sel"}
     if fired and fired <= keep:
         return no_update, no_update, no_update
     return [], str(current_user or "").strip(), ""
@@ -1481,7 +1486,30 @@ def _golden_fig(pv, runs):
     ymax = (max(vs) * 1.1) if vs else 1
     fig.update_layout(height=240, margin={"l": 44, "r": 10, "t": 16, "b": 32}, showlegend=False,
                       xaxis={"title": "資料列索引"}, yaxis={"title": "偏離度 (σ)", "range": [0, ymax]})
+    _golden_time_axis(fig, pv)
     return fig
+
+
+GOLDEN_AXIS_TIME = "時間（台灣時間；停機沒有資料的期間不佔寬度）"
+
+
+def _golden_time_axis(fig, pv):
+    """TF-2 (c)：預覽圖橫軸刻度改寫台灣時間。座標仍是列號（綠框、色帶、拉桿同一套），只換刻度文字與滑鼠提示。
+    只在每個預覽點的時間都有時差時才換（自家資料一律存 UTC）；示範資料的時間沒有時差（合成的日期），照舊「資料列索引」
+    （shown_time 規則：不猜時區）。"""
+    import pandas as pd
+    xs, ts = pv.get("series_x") or [], pv.get("series_t") or []
+    if not xs or len(ts) != len(xs):
+        return
+    if any(pd.isna(pd.Timestamp(t)) or pd.Timestamp(t).tzinfo is None for t in ts):
+        return
+    shown = [_chart_time(t)[:16] for t in ts]
+    k = min(6, len(xs))  # 6 個刻度，取在預覽點上（每個預覽點的時間就是那一列的資料時間）
+    picks = sorted({round(i * (len(xs) - 1) / max(k - 1, 1)) for i in range(k)})
+    fig.data[0].update(customdata=shown,
+                       hovertemplate="%{customdata}（台灣時間）<br>列 %{x}<br>偏離度 %{y} σ<extra></extra>")
+    fig.update_xaxes(title=GOLDEN_AXIS_TIME, tickmode="array", tickvals=[xs[i] for i in picks],
+                     ticktext=[shown[i] for i in picks])
 
 
 @app.callback(Output("gm-range", "style"), Output("gm-segments", "style"), Output("gm-auto", "style"),
@@ -1636,6 +1664,10 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
         return no_update, no_update, no_update
     seg_by = {s["id"]: s for s in pv["segments"]}
     note = None
+    untrusted = None  # TF-2 (a)：後端「結果不可信」警告原文
+    all_feats = [o["value"] for o in (feat_opts or [])]
+    features = None if (not feats or set(feats) == set(all_feats)) else feats
+    fkey = sorted(features) if features else None  # TF-2 (f)：自家資料的自動建議依第①關勾選的參數
     if mode == "segments":
         runs = sorted([[seg_by[i]["start"], seg_by[i]["end"]] for i in (segs or []) if i in seg_by])
         spec = {"segments": list(segs or [])}
@@ -1644,16 +1676,20 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
     elif mode in ("auto", "auto_long"):
         stored = auto_runs or {}
         own = _wsd.is_own(pv["name"])  # P1-7：自家資料的自動建議需要的長度依窗長；改了窗長就重算
-        same = stored.get("mode", "auto") == mode and (not own or stored.get("window") == int(window or 60))
+        same = (stored.get("mode", "auto") == mode and stored.get("name") == pv["name"]  # TF-2：換資料不沿用
+                and (not own or (stored.get("window") == int(window or 60) and stored.get("features") == fkey)))
         runs = stored.get("runs", []) if same else []
+        untrusted = stored.get("untrusted") if same and runs else None
         if not runs:  # 資料一載入就自動挑段並顯示綠框，不必等使用者按按鈕
             import warnings as _w
             try:
                 with _w.catch_warnings(record=True) as caught:
                     _w.simplefilter("always")
-                    runs = demo.resolve_golden_runs(pv["name"], mode, window=int(window or 60))["runs"]
+                    runs = demo.resolve_golden_runs(pv["name"], mode, window=int(window or 60),
+                                                    features=features)["runs"]
                 if mode == "auto_long" and any("沒有可延長" in str(c.message) for c in caught):
                     note = "沒有可延長的平穩段，已退回穩定優先的結果。"
+                untrusted = _untrusted_message(caught)
             except Exception as exc:  # 自家資料找不到夠長的乾淨資料：講原因（Rule 12），不默默空白
                 runs = []
                 if own:
@@ -1669,8 +1705,6 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
         readout = f"已選連續區間 [{s}:{e}]　約 {e - s} 筆"
     plan_line, half = None, True
     if n_sel:
-        all_feats = [o["value"] for o in (feat_opts or [])]
-        features = None if (not feats or set(feats) == set(all_feats)) else feats
         plan_spec = spec
         if mode in ("auto", "auto_long") and features is None and runs and pv.get("n_rows"):
             # 自動建議的選段剛算過（與建模同一套、全參數）：直接用，不再跑一次自動選段（tep_tp 約 7 秒；Rule 6）。
@@ -1682,7 +1716,12 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
         plan_line, half = _fit_plan_hint(pv["name"], plan_spec, window, features, picked_batches=mode == "segments",
                                          wp=wp, created=created, pending=sg_value)
     length_hint = _fwer_length_hint(n_sel, window, half=half) if half is not None else None
-    extra = [x for x in (html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
+    period = _period_line(pv["name"], runs) if mode in ("auto", "auto_long", "range") else None  # TF-2 (c)
+    warn = (html.Div([wb.notice(wb.AUTO_UNTRUSTED_TITLE, wb.AUTO_UNTRUSTED_TEXT, "warning"),
+                      html.Small(f"系統訊息（回報問題時可附上）：{untrusted}", className="pg-help")])
+            if untrusted and runs else None)  # TF-2 (a)
+    extra = [x for x in (period, warn,
+                         html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
                          plan_line, length_hint) if x is not None]
     # P1-0 收尾複驗：同一次精靈「建立模型」後 wiz-created 改變，只是這條線剛建好（寫入的就是第①關的值），選段沒變；
     # 若照樣輸出 golden-spec，會連帶觸發 _fwer_try 把試算清掉並誤稱「設定已改變」。這種觸發只重算說明，不重送選段。
@@ -1693,18 +1732,42 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
     return _golden_fig(pv, runs), (html.Div([readout, *extra]) if extra else readout), (no_update if by_created else spec)
 
 
+def _untrusted_message(caught):
+    """TF-2 (a)：自動選段的警告裡第一則「結果不可信」的原文（adapters/dataframe.py 的退化警告）；沒有回 None。"""
+    return next((str(c.message) for c in caught if "結果不可信" in str(c.message)), None)
+
+
+def _period_line(name, runs):
+    """TF-2 (c)：第②關讀數下方的期間一行（自家資料、恰好一段時）；讀不到回 None（讀數只寫原本那一句，不猜）。"""
+    if not _wsd.is_own(name) or len(runs or []) != 1:
+        return None
+    try:
+        span = _wsd.selection_span(name, int(runs[0][0]), int(runs[0][1]))
+    except Exception:  # noqa: BLE001 - 只影響說明文字
+        return None
+    return html.Div("期間：" + wb.baseline_period_text(span)) if span else None
+
+
 @app.callback(Output("auto-runs", "data"), Output("golden-mode", "value"),
               Input("btn-auto-golden", "n_clicks"), State("dataset", "value"), State("golden-mode", "value"),
-              State("window", "value"), prevent_initial_call=True, running=wb.busy_controls("auto_golden"))
-def _auto_golden(_n, name, mode="auto", window=None):
+              State("window", "value"), State("feature-sel", "value"), State("feature-sel", "options"),
+              prevent_initial_call=True, running=wb.busy_controls("auto_golden"))
+def _auto_golden(_n, name, mode="auto", window=None, feats=None, feat_opts=None):
     """一鍵重新自動挑段（接後端變點切段；依目前選的穩定優先／長度優先）→ 疊圖 + 留在自動模式。
     window：自家資料的自動建議需要的長度依窗長（P1-7；示範資料不看）。"""
+    import warnings as _w
     mode = mode if mode in ("auto", "auto_long") else "auto"
+    all_feats = [o["value"] for o in (feat_opts or [])]
+    features = None if (not feats or set(feats) == set(all_feats)) else feats
+    caught: list = []
     try:
-        r = demo.resolve_golden_runs(name, mode, window=int(window or 60))
+        with _w.catch_warnings(record=True) as caught:  # TF-2 (a)：警告存進 auto-runs，第②關照實顯示
+            _w.simplefilter("always")
+            r = demo.resolve_golden_runs(name, mode, window=int(window or 60), features=features)
     except Exception:
         r = {"runs": [], "n_selected": 0}
-    return {**r, "mode": mode, "window": int(window or 60)}, mode
+    return {**r, "name": name, "mode": mode, "window": int(window or 60),
+            "features": sorted(features) if features else None, "untrusted": _untrusted_message(caught)}, mode
 
 
 @app.callback(Output("fwer-preview-result", "children"),

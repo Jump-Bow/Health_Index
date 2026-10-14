@@ -776,6 +776,20 @@ def data_span(start_ts, end_ts):
     return f"{a}～{b}"
 
 
+# TF-2 (a)：自動建議收到後端「結果不可信」的警告（adapters/dataframe.py：變點太密只能先用最前面 N 筆等）
+AUTO_UNTRUSTED_TITLE = "自動建議的結果不可信"
+AUTO_UNTRUSTED_TEXT = ("系統的自動建議沒有把握，只能先給上面這一段；用它建出來的模型可能通不過驗收、不能啟用。"
+                       "請改用「進階：自選連續區間」，選一段你確定正常、同一產品、連續的期間（對照操作日誌與品質紀錄）。")
+
+
+def baseline_period_text(span):
+    """正常基準段的期間一句（TF-2 (c)；第②關讀數與模型資訊共用）：「2026-09-01 00:00～05:59（台灣時間），列 [0:360]，
+    產品 A」。時間依 data_span（沒有時差的資料標「資料未標時區」）；列號寫成 [起:迄]，與精靈拉桿、讀數第一句同一套
+    （含起、不含迄）。"""
+    s, e = span["rows"]
+    return f"{data_span(span['start'], span['end'])}，列 [{s}:{e}]，產品 {'、'.join(span['products'])}"
+
+
 def ordered_incidents(items, status="active"):
     selected = [i for i in items if (status == "all" or i["status"] == status
                 or status == "active" and i["status"] in ("open", "ack"))]

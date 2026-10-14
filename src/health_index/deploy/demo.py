@@ -51,6 +51,13 @@ def available_datasets() -> list[str]:
     return [d for d in _DEMO_DATASETS if d in avail]
 
 
+def demo_data_ready() -> bool:
+    """示範資料（TEP）的檔案在不在（TF-2 (d)）：與 ``registry.build`` 讀檔同一個路徑（``tep.DEFAULT_DIR``，相對於
+    啟動資料夾）、同一組檔名；只看檔案在不在，不讀內容（Rule 6）。試用包沒有示範資料（依授權不上傳）。"""
+    from ..adapters import tep
+    return all(os.path.isfile(os.path.join(tep.DEFAULT_DIR, f + ".mat")) for f in {p[0] for p in tep._PLAN})
+
+
 def _segments(gt) -> list[dict]:
     return [{"start": s.start, "end": s.end, "label": s.label} for s in gt.segments]
 
@@ -110,7 +117,7 @@ def dataset_preview(name: str, *, max_points: int = 500, **build_kwargs) -> dict
     }
 
 
-def golden_arg_from_spec(name: str, spec, *, window: int | None = None, **build_kwargs):
+def golden_arg_from_spec(name: str, spec, *, window: int | None = None, features=None, **build_kwargs):
     """UI golden 規格 → ``build_and_save_model`` 接受的引數（接出後端 _resolve_golden 既有能力）。
 
     spec：``"auto"``（穩定優先）| ``"auto_long"``（長度優先，2026-10 第三步 3b；回 bool mask）| ``(s,e)``/``[s,e]`` |
@@ -119,11 +126,14 @@ def golden_arg_from_spec(name: str, spec, *, window: int | None = None, **build_
     自家資料（``ws-``，2026-10 P1-7，監控設計 §5.2、D-9）：自動建議改由 ``workspace_datasets.auto_golden`` 只在最早一段
     夠長的乾淨資料內找（回 bool mask；需要的長度依 window，沒給用預設窗長）；正常基準段必須連續，不提供勾選生產批次。
     示範資料不看 window，行為不變。
+
+    features（TF-2 (f)）：第①關勾選的參數（None＝全部）。自家資料的自動建議只看這些參數（取消勾選一直不動的參數後，
+    自動建議才找得到段）；示範資料不看，行為不變。
     """
     from . import workspace_datasets as _wsd
     if _wsd.is_own(name):
         if spec in ("auto", "auto_long"):
-            return _wsd.auto_golden(name, "long" if spec == "auto_long" else "stable", window=window)
+            return _wsd.auto_golden(name, "long" if spec == "auto_long" else "stable", window=window, features=features)
         if isinstance(spec, dict) and "segments" in spec:
             raise ValueError("自家資料的正常基準段必須是同一產品、同一生產段、連續不中斷的一段，不提供勾選生產批次；"
                              "請用自動建議或自選連續區間。")
@@ -163,8 +173,8 @@ def fwer_preview(name: str, golden_spec, window: int | None, features: list[str]
     from .acceptance import fwer_preview as _preview
 
     policy = _policy.snapshot(None) if policy is None else policy
-    return _preview(name, golden=golden_arg_from_spec(name, golden_spec, window=window, **build_kwargs), window=window,
-                    policy=policy, features=features, **build_kwargs)
+    garg = golden_arg_from_spec(name, golden_spec, window=window, features=features, **build_kwargs)
+    return _preview(name, golden=garg, window=window, policy=policy, features=features, **build_kwargs)
 
 
 def fit_plan_preview(name: str, golden_spec, window: int | None, features: list[str] | None = None, *,
@@ -176,16 +186,16 @@ def fit_plan_preview(name: str, golden_spec, window: int | None, features: list[
 
     policy = _policy.snapshot(None) if policy is None else policy
     garg = (np.asarray(golden_spec, dtype=bool) if isinstance(golden_spec, np.ndarray)
-            else golden_arg_from_spec(name, golden_spec, window=window, **build_kwargs))
+            else golden_arg_from_spec(name, golden_spec, window=window, features=features, **build_kwargs))
     return _plan(name, golden=garg, window=window, policy=policy, features=features, **build_kwargs)
 
 
-def resolve_golden_runs(name: str, spec, *, window: int | None = None, **build_kwargs) -> dict:
+def resolve_golden_runs(name: str, spec, *, window: int | None = None, features=None, **build_kwargs) -> dict:
     """把 golden 規格解析為連續區間 runs（供前端預覽疊圖）+ 選取樣本數。auto 走變點切段。
     window：自家資料的自動建議需要的長度依窗長（P1-7）；示範資料不看。"""
     from ..adapters.dataframe import _resolve_golden
 
-    arg = golden_arg_from_spec(name, spec, window=window, **build_kwargs)
+    arg = golden_arg_from_spec(name, spec, window=window, features=features, **build_kwargs)
     ds, gt = registry.build(name, **build_kwargs)
     n = len(ds.frame)
     x_arr = ds.frame[list(gt.x_columns)].to_numpy(dtype=float)
@@ -1345,7 +1355,8 @@ def own_data_block(dataset: str, golden, *, window: int, features: list[str] | N
     from .candidate_workspace import training_problems
     from . import workspace_datasets as _wsd
 
-    garg = golden if isinstance(golden, (np.ndarray, tuple)) else golden_arg_from_spec(dataset, golden, window=window)
+    garg = (golden if isinstance(golden, (np.ndarray, tuple))
+            else golden_arg_from_spec(dataset, golden, window=window, features=features))
     ds, gt = registry.build(dataset)
     fr = ds.frame
     cols = [c for c in gt.x_columns if not features or c in features]
@@ -1396,6 +1407,23 @@ def _own_provenance(dataset: str, bundle, confirmation: dict) -> dict:
                              "note": str(confirmation["note"]).strip()}}
 
 
+def _baseline_span(dataset: str, garg) -> dict | None:
+    """自家資料建模時選的正常基準段（TF-2 (c)）：garg 是 (起, 迄) 或已解析的 bool mask（自家資料一定連續，
+    ``own_data_block`` 已擋）。回 ``workspace_datasets.selection_span``；讀不到回 None（模型資訊照舊，不猜）。"""
+    from . import workspace_datasets as _wsd
+    if isinstance(garg, tuple):
+        s, e = int(garg[0]), int(garg[1])
+    else:
+        idx = np.flatnonzero(np.asarray(garg, dtype=bool))
+        if not idx.size:
+            return None
+        s, e = int(idx[0]), int(idx[-1]) + 1
+    try:
+        return _wsd.selection_span(dataset, s, e)
+    except (KeyError, ValueError, OSError):
+        return None
+
+
 def build_model_for_process(registry_path: str, models_dir: str, process_id: str, *, golden, window: int,
                             by: str = "未具名", at: str, holdout_frac: float = 0.5,
                             features: list[str] | None = None, policy: dict | None = None,
@@ -1430,7 +1458,8 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     from . import workspace_datasets as _wsd
     own = _wsd.is_own(dataset)
     try:
-        garg = golden_arg_from_spec(dataset, golden, window=int(window))  # spec → build 引數（連續/勾選 mask/自動）
+        garg = golden_arg_from_spec(dataset, golden, window=int(window),
+                                    features=features)  # spec → build 引數（連續/勾選 mask/自動）
         block = own_data_block(dataset, garg, window=int(window), features=features,
                                confirmation=confirmation) if own else None
     except _wsd.WorkspaceDataUnavailable as exc:  # 找不到資料版本：明講，不建模
@@ -1460,6 +1489,9 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     provenance = None
     if own:  # P1-7（T-W12）：適用產品與來源紀錄隨模型檔與登錄紀錄保存（不入指紋）
         provenance = _own_provenance(dataset, bundle, confirmation or {})
+        span = _baseline_span(dataset, garg)  # TF-2 (c)：建模時選的正常基準段（列號與精靈拉桿相同）、資料時間、產品
+        if span is not None:
+            provenance["baseline_span"] = span
         bundle.applicable_products = list(provenance["applicable_products"])
         bundle.provenance = provenance
     save(bundle, path)  # Save the exact accepted artifact; never refit on holdout.

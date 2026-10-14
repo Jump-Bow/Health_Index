@@ -266,8 +266,7 @@ def _save_message(rec):
         body = ('依你的宣告標為無效：' + '、'.join(parts) + '。每一處無效值都會讓「包含它的整個評分時段」顯示「無法判讀」：'
                 '不算健康也不算告警，也不能拿來建立新的正常基準。原始檔保留原值，隨時可以查。')
     else:
-        body = (f'因為多了無效值宣告，這是一個新的資料版本（和沒宣告的版本不同）。已記錄你宣告的{declared_text(mapping)}；'
-                '這份資料裡沒有符合的數值。')
+        body = (f'已記錄你宣告的{declared_text(mapping)}；這份資料裡沒有符合的數值，沒有任何一筆被標為無效。')  # TF-2 (e)
     items = [wb.notice('資料版本已保存', body)]
     rows = max(1, int(summary.get('rows') or 1))
     for col, d in declared.items():
@@ -435,6 +434,11 @@ def section_styles(action):
     return (hidden, hidden, {}) if action == 'candidate' else ({}, {}, hidden)
 
 
+# TF-2 (e)：dcc.Upload 超過 max_size 時瀏覽器端直接丟掉、不觸發 callback，畫面沒有任何反應；只能事先講
+UPLOAD_LIMIT_NOTE = (f'檔案超過 {MAX_BYTES // (1024 * 1024)} MB 時不會有任何反應：請切成較短期間或加大取樣間隔；'
+                     '.xlsx 約比 CSV 小三成。')
+
+
 def layout():
     return html.Div([
         dcc.Store(id='dm-upload-id'), dcc.Store(id='dm-parsed'), dcc.Store(id='dm-refresh'),
@@ -451,6 +455,7 @@ def layout():
                 html.Div([
                     dcc.Upload(id='dm-upload', children=html.Div(['拖曳 CSV／XLSX 到此，或 ', html.Strong('選擇檔案')]),
                                multiple=False, max_size=MAX_BYTES, accept='.csv,.xlsx', className='dm-upload'),
+                    html.P(UPLOAD_LIMIT_NOTE, className='pg-help'),
                     dcc.Loading(html.Div(id='dm-upload-message', role='status')),
                     html.Div([
                         _field('Excel 工作表', _select('dm-sheet', placeholder='Excel 請先選工作表')),

@@ -246,7 +246,8 @@ def test_tw7_baseline_rules_are_the_same_as_candidate_building(own, golden, expe
 
 
 def test_tw7b_candidate_prepare_messages_are_unchanged():
-    """T-W7b WHY：把規則抽成 training_problems 不得改變資料管理「建立候選」原有的訊息與檢查順序。"""
+    """T-W7b WHY：把規則抽成 training_problems 不得改變資料管理「建立候選」原有的訊息與檢查順序。
+    TF-2 (f)：『沒有變異』改成寫出是哪個參數（真實資料常夾雜設定值、開關狀態）；其他訊息與檢查順序仍不得改。"""
     t = pd.DataFrame({"timestamp": pd.date_range("2026-09-01", periods=40, freq="min", tz="UTC"),
                       "source_row": np.arange(2, 42), "grade_label": "A", "mode": "steady", "campaign_id": "C1",
                       "X": np.arange(40.0), "Y": np.r_[np.arange(39.0), np.nan]})
@@ -254,7 +255,9 @@ def test_tw7b_candidate_prepare_messages_are_unchanged():
     assert training_problems(t, minimum=30, **kw)[0].startswith("訓練範圍內有儀表無效值：Y 1 筆（原檔列 41")
     assert training_problems(t, minimum=50, **kw)[0] == "訓練資料不足：至少 50 列，目前 40 列。這是可運算起點，非上線驗收標準。"
     flat = t.assign(Y=1.0)
-    assert training_problems(flat, minimum=30, **kw) == ["訓練參數沒有變異，請確認感測器或改選資料範圍。"]
+    assert training_problems(flat, minimum=30, **kw) == [  # TF-2 (f)：寫出是哪個參數，其餘訊息與順序不變
+        "訓練參數沒有變異：Y 在這段從頭到尾同一個值。請確認感測器或改選資料範圍；這種參數若本來就不會動"
+        "（例如設定值、開關狀態），建模時不要選它（建模精靈第①關取消勾選）。"]
     assert training_problems(t.assign(Y=np.arange(40.0)), minimum=30, **kw) == []
 
 
@@ -666,7 +669,8 @@ def test_auto_suggestion_passes_the_baseline_rules_when_part_of_the_run_is_flat(
 def test_baseline_confirmation_is_cleared_when_the_selected_segment_changes(own, monkeypatch):
     """收尾 (7) WHY：人工確認（勾選、核對人、依據）確認的是「這份資料的這一段」。進精靈、換資料、改選段（換選段方式、
     拉滑桿、重新自動建議、自動建議時改每段筆數會讓建議段改變）都要清空，否則勾過的確認會被沿用到另一段。
-    與選段無關的觸發（自動建議時被隱藏的滑桿被設值、自選區間時改每段筆數）不清空，免得人白填。"""
+    與選段無關的觸發（自動建議時被隱藏的滑桿被設值、自選區間時改每段筆數）不清空，免得人白填。
+    TF-2 (f)：自動建議改依第①關勾選的參數，自動建議時改勾選也會改變建議段（清空）；自選區間時不會（不清）。"""
     from types import SimpleNamespace
     ui = _wizard(own, monkeypatch)
     cleared = ([], "", "")
@@ -676,13 +680,14 @@ def test_baseline_confirmation_is_cleared_when_the_selected_segment_changes(own,
                                                        triggered_id=trigger))
         return ui._reset_wiz_confirm({"mode": "new"}, own["name"], mode, [70, 190], {"runs": []}, W)
     for trigger, mode in (("wiz-proc", "auto"), ("dataset", "auto"), ("golden-mode", "range"),
-                          ("golden-range", "range"), ("auto-runs", "auto"), ("window", "auto"), ("window", "auto_long")):
+                          ("golden-range", "range"), ("auto-runs", "auto"), ("window", "auto"), ("window", "auto_long"),
+                          ("feature-sel", "auto"), ("feature-sel", "auto_long")):  # TF-2 (f)：自動建議依勾選的參數
         assert fire(trigger, mode) == cleared, (trigger, mode)
-    for trigger, mode in (("golden-range", "auto"), ("window", "range")):
+    for trigger, mode in (("golden-range", "auto"), ("window", "range"), ("feature-sel", "range")):
         assert fire(trigger, mode) == (ui.no_update,) * 3, (trigger, mode)
     cb = next(v for k, v in ui.app.callback_map.items() if "wiz-confirm.value" in k)
     wired = {i["id"] for i in cb["inputs"]}
-    assert {"wiz-proc", "dataset", "golden-mode", "golden-range", "auto-runs", "window"} <= wired
+    assert {"wiz-proc", "dataset", "golden-mode", "golden-range", "auto-runs", "window", "feature-sel"} <= wired
 
 
 def test_workspace_cache_is_thread_safe_and_never_reports_fake_missing_data(own, monkeypatch):

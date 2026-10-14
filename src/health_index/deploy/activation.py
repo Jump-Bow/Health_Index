@@ -289,7 +289,8 @@ def activation_blockers(acc: dict | None, criteria: dict) -> list[dict]:
     for name, code, remedy in (
             ("outside", "fpr_high_outside",
              "基準段可能沒涵蓋這些正常操作狀態；請對照操作紀錄，改選涵蓋更多正常操作狀態的期間。"),
-            ("inside", "fpr_high_inside", "基準段前後半不一致：請改選前後狀態一致的正常期間（對照操作紀錄）。")):
+            ("inside", "fpr_high_inside", "基準段前後半不一致：請改選前後狀態一致的正常期間（對照操作紀錄），"
+                                           "或選長一點、確定正常的期間。")):  # TF-2 (b)
         view = fpr_view(groups.get(name), alarm_count)
         if fpr_exceeds(view):
             mixed = selection_contamination_text(acc)

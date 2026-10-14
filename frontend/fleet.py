@@ -676,7 +676,9 @@ def _model_info_view(history: dict) -> html.Div:
         accs = wb.acceptance_brief(cm.get("acceptance"), history.get("criteria"))  # 新舊格式都能顯示
         label = (f"現役 v{cm['version']}" + (_UNVERIFIED_TAG if _unverified(cm) else "") if cm["id"] == cur
                  else f"待啟用 v{cm['version']}（尚未啟用，不是現役）")
-        lines.append(html.Div(f"{label}｜golden {cm.get('golden_range')}｜{accs}｜"
+        span = (cm.get("provenance") or {}).get("baseline_span")  # TF-2 (c)：L3 之前／示範資料沒有 → 照舊
+        period = f"｜正常基準段 {wb.baseline_period_text(span)}" if span else ""
+        lines.append(html.Div(f"{label}｜golden {cm.get('golden_range')}{period}｜{accs}｜"
                               f"建於 {wb.shown_time(cm.get('created_at')) or '未記錄'}　{cm.get('created_by', '')}",
                               style={"fontSize": "13px", "marginTop": "4px"}))
         newer = [m for m in pend if m["id"] != cm["id"] and (cm["id"] != cur or m["version"] > cm["version"])]

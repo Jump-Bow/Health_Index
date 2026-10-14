@@ -35,6 +35,7 @@ import sqlite3
 import threading
 from typing import Any
 from urllib.parse import quote
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -545,11 +546,27 @@ def _varies(x: np.ndarray) -> bool:
     return bool(x.size) and bool(np.all(np.ptp(x, axis=0) > 0))
 
 
+def _flat_hint(fr: pd.DataFrame, cols: list, x_all: np.ndarray, long_runs: list) -> str:
+    """TF-2 (f)：自動建議找不到段時，指出最早一段夠長的乾淨資料裡從頭到尾沒動的參數（自動建議挑最早符合的一段，
+    取消勾選這幾個之後那一段就符合）。沒有夠長的乾淨資料、或那一段每個參數都有動 → ''（照舊只講條件）。"""
+    if not long_runs:
+        return ""
+    s, e = long_runs[0]
+    flat = [c for c, r in zip(cols, np.ptp(x_all[s:e], axis=0)) if r == 0]
+    if not flat:
+        return ""
+    a, b = (fr[TIMESTAMP].iloc[i].tz_convert("Asia/Taipei").strftime("%Y-%m-%d %H:%M") for i in (s, e - 1))
+    return (f"最早一段夠長的乾淨資料（台灣時間 {a}～{b}，列 [{s}:{e}]）裡，{'、'.join(flat)} 從頭到尾同一個值；"
+            "這種參數若本來就不會動（例如設定值、開關狀態），請在第①關取消勾選後再自動建議。")
+
+
 def auto_golden(name: str, prefer: str, *, window: int | None = None, features=None) -> np.ndarray:
     """自家資料的自動建議（第②關；D-9）：在**最早**一段長度 ≥ 2×建模最少列數、段內每個參數都有變化的乾淨區段內，呼叫
     既有的 ``_auto_select_golden``（穩定優先／長度優先），最少段長＝2×建模最少列數；這段乾淨資料不夠切出兩段時整段
     建議；挑出來的子段若有參數沒有變化（或不夠長），改建議整段乾淨資料（P1-M4 收尾：與建模同一條件，不建議一定會被
-    擋下的段）。回傳 bool mask。沒有符合的區段 → ValueError（白話，請改用自選連續區間或匯入更長的資料）。"""
+    擋下的段）。回傳 bool mask。沒有符合的區段 → ValueError（白話，請改用自選連續區間或匯入更長的資料）。
+    TF-2：features＝第①關勾選的參數（None＝全部），「段內每個參數都有變化」只看這些；退化警告只在最後採用的不是整段
+    乾淨資料時轉發（§3.4(3)）。"""
     from ..adapters.dataframe import _auto_select_golden
     if prefer not in ("stable", "long"):
         raise ValueError(f"未知的自動選段方式 {prefer!r}（stable｜long）")
@@ -561,11 +578,12 @@ def auto_golden(name: str, prefer: str, *, window: int | None = None, features=N
     need = 2 * minimum_rows(w, len(cols))
     cadence = float(rec["mapping"]["sample_seconds"])
     x_all = fr[cols].to_numpy(dtype=float)
-    run = next(((s, e) for s, e in clean_runs(fr, cols, cadence) if e - s >= need and _varies(x_all[s:e])), None)
+    long_runs = [(s, e) for s, e in clean_runs(fr, cols, cadence) if e - s >= need]
+    run = next(((s, e) for s, e in long_runs if _varies(x_all[s:e])), None)
     if run is None:
         raise ValueError(f"沒有夠長的乾淨資料可以自動建議：需要一段連續 {need:,} 筆以上（每段 {w} 筆、{len(cols)} 個參數，"
                          "前後各半）、同一產品與生產段、穩態、取樣不中斷、沒有無效值、段內每個參數都有變化的資料。"
-                         "請改用「自選連續區間」，或匯入更長的資料。")
+                         "請改用「自選連續區間」，或匯入更長的資料。" + _flat_hint(fr, cols, x_all, long_runs))
     s, e = run
     mask: np.ndarray = np.zeros(len(fr), dtype=bool)
     if e - s < 2 * need:  # 這段乾淨資料切不出兩段夠長的區間：整段建議（不再細分，也不發「結果不可信」的退化警告）
@@ -573,10 +591,28 @@ def auto_golden(name: str, prefer: str, *, window: int | None = None, features=N
         return mask
     x = fr.iloc[s:e][cols].to_numpy(dtype=float)
     labels = fr[GRADE_LABEL].iloc[s:e].to_numpy()
-    # 既有的退化警告照常往上拋（畫面據此說明，例如長度優先「沒有可延長的平穩段」）；結果一律落在這段乾淨資料內、長度 ≥ need
-    mask[s:e] = np.asarray(_auto_select_golden(x, config=DEFAULT, min_frac=(need + 0.5) / (e - s), stacklevel=3,
-                                               prefer=prefer, labels=labels), dtype=bool)
+    # 退化警告先收下，看最後採用哪一段再決定要不要轉發（TF-2 (a)）；結果一律落在這段乾淨資料內、長度 ≥ need
+    with warnings.catch_warnings(record=True) as caught:  # TF-2 (a)：先收下，看最後採用哪一段再決定要不要轉發
+        warnings.simplefilter("always")
+        mask[s:e] = np.asarray(_auto_select_golden(x, config=DEFAULT, min_frac=(need + 0.5) / (e - s), stacklevel=3,
+                                                   prefer=prefer, labels=labels), dtype=bool)
     if int(mask.sum()) < need or not _varies(x_all[mask]):  # 挑出來的子段會被基準段規則擋下：改建議整段（整段符合）
         mask[:] = False
         mask[s:e] = True
+    if not mask[s:e].all():  # TF-2 (a)：最後採用的不是整段乾淨資料 → 退化警告照原樣轉發（字面不動，畫面照實顯示）
+        for c in caught:
+            warnings.warn(c.message, stacklevel=2)
     return mask
+
+
+def selection_span(name: str, start: int, end: int) -> dict | None:
+    """第②關讀數與模型資訊的期間（TF-2 (c)）：第 start～end 列（不含 end；與精靈拉桿同一套列號）的第一筆與最後一筆
+    資料時間（UTC ISO 字串）與依出現順序的產品。範圍空或超出這個機台的資料 → None（不猜）。只讀快取的整份資料
+    （``_resolve``），不另讀檔（Rule 6）。"""
+    _rec, _machine, part = _resolve(name)
+    s, e = int(start), int(end)
+    if not 0 <= s < e <= len(part):
+        return None
+    ts = part["timestamp"]
+    return {"rows": [s, e], "start": ts.iloc[s].isoformat(), "end": ts.iloc[e - 1].isoformat(),
+            "products": list(dict.fromkeys(str(g) for g in part["grade_label"].iloc[s:e]))}

@@ -84,7 +84,7 @@ def _invalid_training_message(training, x, columns, summary, positions=None):
 
 def training_problems(training, *, product, cadence, columns, summary, minimum, positions=None):
     """正常基準段（訓練範圍）的規則（2026-10 P1-7，監控設計 D-9：全系統一套）：資料管理「建立候選」與建模精靈的
-    自家資料共用。從 ``prepare`` 原樣搬出，訊息逐字不變、檢查順序不變；回傳全部不符的原因（空＝可以用），
+    自家資料共用。從 ``prepare`` 原樣搬出，訊息逐字不變、檢查順序不變（TF-2 (f) 起「沒有變異」寫出參數名，其餘逐字不變）；回傳全部不符的原因（空＝可以用），
     ``prepare`` 只拋第一條（行為與搬出前相同）。
 
     training＝選段的列（需有 timestamp、source_row、grade_label、mode、campaign_id 與 columns）；minimum＝最少列數
@@ -100,8 +100,10 @@ def training_problems(training, *, product, cadence, columns, summary, minimum, 
     x = training[list(columns)].to_numpy(dtype=float)
     if not np.isfinite(x).all():  # 2026-10 P0-11：條件不變，訊息指名儀表、原檔列與可改用的起點
         problems.append(_invalid_training_message(training, x, list(columns), summary, positions))
-    if np.any(np.ptp(x, axis=0) == 0):
-        problems.append('訓練參數沒有變異，請確認感測器或改選資料範圍。')
+    flat = [c for c, r in zip(columns, np.ptp(x, axis=0)) if r == 0]  # 條件與搬出前相同（ptp == 0）
+    if flat:  # TF-2 (f)：寫出是哪幾個參數（真實資料常夾雜設定值、開關狀態）
+        problems.append(f'訓練參數沒有變異：{"、".join(flat)} 在這段從頭到尾同一個值。請確認感測器或改選資料範圍；'
+                        '這種參數若本來就不會動（例如設定值、開關狀態），建模時不要選它（建模精靈第①關取消勾選）。')
     return problems
 
 

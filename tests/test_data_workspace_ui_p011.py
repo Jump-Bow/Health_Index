@@ -133,7 +133,8 @@ def _rows(**override):
 
 
 def test_save_message_lists_per_column_hits_runs_and_new_version(tmp_path):
-    """WHY：撞號（例如合法值剛好等於代碼）只有逐參數列出筆數才看得出來；宣告了但 0 命中也是新版本，要講清楚。"""
+    """WHY：撞號（例如合法值剛好等於代碼）只有逐參數列出筆數才看得出來；宣告了但 0 命中時要講清楚沒有任何一筆被標為無效；
+    第一次保存時沒有『沒宣告的版本』，不提（TF-2 (e)，取代 P0-11 審查 F-S8）。"""
     w = DataWorkspace(tmp_path); calls = _calls(tmp_path)
     u = w.upload('fx3.csv', fx3_frame().to_csv(index=False).encode())
     message = str(_save(calls, _parsed(u['id']), u['id'], _rows())[0])
@@ -144,7 +145,9 @@ def test_save_message_lists_per_column_hits_runs_and_new_version(tmp_path):
     clean = fx3_frame(); clean.loc[230:234, 'PRES'] = 3.0; clean.loc[262, 'TEMP'] = 50.0
     u2 = w.upload('clean.csv', clean.to_csv(index=False).encode())
     zero = str(_save(calls, _parsed(u2['id']), u2['id'], _rows())[0])
-    assert '新的資料版本' in zero and '沒有符合' in zero and '-9999' in zero
+    # TF-2 (e)：第一次保存時並沒有「沒宣告的版本」，不再說「新的資料版本（和沒宣告的版本不同）」
+    assert '新的資料版本' not in zero and '沒宣告的版本' not in zero
+    assert '沒有符合' in zero and '沒有任何一筆被標為無效' in zero and '-9999' in zero
 
 
 def test_suspected_excursion_needs_checkbox_before_save(tmp_path):

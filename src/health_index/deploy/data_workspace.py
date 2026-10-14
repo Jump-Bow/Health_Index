@@ -913,7 +913,10 @@ def read_table(content, suffix, *, sheets=None, sheet=None, header_row=1, encodi
         values = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         try:
             ws = values[sheet]
-            if (max_rows is not None and ws.max_row > max_rows + header + 1) or ws.max_column > MAX_COLUMNS:
+            # TF-2 (e)：沒有尺寸資訊的 .xlsx（串流寫法）兩者是 None：照常讀，列數／欄數由讀完後的檢查把關
+            rows_n, cols_n = ws.max_row, ws.max_column
+            if ((max_rows is not None and rows_n is not None and rows_n > max_rows + header + 1)
+                    or (cols_n is not None and cols_n > MAX_COLUMNS)):
                 raise ValueError('Excel 表格超過列／欄限制，請縮小範圍。')
             pairs = zip(formulas[sheet].iter_rows(min_row=header + 1), ws.iter_rows(min_row=header + 1))
             for left, right in pairs:
