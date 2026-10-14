@@ -1,0 +1,98 @@
+{
+ "tep_tp/trim": {
+  "sec": 0.16,
+  "m": 132,
+  "n_sig": 0,
+  "min_p": 0.0196,
+  "max_absz": 4.689,
+  "n_absz_gt_band": 2,
+  "band": 3.125,
+  "golden": {
+   "runs": [
+    [
+     0,
+     3000
+    ]
+   ],
+   "n": 3000
+  },
+  "query": [
+   3900,
+   4200
+  ],
+  "nseg": 1,
+  "params": 22
+ },
+ "tep_tp/ssd": {
+  "sec": 6.22,
+  "m": 132,
+  "n_sig": 0,
+  "min_p": 0.0196,
+  "max_absz": 5.447,
+  "n_absz_gt_band": 3,
+  "band": 3.125,
+  "golden": {
+   "runs": [
+    [
+     0,
+     3000
+    ]
+   ],
+   "n": 3000
+  },
+  "query": [
+   3900,
+   4200
+  ],
+  "nseg": 1,
+  "params": 22
+ },
+ "tep/trim": {
+  "sec": 0.1,
+  "m": 132,
+  "n_sig": 0,
+  "min_p": 0.0196,
+  "max_absz": 20.473,
+  "n_absz_gt_band": 23,
+  "band": 3.125,
+  "golden": {
+   "runs": [
+    [
+     0,
+     600
+    ]
+   ],
+   "n": 600
+  },
+  "query": [
+   1500,
+   1800
+  ],
+  "nseg": 1,
+  "params": 22
+ },
+ "tep/ssd": {
+  "sec": 0.32,
+  "m": 132,
+  "n_sig": 0,
+  "min_p": 0.0196,
+  "max_absz": 27.816,
+  "n_absz_gt_band": 26,
+  "band": 3.125,
+  "golden": {
+   "runs": [
+    [
+     0,
+     600
+    ]
+   ],
+   "n": 600
+  },
+  "query": [
+   1500,
+   1800
+  ],
+  "nseg": 1,
+  "params": 22
+ }
+}

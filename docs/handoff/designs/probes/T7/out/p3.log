@@ -1,0 +1,7 @@
+ssd 1500 6.43
+wavelet 500 0.1
+wavelet 1000 1.17
+wavelet 1500 7.05
+tep_tp query ssd 0.02 300
+tep_tp query wavelet 0.01 300
+tep_tp golden ssd 6.55 3000

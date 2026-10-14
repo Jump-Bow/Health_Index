@@ -4,6 +4,8 @@
 
 | 日期 | 誰 | 批次 | commit | pytest | 備註 |
 |---|---|---|---|---|---|
+| 2026-10-14 | Claude | 17a 補測試與小修 | 08e58da | 1876 | ✅ 照規格 P1-17a；程式審查與行為驗證皆 PASS_WITH_MINOR；mypy 淨新增 0。依使用者選擇的 A 試用優先，先於 15b、G5a、G5b 做（17a 修建模精靈少選參數會報錯）；第一段順序見 `trial_first_plan.md`（使用者 16:41 已採用第一段，第 3 版修訂中） |
+| 2026-10-14 | Claude | 15a P3-9-1 小修與舊程式清理 | afe76b5 | 1859 | mypy 淨新增 0（116 個既有錯誤）；交接狀態表與 checkpoint 在之後的 docs commit 同步 |
 | 2026-10-14 | Claude | P3 設計第一波（P3-1、P3-7、P3-9、P3-10） | （本次 docs commit） | — | 設計完成，每份經 2 位獨立紅隊（皆 APPROVE_WITH_CHANGES）並修訂；16 題待使用者決定（`pending_decisions.md` D）；64 項原文歸檔 `designs/p3/sources/` |
 | 2026-10-14 | Claude | 使用者選擇紀錄（獨立文件 `docs/design/user_choices.md`） | 43d4c8f | — | 64 題＋附錄；2 位獨立審查後修訂 |
 | 2026-10-14 | Claude | P3-9-1 小修與舊程式清理：開始實作 | — | — | 🟨 進行中 |

@@ -1,0 +1,26 @@
+{
+ "segment_ids_s": 0.013,
+ "segment_bounds_s": 0.012,
+ "bounds": [
+  [
+   0,
+   0,
+   14399,
+   [
+    "data_start"
+   ],
+   true
+  ],
+  [
+   3,
+   21660,
+   43199,
+   [
+    "product_change",
+    "nonsteady"
+   ],
+   false
+  ]
+ ],
+ "tep_tp_golden_wavelet_s": 141.36
+}

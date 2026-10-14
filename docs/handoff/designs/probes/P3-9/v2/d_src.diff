@@ -1,0 +1,686 @@
+Binary files head/src/health_index/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/config.cpython-310.pyc and proto/src/health_index/__pycache__/config.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/health.cpython-310.pyc and proto/src/health_index/__pycache__/health.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/interface.cpython-310.pyc and proto/src/health_index/__pycache__/interface.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/notify.cpython-310.pyc and proto/src/health_index/__pycache__/notify.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/y_health.cpython-310.pyc and proto/src/health_index/__pycache__/y_health.cpython-310.pyc differ
+Binary files head/src/health_index/__pycache__/y_history.cpython-310.pyc and proto/src/health_index/__pycache__/y_history.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/base.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/base.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/ccpp.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/ccpp.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/dataframe.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/dataframe.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/indpensim.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/indpensim.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/instrument_drift.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/instrument_drift.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/registry.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/registry.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/steel.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/steel.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/synthetic.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/synthetic.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/tep.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/tep.cpython-310.pyc differ
+Binary files head/src/health_index/adapters/__pycache__/uci_gas_drift.cpython-310.pyc and proto/src/health_index/adapters/__pycache__/uci_gas_drift.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/adapters/ccpp.py proto/src/health_index/adapters/ccpp.py
+--- head/src/health_index/adapters/ccpp.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/adapters/ccpp.py	2026-10-14 03:18:47.761960600 +0800
+@@ -139,7 +139,7 @@
+     n = len(df)
+     g = max(2, int(golden_frac * n))
+     ts = pd.date_range("2010-01-01", periods=n, freq="h")  # 重放索引（非真實時序，見模組 docstring）
+-    golden_mask = np.zeros(n, dtype=bool)
++    golden_mask: np.ndarray = np.zeros(n, dtype=bool)
+     golden_mask[:g] = True
+ 
+     if covert:
+@@ -147,9 +147,9 @@
+         d0 = max(d0, g)  # drift 段不與 golden 重疊
+         Xc, hub = _inject_covert(X, 0, g, d0, n, covert_strength, seed)
+         X = Xc
+-        drift_mask = np.zeros(n, dtype=bool)
++        drift_mask: np.ndarray = np.zeros(n, dtype=bool)
+         drift_mask[d0:n] = True
+-        segment_bounds = ((0, 0, g, "A"), (1, g, d0, "A"), (2, d0, n, "A"))
++        segment_bounds: tuple[tuple[int, int, int, str], ...] = ((0, 0, g, "A"), (1, g, d0, "A"), (2, d0, n, "A"))
+         covert_column: str | None = X_COLUMNS[hub]
+         drift_out: np.ndarray | None = drift_mask
+         name = "ccpp_covert"
+diff -r -u --strip-trailing-cr head/src/health_index/adapters/dataframe.py proto/src/health_index/adapters/dataframe.py
+--- head/src/health_index/adapters/dataframe.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/adapters/dataframe.py	2026-10-14 03:18:47.768894100 +0800
+@@ -85,7 +85,7 @@
+             RuntimeWarning,
+             stacklevel=stacklevel,
+         )
+-        m = np.zeros(n, dtype=bool)
++        m: np.ndarray = np.zeros(n, dtype=bool)
+         m[:min_len] = True
+         return m
+ 
+@@ -183,7 +183,7 @@
+         s, e = int(golden[0]), int(golden[1])
+         if not (0 <= s < e <= n):
+             raise ValueError(f"golden 區間越界 (n={n}): {golden}")
+-        m = np.zeros(n, dtype=bool)
++        m: np.ndarray = np.zeros(n, dtype=bool)
+         m[s:e] = True
+         return m
+     if isinstance(golden, (int, float, np.floating, np.integer)) and not isinstance(golden, bool):
+diff -r -u --strip-trailing-cr head/src/health_index/adapters/steel.py proto/src/health_index/adapters/steel.py
+--- head/src/health_index/adapters/steel.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/adapters/steel.py	2026-10-14 03:18:47.770881800 +0800
+@@ -21,6 +21,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import cast
++
+ import os
+ import re
+ from dataclasses import dataclass
+@@ -138,7 +140,7 @@
+     y = df[Y_COLUMN].to_numpy(dtype=float)
+     n = len(df)
+     g = max(2, int(golden_frac * n))
+-    golden_mask = np.zeros(n, dtype=bool)
++    golden_mask: np.ndarray = np.zeros(n, dtype=bool)
+     golden_mask[:g] = True
+ 
+     if covert:
+@@ -146,8 +148,8 @@
+         Xc, hub = _inject_covert(X, 0, g, d0, n, covert_strength, seed)
+         X = Xc
+         drift_mask: np.ndarray | None = np.zeros(n, dtype=bool)
+-        drift_mask[d0:n] = True
+-        segment_bounds = ((0, 0, g, "A"), (1, g, d0, "A"), (2, d0, n, "A"))
++        cast("np.ndarray", drift_mask)[d0:n] = True
++        segment_bounds: tuple[tuple[int, int, int, str], ...] = ((0, 0, g, "A"), (1, g, d0, "A"), (2, d0, n, "A"))
+         covert_column: str | None = X_COLUMNS[hub]
+         name = "steel_covert"
+     else:
+diff -r -u --strip-trailing-cr head/src/health_index/adapters/tep.py proto/src/health_index/adapters/tep.py
+--- head/src/health_index/adapters/tep.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/adapters/tep.py	2026-10-14 03:18:47.776648500 +0800
+@@ -47,6 +47,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import cast
++
+ import os
+ from dataclasses import dataclass
+ 
+@@ -182,7 +184,7 @@
+             golden_x_seg = X
+         if tag == "drift":  # 打亂 X 部分欄→破壞相關(X 健康)且斷 X→Y 配對(Y 健康)；保各欄邊際(單變數盲)
+             ref = golden_x_seg if time_preserving else golden_x_pool
+-            X = _inject_relationship_drift(X, ref, strength=drift_strength, seed=seed)
++            X = _inject_relationship_drift(X, cast("np.ndarray", ref), strength=drift_strength, seed=seed)  # _PLAN 第一段是 golden
+         blocks_x.append(X)
+         blocks_y.append(y)
+         blocks_gh.append(gh)
+Binary files head/src/health_index/api/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/api/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/api/__pycache__/schemas.cpython-310.pyc and proto/src/health_index/api/__pycache__/schemas.cpython-310.pyc differ
+Binary files head/src/health_index/api/__pycache__/server.cpython-310.pyc and proto/src/health_index/api/__pycache__/server.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/api/server.py proto/src/health_index/api/server.py
+--- head/src/health_index/api/server.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/api/server.py	2026-10-14 03:18:47.781000100 +0800
+@@ -87,6 +87,7 @@
+     """
+     if req.dataset_id not in _DATASETS:
+         raise HTTPException(status_code=404, detail=f"未知資料集: {req.dataset_id}")
++    gt: tep.TEPGroundTruth | syn.SyntheticGroundTruth
+     if req.dataset_id in ("tep", "tep_tp"):
+         # TEP：drift_strength 為注入比例（0–1，打亂變數佔比）；clamp 上界。tep_tp＝保時序（②）
+         ds, gt = tep.generate(
+Binary files head/src/health_index/batch_avm/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/applicability.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/applicability.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/attribution.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/attribution.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/homogeneity.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/homogeneity.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/lifecycle.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/lifecycle.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/mapping.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/mapping.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/quality.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/quality.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/residual.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/residual.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/runner.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/runner.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/selection.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/selection.cpython-310.pyc differ
+Binary files head/src/health_index/batch_avm/__pycache__/whiten.cpython-310.pyc and proto/src/health_index/batch_avm/__pycache__/whiten.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/batch_avm/homogeneity.py proto/src/health_index/batch_avm/homogeneity.py
+--- head/src/health_index/batch_avm/homogeneity.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/batch_avm/homogeneity.py	2026-10-14 03:18:47.781000100 +0800
+@@ -14,6 +14,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Any
++
+ import numpy as np
+ 
+ from ..config import DEFAULT, Config
+@@ -51,7 +53,7 @@
+         raise ValueError(f"cells 長度 {len(labels)} 須等於批數 {len(X)}")
+     alpha = float(alpha if alpha is not None else config.fwer_alpha)
+     uniq = np.unique(labels)
+-    per_cell = [{"cell": str(u), "n": int((labels == u).sum())} for u in uniq]
++    per_cell: list[dict[str, Any]] = [{"cell": str(u), "n": int((labels == u).sum())} for u in uniq]
+     base = {"per_cell": per_cell, "is_advisory": True}
+     if len(uniq) < 2:
+         return {**base, "applicable": False, "warn": False, "p_value": None, "stat": None,
+diff -r -u --strip-trailing-cr head/src/health_index/batch_avm/mapping.py proto/src/health_index/batch_avm/mapping.py
+--- head/src/health_index/batch_avm/mapping.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/batch_avm/mapping.py	2026-10-14 03:18:47.788248800 +0800
+@@ -13,6 +13,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Any
++
+ import warnings
+ from dataclasses import dataclass, field
+ 
+@@ -41,14 +43,14 @@
+     degraded_: bool = False
+     n_golden_: int = 0
+     # fitted objects（fit_batch_model 填入）
+-    ss_: object = None            # 點預測 soft sensor（全資料）
+-    cv_: object = None            # CVPlusConformal（可信帶）
+-    mspc_: object = None          # fresh MSPCModel（X* 域監控）
+-    red_mean_: object = None      # 預投影用標準化（僅 reduced_ 時）
+-    red_std_: object = None
+-    reduce_V_: object = None      # (p_kept, r) 投影矩陣；None＝未降維
+-    homogeneity_: object = None   # 池化 Golden 同質性閘結果（fit 給 cells 時；設計 §8，WARN-only）
+-    ad_: object = None            # G3 正式適用域（leverage + Ŷ 範圍；fit 時建，None=y 範圍退化）
++    ss_: Any = None            # 點預測 soft sensor（全資料）
++    cv_: Any = None            # CVPlusConformal（可信帶）
++    mspc_: Any = None          # fresh MSPCModel（X* 域監控）
++    red_mean_: Any = None      # 預投影用標準化（僅 reduced_ 時）
++    red_std_: Any = None
++    reduce_V_: Any = None      # (p_kept, r) 投影矩陣；None＝未降維
++    homogeneity_: Any = None   # 池化 Golden 同質性閘結果（fit 給 cells 時；設計 §8，WARN-only）
++    ad_: Any = None            # G3 正式適用域（leverage + Ŷ 範圍；fit 時建，None=y 範圍退化）
+ 
+     def _kept(self, Xstar: np.ndarray) -> np.ndarray:
+         X = np.asarray(Xstar, dtype=float)
+diff -r -u --strip-trailing-cr head/src/health_index/batch_avm/selection.py proto/src/health_index/batch_avm/selection.py
+--- head/src/health_index/batch_avm/selection.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/batch_avm/selection.py	2026-10-14 03:18:47.793210200 +0800
+@@ -25,7 +25,7 @@
+ 
+ def _time_mask(frame: pd.DataFrame, start, end) -> np.ndarray:
+     ts = pd.to_datetime(frame[TIMESTAMP])
+-    mask = np.ones(len(frame), dtype=bool)
++    mask: np.ndarray = np.ones(len(frame), dtype=bool)
+     if start is not None:
+         mask &= (ts >= pd.Timestamp(start)).to_numpy()
+     if end is not None:
+diff -r -u --strip-trailing-cr head/src/health_index/batch_avm/whiten.py proto/src/health_index/batch_avm/whiten.py
+--- head/src/health_index/batch_avm/whiten.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/batch_avm/whiten.py	2026-10-14 03:18:47.794637500 +0800
+@@ -15,6 +15,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import cast
++
+ from dataclasses import dataclass
+ 
+ import numpy as np
+@@ -97,7 +99,7 @@
+         aic = len(Y) * np.log(max(s2, 1e-300)) + 2 * p
+         if best is None or aic < best[0]:
+             best = (aic, p, phi)
+-    _aic, order, phi = best
++    _aic, order, phi = cast("tuple[float, int, np.ndarray]", best)  # max_order≥1 時迴圈至少跑一次
+     inn = _innovations(e, order, phi)
+     fin = inn[np.isfinite(inn)]
+     p_after = ljung_box(fin)[1] if len(fin) >= 8 else None
+Binary files head/src/health_index/deploy/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/acceptance.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/acceptance.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/activation.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/activation.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/alarms.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/alarms.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/assets.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/assets.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/bundle.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/bundle.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/candidate_workspace.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/candidate_workspace.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/catalog.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/catalog.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/data_workspace.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/data_workspace.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/demo.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/demo.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/episodes.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/episodes.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/events.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/events.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/filelock.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/filelock.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/fwer_rule.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/fwer_rule.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/ingest.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/ingest.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/lifecycle.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/lifecycle.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/monitor.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/monitor.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/policy.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/policy.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/reentry.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/reentry.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/replay_workspace.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/replay_workspace.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/roi.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/roi.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/runner.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/runner.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/sources.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/sources.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/storage.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/storage.cpython-310.pyc differ
+Binary files head/src/health_index/deploy/__pycache__/workspace_datasets.cpython-310.pyc and proto/src/health_index/deploy/__pycache__/workspace_datasets.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/acceptance.py proto/src/health_index/deploy/acceptance.py
+--- head/src/health_index/deploy/acceptance.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/acceptance.py	2026-10-14 03:18:47.799912600 +0800
+@@ -17,11 +17,16 @@
+ 
+ from __future__ import annotations
+ 
++from typing import TYPE_CHECKING, cast
++
+ from dataclasses import dataclass
+ import warnings
+ 
+ import numpy as np
+ 
++if TYPE_CHECKING:
++    import pandas as pd
++
+ from ..health import HealthIndex
+ from . import activation, fwer_rule
+ from .activation import fpr_lower95, fpr_upper95  # noqa: F401  （對外沿用 acceptance.fpr_upper95 的名稱）
+@@ -632,7 +637,7 @@
+         ysrc = FrameSource(fr, cols, y_value=Y_VALUE, y_timestamp="y_timestamp" if "y_timestamp" in fr else None)
+         yfit = ysrc.y_values_asof(int(fit_idx[-1]) + 1)[fit_idx]
+         if ysrc._available is not None:
+-            avail_all = ysrc._clock.searchsorted(ysrc._available, side="left")
++            avail_all = cast("pd.Index", ysrc._clock).searchsorted(ysrc._available, side="left")  # _available 只在有 _clock 時設定
+             y_available_rows = avail_all[hold_idx]
+         if int(np.isfinite(yfit).sum()) >= max(2, Xfit.shape[1] + 1):  # 同 build_and_save_model 的 n>p 閘
+             from ..y_health import YHealthIndex
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/alarms.py proto/src/health_index/deploy/alarms.py
+--- head/src/health_index/deploy/alarms.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/alarms.py	2026-10-14 03:18:47.805043700 +0800
+@@ -11,7 +11,7 @@
+ 
+ import json
+ from dataclasses import asdict, dataclass, field
+-from typing import Protocol, runtime_checkable
++from typing import Protocol, cast, runtime_checkable
+ 
+ import numpy as np
+ 
+@@ -111,10 +111,10 @@
+         product=bundle.product,
+         window_start=score.start,
+         window_end=score.end,
+-        triggered=score.raw_alarm,
++        triggered=cast("bool", score.raw_alarm),  # unavailable 已在上方提早返回
+         persisted=score.persisted_alarm,
+         consecutive=score.consecutive,
+-        health_index=round(score.health_index, 4),
++        health_index=round(cast("float", score.health_index), 4),
+         layer_unhealthy=layer_bad,
+         top_contributors=top,
+         p_values=score.fwer,
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/bundle.py proto/src/health_index/deploy/bundle.py
+--- head/src/health_index/deploy/bundle.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/bundle.py	2026-10-14 03:18:47.805043700 +0800
+@@ -9,6 +9,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Any
++
+ import platform
+ import hashlib
+ import json
+@@ -63,7 +65,7 @@
+     fingerprint_hi: float
+     fingerprint_sub: dict[str, float]
+     versions: dict[str, str] = field(default_factory=_versions)
+-    y_health: object | None = None
++    y_health: Any = None  # YHealthIndex | None（fit 後的軟量測物件）
+     compute_fwer: bool = True
+     y_reference: tuple[float, float] | None = None
+     fingerprint_y: np.ndarray | None = None
+@@ -113,7 +115,7 @@
+     *,
+     golden: np.ndarray,
+     created_at: str,
+-    y_health: object | None = None,
++    y_health: Any = None,
+     window: int | None = None,
+     compute_fwer: bool = True,
+     n_fingerprint: int = 20,
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/demo.py proto/src/health_index/deploy/demo.py
+--- head/src/health_index/deploy/demo.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/demo.py	2026-10-14 03:18:47.811526700 +0800
+@@ -8,6 +8,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Any, cast
++
+ import glob
+ import hashlib
+ import json
+@@ -139,7 +141,7 @@
+     if isinstance(spec, dict) and "segments" in spec:
+         ds, gt = registry.build(name, **build_kwargs)
+         n = len(ds.frame)
+-        mask = np.zeros(n, dtype=bool)
++        mask: np.ndarray = np.zeros(n, dtype=bool)
+         by_id = {s.id: s for s in gt.segments}
+         for sid in spec["segments"]:
+             seg = by_id.get(int(sid))
+@@ -620,7 +622,7 @@
+     ts_col = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None  # wall-clock（對齊 DCS/historian）
+     gy_mu = gy_sd = None  # 增量8：golden 期預測品質 Ŷ 基準（供 Ŷ 水準漂移 z）
+     if yh is not None and getattr(bundle, "y_reference", None) is not None:
+-        gy_mu, gy_sd = bundle.y_reference
++        gy_mu, gy_sd = cast("tuple[float, float]", bundle.y_reference)
+     points = []
+     excluded = []
+     # P1-2：每段第一列的時間（待辦記錄異常所在段從何時開始；監控設計 §7.3）
+@@ -1000,7 +1002,7 @@
+     out: list[dict] = []
+     for p in sorted(glob.glob(os.path.join(models_dir, "*.joblib"))):
+         product = os.path.splitext(os.path.basename(p))[0]
+-        rec = {"product": product, "bundle_path": p, "health": None, "alarm": None, "status": "unknown"}
++        rec: dict[str, Any] = {"product": product, "bundle_path": p, "health": None, "alarm": None, "status": "unknown"}
+         try:
+             b = load(p)
+             ds, gt = registry.build(product)
+@@ -1366,9 +1368,9 @@
+     if os.path.exists(path):  # P0-4：絕不覆寫已存在的模型檔（可能是舊登錄或備份還原要用的那一份）
+         return _artifact_exists(process_id, stem)
+     try:
+-        report, bundle = acceptance_from_dataset(dataset, holdout_frac=holdout_frac, window=int(window),
+-                                                 features=features, golden=garg, policy=policy,
+-                                                 created_at=at, product=stem, return_bundle=True)
++        report, bundle = cast("tuple[Any, Any]", acceptance_from_dataset(
++            dataset, holdout_frac=holdout_frac, window=int(window), features=features, golden=garg, policy=policy,
++            created_at=at, product=stem, return_bundle=True))  # return_bundle=True 一定回傳 (report, bundle)
+         acc = _acceptance_dict(report)
+     except (ValueError, RuntimeError) as exc:
+         return {"saved": False, "acceptance": {"available": False, "error": str(exc)},
+@@ -1384,8 +1386,8 @@
+         bundle.applicable_products = list(provenance["applicable_products"])
+         bundle.provenance = provenance
+     save(bundle, path)  # Save the exact accepted artifact; never refit on holdout.
+-    rows = bundle.training_rows
+-    m = {"bundle_path": path, "product": stem, "golden_range": [rows[0], rows[-1] + 1],
++    rows = cast("list[int]", bundle.training_rows)  # acceptance_from_dataset 一定設定（acceptance.py training_rows=）
++    m: dict[str, Any] = {"bundle_path": path, "product": stem, "golden_range": [rows[0], rows[-1] + 1],
+          "n_golden": len(rows), "fingerprint_hi": bundle.fingerprint_hi,
+          "has_y_health": bundle.y_health is not None, "x_columns": list(bundle.x_columns), "window": bundle.window}
+     rec = store.record_build(process_id, path=f"{stem}.joblib", dataset=dataset, golden_range=m["golden_range"],
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/runner.py proto/src/health_index/deploy/runner.py
+--- head/src/health_index/deploy/runner.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/runner.py	2026-10-14 03:18:47.817849000 +0800
+@@ -10,6 +10,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import cast
++
+ import json
+ import hashlib
+ import os
+@@ -161,6 +163,7 @@
+                                    status="unavailable", reasons=[reason], model_version=bundle.created_at))
+             cur += st
+             continue
++        r = cast("dict", r)  # reason 為空 ⇔ hi.score 已成功回傳
+         raw = bool(r["alarm"])
+         cons = cons + 1 if raw else 0
+         out.append(
+diff -r -u --strip-trailing-cr head/src/health_index/deploy/sources.py proto/src/health_index/deploy/sources.py
+--- head/src/health_index/deploy/sources.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/deploy/sources.py	2026-10-14 03:18:47.823623200 +0800
+@@ -9,7 +9,7 @@
+ 
+ from __future__ import annotations
+ 
+-from typing import Protocol, runtime_checkable
++from typing import TYPE_CHECKING, Protocol, runtime_checkable
+ import hashlib
+ import math
+ 
+@@ -18,6 +18,9 @@
+ 
+ from ..preprocess.temporal import same_clock, time_index
+ 
++if TYPE_CHECKING:
++    from ..adapters.base import GroundTruth
++
+ 
+ @runtime_checkable
+ class DataSource(Protocol):
+@@ -271,7 +274,7 @@
+     return ids.astype(int)
+ 
+ 
+-def replay_from_dataset(name: str, **build_kwargs) -> tuple[FrameSource, "GroundTruth"]:  # noqa: F821
++def replay_from_dataset(name: str, **build_kwargs) -> tuple[FrameSource, GroundTruth]:
+     """便利：用 registry 建公開資料集 → FrameSource（線上模擬重放源）+ 其 GroundTruth（demo 標記用）。
+ 
+     回傳 GroundTruth 供 UI 標示「哪段是 golden、哪段是已知 drift」以對照健康指標時間線。
+Binary files head/src/health_index/detectors/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/batch_dtw.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/batch_dtw.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/conformal_cv.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/conformal_cv.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/dqi_x.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/dqi_x.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/drift.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/drift.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/highdim.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/highdim.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/mspc.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/mspc.cpython-310.pyc differ
+Binary files head/src/health_index/detectors/__pycache__/soft_sensor.cpython-310.pyc and proto/src/health_index/detectors/__pycache__/soft_sensor.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/detectors/conformal_cv.py proto/src/health_index/detectors/conformal_cv.py
+--- head/src/health_index/detectors/conformal_cv.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/detectors/conformal_cv.py	2026-10-14 03:18:48.040903900 +0800
+@@ -73,22 +73,22 @@
+         if not self._available:
+             self.cv_resid_ = None
+             return self
+-        fold_of = np.arange(n) % K  # 確定性折分配（無 RNG，Rule 5）
++        fold_of = np.arange(n) % K  # type: ignore[var-annotated]  # numpy 型別描述推不出 dtype（第三方 stub）；確定性折分配（無 RNG，Rule 5）
+         self.fold_of_ = fold_of
+         self.models_: list = []
+-        resid = np.empty(n, dtype=float)
+-        resid_signed = np.empty(n, dtype=float)
++        resid = np.empty(n, dtype=float)  # type: ignore[var-annotated]  # 同上
++        resid_signed = np.empty(n, dtype=float)  # type: ignore[var-annotated]  # 同上
+         for k in range(K):
+             te = np.where(fold_of == k)[0]
+             trn = np.where(fold_of != k)[0]
+-            model = make_estimator().fit(X[trn], y[trn])
++            model = make_estimator().fit(X[trn], y[trn])  # type: ignore[attr-defined]  # make_estimator 標 Callable[[], object]；實際回傳 sklearn 估計器
+             self.models_.append(model)
+             pred = np.asarray(model.predict(X[te]), dtype=float).ravel()
+             resid_signed[te] = y[te] - pred
+             resid[te] = np.abs(y[te] - pred)
+         self.cv_resid_ = resid
+         self.cv_resid_signed_ = resid_signed  # out-of-fold **有號**殘差（殘差漂移監控的誠實 null）
+-        self.full_model_ = make_estimator().fit(X, y)  # 點預測用全資料模型
++        self.full_model_ = make_estimator().fit(X, y)  # type: ignore[attr-defined]  # 同上；點預測用全資料模型
+         self._n = n
+         return self
+ 
+@@ -120,7 +120,7 @@
+             [np.asarray(m.predict(X), dtype=float).ravel() for m in self.models_], axis=0
+         )
+         mu_i = fold_pred[self.fold_of_, :]  # (n, n_test)：列 i 用其所屬 fold 的模型
+-        R = self.cv_resid_[:, None]         # (n, 1)
++        R = self.cv_resid_[:, None]         # type: ignore[index]  # 上方 if not self.available: raise 保證 cv_resid_ 不是 None；(n, 1)
+         lower_vals = mu_i - R                # {μ_{-k(i)}(x) − R_i}
+         upper_vals = mu_i + R                # {μ_{-k(i)}(x) + R_i}
+         k_hi = min(max(int(np.ceil((1.0 - alpha) * (n + 1))), 1), n)  # 第 k_hi 小
+diff -r -u --strip-trailing-cr head/src/health_index/detectors/dqi_x.py proto/src/health_index/detectors/dqi_x.py
+--- head/src/health_index/detectors/dqi_x.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/detectors/dqi_x.py	2026-10-14 03:18:48.050659900 +0800
+@@ -61,9 +61,9 @@
+         low, high = bounds
+         valid &= ~((X < low) | (X > high)).any(axis=1)
+     if frozen_window and frozen_window >= 2 and n >= frozen_window:
+-        same_as_prev = np.zeros(n, dtype=bool)
++        same_as_prev = np.zeros(n, dtype=bool)  # type: ignore[var-annotated]  # numpy 型別描述推不出 dtype（第三方 stub）
+         same_as_prev[1:] = (X[1:] == X[:-1]).all(axis=1)
+-        run = np.zeros(n, dtype=int)
++        run = np.zeros(n, dtype=int)  # type: ignore[var-annotated]  # 同上
+         for i in range(1, n):  # 連續「與前列相同」的長度；L 個相同樣本 → run 峰值 L-1
+             run[i] = run[i - 1] + 1 if same_as_prev[i] else 0
+         valid &= run < (frozen_window - 1)  # 連續 frozen_window 個相同樣本即觸發
+diff -r -u --strip-trailing-cr head/src/health_index/detectors/drift.py proto/src/health_index/detectors/drift.py
+--- head/src/health_index/detectors/drift.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/detectors/drift.py	2026-10-14 03:18:48.059706500 +0800
+@@ -206,7 +206,7 @@
+         out = 0.0
+         for j in range(self.Sg_.shape[1]):
+             edges = np.quantile(self.Sg_[:, j], np.linspace(0, 1, bins + 1))
+-            edges[0], edges[-1] = -np.inf, np.inf
++            edges[0], edges[-1] = -np.inf, np.inf  # type: ignore[index]  # np.quantile 傳入陣列時回傳陣列；stub 判成純量
+             pg = np.histogram(self.Sg_[:, j], edges)[0] / len(self.Sg_) + 1e-6
+             pn = np.histogram(Sn[:, j], edges)[0] / len(Sn) + 1e-6
+             out = max(out, float(np.sum((pn - pg) * np.log(pn / pg))))
+diff -r -u --strip-trailing-cr head/src/health_index/health.py proto/src/health_index/health.py
+--- head/src/health_index/health.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/health.py	2026-10-14 03:18:48.070776900 +0800
+@@ -293,8 +293,8 @@
+         X = np.asarray(X, dtype=float)
+         cal = self._fwer_cal_
+         # L1：離域比例（permutation 兩樣本；calib vs X 可交換 → 校準）
+-        out_x = (~self._fwer_dqi_.is_inlier(X)).astype(float)
+-        out_c = (~self._fwer_dqi_.is_inlier(cal)).astype(float)
++        out_x = (~self._fwer_dqi_.is_inlier(X)).astype(float)  # type: ignore[var-annotated]  # numpy 型別描述推不出 dtype（第三方 stub）
++        out_c = (~self._fwer_dqi_.is_inlier(cal)).astype(float)  # type: ignore[var-annotated]  # 同上
+         p1 = self._perm_two_sample(out_c, out_x)
+         # L2：每樣本 SPE 均值（連續統計量；隱性飄移主訊號）
+         spe_x = self._fwer_mspc_.spe(X)
+diff -r -u --strip-trailing-cr head/src/health_index/notify.py proto/src/health_index/notify.py
+--- head/src/health_index/notify.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/notify.py	2026-10-14 03:18:47.880823300 +0800
+@@ -14,6 +14,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import cast
++
+ from dataclasses import dataclass
+ 
+ # 優先規則（數字小＝優先高）：G1 已確認真實偏離 > G2 其 X 歸因 > G3 Ŷ 可信度警訊。
+@@ -63,8 +65,8 @@
+                 cause=cause, summary=f"批 {batch_index}：{cause}。已確認真實偏離，請確認製程。{cross}",
+                 co_fired=co, batch_index=batch_index))
+         else:  # G3
+-            xp = g3.get("top_param")
+-            reason = g3.get("reason") or ""
++            xp = cast("dict", g3).get("top_param")
++            reason = cast("dict", g3).get("reason") or ""
+             cause = f"越域參數 {xp}（{reason}）" if reason else f"越域參數 {xp}"
+             out.append(Notification(
+                 goal="G3", priority=PRECEDENCE["G3"], subject="虛擬量測 Ŷ 越出模型適用域（G3）",
+Binary files head/src/health_index/preprocess/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/preprocess/__pycache__/align.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/align.cpython-310.pyc differ
+Binary files head/src/health_index/preprocess/__pycache__/batch_features.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/batch_features.cpython-310.pyc differ
+Binary files head/src/health_index/preprocess/__pycache__/features.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/features.cpython-310.pyc differ
+Binary files head/src/health_index/preprocess/__pycache__/segment.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/segment.cpython-310.pyc differ
+Binary files head/src/health_index/preprocess/__pycache__/temporal.cpython-310.pyc and proto/src/health_index/preprocess/__pycache__/temporal.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/preprocess/features.py proto/src/health_index/preprocess/features.py
+--- head/src/health_index/preprocess/features.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/preprocess/features.py	2026-10-14 03:18:47.917044600 +0800
+@@ -115,8 +115,8 @@
+     if method == "wavelet":
+         if n < config.seg_min_len:
+             return []
+-        e = _wavelet_hf_energy(X, config.seg_wavelet)
+-        return _cpd_steady_segments(X, e.reshape(-1, 1), config)  # PELT on 高頻能量（振盪/高頻暫態）
++        e = _wavelet_hf_energy(X, config.seg_wavelet)  # type: ignore[assignment]  # 與 trim 分支的 e（int）同名；兩分支各自 return，不會混用
++        return _cpd_steady_segments(X, e.reshape(-1, 1), config)  # type: ignore[attr-defined]  # 同上：此分支的 e 是陣列；PELT on 高頻能量（振盪/高頻暫態）
+     raise ValueError(f"未知 method={method!r}（支援 'trim'|'ssd'|'wavelet'）")
+ 
+ 
+diff -r -u --strip-trailing-cr head/src/health_index/preprocess/segment.py proto/src/health_index/preprocess/segment.py
+--- head/src/health_index/preprocess/segment.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/preprocess/segment.py	2026-10-14 03:18:47.825089600 +0800
+@@ -31,7 +31,7 @@
+ def add_campaign_ids(grade: pd.Series) -> np.ndarray:
+     """由 grade_label 連續段給 campaign_id（每次切換產品 +1，從 0 起）。"""
+     g = grade.to_numpy()
+-    change = np.empty(len(g), dtype=bool)
++    change: np.ndarray = np.empty(len(g), dtype=bool)
+     change[0] = True
+     change[1:] = g[1:] != g[:-1]
+     return np.cumsum(change) - 1
+@@ -75,7 +75,7 @@
+ 
+     Args: Xs: 已標準化的 (n,p)；s,e: 段邊界 [s,e)。Returns: 漂移量級（≥0），與 ``golden_auto_ramp_max`` 同尺度。
+     """
+-    t = np.arange(e - s, dtype=float)
++    t: np.ndarray = np.arange(e - s, dtype=float)
+     tc = t - t.mean()
+     slopes = (Xs[s:e] * tc[:, None]).sum(axis=0) / ((tc * tc).sum() + 1e-9)
+     return float(np.mean(np.abs(slopes) * (e - s)))
+@@ -112,7 +112,7 @@
+     cid = add_campaign_ids(fr[GRADE_LABEL])
+     fr[CAMPAIGN_ID] = cid
+ 
+-    mode = np.full(n, Mode.STEADY.value, dtype=object)
++    mode: np.ndarray = np.full(n, Mode.STEADY.value, dtype=object)
+     starts = np.flatnonzero(np.concatenate(([True], cid[1:] != cid[:-1])))
+     ends = np.append(starts[1:], n)  # 每個 campaign 的 exclusive 結尾
+     w = config.transition_width
+Binary files head/src/health_index/validation/__pycache__/__init__.cpython-310.pyc and proto/src/health_index/validation/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/src/health_index/validation/__pycache__/benchmark.cpython-310.pyc and proto/src/health_index/validation/__pycache__/benchmark.cpython-310.pyc differ
+Binary files head/src/health_index/validation/__pycache__/crossval.cpython-310.pyc and proto/src/health_index/validation/__pycache__/crossval.cpython-310.pyc differ
+Binary files head/src/health_index/validation/__pycache__/cv_harness.cpython-310.pyc and proto/src/health_index/validation/__pycache__/cv_harness.cpython-310.pyc differ
+Binary files head/src/health_index/validation/__pycache__/real_set.cpython-310.pyc and proto/src/health_index/validation/__pycache__/real_set.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/src/health_index/validation/benchmark.py proto/src/health_index/validation/benchmark.py
+--- head/src/health_index/validation/benchmark.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/validation/benchmark.py	2026-10-14 03:18:48.072385800 +0800
+@@ -149,7 +149,7 @@
+         golden_healthy=bool(gh > golden_health_min),
+         drift_caught=drift_caught,
+         spc_blind_on_drift=spc_blind,
+-        clean_not_flagged=None if clean_seg is None else bool(ch > golden_health_min and not cfw),
++        clean_not_flagged=None if clean_seg is None else bool(ch > golden_health_min and not cfw),  # type: ignore[operator]  # ch 為 None ⇔ clean_seg 為 None，此處已先判斷
+     )
+ 
+ 
+diff -r -u --strip-trailing-cr head/src/health_index/validation/cv_harness.py proto/src/health_index/validation/cv_harness.py
+--- head/src/health_index/validation/cv_harness.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/src/health_index/validation/cv_harness.py	2026-10-14 03:18:47.832743100 +0800
+@@ -21,7 +21,7 @@
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, field
+-from typing import Callable
++from typing import Any, Callable, cast
+ 
+ import numpy as np
+ 
+@@ -60,13 +60,13 @@
+     if r <= 0:
+         return np.arange(n)
+     mult = _MULTS[(r - 1) % len(_MULTS)]
+-    key = (np.arange(n, dtype=np.int64) * mult) % _HASH_P
++    key: np.ndarray = (np.arange(n, dtype=np.int64) * mult) % _HASH_P
+     return np.argsort(key, kind="stable")  # argsort 恆為合法排列（ties 以 stable 確定性打破）
+ 
+ 
+ def _fold_of(n: int, k: int, r: int) -> np.ndarray:
+     """第 r 個確定性折分割：以排列 _perm(n,r) 打散後按位置取模 → 不同 r 得不同分割（非只重命名）。"""
+-    fold = np.empty(n, dtype=int)
++    fold: np.ndarray = np.empty(n, dtype=int)
+     fold[_perm(n, r)] = np.arange(n) % k
+     return fold
+ 
+@@ -75,14 +75,14 @@
+     """單一折分割的 out-of-fold 有號殘差（每點由**未見它**的折模型預測）。"""
+     n = len(y)
+     fold = _fold_of(n, k, r)
+-    resid = np.empty(n, dtype=float)
++    resid: np.ndarray = np.empty(n, dtype=float)
+     for f in range(k):
+         te = np.where(fold == f)[0]
+         trn = np.where(fold != f)[0]
+         if len(te) == 0 or len(trn) == 0:
+             resid[te] = np.nan
+             continue
+-        model = make_estimator().fit(X[trn], y[trn])
++        model = cast("Any", make_estimator()).fit(X[trn], y[trn])  # Factory 回傳具 fit/predict 的估計器
+         pred = np.asarray(model.predict(X[te]), dtype=float).ravel()
+         resid[te] = y[te] - pred
+     return resid
+@@ -190,7 +190,7 @@
+         inner = compare_models(candidates, X[trn], y[trn], k=inner_k, repeats=repeats, config=config)
+         sel = inner["best"]
+         counts[sel] += 1
+-        model = candidates[sel]().fit(X[trn], y[trn])                 # refit 選中者於外折 train 全量
++        model = cast("Any", candidates[sel]()).fit(X[trn], y[trn])                 # refit 選中者於外折 train 全量
+         pred = np.asarray(model.predict(X[te]), dtype=float).ravel()
+         resid = y[te] - pred
+         pool.append(resid)

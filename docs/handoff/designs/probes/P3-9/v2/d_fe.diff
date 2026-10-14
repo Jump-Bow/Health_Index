@@ -1,0 +1,128 @@
+Binary files head/frontend/__pycache__/__init__.cpython-310.pyc and proto/frontend/__pycache__/__init__.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/api_sources.cpython-310.pyc and proto/frontend/__pycache__/api_sources.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/batch_analysis.cpython-310.pyc and proto/frontend/__pycache__/batch_analysis.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/batch_onboarding.cpython-310.pyc and proto/frontend/__pycache__/batch_onboarding.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/batch_wizard.cpython-310.pyc and proto/frontend/__pycache__/batch_wizard.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/candidate_workspace.cpython-310.pyc and proto/frontend/__pycache__/candidate_workspace.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/data_sources.cpython-310.pyc and proto/frontend/__pycache__/data_sources.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/data_workspace.cpython-310.pyc and proto/frontend/__pycache__/data_workspace.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/demo_app.cpython-310.pyc and proto/frontend/__pycache__/demo_app.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/fleet.cpython-310.pyc and proto/frontend/__pycache__/fleet.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/replay_workspace.cpython-310.pyc and proto/frontend/__pycache__/replay_workspace.cpython-310.pyc differ
+Binary files head/frontend/__pycache__/workbench.cpython-310.pyc and proto/frontend/__pycache__/workbench.cpython-310.pyc differ
+diff -r -u --strip-trailing-cr head/frontend/batch_analysis.py proto/frontend/batch_analysis.py
+--- head/frontend/batch_analysis.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/batch_analysis.py	2026-10-14 03:18:47.849140400 +0800
+@@ -21,8 +21,8 @@
+ try:
+     from frontend import batch_wizard as bw, workbench as wb
+ except ImportError:
+-    import batch_wizard as bw
+-    import workbench as wb
++    import batch_wizard as bw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+ 
+ 
+ LIMITATIONS = ('歷史分析，尚未發布現場。示範資料只能用於操作與方法檢查，不能證明現場偵測效能；'
+diff -r -u --strip-trailing-cr head/frontend/batch_onboarding.py proto/frontend/batch_onboarding.py
+--- head/frontend/batch_onboarding.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/batch_onboarding.py	2026-10-14 03:18:47.849140400 +0800
+@@ -9,11 +9,11 @@
+ try:
+     from frontend import batch_wizard as bw, batch_analysis as archive, workbench as wb
+ except ImportError:
+-    import batch_wizard as bw
+-    import batch_analysis as archive
+-    import workbench as wb
++    import batch_wizard as bw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import batch_analysis as archive  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+ 
+-_PROPOSALS = {}
++_PROPOSALS: dict = {}
+ _SOURCES = ('tep_fleet', 'tep', 'tep_tp')
+ 
+ 
+diff -r -u --strip-trailing-cr head/frontend/batch_wizard.py proto/frontend/batch_wizard.py
+--- head/frontend/batch_wizard.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/batch_wizard.py	2026-10-14 03:18:47.860934800 +0800
+@@ -23,7 +23,7 @@
+ try:
+     from frontend import workbench as wb
+ except ImportError:
+-    import workbench as wb
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+ 
+ from health_index.adapters import registry
+ from health_index.batch_avm.attribution import domain_exit_attribution, y_event_attribution
+@@ -169,7 +169,7 @@
+         raise ValueError('請先選擇製程參數')
+     suggested, excluded = [], {}
+     for i in sorted(set(selected or [])):
+-        s, e = _trim_span(*c['spans'][i], float(trim_pct) / 100.0)
++        s, e = _trim_span(*c['spans'][i], float(trim_pct) / 100.0)  # type: ignore[call-arg]  # mypy 把 *Any 視為佔滿位置參數（誤判）
+         X = c['X'][s:e][:, cols]
+         if not np.isfinite(X).all():
+             excluded[i] = '有效 X 含缺值或非有限值'
+diff -r -u --strip-trailing-cr head/frontend/candidate_workspace.py proto/frontend/candidate_workspace.py
+--- head/frontend/candidate_workspace.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/candidate_workspace.py	2026-10-14 03:18:47.869457500 +0800
+@@ -13,7 +13,7 @@
+ try:
+     from frontend import workbench as wb
+ except ImportError:
+-    import workbench as wb
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+ 
+ 
+ def field(label, component, hint=None):
+diff -r -u --strip-trailing-cr head/frontend/data_workspace.py proto/frontend/data_workspace.py
+--- head/frontend/data_workspace.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/data_workspace.py	2026-10-14 03:18:47.880823300 +0800
+@@ -26,9 +26,9 @@
+     from frontend import replay_workspace as rw
+     from frontend import api_sources as api
+ except ImportError:
+-    import workbench as wb
+-    import candidate_workspace as cw
+-    import replay_workspace as rw
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import candidate_workspace as cw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import replay_workspace as rw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+     import api_sources as api  # type: ignore[no-redef]
+ 
+ 
+diff -r -u --strip-trailing-cr head/frontend/demo_app.py proto/frontend/demo_app.py
+--- head/frontend/demo_app.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/frontend/demo_app.py	2026-10-14 03:18:48.008601000 +0800
+@@ -41,12 +41,12 @@
+     from frontend import data_sources as _ds
+     from frontend import api_sources as _api
+ except ImportError:
+-    import batch_wizard as _bw
+-    import fleet as _fleet
+-    import workbench as wb
+-    import batch_onboarding as _bq
+-    import batch_analysis as _ba
+-    import data_workspace as _dw
++    import batch_wizard as _bw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import fleet as _fleet  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import workbench as wb  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import batch_onboarding as _bq  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import batch_analysis as _ba  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
++    import data_workspace as _dw  # type: ignore[no-redef]  # script 直跑的備援 import（與套件 import 同名）；mypy 無法表達
+     import data_sources as _ds  # type: ignore[no-redef]  # 與上一行同一種寫法（script 直跑）；只為不新增型別關卡錯誤
+     import api_sources as _api  # type: ignore[no-redef]
+ 
+@@ -3121,9 +3121,9 @@
+     for p in shown:
+         tr = v["traces"][p]
+         fig.add_trace(go.Scatter(x=tr["x"], y=tr["v"], mode="lines", name=p, line={"width": 1}))
+-    for s, e in v["golden"]["runs"]:
++    for s, e in v["golden"]["runs"]:  # type: ignore[misc]  # 與上方 except ... as e 同名；except 結束時 e 已被刪除，這裡重新指定不影響
+         fig.add_vrect(x0=s, x1=e, fillcolor="rgba(16,185,129,0.10)", line_width=0)
+-    for s, e in v["query"]["segments"]:
++    for s, e in v["query"]["segments"]:  # type: ignore[misc]  # 與上方 except ... as e 同名；except 結束時 e 已被刪除，這裡重新指定不影響
+         fig.add_vrect(x0=s, x1=e, fillcolor="rgba(99,102,241,0.12)", line_width=0)
+     fig.update_layout(height=300, margin={"l": 44, "r": 10, "t": 30, "b": 28},
+                       title=f"參數 trace（綠帶=golden、紫帶=比較區段；顯示前 {len(shown)}/{len(v['params'])} 參數）",

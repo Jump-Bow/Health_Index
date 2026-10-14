@@ -1,0 +1,179 @@
+{
+ "epochs": [
+  {
+   "seq": 1,
+   "model": "synthetic__v1",
+   "start_row": 0,
+   "reason": "first",
+   "chain": "fe6812"
+  },
+  {
+   "seq": 2,
+   "model": "synthetic__v2",
+   "start_row": 200,
+   "reason": "model_changed",
+   "chain": "fe6812"
+  }
+ ],
+ "period_event": [
+  [
+   150,
+   "synthetic__v1",
+   "pending",
+   true
+  ],
+  [
+   160,
+   "synthetic__v1",
+   "alarm",
+   true
+  ],
+  [
+   170,
+   "synthetic__v1",
+   "alarm",
+   true
+  ],
+  [
+   180,
+   "synthetic__v1",
+   "alarm",
+   true
+  ],
+  [
+   190,
+   "synthetic__v1",
+   "alarm",
+   true
+  ],
+  [
+   200,
+   "synthetic__v2",
+   "alarm",
+   true
+  ],
+  [
+   210,
+   "synthetic__v2",
+   "alarm",
+   true
+  ],
+  [
+   220,
+   "synthetic__v2",
+   "alarm",
+   true
+  ],
+  [
+   230,
+   "synthetic__v2",
+   "alarm",
+   true
+  ],
+  [
+   240,
+   "synthetic__v2",
+   "alarm",
+   true
+  ],
+  [
+   250,
+   "synthetic__v2",
+   "alarm",
+   true
+  ]
+ ],
+ "period_by_model_single_scored": {
+  "synthetic__v1": [
+   5,
+   5
+  ],
+  "synthetic__v2": [
+   6,
+   6
+  ]
+ },
+ "stored_vs_replay": {
+  "synthetic__v1": {
+   "n": 20,
+   "raw_equal": true,
+   "status_equal_except_count": 0
+  },
+  "synthetic__v2": {
+   "n": 20,
+   "raw_equal": true,
+   "status_equal_except_count": 0
+  }
+ },
+ "point_event": [
+  [
+   190,
+   "synthetic__v1",
+   "alarm",
+   true
+  ],
+  [
+   200,
+   "synthetic__v2",
+   "alarm",
+   true
+  ]
+ ],
+ "after_rebase_epochs": [
+  {
+   "seq": 1,
+   "model": "synthetic__v1",
+   "start_row": 0,
+   "reason": "first",
+   "chain": "fe6812"
+  },
+  {
+   "seq": 2,
+   "model": "synthetic__v2",
+   "start_row": 200,
+   "reason": "model_changed",
+   "chain": "fe6812"
+  },
+  {
+   "seq": 3,
+   "model": "synthetic__v2",
+   "start_row": 0,
+   "reason": "stream_changed",
+   "chain": "d3e48b"
+  }
+ ],
+ "after_rebase_event_windows": [
+  [
+   "d3e48b",
+   "synthetic__v2"
+  ],
+  [
+   "fe6812",
+   "synthetic__v1"
+  ],
+  [
+   "fe6812",
+   "synthetic__v2"
+  ]
+ ],
+ "after_rebase_counts_by_chain": {
+  "d3e48b": 10,
+  "fe6812": 11
+ },
+ "line_view_chain": "d3e48b",
+ "line_view_points_in_event": 10,
+ "body_bytes": {
+  "healthy": [
+   925,
+   932
+  ],
+  "pending": [
+   1265,
+   1267
+  ],
+  "alarm": [
+   1263,
+   1268
+  ]
+ }
+}

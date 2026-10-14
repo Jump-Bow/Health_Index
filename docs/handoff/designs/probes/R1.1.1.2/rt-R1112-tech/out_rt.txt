@@ -1,0 +1,68 @@
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[col] = X[:, j]
+  frame[Y_VALUE] = y_value
+  frame[Y_TIMESTAMP] = y_ts.to_numpy()
+== synthetic: n=1500 p=10 golden=300 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=1 top=[1, 1, 1, 1] | L(fit half) max=1 top=[1, 1, 1, 1] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 20), half-L (0, 20)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 2)
+== synthetic_pgn: n=400 p=128 golden=80 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=1 top=[1, 1, 1, 1] | L(fit half) max=1 top=[1, 1, 1, 1] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 5), half-L (0, 5)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 0)
+== tep_tp: n=4200 p=22 golden=3000 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=1 top=[1, 1, 1, 1] | L(fit half) max=1 top=[1, 1, 1, 1] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 20), half-L (0, 20)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 25)
+== tep_fleet: n=3600 p=22 golden=1200 contiguous_runs_in_golden=2 machines(n,switches)=(2, 1)
+   L(golden full) max=1 top=[1, 1, 1, 1] | L(fit half) max=1 top=[1, 1, 1, 1] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 40), half-L (0, 40)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 10)
+== uci_gas_drift: n=13910 p=128 golden=445 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=1 top=[1, 1, 1, 1] | L(fit half) max=1 top=[1, 1, 1, 1] not_applicable(half)=0
+   after-golden windows flagged: full-L (1, 224), half-L (1, 224)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 3)
+== ccpp: n=9568 p=4 golden=3827 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=2 top=[2, 2, 2, 2] | L(fit half) max=2 top=[1, 1, 2, 2] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 95), half-L (0, 95)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 31)
+== ccpp_covert: n=9568 p=4 golden=3827 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=2 top=[2, 2, 2, 2] | L(fit half) max=2 top=[1, 1, 2, 2] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 95), half-L (0, 95)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 31)
+== steel: n=35040 p=4 golden=14016 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=92 top=[53, 53, 57, 92] | L(fit half) max=92 top=[53, 53, 57, 92] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 350), half-L (0, 350)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 116)
+== steel_covert: n=35040 p=4 golden=14016 contiguous_runs_in_golden=1 machines(n,switches)=None
+   L(golden full) max=92 top=[53, 53, 57, 92] | L(fit half) max=92 top=[53, 53, 57, 92] not_applicable(half)=0
+   after-golden windows flagged: full-L (0, 350), half-L (0, 350)
+   inside holdout (2nd half of golden) windows flagged with half-L: (0, 116)

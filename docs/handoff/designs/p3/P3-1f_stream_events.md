@@ -1,6 +1,6 @@
 # P3-1-f 自動監控收資料期間的已知事件：設計（修訂稿，依兩位獨立紅隊意見）
 
-- 日期：2026-10-14。來源：`docs/handoff/designs/p3/P3-1_known_events.md`（以下稱「核心設計」）§2.2、§5「P3-1-f（選做）」列、§9 Q4、§10.1；使用者 2026-10-14 回覆 P3-1-Q4（`decisions_log.md`「使用者回覆（2026-10-14，P3 照建議後仍待提供的事實）」）：真實產線之後用 API 串接 → 改選 **(b) 核心 4 批＋P3-1-f**，f 動工前補設計（就是本檔）；P3-1-g 不做。
+- 日期：2026-10-14。來源：`docs/handoff/designs/p3/P3-1_known_events.md`（以下稱「核心設計」）§2.2、§5「P3-1-f（選做）」列、§9 Q4、§10.1；使用者 2026-10-14 回覆 P3-1-Q4（`decisions_log.md`「使用者回覆（2026-10-14，P3 照建議後仍待提供的事實）」）：真實產線之後用 API 串接 → 改選 **(b) 核心 4 批＋P3-1-f**，f 動工前補設計（就是本檔）；P3-1-g 不做（之後：已由 2026-10-14 Q-f0 選 (c) 取代——g 改成 f 做完後再問，`pending_decisions.md` H1）。
 - 基準程式：分支 `fix/p0-2026-10` @ **HEAD `1c55e9a`**（含 P1-6 B，`e6e693b`）。文中「路徑:函式（L…）」一律以 `1c55e9a` 為準；行號只供參考，以函式名定位。工作樹另有未 commit 的 13a 改動（`frontend/`、`src/.../data_workspace.py`），與本設計無交集。
 - 核心設計的 a、b1、b2、e 都**還沒有程式**。本檔提到 `known_events.check_model`、封存檢查檔、`event_check_latest`、`is_unverified` 依最新檢查等，都是核心設計「預定」的介面（核心 §3.6–§3.12），不是 HEAD 已有的程式。
 - 狀態：**修訂稿**。初稿經兩位獨立紅隊（技術正確與相容；現場落地與簡單性）複審，兩位都是「修改後同意」。must 5 條全部處理，should、nit 逐條處理或寫理由不採（§12）；對帳見 §13。**本次修訂新定的決定（§10.2 列出）沒有再經紅隊**；依 CLAUDE.md「審核獨立性」，主代理把本檔交給實作者之前，建議再派一位只看 §10.2 的獨立複審。
@@ -169,7 +169,7 @@
 | 不做 | 理由 | 留給 |
 |---|---|---|
 | 用新版本**重評**資料流期間的資料（讓待啟用版本也能用資料流事件） | 需求原文「只檢查當時實際在評分的模型、不重算」；重評會讓「考古題」風險回來、要另外處理資料流原始資料的讀取與成本 | 試點後再問（§9 末段第 1 點） |
-| 資料管理「套用」版本評的段 | 使用者 10/14：P3-1-g 不做；`kind="workspace"` 一律不算任何版本 | P3-1-g（視 §9 Q-f0 的答案再議） |
+| 資料管理「套用」版本評的段 | 使用者 10/14：P3-1-g 不做（之後：已由 2026-10-14 Q-f0 (c) 取代，g 改成 f 做完後再問）；`kind="workspace"` 一律不算任何版本 | P3-1-g（Q-f0 選 (c)：f2 做完後再問，`pending_decisions.md` H1） |
 | 自動監控每一輪幫忙重新檢查、背景排程在資料評完時自動重查 | 監控路徑不讀事件檔、不做檢查（核心 §7）；核心 §3.12-3「不做背景排程」（Rule 2） | 不做（產線頁與版本頁提醒，§3.5-4） |
 | 資料流期間事件的「單一儀表看不看得出來」（隱性子集） | 要讀資料流原始列算單一儀表越界比例；核心的隱性子集只給選做 c 用 | P3-1-c（若真的要對資料流線做） |
 | 新增監控表、索引或欄位；registry 新增欄位 | 不改自動監控的存檔（Rule 3）；讀取成本實測可接受（§7）；結果只寫進核心的封存檢查檔（初稿的 registry 加法欄位沒有畫面會讀，拿掉，Rule 2） | 量到太慢時再議（§8.2） |
@@ -510,7 +510,7 @@ def stream_normal(data_dir, line_ref, *, epoch_ids, after, exclude) -> dict
 | P3-1 核心 a、b1、b2、e | f 擴充 b1 的 `check_model`、b2 的標示；§3.6 的指紋規則要 b1 實作 | §4.4 逐條；§4.6 給 b1 規格的建議 |
 | P3-1-c（換線回來事件版） | 要隱性子集；資料流時段 `hidden=None` | 若 c 要用在資料流線，c 自己補讀資料流原始列的單一儀表判斷 |
 | P3-1-d2（從待辦帶入） | 帶入的事件一律「系統先發現」不算；會增加 R13 的 `n_sys` | 無程式交集 |
-| P3-1-g | 使用者 10/14 不做；§9 Q-f0 若答「套用」要回頭重議 | 套用版本評的時段不算（R3） |
+| P3-1-g | 使用者 10/14 不做；§9 Q-f0 若答「套用」要回頭重議（之後：Q-f0 選 (c)，g 改成 f2 做完後再問，`pending_decisions.md` H1） | 套用版本評的時段不算（R3） |
 | P3-1-h | 原始匯出檔 | 無交集 |
 | P3-7（計算快取） | P3-7 §4 已定「P3-1 自己評事件段、不讀 P3-7 快取」；資料流線本來就讀已存分數 | 無 |
 | P3-9-2（型別關卡、health check） | f 新程式要過型別與 health check；health check 若已在全新直譯器逐一載入每個模組，T-KF-17 就不另寫 | 照 `batch_protocol.md` |
@@ -568,7 +568,7 @@ def stream_normal(data_dir, line_ref, *, epoch_ids, after, exclude) -> dict
 
 | 批次 | 範圍 | 改動檔案 | 驗收測試（WHY） | 依賴 |
 |---|---|---|---|---|
-| **P3-1-f1** 資料流期間事件的讀取與歸屬（後端，只存不算） | `monitor.stream_coverage`、`stream_windows`、`stream_normal`（唯讀）；`known_events.choose_chain`、`_stream_part`（R1～R7、R9～R13 的每件結果與計數）、`stream_where`（代碼）、`stream_freshness`（代碼）；封存檔 `stream`（`counted=false`）；若 b1 沒有 §3.6 的指紋規則則一併實作 | `src/health_index/deploy/monitor.py`（只新增三個唯讀函式）、`src/health_index/deploy/known_events.py`、`tests/test_known_events_stream.py`（新） | T-KF-1～8、10、11a、12、13、16、17（證據只能算給當時評分的版本與模型檔、不重算、沒評完不判、重收資料不能換人作答或讓事件消失、待啟用版本不受影響） | 核心 a、b1、b2、e 已完成；P1-6 B（✅） |
+| **P3-1-f1** 資料流期間事件的讀取與歸屬（後端，只存不算） | `monitor.stream_coverage`、`stream_windows`、`stream_normal`（唯讀）；`known_events.choose_chain`、`_stream_part`（R1～R7、R9～R13 的每件結果與計數）、`stream_where`（代碼）、`stream_freshness`（代碼）；封存檔 `stream`（`counted=false`）；若 b1 沒有 §3.6 的指紋規則則一併實作 | `src/health_index/deploy/monitor.py`（只新增三個唯讀函式）、`src/health_index/deploy/known_events.py`、`tests/test_known_events_stream.py`（新） | T-KF-1～8、10、11a、12、13、16、17（證據只能算給當時評分的版本與模型檔、不重算、沒評完不判、重收資料不能換人作答或讓事件消失、待啟用版本不受影響） | 核心 a、b1、b2、e 已完成（技術上只依賴 b1、b2；e 是排程在前，e 與 f 互不依賴，見下）；P1-6 B（✅） |
 | **P3-1-f2** 併入計分與畫面 | R8 合併（含合成件等待）、R12 門檻、R13 加註併進核心三態；讀取出錯改為整次失敗；事件表欄、結果卡、產線頁與版本列提醒的文字；操作手冊一段；核心 §4.4 列的同步 | `known_events.py`、`frontend/demo_app.py`（版本分頁、產線頁提醒）、`frontend/workbench.py`（結果卡與表格元件）、`docs/operator_manual.html`、`docs/design/functional_design.md`（模組清單）、`tests/test_known_events_stream.py` | T-KF-9、11b、14、15、18、19（上線後的事件能拿掉標示，但平常常響、讀不到、合成件沒評完都不能讓結論變樂觀；每件為什麼算或不算看得出來） | f1 |
 
 - **順序：核心 a → b1 → b2 → e → f1 → f2**（照現有排程，e 在 f 之前；紅隊現11 建議 f 在 e 之前，不採）。理由：核心已定「越早能開始記事件越好」（核心 §5，紅隊現5）而把 e 緊接在 b2 之後；e 與 f 互不依賴；範本匯入的「產線建立之後的列」在 f 上線前照核心顯示「不在資料範圍」，f2 上線後版本頁會以 `no_stream_part` 提醒重按檢查，不會漏掉。代價：e 之後到 f2 之前匯入的上線後事件，要等 f2 才檢查得到。
@@ -577,6 +577,8 @@ def stream_normal(data_dir, line_ref, *, epoch_ids, after, exclude) -> dict
 ---
 
 ## 6. 測試計畫（只測新增或改變的行為）
+
+> 編號注意（2026-10-14 補）：本檔的 T-KF-1～T-KF-19（`KF` 後面**有**連字號）是資料流期間事件的測試；卡值設計 `gap/GAP-R1.1.1.2_stuck_spike.md` 另有 T-KF1～T-KF7（**沒有**連字號），是不同的兩組。寫規格、commit 訊息與開發日誌時照原樣寫，不要混用；任一批寫規格前若要改名，兩份設計與 `next_batches.md`、`post_p2_plan.md` 一起改。
 
 **與既有測試的關係（`git grep` HEAD `1c55e9a`）**：`known_event`／「已知事件」／`event_check` 在 `tests/` 0 筆（核心還沒實作）；`monitor_scores` 只出現在 `test_ingest_api.py`、`test_monitor_static.py`、`test_monitor_stream.py`；`.rebase(` 只在 `test_ingest_file.py`。以下**沿用、不重寫**：
 
@@ -670,6 +672,8 @@ def stream_normal(data_dir, line_ref, *, epoch_ids, after, exclude) -> dict
 ---
 
 ## 9. 需要使用者決定的事
+
+**已裁決（2026-10-14）：Q-f0 使用者選 (c)「兩種都有」（非建議）——這一批（f1、f2）照做，排在核心 a → b1 → b2 → e 之後（交接 README §2.4）；P3-1-g 在 f 做完後再問使用者（`pending_decisions.md` H1），套用的線在 g 做完之前一直標「離線回播・效能未驗證」。Q-f2 照建議 (a)。「不另外問」各項照做（見 `decisions_log.md`「使用者裁決（2026-10-14，第三波設計 15 題）」）。** 以下保留原文。
 
 ### Q-f0　真實產線接 API 之後，您打算怎麼建模、怎麼上線？（請先回答這題：它決定這一批值不值得做）
 

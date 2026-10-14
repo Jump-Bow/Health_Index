@@ -1,0 +1,84 @@
+[
+ {
+  "m": 20,
+  "step_sigma": 0.0,
+  "C0": {
+   "any_alarm_in_40": 0.275
+  },
+  "C8": {
+   "any_alarm_in_40": 0.02
+  },
+  "C8_phi_used_sum_median_iid": 0.143
+ },
+ {
+  "m": 20,
+  "step_sigma": 2.0,
+  "C0": {
+   "pre": 11,
+   "missed_in_30": 0,
+   "median_delay": 3.0
+  },
+  "C8": {
+   "pre": 1,
+   "missed_in_30": 58,
+   "median_delay": 8.0
+  },
+  "C8_phi_used_sum_median_iid": 0.143
+ },
+ {
+  "m": 20,
+  "step_sigma": 3.0,
+  "C0": {
+   "pre": 11,
+   "missed_in_30": 0,
+   "median_delay": 1.0
+  },
+  "C8": {
+   "pre": 1,
+   "missed_in_30": 41,
+   "median_delay": 5.0
+  },
+  "C8_phi_used_sum_median_iid": 0.143
+ },
+ {
+  "m": 30,
+  "step_sigma": 0.0,
+  "C0": {
+   "any_alarm_in_40": 0.25
+  },
+  "C8": {
+   "any_alarm_in_40": 0.025
+  },
+  "C8_phi_used_sum_median_iid": 0.072
+ },
+ {
+  "m": 30,
+  "step_sigma": 2.0,
+  "C0": {
+   "pre": 6,
+   "missed_in_30": 0,
+   "median_delay": 3.0
+  },
+  "C8": {
+   "pre": 1,
+   "missed_in_30": 18,
+   "median_delay": 7.0
+  },
+  "C8_phi_used_sum_median_iid": 0.072
+ },
+ {
+  "m": 30,
+  "step_sigma": 3.0,
+  "C0": {
+   "pre": 6,
+   "missed_in_30": 0,
+   "median_delay": 1.0
+  },
+  "C8": {
+   "pre": 1,
+   "missed_in_30": 9,
+   "median_delay": 5.0
+  },
+  "C8_phi_used_sum_median_iid": 0.072
+ }
+]

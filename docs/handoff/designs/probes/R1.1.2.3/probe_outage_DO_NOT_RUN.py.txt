@@ -1,0 +1,123 @@
+"""R1.1.2.3 現況探針（唯讀於 repo；只寫自己的暫存資料夾）。
+
+量三件事：
+1. 來源停送 2 小時、自動監控照常跑：線狀態只有一則黃字提醒；首頁燈號（monitor.stream_asset）是不是還停在中斷前的綠燈？
+2. 恢復（資料時間跳過 2 小時）之後：除了資料流本身的缺口，有沒有任何「中斷事件」紀錄留下？資料流有沒有多出補填的列？
+3. 成本：每輪 run_once 耗時；stream_info 讀一次、SQLite 新表 select／insert／update 各一次的耗時。
+"""
+import json
+import os
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+SP = Path(__file__).resolve().parent
+DATA, MODELS, TMP = SP / "data" / "ws", SP / "models", SP / "tmp"
+for d in (DATA, MODELS, TMP):
+    d.mkdir(parents=True, exist_ok=True)
+os.environ["HEALTH_INDEX_DATA_DIR"] = str(DATA)
+os.environ["HEALTH_INDEX_MODELS_DIR"] = str(MODELS)
+assert str(SP) in os.environ["HEALTH_INDEX_DATA_DIR"] and "奇美" not in os.environ["HEALTH_INDEX_DATA_DIR"]
+assert str(SP) in os.environ["HEALTH_INDEX_MODELS_DIR"] and "奇美" not in os.environ["HEALTH_INDEX_MODELS_DIR"]
+
+import health_index  # noqa: E402
+assert str(SP / "repo") in health_index.__file__, health_index.__file__
+print("health_index from", health_index.__file__)
+
+from types import SimpleNamespace  # noqa: E402
+from health_index.deploy import monitor  # noqa: E402
+from health_index.deploy.events import IncidentStore  # noqa: E402
+from health_index.deploy.ingest import SourceCatalog  # noqa: E402
+import test_monitor_stream as t  # noqa: E402
+
+env = SimpleNamespace(models=str(MODELS), data=str(DATA), reg=str(MODELS / "registry.json"), tmp=TMP,
+                      inc=IncidentStore(str(MODELS / "incidents.json")), incidents=str(MODELS / "incidents.json"))
+line = t._line(env, "A 線")
+sid = line.binding["stream_id"]
+cat = SourceCatalog(env.data)
+timings = []
+
+
+def run(now_min):
+    t0 = time.perf_counter()
+    rep = t._run(env, now=t._local(now_min))
+    timings.append(time.perf_counter() - t0)
+    return rep
+
+
+# ---- 1. 正常收 60 分鐘資料
+t._write(line.folder, t._csv(range(0, 60)))
+rep = run(59 + 10)
+body = t._body(env, line.key)
+info = cat.stream_info(sid)
+print("R1 exit", rep.exit_code, "light", body["light"]["state"], "notices", body.get("notices"))
+print("R1 stream_info", {k: info[k] for k in ("rows", "watermark", "last_success_at", "last_new_data_at")})
+
+# ---- 2. 來源停送：2 小時後再跑一輪（檔案不變）
+rep = run(59 + 120)
+body = t._body(env, line.key)
+info = cat.stream_info(sid)
+asset_now = monitor.stream_asset({**body, "updated_at": t._local(59 + 120)}, interval=5.0, now=t._local(59 + 121))
+print("R2 exit", rep.exit_code, "ok", body["last"]["ok"], "light", body["light"]["state"])
+print("R2 notices", body.get("notices"))
+print("R2 home asset status", asset_now["status"], "health", asset_now.get("health"),
+      "reason", asset_now.get("unavailable_reason"))
+print("R2 stream_info", {k: info[k] for k in ("rows", "watermark", "last_success_at", "last_new_data_at")})
+
+# ---- 3. 恢復：資料時間從第 180 分鐘起（跳過 120 分鐘，> 停機門檻 30）
+t._write(line.folder, t._csv(list(range(0, 60)) + list(range(180, 240))))
+rep = run(239 + 10)
+body = t._body(env, line.key)
+info = cat.stream_info(sid)
+print("R3 exit", rep.exit_code, "light", body["light"]["state"], "notices", body.get("notices"))
+print("R3 stream_info", {k: info[k] for k in ("rows", "watermark", "last_success_at", "last_new_data_at")})
+frame = cat.stream(sid, t.FEATURES).frame()
+ts = frame.index if "ts" not in frame.columns else frame["ts"]
+print("R3 stream rows", len(frame), "columns", list(frame.columns)[:6])
+con = sqlite3.connect(Path(env.data) / "catalog.sqlite3")
+tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+print("R3 catalog tables", tables)
+epochs = t._epochs(env, line.key)
+scores = t._scores(env, epochs[-1]["id"])
+print("R3 windows", [(s["start"], s["status"], s.get("new_segment"), (s.get("start_ts") or "")[11:16]) for s in scores][:14])
+# 中斷前後的段：有沒有一段跨過缺口（含補值）
+print("R3 any window spanning gap?", any(s["start"] < 60 <= s["end"] - 1 for s in scores))
+con.close()
+
+# ---- 4. 成本
+n = 200
+t0 = time.perf_counter()
+for _ in range(n):
+    cat.stream_info(sid)
+c_info = (time.perf_counter() - t0) / n
+probe_db = SP / "tmp" / "outage_cost.sqlite3"
+if probe_db.exists():
+    probe_db.unlink()
+con = sqlite3.connect(probe_db)
+con.execute("CREATE TABLE IF NOT EXISTS monitor_outages(id TEXT PRIMARY KEY, line_key TEXT NOT NULL, opened_at TEXT NOT NULL,"
+            " closed_at TEXT, body TEXT NOT NULL)")
+con.execute("CREATE INDEX IF NOT EXISTS monitor_outages_line ON monitor_outages(line_key, closed_at)")
+for i in range(5000):  # 5000 件歷史事件，量查詢成本
+    con.execute("INSERT INTO monitor_outages VALUES (?,?,?,?,?)",
+                (f"o{i}", f"L{i % 20}", "2026-10-01T00:00:00+00:00", "2026-10-01T01:00:00+00:00", json.dumps({"x": i})))
+con.commit()
+t0 = time.perf_counter()
+for i in range(n):
+    con.execute("SELECT body FROM monitor_outages WHERE line_key=? AND closed_at IS NULL", (f"L{i % 20}",)).fetchall()
+c_sel = (time.perf_counter() - t0) / n
+t0 = time.perf_counter()
+for i in range(n):
+    con.execute("BEGIN IMMEDIATE")
+    con.execute("INSERT INTO monitor_outages VALUES (?,?,?,?,?)", (f"n{i}", "LX", "2026-10-14T00:00:00+00:00", None, "{}"))
+    con.execute("UPDATE monitor_outages SET body=? WHERE id=?", (json.dumps({"checked": i}), f"n{i}"))
+    con.commit()
+c_ins = (time.perf_counter() - t0) / n
+t0 = time.perf_counter()
+for i in range(n):
+    con.execute("SELECT body FROM monitor_outages WHERE line_key=? ORDER BY opened_at DESC LIMIT 20", (f"L{i % 20}",)).fetchall()
+c_hist = (time.perf_counter() - t0) / n
+con.close()
+print("COST run_once per round (s)", [round(x, 3) for x in timings])
+print("COST stream_info ms", round(c_info * 1000, 3), "| open-event select ms", round(c_sel * 1000, 3),
+      "| insert+update+commit ms", round(c_ins * 1000, 3), "| last-20 history ms", round(c_hist * 1000, 3))

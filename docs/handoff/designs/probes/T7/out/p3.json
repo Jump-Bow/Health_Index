@@ -1,0 +1,9 @@
+{
+ "ssd_1500": 6.43,
+ "wavelet_500": 0.1,
+ "wavelet_1000": 1.17,
+ "wavelet_1500": 7.05,
+ "tep_tp_query_ssd": 0.02,
+ "tep_tp_query_wavelet": 0.01,
+ "tep_tp_golden_ssd": 6.55
+}

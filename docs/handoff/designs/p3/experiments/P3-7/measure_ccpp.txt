@@ -1,0 +1,21 @@
+line ccpp model ccpp__v3 stop_gap {'value': 240, 'source': 'line', 'line': {'id': 'ccpp', 'created_at': '2026-10-13T18:22:56.253884+00:00', 'display_name': 'ccpp 示範線'}, 'updated_by': 'p3-7量測', 'updated_at': '2026-10-14T02:45:36+08:00', 'reason': 'ccpp 每小時一筆'}
+[time] registry.build #1: 0.01s
+[time] registry.build #2: 0.01s
+rows 9568 cols ['timestamp', 'grade_label', 'AT', 'V', 'AP', 'RH', 'y_value', 'y_timestamp']
+[time] bundle load: 0.02s
+window 60 compute_fwer True k 2 x 4 y_health True
+[time] _timeline_segments: 0.01s
+[time] _current_window: 0.05s
+current window 9480 9540 False False 0.9374182913841542
+[time] _reentry_watch_safe: 0.04s
+[time] _score_current total: 0.09s
+score_current (0.937, False, 'healthy')
+[time] assets_overview(only): 0.24s
+[time] assets_overview(all): 7.79s
+n_assets 3 [('tep', 'alarm'), ('ccpp', 'healthy'), ('steel', 'alarm')]
+[time] line_detail_data(deferred): 0.17s
+[time] score_timeline: 10.54s  windows=159 excluded=0 alarms=0 reentries=0
+size pickle 71929 json 326082
+[time] deepcopy tl: 0.00s
+[time] pickle.loads tl: 0.00s
+[time] json.loads tl: 0.05s

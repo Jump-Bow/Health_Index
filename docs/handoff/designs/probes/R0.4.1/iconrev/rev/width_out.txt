@@ -1,0 +1,7 @@
+chip 163.8px / 內寬 196px OK
+chip 117.0px / 內寬 196px OK
+chip 163.2px / 內寬 196px OK
+chip 109.9px / 內寬 196px OK
+chip 229.4px / 內寬 196px 超出
+chip 263.9px / 內寬 196px 超出
+chip 215.5px / 內寬 196px 超出

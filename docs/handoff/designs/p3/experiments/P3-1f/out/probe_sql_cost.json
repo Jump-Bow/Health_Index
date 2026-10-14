@@ -1,0 +1,27 @@
+{
+ "50000": {
+  "db_mb": 103.5,
+  "one_event_s": 0.19,
+  "rows_in_event": 72,
+  "thirty_events_s": 5.484,
+  "scan_all_s": 0.239,
+  "scan_rows": 50000
+ },
+ "200000": {
+  "db_mb": 414.1,
+  "one_event_s": 0.659,
+  "rows_in_event": 72,
+  "thirty_events_s": 22.621,
+  "scan_all_s": 0.979,
+  "scan_rows": 200000
+ },
+ "500000": {
+  "db_mb": 1035.2,
+  "one_event_s": 1.933,
+  "rows_in_event": 72,
+  "thirty_events_s": 52.665,
+  "scan_all_s": 2.467,
+  "scan_rows": 500000
+ },
+ "body_bytes": 1295
+}

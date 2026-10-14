@@ -1,0 +1,32 @@
+strip_dpr1.png
+※ ink=24 maxcontrast=4.72
+× ink=18 maxcontrast=3.51
+☆ ink=28 maxcontrast=6.01
+＠ ink=60 maxcontrast=6.01
+» ink=12 maxcontrast=4.22
+〉 ink=12 maxcontrast=3.45
+○ ink=34 maxcontrast=4.41
+● ink=76 maxcontrast=5.14
+□ ink=41 maxcontrast=4.39
+↹ ink=36 maxcontrast=4.44
+？ ink=17 maxcontrast=6.01
+■ ink=90 maxcontrast=6.01
+－ ink=4 maxcontrast=6.01
+◇ ink=31 maxcontrast=4.37
+▲ ink=50 maxcontrast=5.65
+strip_dpr1.25.png
+※ ink=42 maxcontrast=6.01
+× ink=25 maxcontrast=6.32
+☆ ink=42 maxcontrast=6.01
+＠ ink=79 maxcontrast=6.01
+» ink=14 maxcontrast=5.01
+〉 ink=22 maxcontrast=4.70
+○ ink=41 maxcontrast=4.82
+● ink=110 maxcontrast=5.14
+□ ink=40 maxcontrast=4.79
+↹ ink=47 maxcontrast=4.79
+？ ink=25 maxcontrast=6.01
+■ ink=121 maxcontrast=6.01
+－ ink=5 maxcontrast=6.01
+◇ ink=38 maxcontrast=4.46
+▲ ink=76 maxcontrast=5.65

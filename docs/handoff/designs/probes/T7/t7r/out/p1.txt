@@ -1,0 +1,22 @@
+health_index from C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\wave3\t7r\src\health_index\__init__.py
+qmin p=3,10,20,22: 40 40 40 42
+synthetic npc=300: golden=300 drift=300 p=10 cap=30 qmin=40 ok=False
+   trim cols=10 q=30 segs=[] cells=0 non-nan z=0
+   ssd cols=3 q=30 segs=[] cells=0 non-nan z=0
+synthetic npc=1000: golden=1000 drift=1000 p=10 cap=100 qmin=40 ok=True
+   trim cols=10 q=100 segs=[(10, 90)] cells=60 non-nan z=60
+   ssd cols=3 q=100 segs=[(0, 100)] cells=18 non-nan z=18
+nodrift n=400 golden=200 cap=20 qmin=40 ok=False segs=[]
+nodrift n=2000 golden=1000 cap=100 qmin=40 ok=True segs=[(10, 90)]
+ssd n=500 p=22: 0.08s segs=1
+ssd n=1000 p=22: 1.07s segs=1
+ssd n=1500 p=22: 6.21s segs=1
+ssd n=500 p=44: 0.10s segs=1
+ssd n=1000 p=44: 1.14s segs=1
+ssd n=1500 p=44: 5.72s segs=1
+wavelet n=500 p=22: 0.09s segs=1
+wavelet n=1000 p=22: 1.10s segs=1
+wavelet n=1500 p=22: 5.82s segs=1
+wavelet n=500 p=44: 0.09s segs=1
+wavelet n=1000 p=44: 1.11s segs=1
+wavelet n=1500 p=44: 5.72s segs=1

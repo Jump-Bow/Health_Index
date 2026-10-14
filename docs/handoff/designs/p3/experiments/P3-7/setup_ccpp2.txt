@@ -1,0 +1,10 @@
+[time] build ccpp [0,3000): 0.65s
+ccpp saved True None {'rule_version': 'D1-2026-10', 'enabled': True, 'path': 'block', 'reason_code': 'block_enough', 'block_len': 2, 'n_fit': 1500, 'n_cal': 500, 'm': 8, 'threshold_m': 8, 'window': 60, 'seconds_per_window': 0.04053090000525117, 'seconds_samples': [0.04053090000525117], 'max_seconds': 2.0, 'calibrated_basis': 'persistent', 'machine': {'platform': 'Windows-10-10.0.26200-SP0', 'cpu_count': 32, 'omp_threads': None}, 'warnings': []}
+Traceback (most recent call last):
+  File "C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p3design\P3-7\scripts\build_existing.py", line 13, in <module>
+    rec = demo.activate_model_for_process(REG, MODELS, DATA, r["model"]["id"], by="p3-7量測", at=at, note="量測",
+  File "C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p3design\P3-7\repo\src\health_index\deploy\demo.py", line 1429, in activate_model_for_process
+    rec = store.activate_model(model_id, by=by, at=at, note=note, criteria=criteria,
+  File "C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p3design\P3-7\repo\src\health_index\deploy\assets.py", line 244, in activate_model
+    raise ActivationBlocked(hard, waived)
+health_index.deploy.assets.ActivationBlocked: 不能啟用為現役（依目前設定判斷），原因：沒有可驗收的正常時段：基準段後半只切得出 25 段（每段 60 筆），沒有可判定持續告警的時段，而且這份資料沒有基準段外的已確認正常資料。勾選「我了解這個模型抓偏移的能力沒有驗證過」只能豁免「偵測力未驗證」這一條，其他原因仍要先解決。

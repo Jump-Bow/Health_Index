@@ -1,0 +1,8 @@
+synthetic: drift rows=300 adjacent-equal cells in drift=0; L golden top=[1, 1, 1, 1]
+   flagged cells/windows in drift: 2x(k=5)=(0, (0, 5)) fixed5=(0, (0, 5)) 2x(k=1)=(0, (0, 5)) round1dp+2x=(0, (0, 5))
+tep_tp: drift rows=300 adjacent-equal cells in drift=0; L golden top=[1, 1, 1, 1]
+   flagged cells/windows in drift: 2x(k=5)=(0, (0, 5)) fixed5=(0, (0, 5)) 2x(k=1)=(0, (0, 5)) round1dp+2x=(1309, (5, 5))
+ccpp_covert: drift rows=2871 adjacent-equal cells in drift=10; L golden top=[2, 2, 2, 2]
+   flagged cells/windows in drift: 2x(k=5)=(0, (0, 47)) fixed5=(0, (0, 47)) 2x(k=1)=(0, (0, 47)) round1dp+2x=(0, (0, 47))
+steel_covert: drift rows=10512 adjacent-equal cells in drift=15472; L golden top=[53, 53, 57, 92]
+   flagged cells/windows in drift: 2x(k=5)=(0, (0, 175)) fixed5=(9822, (175, 175)) 2x(k=1)=(0, (0, 175)) round1dp+2x=(0, (0, 175))

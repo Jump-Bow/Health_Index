@@ -1,0 +1,1 @@
+bytes/row 456.6 rows in 10MB 22966

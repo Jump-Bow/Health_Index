@@ -1,0 +1,5 @@
+C:\Users\Asus\AppData\Local\Temp\claude\D-----PIMS----\fcdaf3fa-7881-43aa-a42e-49d5faedac0b\scratchpad\p3design\P3-7\repo\src\health_index\deploy\acceptance.py:682: RuntimeWarning: golden='auto'：無長度\u22654204 的段（變點過密，n=35040）→ 退回前 4204 樣本為 golden（結果不可信）。
+  gm = np.asarray(_resolve_golden(golden, len(fr), x_arr=fr[cols].to_numpy(dtype=float)))
+[time] build steel: 45.59s
+steel saved True None {"allowed": true, "unverified": true, "blockers": [{"code": "drift_unmeasured", "reason": "這份資料沒有已知偏移的時段，無法驗證抓不抓得到偏移（偵測力未驗證）。", "remedy": "這是這份資料本身的限制，不是操作錯誤。", "data_limited": true, "waivable": true}], "data_limited_note": "換選段也不會改變：這份資料沒有標準答案，哪一段都沒有已知偏移的時段可以驗證抓不抓得到偏移。"}
+steel activated v 1 performance_unverified

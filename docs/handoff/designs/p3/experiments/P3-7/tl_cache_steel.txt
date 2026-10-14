@@ -1,0 +1,1 @@
+[probe] steel: miss 76.45s (key 0.098s, dumps 0.001s); hit 0.095s (key 0.094s, loads 0.001s); pickled 252 KB; hit==direct True; caller mutation leaked False

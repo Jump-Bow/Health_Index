@@ -1,0 +1,37 @@
+掃描 89 個檔，耗時 567 ms
+保留色碼（色調＋退役）出現處數： 89 {'retired': 35, 'tone': 51, 'rgb()': 3}
+   33  frontend/demo_app.py
+   16  frontend/fleet.py
+   13  frontend/workbench.py
+    9  frontend/batch_wizard.py
+    8  frontend/assets/workbench.css
+    4  frontend/replay_workspace.py
+    3  frontend/data_sources.py
+    2  frontend/data_workspace.py
+    1  frontend/candidate_workspace.py
+狀態字面（完全相等）出現處： 25
+   frontend/batch_analysis.py 132 無法判斷
+   frontend/batch_wizard.py 910 需要確認
+   frontend/data_workspace.py 477 無法判斷
+   frontend/demo_app.py 243 ○ 待建模
+   frontend/demo_app.py 1005 無法判斷
+   frontend/demo_app.py 1007 待確認：最後一段單次超標
+   frontend/demo_app.py 1004 未觸發告警
+   frontend/demo_app.py 1004 過期（自動監控未更新）
+   frontend/fleet.py 24 ● 未觸發告警
+   frontend/fleet.py 24 ● 需要確認
+   frontend/fleet.py 24 ○ 待建模
+   frontend/fleet.py 26 ○ 過期（自動監控未更新）
+   frontend/fleet.py 258 需要確認
+   frontend/fleet.py 380 待確認：最後一段單次超標
+   frontend/workbench.py 904 停機門檻需設定
+   frontend/workbench.py 2188 需要確認
+   frontend/workbench.py 2188 未觸發告警
+   frontend/workbench.py 2188 待建模
+   frontend/workbench.py 2188 無法判斷
+   frontend/workbench.py 2189 過期（自動監控未更新）
+   frontend/workbench.py 123 已移除
+   frontend/workbench.py 127 待確認：最後一段單次超標
+   frontend/workbench.py 2247 待確認：最後一段單次超標
+   frontend/workbench.py 600 無法判斷
+   src/health_index/deploy/demo.py 941 無法判斷

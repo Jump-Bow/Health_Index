@@ -1,0 +1,209 @@
+{
+ "phi0.0_ratio2_6stats": {
+  "sec": 4.02,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 40,
+  "by_stat": {
+   "mean": 4,
+   "min": 9,
+   "max": 9,
+   "range": 6,
+   "median": 4,
+   "std": 8
+  },
+  "over_band": 25
+ },
+ "phi0.0_ratio2_3stats": {
+  "sec": 1.6,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 16,
+  "by_stat": {
+   "mean": 4,
+   "median": 4,
+   "std": 8
+  },
+  "over_band": 9
+ },
+ "phi0.0_ratio3_6stats": {
+  "sec": 3.28,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 25,
+  "by_stat": {
+   "max": 7,
+   "range": 4,
+   "median": 6,
+   "mean": 3,
+   "std": 2,
+   "min": 3
+  },
+  "over_band": 16
+ },
+ "phi0.0_ratio3_3stats": {
+  "sec": 1.38,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 12,
+  "by_stat": {
+   "median": 6,
+   "std": 3,
+   "mean": 3
+  },
+  "over_band": 9
+ },
+ "phi0.0_ratio5_6stats": {
+  "sec": 2.72,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 12,
+  "by_stat": {
+   "max": 5,
+   "median": 2,
+   "mean": 1,
+   "min": 2,
+   "std": 1,
+   "range": 1
+  },
+  "over_band": 6
+ },
+ "phi0.0_ratio5_3stats": {
+  "sec": 0.99,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 3,
+  "by_stat": {
+   "mean": 1,
+   "median": 1,
+   "std": 1
+  },
+  "over_band": 3
+ },
+ "phi0.0_ratio10_6stats": {
+  "sec": 2.27,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 3,
+  "by_stat": {
+   "max": 1,
+   "mean": 1,
+   "range": 1
+  },
+  "over_band": 1
+ },
+ "phi0.0_ratio10_3stats": {
+  "sec": 0.83,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 2,
+  "by_stat": {
+   "mean": 1,
+   "median": 1
+  },
+  "over_band": 0
+ },
+ "phi0.9_ratio2_6stats": {
+  "sec": 3.5,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 42,
+  "by_stat": {
+   "mean": 4,
+   "max": 9,
+   "range": 10,
+   "std": 9,
+   "median": 4,
+   "min": 6
+  },
+  "over_band": 26
+ },
+ "phi0.9_ratio2_3stats": {
+  "sec": 1.39,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 18,
+  "by_stat": {
+   "mean": 4,
+   "std": 10,
+   "median": 4
+  },
+  "over_band": 9
+ },
+ "phi0.9_ratio3_6stats": {
+  "sec": 2.96,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 28,
+  "by_stat": {
+   "mean": 4,
+   "max": 5,
+   "median": 3,
+   "std": 3,
+   "min": 7,
+   "range": 6
+  },
+  "over_band": 13
+ },
+ "phi0.9_ratio3_3stats": {
+  "sec": 1.1,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 10,
+  "by_stat": {
+   "mean": 4,
+   "median": 3,
+   "std": 3
+  },
+  "over_band": 7
+ },
+ "phi0.9_ratio5_6stats": {
+  "sec": 2.47,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 9,
+  "by_stat": {
+   "mean": 1,
+   "median": 1,
+   "max": 2,
+   "range": 2,
+   "std": 1,
+   "min": 2
+  },
+  "over_band": 5
+ },
+ "phi0.9_ratio5_3stats": {
+  "sec": 0.9,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 3,
+  "by_stat": {
+   "mean": 1,
+   "median": 1,
+   "std": 1
+  },
+  "over_band": 2
+ },
+ "phi0.9_ratio10_6stats": {
+  "sec": 2.15,
+  "m": 132,
+  "reps": 2640,
+  "n_sig": 4,
+  "by_stat": {
+   "max": 2,
+   "mean": 1,
+   "range": 1
+  },
+  "over_band": 2
+ },
+ "phi0.9_ratio10_3stats": {
+  "sec": 0.76,
+  "m": 66,
+  "reps": 1320,
+  "n_sig": 1,
+  "by_stat": {
+   "mean": 1
+  },
+  "over_band": 1
+ }
+}

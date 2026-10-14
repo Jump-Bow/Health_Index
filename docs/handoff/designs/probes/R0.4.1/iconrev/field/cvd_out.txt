@@ -1,0 +1,21 @@
+== normal
+  alarm    vs warning   字色 ΔE= 50.0  框底 ΔE= 14.5  字灰階 94/108
+  alarm    vs ok        字色 ΔE= 91.8  框底 ΔE= 10.5  字灰階 94/102
+  alarm    vs unknown   字色 ΔE= 71.1  框底 ΔE=  7.7  字灰階 94/88
+  warning  vs ok        字色 ΔE= 61.4  框底 ΔE= 12.8  字灰階 108/102
+  warning  vs unknown   字色 ΔE= 67.1  框底 ΔE= 17.0  字灰階 108/88
+  ok       vs unknown   字色 ΔE= 41.7  框底 ΔE=  6.3  字灰階 102/88
+== deutan
+  alarm    vs warning   字色 ΔE= 18.0  框底 ΔE= 12.6  字灰階 104/113
+  alarm    vs ok        字色 ΔE= 23.2  框底 ΔE=  0.5  字灰階 104/98
+  alarm    vs unknown   字色 ΔE= 47.6  框底 ΔE=  4.9  字灰階 104/87
+  warning  vs ok        字色 ΔE= 41.2  框底 ΔE= 12.9  字灰階 113/98
+  warning  vs unknown   字色 ΔE= 65.5  框底 ΔE= 17.5  字灰階 113/87
+  ok       vs unknown   字色 ΔE= 24.4  框底 ΔE=  4.7  字灰階 98/87
+== protan
+  alarm    vs warning   字色 ΔE= 35.6  框底 ΔE= 13.8  字灰階 74/101
+  alarm    vs ok        字色 ΔE= 13.6  框底 ΔE=  2.9  字灰階 74/106
+  alarm    vs unknown   字色 ΔE= 27.7  框底 ΔE=  2.8  字灰階 74/90
+  warning  vs ok        字色 ΔE= 30.9  框底 ΔE= 11.4  字灰階 101/106
+  warning  vs unknown   字色 ΔE= 60.8  框底 ΔE= 16.6  字灰階 101/90
+  ok       vs unknown   字色 ΔE= 30.5  框底 ΔE=  5.4  字灰階 106/90

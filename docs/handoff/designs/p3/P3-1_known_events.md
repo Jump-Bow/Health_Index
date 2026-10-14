@@ -39,7 +39,7 @@
 
 **要花多少**
 
-核心 4 批：P3-1-a（事件存放＋手動表單）、P3-1-b1（事件檢查＋結果卡）、P3-1-b2（接到啟用關卡與「效能未驗證」標示）、P3-1-e（固定範本匯入匯出）。b1、b2 各比 P1 的一般批次略大，a、e 相當。另有 5 批選做：c（換線回來寫「乾淨回來了」）、d2（從待辦帶入事件、新舊版本比較、趨勢圖底色）、f（自動監控收資料期間的事件）、g（資料管理「套用」的線）、h（讀維修／化驗系統原始匯出檔）。不改偵測器數學（`detectors/`、`health.py`）、不改已存的驗收紀錄。排在 P1、P2 全部完成之後。
+核心 4 批：P3-1-a（事件存放＋手動表單）、P3-1-b1（事件檢查＋結果卡）、P3-1-b2（接到啟用關卡與「效能未驗證」標示）、P3-1-e（固定範本匯入匯出）。b1、b2 各比 P1 的一般批次略大，a、e 相當。另有 5 批選做：c（換線回來寫「乾淨回來了」）、d2（從待辦帶入事件、新舊版本比較、趨勢圖底色）、f（自動監控收資料期間的事件）、g（資料管理「套用」的線）、h（讀維修／化驗系統原始匯出檔）（之後：f 已設計並排程為 f1、f2〔`P3-1f_stream_events.md`；2026-10-14 Q-f0 選 (c)〕，不再是選做；選做剩 c、d2、g、h）。不改偵測器數學（`detectors/`、`health.py`）、不改已存的驗收紀錄。排在 P1、P2 全部完成之後。
 
 **要準備什麼**：有單號或文件的異常紀錄；上傳的資料版本要涵蓋這些事件的期間；事件不能落在建模選的正常基準段內。
 
@@ -88,7 +88,7 @@
 | `src/health_index/deploy/data_workspace.py:read_table`、`_clock`（L192） | 讀檔；時間換算，**遇到空白時間直接拋錯**（L200–L201），含日光節約陷阱 | 範本匯入重用；空白要先分流（§3.3-匯入） |
 | `src/health_index/deploy/fwer_rule.py`（L80–L104） | `seconds_per_window` 只在加強檢查走「前後不相依」路徑時有值，是**加強檢查**的每段時間 | 不拿它當整段評分時間（§3.14-B） |
 | `frontend/demo_app.py:_history_body`（L2973）、`_version_state`（L3053）、`_activation_panel`（L2076） | 「模型與版本」分頁（UI-L2 已完成）：版本表、驗收快照、啟用區、稽核 log | 已知事件區塊放這裡（§3.14） |
-| `frontend/demo_app.py` L3013、L3065；`frontend/workbench.py:acceptance_card`（L1145，呼叫在 L1154）、L1343、L1634；`demo.py` L1397、L1625；`assets.py` L240 | 計算啟用條件的 8 處 | 一律帶同一份事件狀態（§3.8） |
+| `frontend/demo_app.py` L3013、L3065；`frontend/workbench.py:acceptance_card`（L1145，呼叫在 L1154）、L1343、L1634；`demo.py` L1397、L1625；`assets.py` L240；`frontend/workbench.py:acceptance_head`（17d R2.3.1 新增，GAP-R2.3.1 §3.3） | 計算啟用條件的 8 處，加上 17d 新增的 `acceptance_head` 共 9 處 | 一律帶同一份事件狀態（§3.8） |
 | `frontend/fleet.py:_unverified_note`（L609）、`frontend/demo_app.py` L2346–L2353、`monitor.py` L752–L755 | 「效能未驗證」說明句寫死「（資料沒有已知偏移的時段）」「是以效能未驗證啟用的」 | 有事件後這些句子會不對，改成共用一句（§3.9-5） |
 | `frontend/workbench.py:event_list`（約 L2097） | 關案原因下拉預設 `value="real"`（完成處置） | 選做 d2 的按鈕會出現在多數已關案卡片上 |
 | `frontend/workbench.py:BUSY_OPERATIONS`（L221）；`demo_app._prefill_actors`（L3553） | 計算中鎖定、目前使用者帶入 | 新動作與姓名欄加入 |
@@ -157,8 +157,8 @@
 |---|---|---|
 | 把事件寫進 adapter 的 `drift_mask`、讓自家資料改走整段建模 | 會把「沒標的時段」都當成「已確認正常」（§3.17） | Q5 |
 | 標「已確認正常」的時段 | 有反方向的選擇偏差，要另做設計與紅隊 | Q5 |
-| **產線建立後才發生、落在自動監控資料流期間的事件**（`st-` 資料流） | 產線的資料版本建立時就固定（`assets.create_process`），核心批次只能評這份資料；資料流的格線起點是 epoch 起點，要讀已存的 `monitor_scores`，細節 NOT VERIFIED | P3-1-f（選做，Q4） |
-| 資料管理「套用」的線 | 這種線的「模型」是工作區檢查報告，不在 registry 的啟用關卡內 | P3-1-g（選做，Q4） |
+| **產線建立後才發生、落在自動監控資料流期間的事件**（`st-` 資料流） | 產線的資料版本建立時就固定（`assets.create_process`），核心批次只能評這份資料；資料流的格線起點是 epoch 起點，要讀已存的 `monitor_scores`，細節 NOT VERIFIED（之後 P3-1-f 已查證，見 f 設計 §1.2、§1.3） | P3-1-f（已設計：`P3-1f_stream_events.md`；拆 f1、f2，排在 e 之後） |
+| 資料管理「套用」的線 | 這種線的「模型」是工作區檢查報告，不在 registry 的啟用關卡內 | P3-1-g（2026-10-14 Q-f0 選 (c)：f2 做完後再問使用者，`pending_decisions.md` H1） |
 | 換線回來寫「乾淨回來了」（隱性子集） | 需要至少 5 件隱性、獨立的事件全抓到，短期不會發生；核心只把句子改正確（§3.10-1） | P3-1-c（選做） |
 | 從待辦帶入、新舊版本比較（舊告警回歸檢查）、趨勢圖事件底色 | 不影響核心目標；從待辦帶入的事件本來就不算抓到率 | P3-1-d2（選做） |
 | 讀維修系統、化驗系統的原始匯出檔（通用對欄） | 格式不明（Rule 8 不臆測）；先用固定範本 | P3-1-h（選做，要先拿到一份真實匯出樣本） |
@@ -327,9 +327,9 @@ def events_fp(events) -> str
 2. **對到列與時段**：載入模型（`bundle.load(verify=True)`）與模型的資料集（`registry.build(model["dataset"])`）；格線＝時間線格線（第 0 列起、每 `w` 列一段），段號用 `demo._timeline_scope(bundle, frame, w, 這條線目前的停機門檻)`（`policy.resolve`）。
    - **期間事件**：事件內的時段＝**整段都落在** `[start, end]` 內、適用（不跨產品或停機、是模型適用產品、穩態）、不含整段選段的列。
    - **時間點事件**（紅隊技4、現11，擇一 Rule 7：用固定規則換成期間，不拒收也不讓人自己編）：取包含該時間的那一段（該時間之前最後一列所在的時段），加上它前面 k−1 段（k＝持續告警段數，預設 2），共 k 段；其中不適用或在整段選段內的不評分。理由：k 段是「這件事會不會開待辦」的最短長度；異常發生在取樣或報修之前，所以往前取。這個長度對化驗與報修是否合適 NOT VERIFIED（交 P3-6，§3.18）。
-   - 沒有任何列 → 「不在這份資料的時間範圍內（資料 {起}～{迄}）」；部分涵蓋 → 只評涵蓋的部分並寫明；期間事件涵蓋不到一個完整時段 → 「太短：至少要涵蓋一個完整時段（每段 {w} 筆，約 {w×取樣間隔}），或改記成時間點」；事件期間全是其他產品 → 「這段時間在生產 {產品}，不是這個模型的適用產品」。
+   - 沒有任何列 → 「不在這份資料的時間範圍內（資料 {起}～{迄}）」（晚於建模資料最後時間的事件改依 P3-1-f §3.7-A；時間點事件 t 晚於建模資料最後時間時，建模資料部分算「沒有任何列」，不取最後一段，P3-1-f §4.6-4）；部分涵蓋 → 只評涵蓋的部分並寫明；期間事件涵蓋不到一個完整時段 → 「太短：至少要涵蓋一個完整時段（每段 {w} 筆，約 {w×取樣間隔}），或改記成時間點」；事件期間全是其他產品 → 「這段時間在生產 {產品}，不是這個模型的適用產品」。
 3. **評分（與產線頁同一格線）**：從事件第一個可評分時段往前 k−1 段起，`poll_once(bundle, FrameSource(frame.iloc[:end]), RunnerState(cursor=起點×w), window=w, segments=段號[:end])`——與 `demo._current_window` 同一技巧，結果與整條回播相同（T-KE-10 鎖）。不另寫計數。
-   - 上限（Rule 6，暫定）：每件最多評前 20 段（`EVENT_MAX_WINDOWS`）；每次檢查總共最多 `CHECK_MAX_WINDOWS` 段（初值 300，**P3-1-b1 量過後定**，目標最壞 2 分鐘內，§7）。超過時依事件開始時間**由新到舊**評，評不到的列出「這次沒檢查（超過單次上限）」——規則固定、不看結果。
+   - 上限（Rule 6，暫定）：每件最多評前 20 段（`EVENT_MAX_WINDOWS`）；每次檢查總共最多 `CHECK_MAX_WINDOWS` 段（初值 300，**P3-1-b1 量過後定**，目標最壞 2 分鐘內，§7）。超過時依事件開始時間**由新到舊**評，評不到的列出「這次沒檢查（超過單次上限）」——規則固定、不看結果。P3-1-f 落地後：每件上限兩種來源（建模資料、資料流）合計、數法照 b1（P3-1-f R7）；資料流時段不算進 `CHECK_MAX_WINDOWS`（資料流的分數不重算）。
 4. **每件判定**：`scored`、`unavailable`（無法判讀，不進分母、揭露）、`single`、`persistent`、`first_persistent_window`／`first_persistent_ts`。計數鍵名沿用驗收紀錄 `drift` 的形狀（Rule 11），但**不寫進驗收紀錄**（§3.17）。
    - **抓到＝`scored ≥ 1` 且 `single / scored > 0.5`**（與驗收 `recall_ok` 同一個定義）。
    - 不用「事件裡有沒有出現持續告警」當抓到：事件越長，越可能靠正常誤報碰到一次（陷阱二）。持續告警只顯示（「這件事件會開待辦嗎、第幾段開」）。
@@ -338,7 +338,7 @@ def events_fp(events) -> str
    - 只用合成後 `scored ≥ 1` 的件。`m`＝件數、`x`＝抓到件數：
      - 已驗證（`verified`）：`fpr_lower95(x, m) > 0.5` **而且**正常期門檻成立（下一點）；
      - 抓不到（`missed`）：`fpr_upper95(x, m) < 0.5`；
-     - 其餘：事件不夠下結論（`insufficient`），並記原因：`few_events`（件數不夠）、`noisy_normal`（正常期門檻不成立）、`no_normal_reference`（沒有正常期對照）、`no_countable`（m＝0，「沒有可檢查的獨立事件」）。
+     - 其餘：事件不夠下結論（`insufficient`），並記原因：`few_events`（件數不夠）、`noisy_normal`（正常期門檻不成立）、`no_normal_reference`（沒有正常期對照）、`no_countable`（m＝0，「沒有可檢查的獨立事件」）。P3-1-f2 另加 `noisy_stream`（上線後沒有已知事件的時段單次超標太多）、`no_stream_normal`（上線後沒有可當正常期對照的時段）（P3-1-f R12）。
    - **正常期門檻**（紅隊技8，擇一 Rule 7）：取這個模型驗收紀錄主要群組的正常期單窗超標 `[s, n]`（`acc.groups[acc.primary_group]` 的 `single`／`scored`，與 `reentry.evidence_of` 的 `normal_single` 同一口徑），要求 `fpr_upper95(s, n) < 0.5` 才可能判「已驗證」。理由：「抓到」的定義是超標過半；模型在正常期就有一半以上時段單次超標時，事件裡超標過半可能只是運氣（試算：正常期單窗率 0.56 時，1 段的事件靠運氣算抓到的機率 56%，5 件全中 5.5%；3 段的事件 59%、5 件全中 7.1%）。正常期率低於 0.5 時，三態規則本身已把「靠運氣判已驗證」壓在 5% 以內，不必再改每件的判定。不採另一個選法「事件的單窗比例要高於正常期的 95% 上限」：它會讓「抓到」的定義隨模型而變，與驗收 `recall_ok` 不一致（Rule 11）。不採「至少 k 段才算數」：它不處理正常期率偏高的根本問題。`n = 0` 或沒有這組數 → `no_normal_reference`。
    - 白話：「已驗證」＝有 95% 把握，同類有紀錄的偏移過半會被抓到；「抓不到」＝有 95% 把握過半會漏掉。
    - **最少抓到件數查表**（重算 `rev/table.py`，單側 95% Clopper–Pearson）：
@@ -361,7 +361,7 @@ def events_fp(events) -> str
    - **檢查後的修改**（紅隊技2、現2，取代初稿只看類別與來源）：令 T0＝這條產線第一次做事件檢查的時間（任何版本）。凡是 T0 之後，`start`、`end`、`kind`、`category`、`discovery`（`origin`）、`basis.ref`、`status`（撤銷、還原）被改過的事件，逐件列出：改前、改後、理由、起訖依據、誰、何時，以及**修改前最近一次檢查**（同一條線任何版本的封存檔）裡這件的結果。若被縮短起訖、撤銷、改成不算數類別或改成系統先發現的事件，在那次檢查裡是「沒抓到」，結論標題旁**固定加註**：「有 {n} 件事件在檢查顯示『沒抓到』之後被縮短、撤銷或改成不算（見下方）」。撤銷的事件照列在「不算」區（寫明已撤銷、理由、時間、是否在看過檢查結果之後撤銷）。
    - **這個版本已檢查過 {n} 次**，列出歷次的時間、件數、抓到件數與結論（紅隊技9）。
    - **這條產線第一次做事件檢查之後，又建了 {n} 個版本**；n ≥ 1 時寫「看過已知事件的檢查結果後，又建了 {n} 個版本；反覆重建直到通過，抓到率會偏高」（紅隊現12：措辭中性，只數 T0 之後才建立的版本；正常流程「現役與待啟用各查一次」不會觸發）。
-   - **產線建立之後才發生的算數事件 {n} 件**（系統可能先出過告警，§3.3）。
+   - **產線建立之後才發生的算數事件 {n} 件**（系統可能先出過告警，§3.3）。有資料流期間的事件時，同一行加資料流期間的件數與「系統先發現」而不算的件數（P3-1-f R13、§3.7-B）。
    - 每件事件所用的格線、窗長、k、**檢查時的停機門檻與目前的停機門檻**、計分規則版本（§3.12）。
 
 ### 3.7 檢查紀錄的存放與封存
@@ -406,7 +406,7 @@ def describe(acc, criteria, events: dict | None = None) -> dict
 - `describe` 的結語：只剩可豁免的偵測力原因、而且有算數事件時，不用 `NO_TRUTH_NOTE`（「換選段也不會改變」對有事件的線不成立），改「補記更多符合定義的獨立事件，結論可能改變」。
 - **`AssetStore.activate_model(..., events=None)`**：`blockers = activation_blockers(m["acceptance"], criteria, events=events)`。啟用時新的檢查是 `verified` → 一般啟用，另記 `activated_via_events={check_id, at}`，稽核附「以已知事件驗證（檢查 {id}）」。豁免含 `events_missed` → `activation_mode=UNVERIFIED_MODE`、`unverified={"waived": [...], "ack": MISSED_ACK_TEXT}`。
 - **誰算 `events`**（紅隊技7）：registry 不知道 DATA_DIR，所以由唯一的產品呼叫端 `demo.activate_model_for_process`（拿得到 `data_dir`）讀事件檔與目前停機門檻，算好傳入（與 `criteria` 同一個模式）。`events` 預設 None＝沒有事件，是為了讓既有 24 個直接呼叫 `activate_model` 的測試照舊；代價是「直接呼叫 registry 而不傳 `events`」的程式碼能繞過，由 T-KE-21 鎖住產品呼叫端一定有傳。事件檔讀不到 → `activate_model_for_process` 拋 `ValueError`，訊息同上，不啟用。
-- 其他算啟用條件的 7 處一律帶同一份 `events`：`demo._pending_version`（L1625；呼叫端 `demo.py` L1802 與 `demo_app.py` L329 讀一次事件檔傳入）、`demo.build_model_for_process` 的 `gate`（L1397）、`frontend/demo_app.py` L3013（`_history_body` 的 `blocked`）、L3065（`_version_state`）、`workbench.acceptance_card`（L1154）、`workbench.py` L1343、L1634（加 `events=None` 參數，呼叫端傳入）。T-KE-19 鎖四處結論相同。
+- 其他算啟用條件的 8 處（原 7 處＋17d R2.3.1 新增的 `acceptance_head`）一律帶同一份 `events`：`demo._pending_version`（L1625；呼叫端 `demo.py` L1802 與 `demo_app.py` L329 讀一次事件檔傳入）、`demo.build_model_for_process` 的 `gate`（L1397）、`frontend/demo_app.py` L3013（`_history_body` 的 `blocked`）、L3065（`_version_state`）、`workbench.acceptance_card`（L1154）、`workbench.py` L1343、L1634（加 `events=None` 參數，呼叫端傳入）、`workbench.acceptance_head`（17d R2.3.1 建模精靈第④關的首屏結論框，呼叫 `activation.describe`；GAP-R2.3.1 §3.3：17d 在 P1 先做，所以由 b2 把它列進清單）。b2 同時把新原因碼（`events_unreadable`、`events_unchecked`、`events_missed`、`baseline_has_event`），以及 `drift_unmeasured` 的事件版文字（上表「新的檢查 `insufficient`」那一列：已用事件檢查、但不夠），補進 R2.3.1 的首屏短句表（GAP-R2.3.1 §3.4 短句表、§4 P3-1 列；短句表現有的 `drift_unmeasured`「抓不抓得到偏移沒有驗證過」對這種情況不成立）。T-KE-19 鎖五處結論相同（原四處＋17d 新增的 `acceptance_head`）。
 
 ### 3.9 「效能未驗證」標示
 
@@ -458,6 +458,8 @@ def is_unverified(model, *, frozen=False) -> bool:
    - `stop_gap_minutes`（紅隊技18，擇「變了就不是新的」）：停機門檻決定怎麼切段、哪些時段適用，啟用一律依目前設定判斷（與 `criteria` 同一原則）。產線頁與版本頁寫「檢查時停機門檻 X 分鐘，目前 Y 分鐘」。
    - `rule_version`：§3.18 的暫定值在程式裡改了（例如 P3-6 重校），所有舊檢查就不是新的。
    - 檢查跑到一半有人改了事件：檢查存的是開始時的指紋，和目前不同 → 自然不是新的（紅隊技7 (ii)），不需要另外標記。
+   - **待啟用版本只取和建模資料範圍有交集的事件**（P3-1-f §3.6 決定；**這一條要 P3-1-b1 實作**，b1 沒做就併入 P3-1-f1，T-KF-10 鎖住）：還沒啟用過的版本（`pending_activation`）算 `events_fp` 時，只取期間事件 `start ≤ dataset_until_ts` 且 `end ≥ dataset_from_ts`、時間點事件 `dataset_from_ts ≤ t ≤ dataset_until_ts`；已啟用過的版本照上面，含全部事件。理由：待啟用版本對範圍外的事件沒有時段可評，結論不會變；不這樣做，每記一件上線之後的事件，所有待啟用版本都會被 `events_unchecked` 擋下、要重按檢查。
+   - 另加只給畫面的 `stream_freshness`（P3-1-f §3.5-4）：資料流部分新不新，只在產線頁與版本頁提醒、不進啟用關卡、不自動重查。
 3. **自動重新檢查**（紅隊現1 (a)、現8 (ii)）：
    - 新增、修改、撤銷、還原事件或匯入成功之後，畫面接著自動對這條線的**現役版本**跑一次檢查（`trigger="after_event_change"`；同一個長計算，看得到進度文字）。
    - 建模成功、存成待啟用版本之後，這條線有任何有效事件 → 接著自動對這個版本跑一次檢查（`trigger="after_build"`；精靈第④關不再另放按鈕，紅隊現19）。
@@ -526,7 +528,7 @@ def is_unverified(model, *, frozen=False) -> bool:
   - 不夠：「已知事件不夠下結論：{m} 件抓到 {x} 件」＋依原因：件數不夠「{m} 件時至少要抓到 {查表} 件」／`noisy_normal`「這個模型在正常期就有 {s}/{n} 段單次超標，事件裡超標過半說明不了抓得到」／沒有可檢查的獨立事件。
   - 抓不到：「已知事件顯示抓不到：{m} 件只抓到 {x} 件（有 95% 把握，同類的偏移過半會漏掉）」。
   - 固定加註（§3.6-8）：「有 {n} 件事件在檢查顯示『沒抓到』之後被縮短、撤銷或改成不算（見下方）」。
-- 每件一列：時間、原因、可評分段數、單次超標段數（比例）、會不會開待辦（第幾段）、單一儀表看不看得出來、合成註記、不算或不評的原因。
+- 每件一列：時間、原因、可評分段數、單次超標段數（比例）、會不會開待辦（第幾段）、單一儀表看不看得出來、合成註記、不算或不評的原因。P3-1-f2 起，「會不會開待辦（第幾段）」欄裡資料流的件填當時實際的持續告警（「當時第 {n} 個時段起持續告警」／「當時沒有持續告警」），欄名不改（P3-1-f §3.7-B）。
 - 「不算進抓到率」區：依原因分組，**撤銷的事件也列在這裡**。
 - 正常期單次超標比例；揭露（§3.6-8）；新不新（§3.12）；紅字（§3.5-2）。
 - 計算中：`wb.BUSY_OPERATIONS` 加 `event_check`，屬「長計算」類（不鎖整頁，只停用這個工具的按鈕）。按下前寫「約 {n} 段」；有這個模型或這條線上一次檢查的 `elapsed_seconds／windows_scored` 時，加「上次每段約 {秒} 秒，預估約 {秒數}」；沒有就只寫段數（不拿 `fwer_rule["seconds_per_window"]` 當整段評分時間——它是加強檢查前後不相依路徑的每段時間，前後相依路徑根本沒有這個值，紅隊技24）。
@@ -640,18 +642,18 @@ def is_unverified(model, *, frozen=False) -> bool:
 
 每批照 `batch_protocol.md`（先寫測試→紅→實作→受影響的測試→commit 前全套一次→mypy 淨新增 0→變異→≥2 視角獨立複審→devlog→commit）。新測試不得與既有測試重複、只測新增或改變的行為（2026-10-14 原則）。動工前先補 `specs/P3-1-x.md`（對著當時最新程式寫）。
 
-順序（紅隊現5：越早能開始記事件越好）：**a → b1 → b2 → e**；選做之後再排。
+順序（紅隊現5：越早能開始記事件越好）：**a → b1 → b2 → e → f1 → f2**（f 見 `P3-1f_stream_events.md`；2026-10-14 Q-f0 選 (c) 後排入）；其餘選做之後再排。
 
 | 批次 | 範圍 | 改動檔案 | 驗收測試（WHY 一句） | 依賴 |
 |---|---|---|---|---|
 | **P3-1-a** 事件存放＋手動表單 | `known_events.py` 讀寫、損壞、線身分、時間正規化、來源判定、指紋；版本分頁的事件表、新增／修改／撤銷／還原表單（還沒有「能不能檢查」欄）；有標準答案的線收合；`storage.reserved_ids`；操作手冊一節 | `src/health_index/deploy/known_events.py`（新）、`storage.py`（`reserved_ids`）、`frontend/demo_app.py`（`_history_body` 區塊、callback）、`frontend/workbench.py`（表格與表單元件）、`docs/operator_manual.html`、`docs/design/functional_design.md`（模組清單）、`tests/test_known_events.py`（新）、`tests/test_known_events_ui.py`（新） | T-KE-1～9、40（事件會拿來決定能不能啟用，所以每一筆都要可稽核、不會被無聲改掉，損壞不能被當成沒有事件） | P1、P2 全部完成（UI-L4 先做） |
 | **P3-1-b1** 事件檢查＋結果卡（只顯示，不接關卡） | `check_model`、整段選段、時間點換期間、合成一件、三態與正常期門檻、隱性子集、揭露、封存檔、`record_event_check`、`activation.events_state`／`latest_check`、`acceptance.spc_excess`；版本列檢查按鈕、結果卡、事件表「能不能檢查」欄與計數；量 `CHECK_MAX_WINDOWS` | `known_events.py`、`acceptance.py`（只新增 `spc_excess`）、`assets.py`（`record_event_check`）、`activation.py`（純函式）、`frontend/demo_app.py`、`frontend/workbench.py`（`BUSY_OPERATIONS`）、`tests/test_known_events_check.py`（新） | T-KE-10～17、23、26、27、42、44（檢查要和產線頁同一格線；以件計、合併相連事件、看正常期，才不會高估；修改與撤銷要被看見） | a；P2-S2（選用） |
-| **P3-1-b2** 接到啟用關卡與標示 | `activation` 的 `events` 參數與新原因碼、`gate_context`、`activate_model(events=)`、`activate_model_for_process`、建模時重疊檢查、`_pending_version`、`is_unverified(frozen=)`、`unverified_reason`、證據旗標只增不減、`replay_workspace` 封存副本、`reentry` 通用句、建模後與事件變更後自動檢查、精靈④文字、`describe` blurb、8 處關卡呼叫點與 4 處說明句 | `activation.py`、`assets.py`、`demo.py`、`events.py`、`replay_workspace.py`、`reentry.py`（只改一句）、`monitor.py`（只改說明句）、`workspace_datasets.py`（blurb）、`frontend/demo_app.py`、`frontend/workbench.py`、`frontend/fleet.py`、`tests/test_known_events_gate.py`（新） | T-KE-18～22、24、25、28、29、45（事件只在沒有標準答案時參與，而且沒檢查、變舊、抓不到都不能悄悄退回可豁免；標示與待辦旗標不能被無聲改寫） | b1 |
+| **P3-1-b2** 接到啟用關卡與標示 | `activation` 的 `events` 參數與新原因碼、`gate_context`、`activate_model(events=)`、`activate_model_for_process`、建模時重疊檢查、`_pending_version`、`is_unverified(frozen=)`、`unverified_reason`、證據旗標只增不減、`replay_workspace` 封存副本、`reentry` 通用句、建模後與事件變更後自動檢查、精靈④文字、`describe` blurb、9 處關卡呼叫點（含 17d 新增的 `acceptance_head`）與 4 處說明句 | `activation.py`、`assets.py`、`demo.py`、`events.py`、`replay_workspace.py`、`reentry.py`（只改一句）、`monitor.py`（只改說明句）、`workspace_datasets.py`（blurb）、`frontend/demo_app.py`、`frontend/workbench.py`、`frontend/fleet.py`、`tests/test_known_events_gate.py`（新） | T-KE-18～22、24、25、28、29、45（事件只在沒有標準答案時參與，而且沒檢查、變舊、抓不到都不能悄悄退回可豁免；標示與待辦旗標不能被無聲改寫） | b1 |
 | **P3-1-e** 固定範本匯入匯出 | 範本下載、匯入（欄名檢查、缺結束時間分流、時區、擋下規則、去重、產線建立後逐列確認）、匯出、從匯出檔匯入時重新判定來源 | `known_events.py`、`frontend/demo_app.py`、`frontend/workbench.py`、`tests/test_known_events_import.py`（新） | T-KE-50～55（本系統的匯出檔與可編輯的 CSV 不能冒充獨立紀錄；壞一列就整批不進） | a（b2 落地後匯入成功也會自動重新檢查） |
 | P3-1-c（選做） 換線回來 | §3.10-2 | `reentry.py`、`demo.py`、`frontend/demo_app.py`、`frontend/fleet.py`、`monitor.py`（P1-6 B 落地者）、`tests/test_known_events_reentry.py` | T-KE-30～33 | b2；P1-6 B；**有一條產線隱性子集達到已驗證** |
 | P3-1-d2（選做） 待辦帶入＋新舊版本比較＋趨勢圖底色 | §3.14-C、D；「舊告警回歸檢查」 | `workbench.py`、`demo_app.py`、`fleet.py`、`known_events.py` | T-KE-41、43、46 | b2 |
-| P3-1-f（選做，Q4） 資料流期間的事件 | 只檢查當時實際在評分的模型：讀 `monitor_scores`，不重算 | `known_events.py`、`monitor.py`（唯讀查詢） | 動工前另補設計（`monitor_scores` 欄位、epoch 與模型對應 NOT VERIFIED） | b2 |
-| P3-1-g（選做，Q4） 「套用」的線 | 讀工作區檢查報告封存的 `points`；標示要使用者裁決 | `known_events.py`、`replay_workspace.py`、`frontend/replay_workspace.py` | 動工前另補設計 | b2；使用者裁決 |
+| P3-1-f1、f2（已設計，`P3-1f_stream_events.md`；依賴 b1、b2；排在 e 之後；2026-10-14 Q-f0 選 (c) 照做） 資料流期間的事件 | 只檢查當時實際在評分的模型：讀 `monitor_scores`，不重算（範圍見 f 設計 §5） | `known_events.py`、`monitor.py`（唯讀查詢）；f2 另改畫面與操作手冊（f 設計 §5） | 見 f 設計 §5、§6（`monitor_scores` 欄位、epoch 與模型對應已查證，f §1.2、§1.3） | b1、b2 |
+| P3-1-g（選做，Q4） 「套用」的線 | 讀工作區檢查報告封存的 `points`；標示要使用者裁決 | `known_events.py`、`replay_workspace.py`、`frontend/replay_workspace.py` | 動工前另補設計 | b2；使用者裁決（2026-10-14 Q-f0 (c)：f2 做完後再問使用者，`pending_decisions.md` H1） |
 | P3-1-h（選做） 現場原始匯出檔 | 維修／化驗系統匯出檔的對欄 | `known_events.py`、前端匯入頁 | 動工前要有一份真實匯出樣本（NOT VERIFIED：欄位、結束時間是否常空白、時間點紀錄比例） | e；外部資訊 |
 
 ---
@@ -695,7 +697,7 @@ def is_unverified(model, *, frozen=False) -> bool:
 | T-KE-42 | 結果卡三態文字（已驗證含「過半抓得到」與隱性件數；不夠的三種原因；抓不到）、不算區含撤銷、正常期比例、新不新的三種文字、有標準答案的「只供參考」 | 使用者要看得出結論有多可靠 | 拿掉隱性件數；拿掉「之後有 n 件事件變更」 |
 | T-KE-44 | `event_check` 在 `BUSY_OPERATIONS` 且不鎖整頁；預估只在有上一次 `elapsed_seconds` 時寫秒數，沒有時只寫段數；不讀 `fwer_rule["seconds_per_window"]` | 不編數字；長計算不能鎖整頁 | 改用 `seconds_per_window`；沒有資料時寫秒數 |
 | T-KE-18 | 關卡（沒有標準答案）：有有效事件但沒檢查 → `events_unchecked` 不可豁免；檢查後改起訖／改停機門檻／改 `RULE_VERSION` → 一樣；只改原因 → 不擋；新的已驗證 → 無 `drift_unmeasured`；不夠 → 可豁免；抓不到 → `events_missed` 依 Q1；`baseline_overlap` → `baseline_has_event`；事件檔損壞 → `events_unreadable`；沒有任何事件 → 與 `events=None` 相同；有標準答案 → 與不傳 events 相同 | 沒檢查、變舊、抓不到都不能退回可豁免 | 刪任一分支；`events_unchecked` 標成可豁免 |
-| T-KE-19 | 同一模型紀錄：版本頁狀態、啟用區、`activate_model_for_process`、首頁待啟用提示四處結論相同（含 `events_unchecked`、`events_missed`） | 各處一致 | 任一處不傳 events |
+| T-KE-19 | 同一模型紀錄：版本頁狀態、啟用區、`activate_model_for_process`、首頁待啟用提示、建模精靈第④關首屏結論框（`workbench.acceptance_head`，17d R2.3.1 新增）五處結論相同（含 `events_unchecked`、`events_missed`） | 各處一致 | 任一處不傳 events |
 | T-KE-20 | `is_unverified`：效能未驗證啟用＋最新已驗證 → False；最新已驗證但已變舊 → 仍 False；靠事件啟用＋最新抓不到 → True；一般啟用的示範模型＋任何事件 → False；舊紀錄 → 與改前相同；`frozen=True`：效能未驗證或靠事件啟用 → True、一般啟用 → False | 標示依最新檢查、不因變舊就跳；封存副本保守 | 讀新不新；`frozen` 讀檢查 |
 | T-KE-21 | `activate_model_for_process` 一定傳 `events`：有事件沒檢查 → 擋；檢查後改事件 → 擋；事件檔損壞 → ValueError、不啟用；豁免 `events_missed` 時 registry 記 `MISSED_ACK_TEXT` | 產品呼叫端不能漏傳（registry 預設 None 是為了相容） | 呼叫端不傳 events；ack 文字固定 |
 | T-KE-22 | 建模選段與有效事件（任何來源）重疊 → 不建模、訊息列出事件；事件只與選段後半重疊 → 一樣擋；不重疊 → 照常 | 已確認的異常不能當正常 | 拿掉重疊檢查；只比前半 |
@@ -760,7 +762,7 @@ def is_unverified(model, *, frozen=False) -> bool:
 5. **標示在「事件變更 → 自動檢查跑完」之間仍是舊結果**：通常幾十秒到 2 分鐘；自動檢查失敗時會停在舊結果直到有人重查（版本頁紅字提醒）。
 6. **registry 沒有檔案鎖**（既有）：檢查寫入 registry 與其他寫入同時發生時可能互相蓋掉。**由本項承接**（P3-9 設計 §2.2：屬並發正確性，P3-9 不做）：在 P3-1 第一批之前做一個前置小批，或併入 P3-1 第一批，沿用 `deploy/filelock.file_lock` 與 `events.py` 的寫法；網路磁碟上的可靠度由 P3-8 驗證（§4.3）。
 7. **格線假設**：事件檢查用第 0 列起的時間線格線；資料流（P3-1-f）的格線起點不同。
-8. **核心批次只能用建模資料期間的事件**：產線上線後的事件要等 P3-1-f；現役產線的事件數不會隨時間自然累積（Q4）。
+8. **核心批次只能用建模資料期間的事件**：產線上線後的事件要等 P3-1-f；現役產線的事件數不會隨時間自然累積（Q4）。P3-1-f 落地後解除（資料流期間的事件也能用），仍限「當時評分、用建模精靈建的版本」（P3-1-f R3）。
 9. **時間點事件的長度是猜的**：化驗與報修相對於異常的延遲不明（§3.18，P3-6）。
 
 ---
@@ -817,7 +819,7 @@ def is_unverified(model, *, frozen=False) -> bool:
 | 自家資料的每段評分時間、`CHECK_MAX_WINDOWS` 的值、首頁多讀一個檔的時間 | §7 量法 |
 | 維修／化驗系統匯出檔的欄位、結束時間空白比例、時間點紀錄比例（P3-1-h） | 拿到一份真實匯出樣本 |
 | 現場是否答得出「最早怎麼發現」、產線建立後逐列確認是否太煩 | UI-W 或現場試用時觀察 |
-| `monitor_scores` 的內容欄位、epoch 與模型的對應（P3-1-f） | 動工前讀 `monitor.py` 的寫入點並補設計 |
+| `monitor_scores` 的內容欄位、epoch 與模型的對應（P3-1-f） | 已查證（P3-1-f §1.2、§1.3） |
 | 資料管理檢查報告 `points` 的格線起點（P3-1-g） | 動工前補設計 |
 | 降版時舊程式讀新欄位的行為（預期忽略） | P3-1-b1 實作時用 `823e9dc` 的程式讀新 registry 實測 |
 | 事件檔在網路磁碟上的鎖 | P3-8 |
@@ -851,6 +853,7 @@ def is_unverified(model, *, frozen=False) -> bool:
 4. §3.3 產線建立時間當「系統可能已出過告警」的分界：是否該改用「第一次啟用時間」或「第一件待辦時間」。
 5. §3.10-1 換線回來通用句改字，是否與其他畫面的說法衝突。
 6. Q1 建議改為 (c)、Q4 的條件式建議，白話是否清楚。
+7. §3.12 待啟用版本的指紋只取和建模資料範圍有交集的事件（P3-1-f §3.6 決定、b1 實作）：「範圍外事件不會改變待啟用版本的結論」在合成一件、揭露、檢查後修改等規則下是否都成立（P3-1-f §10.2 第 4 點同樣列為建議再複審）。
 
 ---
 

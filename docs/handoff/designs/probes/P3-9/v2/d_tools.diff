@@ -1,0 +1,57 @@
+diff -r -u --strip-trailing-cr head/tools/verify_optional_data.py proto/tools/verify_optional_data.py
+--- head/tools/verify_optional_data.py	2026-10-14 02:59:57.000000000 +0800
++++ proto/tools/verify_optional_data.py	2026-10-14 03:18:47.900885000 +0800
+@@ -11,6 +11,8 @@
+ 
+ from __future__ import annotations
+ 
++from typing import Any, cast
++
+ import hashlib
+ import json
+ import argparse
+@@ -31,7 +33,7 @@
+ ROOT = Path(__file__).resolve().parents[1]
+ EVIDENCE = ROOT / "data" / "engineering_review"
+ MAX_DOWNLOAD = 64 * 1024 * 1024
+-SOURCES = {
++SOURCES: dict[str, dict[str, Any]] = {
+     "ccpp": {
+         "page": "https://archive.ics.uci.edu/dataset/294/combined+cycle+power+plant",
+         "download": "https://archive.ics.uci.edu/static/public/294/combined+cycle+power+plant.zip",
+@@ -240,7 +242,7 @@
+             if member.file_size != details["size"]:
+                 raise ValueError(f"Official size mismatch: {filename}")
+             staged = destination / f"{filename}.part"
+-            with bundle.open(member) as source, staged.open("wb") as output:
++            with bundle.open(member) as source, staged.open("wb") as output:  # type: ignore[assignment]  # source 在上方 copyfileobj 迴圈已是另一種檔案物件；兩處各自在 with 內用完
+                 shutil.copyfileobj(source, output, length=1024 * 1024)
+             if digest(staged)["sha256"] != details["sha256_hash"]:
+                 raise ValueError(f"Official SHA-256 mismatch: {filename}")
+@@ -292,7 +294,7 @@
+                 "detail": node.text if node is not None else None,
+                 "seconds": float(case.get("time", "0")),
+             })
+-        return {"junit": path.relative_to(ROOT).as_posix(), "summary": dict(suite.attrib), "cases": results}
++        return {"junit": path.relative_to(ROOT).as_posix(), "summary": dict(cast("ET.Element", suite).attrib), "cases": results}
+ 
+     before = cases(EVIDENCE / "skip_before.xml")
+     runs = [cases(path) for path in (
+@@ -327,7 +329,7 @@
+             if any(token in line for token in ("pytest.skip(", "pytest.mark.skipif(", "pytest.importorskip(")):
+                 skip_sites.append({"path": path.relative_to(ROOT).as_posix(), "line": index, "source": line.strip()})
+     caches = [ROOT / path for path in ("data/ccpp/ccpp.csv", "data/steel/steel.csv", "data/indpensim/process_only.csv")]
+-    dependencies = {}
++    dependencies: dict[str, str | None] = {}
+     for name in ("fastapi", "httpx", "dash", "plotly", "openpyxl"):
+         try:
+             dependencies[name] = importlib.metadata.version(name)
+@@ -384,7 +386,7 @@
+     if args.indpensim:
+         indpensim()
+         return
+-    report = {"retrieved_at": datetime.now(timezone.utc).isoformat(), "datasets": {}}
++    report: dict[str, Any] = {"retrieved_at": datetime.now(timezone.utc).isoformat(), "datasets": {}}
+     for name, source in SOURCES.items():
+         _guard_derived_caches(ROOT / "data" / name, source["expected"])
+     for name, source in SOURCES.items():

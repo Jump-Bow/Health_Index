@@ -1,0 +1,72 @@
+{
+ "confidence": 0.0,
+ "consecutive": 2,
+ "data_product": "A",
+ "direction": {
+  "column": "PI201",
+  "data_column": "PI201",
+  "normal_mean": 1.99747,
+  "normal_sd": 0.01989,
+  "text": "PI201 的數值本身沒有明顯偏高或偏低（這段平均 2.0022，正常約 1.9975，約 0.2 個正常波動），異常在於它和其他參數的關係改變",
+  "value": 2.00221,
+  "variable": "PI201",
+  "z": 0.24
+ },
+ "end": 170,
+ "end_ts": "2026-10-07T18:49:00+00:00",
+ "epoch_id": "3f7417cad6894e22bef12cfa9acdd9d8",
+ "evaluated_at": "2026-10-07T18:49:00+00:00",
+ "evidence_id": "782ac2d4f6b6aab359b6c795d4d164683582050333b62ccda28e6706179b3658",
+ "fwer": null,
+ "gsi_mean": 125.0314,
+ "hard_gates": {
+  "L1": true,
+  "L2": true,
+  "L4": true
+ },
+ "health_index": 0.5001,
+ "layers": {
+  "L1": true,
+  "L2": true,
+  "L4": true
+ },
+ "model": {
+  "feature_map": null,
+  "kind": "model",
+  "path": "a_v1.joblib"
+ },
+ "model_label": "v1",
+ "model_version": "a_v1.joblib",
+ "new_segment": false,
+ "persisted_alarm": true,
+ "raw_alarm": true,
+ "reasons": [
+  "L1",
+  "L2",
+  "L4"
+ ],
+ "segment_start_ts": "2026-10-07T16:00:00+00:00",
+ "spe_mean": 0.0,
+ "start": 160,
+ "start_ts": "2026-10-07T18:40:00+00:00",
+ "status": "alarm",
+ "stop_gap_minutes": 30.0,
+ "stream_id": "7af5c911315a4e3aacfc1c0d850c3285",
+ "subscores": {
+  "L1": 0.0,
+  "L2": 1.0,
+  "L4": 0.0
+ },
+ "t2_mean": 250.0628,
+ "top": [
+  [
+   "PI201",
+   0.0
+  ],
+  [
+   "TI101",
+   0.0
+  ]
+ ],
+ "ts": "2026-10-07T18:40:00+00:00"
+}
