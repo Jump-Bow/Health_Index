@@ -82,7 +82,7 @@
 | 20 | SHA256 | **檔案指紋** | replay_workspace `report_view`（artifact_text） |
 | 21 | 稽核原始動作碼 create_process、build_model、activate_model、delete_process、restore_process、swap_model | **建立產線、建立模型版本、啟用為現役、移除產線、還原產線、更換模型** | demo_app `_history_body`（稽核表「動作」欄直接印代碼）——用 `wb.AUDIT_ACTION_ZH` 對照，查不到的照原樣並標「（系統代碼）」 |
 | 22 | 指紋健康度 | **建模資料自我檢查健康度** | demo_app `_build` 技術細節 |
-| 23 | 資料列索引、列 | **資料第幾筆** | demo_app `_golden_fig` 軸與 hover |
+| 23 | 資料列索引、列 | **資料第幾筆** | demo_app `_golden_fig` 軸與 hover（→ TF-2（090d65e）：預覽圖橫軸改台灣時間刻度；hover 與讀數的列號仍寫「列」，和拉桿、讀數第一句 `[s:e]`、`baseline_span.rows` 同一套，卡值批等料第 2 步靠它） |
 | 24 | 上一關、下一關 | **上一步、下一步** | demo_app `_wizard_view`、`_build`（「按『下一關』…」）、`legacy_next` 訊息 |
 | 25 | 製程（指監控對象） | **產線**（Q-B1；「製程參數」不變） | workbench `NAV`、`TITLES`、`overview`、`settings_list`、`status_summary`、`event_list`；demo_app `_home_view`、`_settings_view`、`_events_view`（「顯示全部產線」「全部製程」混用）、`_events_for_line`（範圍文字「全部製程」）、`_np_create`、`_history_body`（「製程歷史」）、`_restore_proc` 按鈕；fleet `layout`（「製程明細」「← 全部製程」）、`detail_panel` |
 | 26 | 事件、告警事件、案件（指工作項） | **待辦**；「告警」只指燈號訊號 | workbench `overview`（「處理事件 (n)」）、`event_list`（空清單文字）；demo_app `_events_view`（「匯出事件 CSV」）、`_history_body`（「服役期事件」→「這條線的待辦 N 件」） |

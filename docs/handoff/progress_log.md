@@ -4,6 +4,8 @@
 
 | 日期 | 誰 | 批次 | commit | pytest | 備註 |
 |---|---|---|---|---|---|
+| 2026-10-14 | Claude | A2 TF-2 第一次匯入與建模不撞牆 | 090d65e | 1885 | ✅ 照施工圖 TF-2；新增 7 條、改 3 條既有測試期望值；程式審查與行為驗證皆 PASS_WITH_MINOR（瀏覽器走完 §7 第 1～11 步）；試用指南待檢查點 2 同步（18 處，devlog）；交 a2：版本表 golden 欄是訓練用的前半，等料第 2 步請改用 provenance.baseline_span.rows；既有問題：沒有示範資料時批次分析頁機台下拉 500（batch_onboarding._bq_machines），列入檢查點 2 已知問題 |
+| 2026-10-14 | Claude | 交付 0 更正：試用指南 Excel 模式欄公式，推到私有專案 Jump-Bow（**只推 main**） | 86d142c | — | 使用者選「再推一次更正（建議）」。本機分支 `delivery0` 從 `fe99dd3` 開，只改指南 4.1 第 5 條（與 `4dae940` 同一處、相同內容）與 `docs/index.html`，程式仍 08e58da；`jumpbow/main` fe99dd3→86d142c（往前接）；`jumpbow/fix/p0-2026-10` 仍 fe99dd3。**檢查點 2 推送前先 `git merge jumpbow/main`**（試算：指南自動合併、`docs/index.html` 衝突要重產），再照 `batch_protocol.md` §7 推兩個分支 |
 | 2026-10-14 | Claude | 交付 0：推到私有專案 Jump-Bow（main 與 fix/p0-2026-10） | fe99dd3 | — | 使用者「推到私有專案」；程式＝08e58da，之後只改文件；試用指南「現在交付」版（只試匯入與整理資料）。之後發現指南 4.1 第 5 條 Excel 公式錯誤，已在工作樹更正（是否再推問使用者） |
 | 2026-10-14 | Claude | A1 TF-1 下鑽說法照實（試用優先 A 第一段第 1 批） | 884e788 | 1878 | ✅ 照施工圖 TF-1；程式審查與行為驗證皆 PASS_WITH_MINOR（瀏覽器逐一點過 50 個時段）；mypy 淨新增 0；試用指南 7 處待檢查點 2 同步（devlog） |
 | 2026-10-14 | Claude | 17a 補測試與小修 | 08e58da | 1876 | ✅ 照規格 P1-17a；程式審查與行為驗證皆 PASS_WITH_MINOR；mypy 淨新增 0。依使用者選擇的 A 試用優先，先於 15b、G5a、G5b 做（17a 修建模精靈少選參數會報錯）；第一段順序見 `trial_first_plan.md`（使用者 16:41 已採用第一段，第 3 版修訂中） |
