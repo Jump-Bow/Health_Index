@@ -171,7 +171,7 @@
 3. `pytest tests/` 全綠；型別比對淨新增 0。
 4. 在程式複本做變異測試（注意 pythonpath 陷阱）。
 5. commit 前 ≥2 視角獨立複審（專案 CLAUDE.md「審核獨立性」）。
-6. devlog＋本檔狀態表＋progress_log＋checkpoint，再 commit；不加 [verified]（型別基線本身不是綠的）；不上傳。
+6. devlog＋本檔狀態表＋progress_log＋checkpoint，再 commit；不加 [verified]（型別基線本身不是綠的）；commit 後推到私有專案 `jumpbow`（`main` 與 `fix/p0-2026-10` 都推，只往前接、不強推）。
 
 ## 4. 資料安全（一定要遵守）
 
@@ -185,4 +185,4 @@
 
 - 跟使用者說明時一律**白話**、附理由，不用術語（例如 FWER 說「加強檢查」、golden 說「正常基準段」、G1 說「化驗值偏移檢查」）。
 - 需要使用者決定的事用選項呈現並附建議；使用者沒空回覆時，記進 `pending_decisions.md`，先做不等裁決的批。
-- 不上傳（push），除非使用者要求；要上傳時先問推到哪個遠端（`jumpbow` 或 `origin`）。
+- 上傳：2026-10-14 起使用者要求推到私有專案 `jumpbow`（Jump-Bow/Health_Index）；每批 commit 後補推 `main` 與 `fix/p0-2026-10`（只往前接、不強推）。**`origin`（jerry88277/Health_Index）是公開專案，不推**。推之前照 `batch_protocol.md` §7 做上傳前檢查。
