@@ -327,22 +327,26 @@ def test_time_axis_does_not_claim_utc_for_timezone_less_data():
 
 def test_data_management_report_axis_follows_data_timezone():
     """WHY：資料管理的檢查報告圖同樣是本批新加的「UTC」橫軸；資料版本可能沒有時區（local_span 對此另有處理），
-    沒有時區時不能叫人加 8 小時；有時區（匯入時宣告、存成 UTC）時才標 UTC 與換算。"""
-    from frontend import data_workspace as view, candidate_workspace as cw
+    沒有時區時不能叫人加 8 小時；有時區（匯入時宣告、存成 UTC）時才標 UTC 與換算。
+    期望值改變（TF-3 (c)）：有時區時橫軸直接畫台灣時間、標「台灣時間」（與產線頁、單一時段趨勢圖同口徑）——C10 要拿報告
+    對照現場紀錄，差 8 小時會對錯時段。"""
+    from frontend import data_workspace as view
 
-    def report(ts):
+    def report(ts, segments=None):
         points = [dict(timestamp=t, end_timestamp=t, health_index=.9, raw_alarm=False, persisted_alarm=False, status="ok",
-                       reasons=[], segment=0, source_rows=[0, 1]) for t in ts]
+                       reasons=[], segment=(segments or [0] * len(ts))[i], source_rows=[0, 1]) for i, t in enumerate(ts)]
         result = dict(status="not_triggered", points=points, valid_windows=2, raw_alarm_windows=0, persisted_alarm_windows=0,
                       excluded_rows=0, unavailable_windows=0, settings={}, segments=[])
         return dict(result=result, snapshot=dict(id="s", summary=dict(start=ts[0], end=ts[-1]), mapping={}),
                     model=dict(display_name="甲線", id="m", version=1, sha256="x"), title="報告", limitations="",
                     declaration=dict(machine="M", product="A", actor="王", note="n"))
 
-    def axis(rendered):
-        return next(c.figure.layout.xaxis.title.text for c in rendered.children if getattr(c, "figure", None) is not None)
+    def fig(rendered):
+        return next(c.figure for c in rendered.children if getattr(c, "figure", None) is not None)
 
-    naive = axis(view.report_view(report(["2026-01-03 20:00:00", "2026-01-03 21:00:00"])))
-    assert "UTC" not in naive and "資料未標時區" in naive
-    aware = axis(view.report_view(report(["2026-02-03T13:00:00+00:00", "2026-02-03T14:00:00+00:00"])))
-    assert aware == cw.AXIS_TIME_TITLE
+    naive = fig(view.report_view(report(["2026-01-03 20:00:00", "2026-01-03 21:00:00"])))
+    assert "UTC" not in naive.layout.xaxis.title.text and "資料未標時區" in naive.layout.xaxis.title.text
+    assert list(naive.data[0].x) == ["2026-01-03 20:00:00", "2026-01-03 21:00:00"]  # 沒有時區：照原樣，不猜
+    aware = fig(view.report_view(report(["2026-02-03T13:00:00+00:00", "2026-02-03T14:00:00+00:00"], segments=[0, 1])))
+    assert aware.layout.xaxis.title.text == "時間（台灣時間）" and "UTC" not in aware.layout.xaxis.title.text
+    assert [list(t.x) for t in aware.data] == [["2026-02-03 21:00:00"], ["2026-02-03 22:00:00"]]  # 兩個生產段各畫各的

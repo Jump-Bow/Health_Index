@@ -233,6 +233,10 @@ def test_line_built_from_api_data_binds_the_same_api_and_moves_to_a_new_revision
     text = _text(ds.source_card(info, where="fleet"))
     assert "綁定 API 資料來源" in text and "PIMS_TOKEN" in text and api_own["api"].url in text
     assert "src-folder" not in text and TOKEN not in text
+    # TF-3 (c)：API 表單的「只收這個時間之後」也以台灣時間寫（同一個時刻、帶 +08:00），不顯示 UTC 寫法——工廠的線走 API
+    shown = pd.Timestamp(info["defaults"]["start_after"]).tz_convert("Asia/Taipei").isoformat()
+    assert shown.endswith("+08:00") and info["defaults"]["start_after"].endswith("+00:00")
+    assert shown in text and info["defaults"]["start_after"] not in text and "以台灣時間（+08:00）寫" in text
     out = ds.bind_action(ws, reg, md, p["id"], {"start": info["defaults"]["start_after"], "actor": "王小明",
                                                "reason": "A 線開始自動監控"})
     assert out["ok"], out

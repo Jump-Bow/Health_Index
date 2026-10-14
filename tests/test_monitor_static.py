@@ -150,6 +150,7 @@ def test_page_no_longer_opens_cases_and_says_who_does(tmp_path, monkeypatch):
     assert "不會開待辦" in status and "自動監控" in status and "還沒有執行過" in status
     msg = str(ui._monitor_check_now(1, bundle))
     assert "新開 3 件" in msg and len(s.inc.list()) == 3
+    assert "按 F5" not in msg  # TF-3 (b)：提示只給綁了資料來源的線；沒綁的線下方完整趨勢算的是同一份固定資料，立即檢查不會改變它
     status2 = str(ui._run("results", bundle, "synthetic", 4)[0])
     assert "上次" in status2 and len(s.inc.list()) == 3
     # 拿不到 monitor.lock（排程正在跑）→ 明講，不等也不重複

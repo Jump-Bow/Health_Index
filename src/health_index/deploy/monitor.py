@@ -81,6 +81,9 @@ LONG_RUN_FACTOR = 2              # 暫定：一輪跑超過 2 倍間隔＝執行
 LOOKBACK = timedelta(days=30)    # §7.1：回看範圍以資料時間計
 KEEP_RUNS = 4032                 # 暫定：執行紀錄只留最近這麼多輪（每 5 分鐘一輪約 14 天；Rule 6，紀錄檔另有輪替）
 SEGMENT_RULE = "stop_gap_v1"
+# TF-3 (d)：資料管理套用、又綁了資料來源的線（D2b）只評檢查報告宣告的產品。規則標記進這種線的評分摘要（scoring_key）：
+# 升級前就綁好的線，舊 epoch 的摘要沒有它 → 第一輪換新 epoch、重算適用產品；其他線的摘要不變（不換 epoch）。
+APPLIED_GRADES_RULE = "declared_product_v1"
 EXIT_OK, EXIT_LINE_FAILED, EXIT_CANNOT_START, EXIT_BUSY = 0, 1, 2, 3
 NO_CREATED_AT = "這條線的登錄紀錄缺少建立時間，無法安全記錄進度，自動監控略過它。"
 NO_MODEL = "這條線還沒有現役模型（或只有待啟用版本），自動監控不評分、也不開待辦。"
@@ -295,6 +298,9 @@ def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = Fa
             texts.append(f"{_short(at)} 起評分方式改為「{_MODE_ZH.get(ch['to'], ch['to'])}」")
         elif ch["item"] == "dataset":
             texts.append(f"{_short(at)} 起改評資料「{ch['to']}」（原「{ch['from']}」）")
+        elif ch["item"] == "grades":
+            texts.append(f"{_short(at)} 起只評資料管理宣告的產品 {'、'.join(ch.get('to') or [])}"
+                         + ("" if opening else "；其他產品的時段不評分、不開待辦"))
     if reason == "first" or not texts:
         return None
     return "；".join(texts) + (_OPENED_TAIL if opening else "")
@@ -321,6 +327,9 @@ def _changes(old: dict, new: dict) -> list[dict]:
         out.append({"item": "stop_gap_minutes", "from": os_.get("stop_gap_minutes"), "to": ns.get("stop_gap_minutes"),
                     "from_source": os_.get("stop_gap_source"), "to_source": ns.get("stop_gap_source"),
                     "updated_at": ns.get("stop_gap_updated_at")})
+    if new.get("mode") == "stream" and ns.get("grades_rule") and (
+            os_.get("grades_rule") != ns.get("grades_rule") or os_.get("grades") != ns.get("grades")):
+        out.append({"item": "grades", "from": os_.get("grades"), "to": ns.get("grades")})
     return out
 
 
@@ -978,12 +987,18 @@ def _workspace_scorer(c: _Ctx, p: dict) -> dict:
     binding, report = view["binding"], view["report"]
     role = (binding.get("evidence") or {}).get("role") or "reference"
     artifact = report["artifacts"][role]
-    fmap = (report.get("declaration") or {}).get("feature_map") or None
+    decl = report.get("declaration") or {}
+    fmap = decl.get("feature_map") or None
+    product = str(decl.get("product") or "").strip() or None
+    # TF-3 (d)：驗證報告不知道宣告的產品就不知道該評哪些時段 → 這條線錯誤，不評（不退回評所有產品）。r0（原登錄版本
+    # 快照，evidence kind＝baseline）的報告本來就沒有宣告 → product＝None，照舊用原登錄模型的口徑（審查 must）
+    if product is None and (binding.get("evidence") or {}).get("kind") != "baseline":
+        raise ValueError("檢查報告沒有宣告的產品")
     return {"kind": "workspace", "id": binding["id"], "version": binding["revision"],
             "label": f"工作區 r{binding['revision']}（{'候選模型' if role == 'candidate' else '原模型'}）",
             "path": artifact["path"], "abs": str(c.ws.root / artifact["path"]), "artifact": artifact, "record": None,
             "feature_map": dict(fmap) if fmap else None, "unverified": True, "binding_id": binding["id"],
-            "prefix": evidence_label(binding.get("evidence"), report)}
+            "prefix": evidence_label(binding.get("evidence"), report), "product": product}
 
 
 def _load_scorer(c: _Ctx, scorer: dict) -> Any:
@@ -995,8 +1010,11 @@ def _load_scorer(c: _Ctx, scorer: dict) -> Any:
 
 
 def _scorer_grades(bundle: Any, scorer: dict, window: int) -> list | None:
-    """模型適用的產品（§6.4 grades）：有 ``applicable_products`` 就用；舊登錄模型用 ``_timeline_scope`` 同一規則（訓練列
+    """模型適用的產品（§6.4 grades）：資料管理套用的版本（``kind="workspace"``、有宣告的產品）一律回 ``[宣告的產品]``
+    （TF-3 (d)；r0 沒有宣告，照舊）；有 ``applicable_products`` 就用；舊登錄模型用 ``_timeline_scope`` 同一規則（訓練列
     的產品）算一次（只在建新 epoch 時）；算不出來 → None（不排除任何產品，與時間線相同）。"""
+    if scorer["kind"] == "workspace" and scorer.get("product"):  # TF-3 (d)：套用的線只評宣告的產品（和同一條線的
+        return [str(scorer["product"])]                          # 檢查報告一致；模型自己的適用產品不用）；r0 照舊
     prods = getattr(bundle, "applicable_products", None)
     if prods:
         return sorted(str(x) for x in prods)
@@ -1295,8 +1313,10 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
     model_info = {"id": scorer["id"], "kind": scorer["kind"], "version": scorer.get("version"), "label": scorer["label"],
                   "path": scorer["path"], "bundle_model_id": getattr(bundle, "model_id", None),
                   "created_at": bundle.created_at, "feature_map": scorer.get("feature_map")}
+    # TF-3 (d)：只有「套用、有宣告產品」的線加規則標記；其他線（含 r0）摘要不變、升級後不換 epoch
+    rule = [APPLIED_GRADES_RULE] if scorer["kind"] == "workspace" and scorer.get("product") else []
     scoring_key = _digest([scorer["kind"], scorer["id"], model_info["bundle_model_id"], w, w, k, fwer, gap, True,
-                           SEGMENT_RULE, every, columns])
+                           SEGMENT_RULE, every, columns, *rule])
     digest = _digest(["stream", sid, scoring_key])
     fam = [e for e in _epochs(c.con, key) if _family(e) == "stream"]
     cur = fam[-1] if fam else None
@@ -1307,7 +1327,8 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
         grades = _scorer_grades(bundle, scorer, w)
         plan = _stream_plan(c, cur, binding, w, k, scoring_key)
     settings = {**_settings(eff, c.pstate), "window": w, "step": w, "persistence_k": k, "compute_fwer": fwer,
-                "grades": grades, "steady_only": True, "sample_seconds": every}
+                "grades": grades, "steady_only": True, "sample_seconds": every,
+                **({"grades_rule": APPLIED_GRADES_RULE} if rule else {})}
     epoch = resolve_epoch(c.con, key, digest, {
         "line": ref, "mode": "stream", "stream_id": sid, "model": model_info, "scoring_key": scoring_key,
         "binding": {"id": binding["id"], "revision": binding["revision"], "action": binding.get("action"),
@@ -2016,6 +2037,8 @@ def _mark_text(epoch: dict) -> str:
             parts.append("改收新的資料流")
         elif ch["item"] == "mode":
             parts.append("開始即時評分")
+        elif ch["item"] == "grades":
+            parts.append(f"只評產品 {'、'.join(ch.get('to') or [])}")
     return f"{_short(epoch.get('started_at'))} " + ("、".join(parts) or "評分設定改變")
 
 

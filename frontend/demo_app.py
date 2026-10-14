@@ -2487,6 +2487,10 @@ def _monitor_notice(pid):
                      + (note or ""), "info" if run is not None else "unknown")
 
 
+# TF-3 (b)：綁了資料來源的線，按「立即檢查這條線」之後，下方完整趨勢 5 分鐘內不重算（_run_view、_RUN_FRESH_SECONDS 不改）
+F5_HINT = "這一區 5 分鐘內不重算；要看最新結果請按 F5 重新整理。"
+
+
 @app.callback(Output("monitor-check-result", "children"), Input("monitor-check", "n_clicks"),
               State("bundle-store", "data"), prevent_initial_call=True, running=wb.busy_controls("monitor_check"))
 def _monitor_check_now(n_clicks, bundle):
@@ -2514,7 +2518,8 @@ def _monitor_check_now(n_clicks, bundle):
         return wb.notice("這條線這次沒有評分", text + "。", "unknown")
     if line.get("switched"):  # 主代理（收尾驗證 minor）：這輪剛切換使用版本、本輪不寫待辦——同樣不能接「已寫入」
         return wb.notice("這條線這次沒有寫待辦", text + "。", "unknown")
-    return wb.notice("已檢查這條線", text + "。結果已寫入待辦清單。")
+    tail = F5_HINT if line.get("mode") == "stream" else ""
+    return wb.notice("已檢查這條線", text + "。結果已寫入待辦清單。" + tail)
 
 
 # ---------- 產線頁下方的完整趨勢與逐段證據（L1：原「異常證據」頁；_run 本體與回傳不變，Dash 註冊改由 _run_view 包裝）----------

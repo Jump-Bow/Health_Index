@@ -34,7 +34,9 @@ def _new_rows_csv(start, n, *, machine="L1"):
 
 def test_unbound_own_data_line_offers_form_with_snapshot_defaults(own):
     """WHY（Q-M2、不猜欄位）：自家資料的線沿用資料版本的欄位對應，只要填資料夾；「只收這個時間之後」預設＝建模資料
-    （該機台）的最後一筆，中間沒人看過的資料也要收進來。"""
+    （該機台）的最後一筆，中間沒人看過的資料也要收進來。
+    期望值改變（TF-3 (c)）：預設值以台灣時間寫（同一個時刻、帶 +08:00），不再顯示 UTC 寫法——試用者照畫面時間對操作紀錄，
+    差 8 小時會收錯時段。"""
     p = _line_with_gap(own)
     info = ds.card_data(own["ws"], own["reg"], str(own["md"]), p["id"])
     assert info["defaults"]["machine"] == "L1" and info["defaults"]["mapping"]["timestamp"] == "時間"
@@ -42,7 +44,10 @@ def test_unbound_own_data_line_offers_form_with_snapshot_defaults(own):
     from health_index.adapters import registry
     assert last == registry.build(own["name"])[0].frame["timestamp"].max()
     text = _text(ds.source_card(info, where="fleet"))
-    assert "還沒有綁資料來源" in text and "綁定資料來源" in text and info["defaults"]["start_after"] in text
+    shown = pd.Timestamp(info["defaults"]["start_after"]).tz_convert("Asia/Taipei").isoformat()
+    assert shown.endswith("+08:00") and info["defaults"]["start_after"].endswith("+00:00")
+    assert "還沒有綁資料來源" in text and "綁定資料來源" in text and shown in text
+    assert info["defaults"]["start_after"] not in text and "以台灣時間（+08:00）寫" in text
 
 
 def test_demo_data_line_cannot_bind_and_says_why(tmp_path):

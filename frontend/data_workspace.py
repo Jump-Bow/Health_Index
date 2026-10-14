@@ -620,11 +620,13 @@ def report_view(report):
     title, tone = labels[result['status']]
     figure = go.Figure()
     grouped = {}
+    # TF-3 (c)：橫軸改台灣時間（與產線頁、單一時段趨勢圖同一個口徑；Plotly 照字串畫、會忽略時差，所以換成台灣時間的牆鐘）
+    xs, xtitle = fleet._trend_x([p['timestamp'] for p in result['points']], 'time')
     for k, point in enumerate(result['points']):  # k＝全報告序號（跨生產段連續；G4b 點圖用，customdata 第 4 格）
         grouped.setdefault(point['segment'], []).append((k, point))
     for i, items in enumerate(grouped.values()):
         points = [p for _k, p in items]
-        figure.add_trace(go.Scatter(x=[p['timestamp'] for p in points], y=[p['health_index'] for p in points], mode='lines+markers',
+        figure.add_trace(go.Scatter(x=[xs[k] for k, _p in items], y=[p['health_index'] for p in points], mode='lines+markers',
             name='X 健康度', legendgroup='x', showlegend=i == 0, connectgaps=False, line={'color': '#2457a7'},
             marker={'color': ['#b42332' if p['raw_alarm'] else '#2457a7' for p in points]},
             customdata=[[p['status'] + (f'：{reason_text(p)}' if p['raw_alarm'] is None and p['reasons'] else ''),
@@ -632,7 +634,7 @@ def report_view(report):
             hovertemplate='%{x}<br>健康度 %{y:.3f}<br>%{customdata[0]}<br>原列 %{customdata[1]}–%{customdata[2]}'
                           '<br>%{customdata[4]}<extra></extra>'))
     figure.update_layout(template='plotly_white', height=330, margin=dict(l=45, r=20, t=20, b=45),
-                         yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]), xaxis_title=cw.axis_time_title(p['timestamp'] for p in result['points']))
+                         yaxis=dict(title='X 健康度（1＝較健康）', range=[0, 1.02]), xaxis_title=xtitle)
     d = report['declaration']
     zone = (rec.get('mapping') or {}).get('timezone')
     return html.Div([
@@ -677,7 +679,7 @@ WINDOW_FAILED = '這個時段的參數排行算不出來'
 
 
 def _hover_time(point):
-    """報告圖 hover 新增的一行（§3.1，F-S3）：台灣時間；觸發的點再加「點一下看…」。橫軸與 %{x} 仍是 UTC（P0 收尾，不動）。"""
+    """報告圖 hover 新增的一行（§3.1，F-S3）：台灣時間；觸發的點再加「點一下看…」。橫軸與 %{x} 自 TF-3 起也是台灣時間。"""
     shown = wb.shown_time(point.get('timestamp')) or ''
     return f'{shown}｜{WINDOW_CLICK_HINT}' if point.get('raw_alarm') else shown
 

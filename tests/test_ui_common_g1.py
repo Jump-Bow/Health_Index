@@ -144,6 +144,7 @@ def _dynamic_views(tmp_path, actor):
         "activation": wb.activation_panel(m, criteria={"min_windows": 0, "alarm_count": 2}, actor=actor),
         "policy": wb.policy_panel(_policy_state(tmp_path), lines=_policy_lines(), actor=actor),
         "source_unbound": ds.source_card(_source_info(False, tmp_path), where="fleet", actor=actor),
+        "source_api_unbound": ds.source_card(_source_info(False, tmp_path, api=True), where="fleet", actor=actor),
         "source_bound": ds.source_card(_source_info(True, tmp_path), where="fleet", actor=actor),
         "source_api_bound": ds.source_card(_source_info(True, tmp_path, api=True), where="fleet", actor=actor),
         "settings": wb.settings_list([(p, {"version": 1}), (removed, None)], actor=actor, open_counts={"A": 2}),
@@ -580,7 +581,8 @@ def test_td1_two_step_danger_actions_hide_the_final_button_and_name_the_actor(tm
     views = _dynamic_views(tmp_path, "王小明")
     cases = (("del-proc", views["settings"], "1號反應器"), ("policy-line-clear", views["policy"], "舊線"),
              ("policy-line-reset", views["policy"], "這條線"), ("src-rebase", views["source_bound"], "重新開始收"),
-             ("src-bind", views["source_bound"], "改綁"), ("src-bind", views["source_api_bound"], "最新版本"))
+             ("src-bind", views["source_bound"], "改綁"), ("src-bind", views["source_api_bound"], "最新版本"),
+             ("src-bind", views["source_unbound"], "綁定資料來源"), ("src-bind", views["source_api_unbound"], "綁定資料來源"))
     for kind, view, target in cases:
         boxes = _danger_details(view, kind)
         assert boxes, kind
@@ -593,6 +595,14 @@ def test_td1_two_step_danger_actions_hide_the_final_button_and_name_the_actor(tm
     text = str(del_box)
     assert "未結的 2 件待辦會被關閉" in text and "產線移除" in text and "不會自動重開" in text
     assert "還沒評到的 3 段" in str(_danger_details(views["source_bound"], "src-rebase")[0])
+    # TF-3 (a)：第一次綁定的紅框寫明三個後果（只顯示新資料、看不到歷史；還沒評過的不補評；不能解除）
+    for view in (views["source_unbound"], views["source_api_unbound"]):
+        text = str(_danger_details(view, "src-bind")[0])
+        assert "只顯示收進來的新資料" in text and "不會補評" in text and "不能解除" in text
+        # 第一次綁定的按鈕也是危險動作：src-bind-label 的 danger 若退回「只有已綁定才算」，填姓名後的 clientside
+        # callback 會直接 no_update，紅色按鈕一直停用、根本綁不了（TF-3 程式審查變異 X4 存活，補這一句）
+        labels = _by_type(view, "src-bind-label")
+        assert labels and all(lb.data.get("danger") is True for lb in labels)
 
 
 def test_td2_red_only_on_buttons_that_write_never_on_navigation(tmp_path):
@@ -610,9 +620,10 @@ def test_td2_red_only_on_buttons_that_write_never_on_navigation(tmp_path):
             if kind in ("ui-validation", "ui-step", "ui-history", "ui-events", "line-tab", "hist-cta", "build-cta"):
                 assert "danger" not in cls, kind
     assert seen == set(_DANGER_TYPES)
-    # 已綁定時的 src-bind 紅、沒綁時不紅（綁新來源不會讓任何資料不再評）
-    assert all("danger" in b.className for b in _by_type(views["source_bound"], "src-bind"))
-    assert all("danger" not in (b.className or "") for b in _by_type(views["source_unbound"], "src-bind"))
+    # 期望值改變（TF-3 (a)）：第一次綁定也是紅色——綁了不能解除、產線頁看不到綁定前那份資料的歷史、還沒評過的不補評
+    # （原寫「沒綁時不紅：綁新來源不會讓任何資料不再評」只看了資料流，沒看到歷史那一半）
+    for view in ("source_bound", "source_unbound", "source_api_unbound"):
+        assert all("danger" in b.className for b in _by_type(views[view], "src-bind")), view
     [commit] = _by_id(ui.app.layout, "rv-commit")
     assert "danger" in commit.className
 

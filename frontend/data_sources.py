@@ -24,6 +24,12 @@ D7_NOTE = ("改綁時：只改「等檔案寫完的秒數」，沿用同一條�
            "資料流，從目前已收到的時間之後接續（不重收、不重評已收過的時段）。")
 API_D7_NOTE = ("改用新版本時：只改逾時、重試、等資料到齊的秒數或金鑰的環境變數名稱，沿用同一條資料流（已收的資料與評分進度不變）；"
                "改網址、參數或欄位對應，會開一條新的資料流，從目前已收到的時間之後接續（不重收、不重評已收過的時段）。")
+# TF-3 (a)：第一次綁定前的後果（紅框兩步；綁了不能解除，G1 §1.3 的危險動作）。依據：monitor 綁了來源的線只評收進來的新資料
+# （_stream_line）、產線頁完整趨勢改讀即時評分（STREAM_VIEW_DAYS）、ingest 沒有解除綁定的功能。綁定前畫面上的資料：建模精靈的線
+# 是建模資料、資料管理套用的線是檢查報告的資料版本；之前已評、已開的待辦不受影響（固定資料回播、依檢查報告開的待辦照舊）。
+BIND_WARNING = ("綁定之後：(1) 這條線的產線頁「完整趨勢與逐段證據」改成只顯示收進來的新資料，看不到綁定前畫面上那份資料"
+                "（建模或檢查用的資料）的歷史；(2) 自動監控之後只評收進來的新資料，那份資料裡還沒評過的部分不會補評；"
+                "(3) 綁了就不能解除，畫面上沒有「解除綁定」。要看歷史、要補評，請在綁定之前做完。")
 REBASE_NOTE = ("從某個時間之後重新開始收：開一條新的資料流、從這個時間之後重新收（舊資料流保留不改，會留紀錄）。用在來源檔被整個"
                "換掉、系統因「看起來像換成另一份資料」停住這條線時。")
 
@@ -175,16 +181,16 @@ def _rebase_box(info: dict, pid, where, actor=None):
 
 
 def _bind_row(pid, where, actor, action, *, bound, info=None, note=None):
-    """設定人、理由與綁定鈕。沒綁＝一般按鈕（綁新來源不會讓任何資料不再評）；已綁定（改綁、改用最新版本）＝G1 §1.3 兩步紅框，
-    後果寫舊資料流還沒評到的不再評。``src-bind-label`` 的 danger 告訴 clientside 要不要跟著姓名改按鈕文字。"""
+    """設定人、理由與綁定鈕，一律 G1 §1.3 兩步紅框。沒綁（第一次綁定）＝後果寫 ``BIND_WARNING``（TF-3 (a)：綁了不能解除、
+    看不到綁定前那份資料的歷史、還沒評過的不補評）；已綁定（改綁、改用最新版本）＝後果寫舊資料流還沒評到的不再評。``src-bind-label`` 的
+    danger 告訴 clientside 跟著姓名改按鈕文字（兩種都是 True）。"""
     from frontend import workbench as wb
     fields = [_input("src-actor", pid, where, actor or "", placeholder="設定人姓名／工號（必填）", width="180px"),
               _input("src-reason", pid, where, placeholder="理由（必填，會留紀錄）", width="300px")]
-    label = dcc.Store(id={"type": "src-bind-label", "pid": pid, "where": where}, data={"danger": bound, "action": action})
-    if not bound:
-        return html.Div(fields + [label, wb_button(action, {"type": "src-bind", "pid": pid, "where": where})],
-                        className="pg-toolbar")
-    return wb.danger_action(action + "…", f"{note} {_backlog_text(info or {})}（只沿用同一條資料流時不受影響）。", [
+    label = dcc.Store(id={"type": "src-bind-label", "pid": pid, "where": where}, data={"danger": True, "action": action})
+    consequence = (BIND_WARNING if not bound
+                   else f"{note} {_backlog_text(info or {})}（只沿用同一條資料流時不受影響）。")
+    return wb.danger_action(action + "…", consequence, [
         html.Div(fields, className="pg-toolbar"), label,
         wb.danger_button(action, {"type": "src-bind", "pid": pid, "where": where}, actor)])
 
@@ -205,9 +211,10 @@ def _api_form(info: dict, where: str, api: dict | None, actor=None):
                    f"欄位對應，機台 {defaults.get('machine')}。自動監控要讀得到金鑰的環境變數 {env}——自動監控和網頁是不同的程式，"
                    "要在執行自動監控的 Windows 帳號設定，設好後重新啟動。", className="pg-help"),
             html.Div([html.Span("只收這個時間之後：", className="pg-help"),
-                      _input("src-start", pid, where, defaults.get("start_after"), width="300px",
+                      _input("src-start", pid, where, _start_value(defaults.get("start_after")), width="300px",
                              placeholder="含時差，例如 2026-09-30T23:59:00+08:00"),
-                      html.Span("（預設＝建模資料的最後一筆；中間沒人看過的資料也會收進來評；API 一定要有開始時間）",
+                      html.Span("（預設＝建模資料的最後一筆，以台灣時間（+08:00）寫；中間沒人看過的資料也會收進來評；"
+                                "API 一定要有開始時間）",
                                 className="pg-help")], className="pg-toolbar"),
             _bind_row(pid, where, actor, "綁定資料來源", bound=False)])
     b, spec = st["binding"], st.get("spec") or {}
@@ -260,9 +267,10 @@ def _form(info: dict, where: str, actor=None):
     ]
     if not bound:
         rows.append(html.Div([html.Span("只收這個時間之後：", className="pg-help"),
-                              _input("src-start", pid, where, defaults.get("start_after"), width="300px",
+                              _input("src-start", pid, where, _start_value(defaults.get("start_after")), width="300px",
                                      placeholder="含時差，例如 2026-09-30T23:59:00+08:00"),
-                              html.Span("（預設＝建模資料的最後一筆；中間沒人看過的資料也會收進來評）", className="pg-help")],
+                              html.Span("（預設＝建模資料的最後一筆，以台灣時間（+08:00）寫；中間沒人看過的資料也會收進來評）",
+                                        className="pg-help")],
                              className="pg-toolbar"))
     rows.append(_bind_row(pid, where, actor, "綁定資料來源" if not bound else "儲存改綁這條線的資料來源", bound=bound,
                           info=info, note="改資料夾或檔名規則會開一條新的資料流："))
@@ -272,9 +280,19 @@ def _form(info: dict, where: str, actor=None):
     return html.Div(rows)
 
 
-def wb_button(label, id_):
-    from frontend import workbench as wb
-    return wb.button(label, id_)
+def _start_value(value):
+    """TF-3 (c)：「只收這個時間之後」的預設值改用台灣時間寫（同一個時刻，例如 2026-09-30T23:59:00+08:00）；送出時照舊要有時差
+    （``_parse_time``）。沒有時區、讀不懂或空白 → 原樣（不猜）。"""
+    import pandas as pd
+    if value is None or str(value).strip() == "":
+        return value
+    try:
+        t = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return value
+    if pd.isna(t) or t.tzinfo is None:
+        return value
+    return t.tz_convert("Asia/Taipei").isoformat()
 
 
 def _parse_time(text):
