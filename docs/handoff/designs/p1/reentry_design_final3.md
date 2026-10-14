@@ -368,6 +368,7 @@ def point_colors(pts) -> list[str]             # 從 fleet.realtime_figure 抽�
 - workspace 線的封存證據：顯示與產線頁相同的灰字（§8.6）。
 
 ### 4.6 接監控定稿（批次 B；監控批次 2、3、4、6 完成之後）
+★（P1-6 B 實作）實際欄位與累加器寫法見 `docs/handoff/specs/P1-6-B.md`；與本節不同處列在該規格 §1.3。
 
 - **stream（批次 6 的 `monitor.tail_segments`）**：carry 加累加器 `between`（★ 依機台分開：`{machine: {'products','modes','last_ts','max_gap_minutes'}}`；舊 carry 沒有此鍵＝空）與 `seen_products`（本資料流鏈出現過的可評分產品，依機台）。每來一列：更新該機台的 `last_ts`／相鄰時間差最大值，不適用的列再累加產品、模式；★ **每一個可評分列**處理完都清空該機台的 `between`（與靜態版 `between_summary(frame, j, r)` 的 j＝前一個可評分列一致；第二輪 R2-S5：只在段起點清空會把前一段 A 段內未達門檻的缺口累進 `gap_minutes`）。遇到可評分列且是段起點時，呼叫 `reentry.boundary_causes(carry 的上一個可評分列, 該列, between[該機台], seen_products=…, …)`。每段分數 body 加 `segment_causes`、`prev_products`、`gap_minutes`、★ `stop_gap_minutes`／`stop_gap_source`（**當時**的門檻；表格顯示當時的值，第二輪 S2-S4）。建模資料與即時資料流不重疊 → baseline 一律 False。累加器跨 epoch、跨資料流照監控定稿 §6.3 的 carry 承接規則複製。
 - **`monitor.line_view`**：回傳加 `reentries`（用已存分數與每段的 `segment_causes` 重算 `judge`；`prev_alarm` 由前一段已存分數以 `prev_alarm_of` 得；證據等級用回歸期第一個可判讀時段所屬 epoch 的模型驗收紀錄）與 `reentry_evidence`，並對回傳的分數呼叫 `annotate_points`。產線明細與證據頁讀它，三處一致（監控定稿 C1）。本設計之前存的分數沒有 `segment_causes` → 該段「未判定：這段是功能上線前評的，沒有記錄換線原因」，不回填。

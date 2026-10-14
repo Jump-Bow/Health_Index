@@ -957,16 +957,9 @@ def _live_view(context):
             return None
         if not demo._bound_to_source(_DATA_DIR, p):
             return None
-        return {"process": p, "view": monitor.line_view(_DATA_DIR, policy.line_ref(p), points=True)}
+        return {"process": p, "view": monitor.line_view(_DATA_DIR, policy.line_ref(p), points=True,
+                                                        registry_path=_REGISTRY)}
     except (KeyError, ValueError, OSError):
-        return None
-
-
-def _local_ts(value):
-    """已存分數的 UTC 時間 → 本機時間（不帶時差，畫圖用；與示範資料的時間線一樣顯示本機時間）。"""
-    try:
-        return _dt.datetime.fromisoformat(str(value)).astimezone().replace(tzinfo=None).isoformat(timespec="minutes")
-    except (TypeError, ValueError):
         return None
 
 
@@ -990,7 +983,7 @@ def _live_result(bundle, live):
     for x in stream["points"]:
         if x.get("status") == "not_applicable":
             continue
-        q = {**x, "ts_local": _local_ts(x.get("start_ts"))}
+        q = {**x, "ts_local": _chart_time(x.get("start_ts"))}  # P1-6 B：固定台灣時間牆鐘（與起點標註同口徑）
         if (x.get("start"), x.get("ts")) in marks:
             q["epoch_mark"] = marks[(x.get("start"), x.get("ts"))]
         pts.append(q)
@@ -1015,7 +1008,11 @@ def _live_result(bundle, live):
                           f"{worst.get('confidence')}（點下方時間線該紅點看完整肇因與製程參數）",
                           style={"color": _BAD, "fontSize": "13px", "marginTop": "4px"}) if worst else None
     rt = {"window": stream.get("window"), "persistence_k": stream.get("persistence_k"),
-          "stop_gap_minutes": stream.get("stop_gap_minutes"), "stop_gap_source": stream.get("stop_gap_source")}
+          "stop_gap_minutes": stream.get("stop_gap_minutes"), "stop_gap_source": stream.get("stop_gap_source"),
+          "days": stream.get("days"),
+          **{k: stream[k] for k in ("reentries", "reentry_evidence", "reentry_unavailable", "reentry_unknown",
+                                    "reentry_truncated", "reentry_error") if k in stream}}
+    rec = _bundle_model(bundle) or {}
     status = html.Div([
         head,
         html.Div("① 健康指標（即時資料流）", style={"color": "#94a3b8", "fontSize": "12px"}),
@@ -1032,7 +1029,9 @@ def _live_result(bundle, live):
         _monitor_notice(p["id"]),
         *wb.timeline_notes(rt),
         worst_line,
-        wb.reentry_block(rt, stream=True),  # P1-6（A2）：即時線的換線回來判定在批次 B；現在明講沒有判定資料，不寫 0 次
+        # P1-6 B：即時線的換線回來判定（自動監控評分時記下的原因；待辦欄同靜態線）
+        wb.reentry_block(rt, stream=True, **wb.reentry_model_flags(rec, _current_criteria(rec.get("acceptance"))[0]),
+                         **_reentry_todo_args({"line": policy.line_ref(p), "unbound": False})),
         # L1：「前往此製程的告警待辦」移除（產線頁的「待辦」分頁取代）
     ])
     return status, _timeline_fig(pts, 0.6), go.Figure(), pts
@@ -2325,10 +2324,10 @@ def _chart_time(value):
 
 def _chart_axis_title(pts):
     """橫軸標題標明口徑（shown_time 規則）：資料時間都有時區 → 「時間（台灣時間）」；都沒有 → 「時間（資料未標時區）」；
-    即時線（``ts_local``）、只有列號或混雜 → 「時間」（維持原樣）。"""
+    即時線（``ts_local``，P1-6 B 起換成台灣時間牆鐘）→「時間（台灣時間）」；只有列號或混雜 → 「時間」（維持原樣）。"""
     import pandas as pd
     if any(p.get("ts_local") for p in pts):
-        return "時間"
+        return "時間（台灣時間）"
     zones = set()
     for p in pts:
         ts = p.get("ts")
@@ -2348,7 +2347,7 @@ def _timeline_fig(pts, threshold):
     判定的短標籤；回歸段起點直線與回歸期淡灰底只靠 point 自己的欄位（slider 只拿 tl-store 的點重畫時也保留）。
     P1-6 A3：有時區的資料時間一律經 ``_chart_time`` 換成台灣時間再畫（曲線、告警、起點線、底色、換模型線同一口徑，
     與起點標註一致）；下鑽只用 customdata 的 [start, win]，不受影響。"""
-    xs = [p.get("ts_local") or _chart_time(p.get("ts")) or p["start"] for p in pts]  # ts_local：即時資料換成本機時間（P1-M6）
+    xs = [p.get("ts_local") or _chart_time(p.get("ts")) or p["start"] for p in pts]  # ts_local：即時線的台灣時間牆鐘（P1-6 B 起經 _chart_time，D-12）
     colors = wb.point_colors(pts)
     custom = [[p.get("spe_mean"), p.get("gsi_mean"),
                "｜".join(x for x in (f"換線回來：{p['reentry_zh']}" if p.get("reentry_zh") else "",

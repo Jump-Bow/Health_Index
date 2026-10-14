@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import copy
 import functools
 import math
 from typing import Any
@@ -34,7 +35,7 @@ import pandas as pd
 from ..interface import GRADE_LABEL, MACHINE_ID, MODE, TIMESTAMP
 from . import events
 from .activation import UNVERIFIED_MODE, fpr_lower95
-from .episodes import incident_episodes, is_naive, local_text
+from .episodes import incident_episodes, is_naive, local_text, to_utc
 from .sources import stop_gap_conflict
 
 VERDICTS = ("clean", "residual", "drift_later", "insufficient")
@@ -54,6 +55,8 @@ NOT_SEEN = "沒看到持續偏移"
 _ASSUMPTIONS = ("（估算假設：各時段彼此獨立、殘留的強度與驗收時的已知偏移相當、偵測率只用驗收時那幾個時段（{s} 個）"
                 "量得，三者都未驗證，真正漏看的機率可能更高。）")
 _SOURCE_ZH = {"line": "本線停機門檻", "global": "全系統預設停機門檻"}
+ACC_VERSION = 1                  # 資料流換線原因累加器的格式版本（carry["reentry_acc"]["v"]）
+BOUNDARY_KEY = "segment_reentry"  # 每段分數記「這段的換線回來原因」的鍵；沒有這個鍵＝功能上線前（或不知道）的分數
 
 
 # ---------------------------------------------------------------- 訓練列與資料欄
@@ -439,7 +442,8 @@ def _since(item: dict, ts) -> str | None:
 
 def cause_text(item: dict, *, short: bool = False) -> str:
     """「之前發生什麼」：由 B、C 換回 A；資料中斷 3 小時（停機或資料沒收到；本線停機門檻 240 分鐘）；維修或過渡後回來。
-    short=True＝圖上標註用（「由 B 換回 A」／「停機後回來」／「維修後回來」）。"""
+    short=True＝圖上標註用（「由 B 換回 A」／「停機後回來」／「維修後回來」）。
+    P1-6 B（T-R19c）：item 另有 ``stop_gap_now``（這條線目前的門檻）且與當時門檻不同時，寫「依當時…，目前…」。"""
     causes = item.get("causes") or []
     prods = item.get("prev_products") or []
     parts = []
@@ -452,8 +456,11 @@ def cause_text(item: dict, *, short: bool = False) -> str:
             gap = item.get("gap_minutes")
             src = _SOURCE_ZH.get(str(item.get("stop_gap_source")), "停機門檻")
             thr = item.get("stop_gap_minutes")
-            parts.append(f"資料中斷{'' if gap is None else ' ' + _duration(float(gap))}（停機或資料沒收到；"
-                         f"{src}{'' if thr is None else f' {float(thr):g} 分鐘'}）")
+            now = item.get("stop_gap_now")
+            rule = (f"依當時{src} {float(thr):g} 分鐘，目前 {float(now):g} 分鐘"
+                    if thr is not None and now is not None and float(now) != float(thr)
+                    else f"{src}{'' if thr is None else f' {float(thr):g} 分鐘'}")
+            parts.append(f"資料中斷{'' if gap is None else ' ' + _duration(float(gap))}（停機或資料沒收到；{rule}）")
     if "nonsteady" in causes:
         parts.append("維修後回來" if short else "維修或過渡後回來")
     return ("；" if not short else "、").join(parts) or ("回來" if short else "")
@@ -477,8 +484,8 @@ def start_text(item: dict) -> str:
 
 def _label(item: dict, evidence: dict) -> str:
     v = item.get("verdict")
-    if v == "clean":
-        return CLEAN if grade(item, evidence) == "clean_verified" else NOT_SEEN
+    if v == "clean":  # 收尾 (B)：同一段另有評分模型的證據不允許（``clean_blockers``）也不寫「乾淨回來了」
+        return CLEAN if grade(item, evidence) == "clean_verified" and not item.get("clean_blockers") else NOT_SEEN
     cleared = (f"，第 {int(item['cleared_index']) + 1} 段起告警已解除（偏移不一定已消失）"
                if item.get("recovered") and item.get("cleared_index") is not None else "")
     if v == "residual":
@@ -553,8 +560,32 @@ def basis_text(item: dict, *, k: int, window: int | None = None) -> str:
     return head + body + "。"
 
 
+def _blocker_text(b: dict, n: int) -> str:
+    """``clean_blockers`` 的一筆 → 「本段有部分時段由 v2 評分，這個版本抓偏移的能力未驗證」（收尾 (B)）。"""
+    name = str(b.get("label") or "另一個模型版本")
+    g, reason, mw = b.get("grade"), b.get("reason"), b.get("min_windows")
+    if g == "clean_missed":
+        why = "驗收時漏抓已知偏移"
+    elif g == "clean_not_hidden":
+        why = "驗收用的偏移單一儀表就看得出來，沒驗證到隱性偏移"
+    elif g == "clean_low_power":
+        why = ("偵測力證據不足，回來後再多時段也不會寫「乾淨回來了」" if mw is None else
+               f"要回來後至少 {int(mw)} 個時段都沒有持續告警才寫「乾淨回來了」（本段 {n} 個）")
+    elif reason == "legacy_schema":
+        why = "是舊版驗收，視同未驗證"
+    elif reason == UNVERIFIED_MODE:
+        why = "以「效能未驗證」啟用，抓偏移的能力未驗證"
+    else:
+        why = "抓偏移的能力未驗證"
+    return f"本段有部分時段由 {name} 評分，這個版本{why}"
+
+
 def _clean_sentence(item: dict, evidence: dict) -> str:
     g = grade(item, evidence)
+    blockers = item.get("clean_blockers") or []
+    if g == "clean_verified" and blockers:  # 收尾 (B)：不寫這個模型自己的漏看估計（「不到 5%」會與結論矛盾）
+        return ("；".join(_blocker_text(b, int(item.get("n_evaluable") or 0)) for b in blockers)
+                + "。同一段由幾個模型評分時，要每個模型都夠把握才寫「乾淨回來了」，所以不能據此說乾淨。")
     if g == "clean_unverified":
         if evidence.get("reason") == "legacy_schema":
             return ("這個模型是舊版驗收，沒有記錄偵測率用幾個時段量得，視同未驗證，所以不能據此說乾淨；"
@@ -601,6 +632,9 @@ def _notes_text(item: dict) -> str:
             out.append("最後一段單次超標未能確認。")
         elif c == "singles_after_clear":
             out.append(f"解除後還有 {n} 次單次超標。")
+        elif c == "model_switch":  # P1-6 B：資料流同一段跨了模型版本（改門檻不算）
+            parts = "、".join(f"第 {int(s['index'])} 段起改用 {s['label']}" for s in note.get("switches") or [])
+            out.append(f"本段跨 {n} 個模型版本（{parts}）。")
     return "".join(out)
 
 
@@ -802,17 +836,17 @@ def todo_text(item: dict, case: dict | None, *, status: dict | None = None, line
     return f"尚未開待辦（自動監控上次執行：{t}{'，' + z if z else ''}{why}）"
 
 
-def annotate_points(points: list[dict], items: list[dict]) -> None:
+def annotate_points(points: list[dict], items: list[dict], *, group_key: str = "segment") -> None:
     """把判定寫進每個 point（畫圖只靠 point 自己的欄位，門檻 slider 重畫也保留，§4.5）：``reentry``（代碼）、
     ``reentry_zh``（短標籤）、``reentry_mark``（'start'＝回歸段第一個已評分窗／'period'＝回歸期其餘的窗／None）、
     ``reentry_mark_text``（只在 start：「由 B 換回 A 17:00（台灣時間）」；時間依 shown_time 規則，P1-6 A3）。
-    不是回歸段的窗四個欄位都是 None。"""
+    不是回歸段的窗四個欄位都是 None。``group_key``＝分組用的 point 欄位（資料流用 ``reentry_group``，P1-6 B）。"""
     by_seg: dict[int, list[dict]] = {}
     for p in points:
         for key in POINT_KEYS:
             p[key] = None
-        if p.get("segment") is not None:
-            by_seg.setdefault(int(p["segment"]), []).append(p)
+        if p.get(group_key) is not None:
+            by_seg.setdefault(int(p[group_key]), []).append(p)
     for it in items:
         pts = by_seg.get(int(it["segment"]), [])
         if not pts:
@@ -826,6 +860,249 @@ def annotate_points(points: list[dict], items: list[dict]) -> None:
         when, zone = _when(it.get("start_ts")), _zone_of(it.get("start_ts"))
         hm = when.split(" ")[-1] + (f"（{zone}）" if zone else "") if when else ""
         pts[0]["reentry_mark_text"] = f"{cause_text(it, short=True)} {hm}".strip()
+
+
+# ---------------------------------------------------------------- 自動監控（P1-6 批次 B；設計 §4.6、規格 specs/P1-6-B.md）
+
+def new_acc(stream_id: str, *, next_row: int, known: bool) -> dict:
+    """資料流的換線原因累加器（存在 stream epoch 的 ``carry["reentry_acc"]``；全部是 JSON 原生型別）：
+
+    - ``v``：格式版本（``ACC_VERSION``）；``stream_id``：列號屬於哪一條資料流（接續的資料流列號從 0 重來）；
+      ``next_row``：下一個要折疊的資料流列號。
+    - ``known``：是否從資料流第一列（或已知的上一列）一路折疊過來；False＝在評到一半的資料流上才啟用，第一個可評分列
+      之前發生什麼不知道。
+    - ``prev``：上一個可評分列 ``{"ts", "product", "machine"}``；``between``：依機台 ``{機台: {"products", "modes",
+      "max_gap_seconds", "last_ts"}}``（與 ``between_summary`` 同格式，§4.6）；``seen``：依機台出現過的可評分產品
+      （``first_run`` 用）。機台值是 None（沒有機台欄）時鍵用 ``""``。
+    - ``current``：目前這一段的 ``{"reentry": None 或 dict, "alarm_unresolved": bool}``；``None``＝不知道這段的原因
+      （不寫 ``segment_reentry``）。"""
+    return {"v": ACC_VERSION, "stream_id": str(stream_id), "next_row": int(next_row), "known": bool(known),
+            "prev": None, "between": {}, "seen": {}, "current": None}
+
+
+def fold(acc: dict, frame: pd.DataFrame, seg, starts, c0: int, *, upto: int, stop_gap_minutes: float,
+         stop_gap_source: str | None) -> list[dict]:
+    """把資料流第 ``acc["next_row"]``…``upto``−1 列折疊進累加器（就地修改 acc；設計 §4.6）。
+
+    ``frame``＝``monitor.TailSeg.frame``（第 i 列在 frame 的位置是 i−c0）；``seg``／``starts``＝``TailSeg.seg``／
+    ``TailSeg.starts``（``seg[i] >= 1`` 可評分、−1 不適用），用資料流列號取。只切出要折疊的那幾列再取欄（Rule 6）。
+    每遇到一個可評分段的起點，用與靜態同一個 ``boundary_causes`` 判斷原因，回傳 ``{"row", "known", "reentry"}``（監控
+    不用回傳值；測試用）。資料流不含建模資料：baseline 一律 False。
+
+    與 ``between_summary(frame, j, r)`` 的 j＝前一個可評分列一致：``between`` 在**每一個**可評分列都清空（保留同機台
+    最後一列的時間）；只在段起點清空會把前一段段內未達門檻的缺口算進來（T-R19b）。寫進 acc 的值都是 JSON 原生型別。"""
+    out: list[dict] = []
+    lo, hi = int(acc["next_row"]), int(upto)
+    if hi <= lo:
+        return out
+    acc["next_row"] = max(int(acc["next_row"]), hi)
+    part = frame.iloc[lo - int(c0):hi - int(c0)]
+    ts = pd.to_datetime(part[TIMESTAMP], utc=True)
+    col = lambda c: part[c].astype(str).to_numpy() if c in part.columns else None  # noqa: E731
+    machine, product, mode = col(MACHINE_ID), col(GRADE_LABEL), col(MODE)
+    for i in range(lo, hi):
+        j = i - lo
+        m = None if machine is None else machine[j]
+        mkey = "" if m is None else m
+        t = ts.iloc[j]
+        prod = None if product is None else product[j]
+        b = acc["between"].setdefault(mkey, {"products": [], "modes": [], "max_gap_seconds": None, "last_ts": None})
+        if b["last_ts"] is not None:  # 同機台相鄰列的時間差（含 j→第一列、最後一列→r）
+            gap = float((t - pd.Timestamp(b["last_ts"])).total_seconds())
+            b["max_gap_seconds"] = gap if b["max_gap_seconds"] is None else max(float(b["max_gap_seconds"]), gap)
+        b["last_ts"] = t.isoformat()
+        if int(seg[i]) < 1:  # 不適用的列（別的產品、非穩態）：只累加
+            if prod is not None and prod not in b["products"]:
+                b["products"].append(prod)
+            if mode is not None and mode[j] not in b["modes"]:
+                b["modes"].append(mode[j])
+            continue
+        cur = {"ts": t.isoformat(), "product": prod, "machine": m}
+        if bool(starts[i]):  # 可評分段的起點
+            if acc["prev"] is None and not acc["known"]:
+                acc["current"] = None  # 不知道之前發生什麼：這段不判
+                out.append({"row": i, "known": False, "reentry": None})
+            else:
+                gs = b["max_gap_seconds"]
+                between = {"products": list(b["products"]), "modes": list(b["modes"]), "max_gap_seconds": gs,
+                           "max_gap_minutes": None if gs is None else float(gs) / 60.0}
+                causes = boundary_causes(acc["prev"], cur, between, seen_products=set(acc["seen"].get(mkey, [])),
+                                         stop_gap_minutes=stop_gap_minutes)
+                info = None
+                if _is_reentry(causes, False):  # 資料流不含建模資料：baseline 一律 False（§4.6）
+                    pp = (acc["prev"] or {}).get("product")
+                    info = {"causes": list(causes),
+                            "prev_products": _prev_products(between, pp, prod) if "product_change" in causes else [],
+                            "prev_product": pp, "gap_minutes": between["max_gap_minutes"],
+                            "stop_gap_minutes": float(stop_gap_minutes), "stop_gap_source": stop_gap_source,
+                            "prev_alarm": bool(acc["current"] and acc["current"].get("alarm_unresolved"))}
+                acc["current"] = {"reentry": info, "alarm_unresolved": False}
+                out.append({"row": i, "known": True, "reentry": info})
+        seen = acc["seen"].setdefault(mkey, [])
+        if prod is not None and prod not in seen:
+            seen.append(prod)
+        acc["prev"] = cur
+        acc["known"] = True
+        b.update(products=[], modes=[], max_gap_seconds=None)  # 每一個可評分列都清空（R2-S5），保留 last_ts
+    return out
+
+
+def fold_window(acc: dict, status, raw_alarm, persisted_alarm) -> None:
+    """一個已評分窗之後更新「目前這段最後一串持續告警是否還沒解除」：與 ``prev_alarm_of`` 同一條解除規則（持續告警之後
+    出現可判讀且未超標的窗才算解除；無法判讀不結束）。不知道這段（``current`` 是 None）或不評分的窗 → 不做事。"""
+    cur = acc.get("current")
+    if cur is None or status == "not_applicable":
+        return
+    if persisted_alarm:
+        cur["alarm_unresolved"] = True
+    elif status != "unavailable" and not raw_alarm:
+        cur["alarm_unresolved"] = False
+
+
+def stamp(body: dict, acc: dict) -> None:
+    """在一段分數寫 ``segment_reentry``＝目前這段的原因（None＝確定不是回來段）；不知道這段 → **不寫鍵**。
+    一定 deepcopy（同一段的每窗不共用同一個 dict）。"""
+    if acc.get("current") is not None:
+        body[BOUNDARY_KEY] = copy.deepcopy(acc["current"]["reentry"])
+
+
+def stamp_segments(points: list[dict], items: list[dict]) -> None:
+    """static：把 ``score_timeline`` 算好的回來段原因（``reentries``）依段號寫進要存的分數；不是回來段、或不評分的列
+    （``timeline_points`` 補的 not_applicable，沒有 ``segment``）寫 None。"""
+    by = {int(it["segment"]): it for it in items or []}
+    for p in points:
+        it = by.get(int(p["segment"])) if p.get("segment") is not None else None
+        p[BOUNDARY_KEY] = None if it is None else {
+            "causes": list(it.get("causes") or []), "prev_products": list(it.get("prev_products") or []),
+            "prev_product": it.get("prev_product"), "gap_minutes": it.get("gap_minutes"),
+            "stop_gap_minutes": it.get("stop_gap_minutes"), "stop_gap_source": it.get("stop_gap_source"),
+            "prev_alarm": bool(it.get("prev_alarm"))}
+
+
+def _model_switches(pts: list[dict]) -> dict | None:
+    """同一段裡換過模型版本（依可判讀窗的 ``model_label``；改門檻的 epoch 標籤不變，不算）→ ``model_switch`` note。"""
+    ev = [p for p in pts if p.get("status") != "unavailable"]
+    labels: list = []
+    switches: list[dict] = []
+    prev = None
+    for n, p in enumerate(ev):
+        lab = p.get("model_label")
+        if lab is None:
+            continue
+        if prev is not None and lab != prev:
+            switches.append({"index": n + 1, "label": str(lab)})
+        if lab not in labels:
+            labels.append(lab)
+        prev = lab
+    return {"code": "model_switch", "count": len(labels), "switches": switches} if switches else None
+
+
+def _clean_blockers(item: dict, pts: list[dict], epochs: dict[str, dict] | None, evidence: dict,
+                    used: dict, used_label: Any) -> list[dict]:
+    """主代理裁定 (B)（2026-10-14，P1-6 B 收尾；使用者 Q-R7「把握夠高才說乾淨」）：同一段由幾個模型版本（或設定）評分時，
+    「乾淨回來了」要**每一個**評分的 epoch 的證據都允許才寫——用這段所有評分模型中最保守的那個。回傳不允許的那幾個
+    ``{"label", "grade", "reason", "min_windows"}``（同樣的證據只看一次；只看可判讀時段，與 ``_model_switches`` 同口徑）。
+
+    只在 clean、而且依這段第一個可判讀時段的模型（``used``，D-5）本來會寫「乾淨回來了」時才看——本來就不寫時，原本的
+    理由句已經說明。判定碼（verdict、grade）不改，只給 ``verdict_text`` 改措辭（``_label``／``_clean_sentence``）。
+    「加強檢查沒開」不在這裡：單一模型的段也不因此不寫「乾淨」（只在頂端提醒），證據等級裡沒有這一項。"""
+    if item.get("verdict") != "clean" or grade(item, used) != "clean_verified":
+        return []
+    out: list[dict] = []
+    seen = [used]
+    for p in pts:
+        if p.get("status") == "unavailable":
+            continue
+        ev = ((epochs or {}).get(str(p.get("epoch_id"))) or {}).get("evidence") or evidence
+        if any(ev == s for s in seen):
+            continue
+        seen.append(ev)
+        g = grade(item, ev)
+        if g != "clean_verified":
+            lab = p.get("model_label")
+            out.append({"label": f"{lab}（改設定後）" if lab is not None and lab == used_label else lab, "grade": g,
+                        "reason": ev.get("reason"), "min_windows": ev.get("min_windows")})
+    return out
+
+
+def reentries_from_scores(points: list[dict], *, k: int, evidence: dict, stream: bool,
+                          epochs: dict[str, dict] | None = None, complete_after: Any = None,
+                          stop_gap_now: float | None = None) -> dict:
+    """從已存分數重建換線回來的判定（產線頁與開案加註共用）。回傳 ``{"items", "unknown_segments", "truncated_segments"}``；
+    items 與 ``reentries`` 同欄位（``start_row``／``end_row`` 為 None）。
+
+    - ``points``＝已存分數（依資料時間排序；stream＝``monitor._chain_points`` 的結果，static＝該 epoch 的分數）。
+      ``stream=False`` 用 ``segment`` 分組，``stream=True`` 用 ``segment_start_ts`` 分組，並在每個 point 寫顯示用的
+      ``reentry_group``（只在這次讀出的分數裡有意義，不存檔）。
+    - 段的第一窗沒有 ``segment_reentry`` 鍵＝不知道原因（功能上線前、累加器不知道或失敗）→ 只計 ``unknown_segments``；
+      值是 None＝確定不是回來段。
+    - ``epochs``＝``{epoch_id: {"k", "evidence"}}``：判定的 k 與證據等級用**這段第一個可判讀時段所屬 epoch**（設計 §2.5、
+      S2-S4）；沒有就用 ``k``／``evidence``。每一筆另帶 ``evidence``（這一列用的證據）與 ``clean_blockers``（同一段其他
+      評分模型不允許寫「乾淨回來了」的，主代理裁定 (B)；只影響措辭，判定碼不變）。
+    - ``complete_after``＝讀分數時的下限（``_chain_points(since=…)``）：段起點早於它的回來段可能只讀到一部分窗，不判定、
+      只計 ``truncated_segments``（D-4）。
+    - ``open``：只有 stream，且這一段之後已存分數裡沒有任何窗（含不評分的窗）。尾端湊不滿一窗的列已經換了段時仍寫進行中，
+      下一輪會更正（已知限制）。
+    - ``stop_gap_now``＝這條線目前的停機門檻（畫面註明「依當時…，目前…」用；同步時不給）。"""
+    groups: list[list[int]] = []
+    last_key: Any = object()
+    for i, p in enumerate(points):
+        if p.get("status") == "not_applicable":
+            continue
+        key = p.get("segment_start_ts") if stream else p.get("segment")
+        if not groups or p.get("new_segment") or key != last_key:
+            groups.append([])
+        groups[-1].append(i)
+        last_key = key
+    if stream:  # 顯示用段落序號（只在這次讀出的分數裡有意義，不存檔）
+        for gi, g in enumerate(groups):
+            for i in g:
+                points[i]["reentry_group"] = gi
+    cutoff = to_utc(complete_after) if complete_after is not None else None
+    last_index = len(points) - 1
+    items: list[dict] = []
+    unknown, truncated = 0, 0
+    for gi, g in enumerate(groups):
+        pts = [points[i] for i in g]
+        first = pts[0]
+        if BOUNDARY_KEY not in first:
+            unknown += 1
+            continue
+        info = first[BOUNDARY_KEY]
+        if not info:
+            continue
+        if cutoff is not None:
+            st = to_utc(first.get("segment_start_ts"))
+            if st is None or st < cutoff:
+                truncated += 1
+                continue
+        ev_pt = next((p for p in pts if p.get("status") != "unavailable"), first)
+        meta = (epochs or {}).get(str(ev_pt.get("epoch_id"))) or {}
+        kk = int(meta.get("k") or k)
+        evd = meta.get("evidence") or evidence
+        res = judge(pts, k=kk)
+        notes = list(res.get("notes") or [])
+        switch = _model_switches(pts)
+        if switch:
+            notes.append(switch)
+        a, b = to_utc(first.get("ts")), to_utc(first.get("segment_start_ts"))
+        item = {"segment": gi if stream else first.get("segment"), "start_row": None, "end_row": None,
+                "start_ts": first.get("segment_start_ts"), "first_window_ts": first.get("ts"),
+                "unscored_minutes": None if a is None or b is None else (a - b).total_seconds() / 60.0,
+                "causes": list(info.get("causes") or []), "prev_products": list(info.get("prev_products") or []),
+                "product": first.get("data_product"), "prev_product": info.get("prev_product"),
+                "gap_minutes": info.get("gap_minutes"), "prev_alarm": bool(info.get("prev_alarm")),
+                "open": bool(stream and g[-1] == last_index), "at_data_end": False, "data_end_ts": None,
+                "stop_gap_minutes": info.get("stop_gap_minutes"), "stop_gap_source": info.get("stop_gap_source"),
+                "stop_gap_now": stop_gap_now, "k": kk, **res, "notes": notes}
+        item["episode"] = first_episode(pts) if item["verdict"] in ("residual", "drift_later") else None
+        item["evidence"] = evd  # 這一列分級與寫文字用的證據（畫面比對是不是目前的模型判的，workbench._reentry_older）
+        item["clean_blockers"] = _clean_blockers(item, pts, epochs, evidence, evd, ev_pt.get("model_label"))
+        item["grade"] = grade(item, evd)
+        item["label_short"] = verdict_text(item, evd, short=True)
+        item["label"] = verdict_text(item, evd)
+        items.append(item)
+    return {"items": items, "unknown_segments": unknown, "truncated_segments": truncated}
 
 
 def watch(frame: pd.DataFrame, segs, *, k: int, window: int, stop_gap_minutes: float, training_rows) -> dict | None:
@@ -900,3 +1177,87 @@ def _zone_note(*zones: str | None) -> str:
     if zs == ["資料未標時區"]:
         return "（以上時間照資料原樣，資料未標時區）"
     return f"（回來時間：{zs[0]}；燈號時間：{zs[-1]}）"
+
+
+# ---------------------------------------------------------------- 待辦加註（P1-6 批次 B；設計 §5.3、§5.4、§8.3）
+
+def _same_start(a: dict, b: dict) -> bool:
+    """兩個期間的起點相同：兩邊 ``start_ts`` 都讀得懂 → 比 UTC 時間；兩邊都沒有時間 → 比 ``start_row``（不是 None）。"""
+    ta, tb = to_utc(a.get("start_ts")), to_utc(b.get("start_ts"))
+    if ta is not None and tb is not None:
+        return ta == tb
+    if ta is None and tb is None:
+        return a.get("start_row") is not None and a.get("start_row") == b.get("start_row")
+    return False
+
+
+def episode_note(item: dict, episode: dict) -> dict | None:
+    """開案時寫進待辦的換線回來加註（只存代碼與數字；中文由 ``episode_note_text`` 在畫面時產生）。item＝回來段的判定
+    （``reentries``／``reentries_from_scores`` 的一筆）；episode＝要開案的持續異常期間。
+
+    只加在 residual，或起點在回來後前 ``EARLY_SINGLE_HORIZON`` 個時段內的 drift_later，而且 episode 必須是這段的
+    **第一個**持續異常期間（``item["episode"]``，以起點時間比對）；其餘回 None。``recovered`` 不寫（開案時一定還沒解除）。"""
+    v = item.get("verdict")
+    if v not in ("residual", "drift_later"):
+        return None
+    first = item.get("episode")
+    if not isinstance(first, dict) or not _same_start(first, episode):
+        return None  # 只加在這段的第一個持續異常期間
+    if v == "drift_later" and int(item.get("onset_index") or 0) >= EARLY_SINGLE_HORIZON:
+        return None  # 回來 5 個時段之後才開始的不加（S2-M3）
+    singles = item.get("single_positions") or []
+    return {"verdict": v, "reason": item.get("reason"), "since_ts": item.get("start_ts"),
+            "causes": list(item.get("causes") or []), "prev_products": list(item.get("prev_products") or []),
+            "product": item.get("product"), "prev_product": item.get("prev_product"),
+            "gap_minutes": item.get("gap_minutes"), "onset_index": item.get("onset_index"),
+            "confirm_index": item.get("confirm_index"), "confirm_ts": item.get("confirm_ts"),
+            "first_single_index": int(singles[0]) if singles else None, "k": int(item.get("k") or 2),
+            "stop_gap_minutes": item.get("stop_gap_minutes"), "stop_gap_source": item.get("stop_gap_source"),
+            "prev_alarm": bool(item.get("prev_alarm"))}
+
+
+def note_for_episode(items: list[dict] | None, episode: dict) -> dict | None:
+    """在這次所有回來段裡找 episode 的加註（依序第一個非 None）；沒有 → None。"""
+    for it in items or []:
+        note = episode_note(it, episode)
+        if note is not None:
+            return note
+    return None
+
+
+def episode_note_text(note: dict) -> str:
+    """待辦卡片「發生在換線回來的那一段（…）」那一句（設計 §8.3；換線前已有持續異常時改寫 §5.4 的句子）。
+
+    中文只在畫面時由這裡產生（``Incident.reentry`` 只存代碼）。判定代碼不認得、或這種判定必要的位置欄（early_single：
+    ``first_single_index``、``confirm_index``；其他 residual：``onset_index``；drift_later：``confirm_index``）缺漏或不是
+    數字 → 拋例外（``ValueError``／``KeyError``／``TypeError``），**不拼湊不完整的句子**（Rule 12）；呼叫端
+    （``workbench.episode_notes``）接住後改寫一行灰字。"""
+    v = note.get("verdict")
+    if v not in ("residual", "drift_later"):
+        raise ValueError(f"換線回來加註的判定代碼不認得：{v!r}")
+    causes = list(note.get("causes") or [])
+    cause = cause_text(note, short=True)  # 由 B 換回 A／停機後回來／維修後回來（多個用「、」）
+    when, zone = _when_shown(note.get("since_ts"))
+    head = f"{cause}，{when or '時間未記錄'} 起" + (f"，{zone}" if zone else "")
+    m = max(int(note.get("k") or 2), 2)
+    if v == "residual" and note.get("reason") == "early_single":
+        fs, cf = int(note["first_single_index"]), int(note["confirm_index"])
+        detail = f"回來第 {fs + 1} 個時段單次超標，第 {cf + 1} 個時段確認持續"
+        advice = "換線復歸程序與當下設備都要查。"
+    elif v == "residual":
+        on = int(note["onset_index"])
+        detail = "回來後第 1 個時段就超標" if on == 0 else f"回來後第 {on + 1} 個時段起超標"  # onset≥1：規格 D-13
+        advice = "建議先查換線／維修後的復歸程序。"
+    else:  # drift_later（起點在回來後前 5 個時段內）
+        cf = int(note["confirm_index"])
+        after = _since({"start_ts": note.get("since_ts")}, note.get("confirm_ts"))  # 「回來約 4 小時後」
+        after = after[2:] if after and after.startswith("回來") else after
+        detail = f"回來後前 {m} 個時段沒有超標，第 {cf + 1} 個時段" + (f"、{after}" if after else "") + "確認持續"
+        advice = "無法判斷是否與換線有關。"
+    src = _SOURCE_ZH.get(str(note.get("stop_gap_source")), "停機門檻")
+    thr = note.get("stop_gap_minutes")
+    stop = f"（依當時{src} {float(thr):g} 分鐘判斷）" if "stop" in causes and thr is not None else ""
+    text = f"發生在換線回來的那一段（{head}；{detail}）{stop}。"
+    if note.get("prev_alarm"):
+        return text + f"換線前做 {note.get('prev_product')} 時已經有持續異常，換線回來後仍在，不一定是換線造成的。"
+    return text + advice

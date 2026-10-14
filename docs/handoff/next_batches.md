@@ -55,7 +55,7 @@
 ## 14 P1-6 B（P1-6-B-監控寫入換線回來原因與待辦加註）
 
 - **設計**：docs/handoff/designs/p1/reentry_design_final3.md ＋ docs/handoff/designs/p1/reentry_addendum.md（優先）（§4.6、§5.3、§5.4、§10 批次 B）
-- **範圍與驗收**：P1-6 批次 B：monitor.tail_segments 的 between／seen_products 累加器與 segment_causes（含當時門檻）；static 轉存補原因；line_view.reentries／reentry_evidence（依 epoch 模型）；Incident.reentry 只在 upsert_episode 回傳 created 時寫一次（merged／unchanged 不改、不影響冪等與去重鍵）；drift_later 且起點在第 5 個可判讀時段之後不加註；換線前已有持續異常時改寫 §5.4 的句型。靜態與資料流共用 boundary_causes。資料格式加法變更（舊待辦照讀）。驗收：T-R19、T-R19b、T-R19c、T-R20、T-R3m、T-R21、T-R22。監控設計中與使用者裁決（decisions_log.md 2026-10-08 各段，含 Q-M1～Q-M3 與主代理裁定「門檻／模型改變時以新設定從游標往前 k−1 窗重算計數、不直接歸零」）或每線停機門檻（已 commit；設計 docs/handoff/designs/p1/stopgap_design_final.md＋docs/handoff/designs/p1/stopgap_addendum.md，見 docs/design/data_model_lifecycle.md §6.3.1）不同之處，以裁決與已 commit 的程式為準。
+- **範圍與驗收**：P1-6 批次 B：monitor.tail_segments 的 between／seen_products 累加器與 segment_causes（含當時門檻）；static 轉存補原因；line_view.reentries／reentry_evidence（依 epoch 模型）；Incident.reentry 只在 upsert_episode 回傳 created 時寫一次（merged／unchanged 不改、不影響冪等與去重鍵）；drift_later 且起點在第 5 個可判讀時段之後不加註；換線前已有持續異常時改寫 §5.4 的句型。靜態與資料流共用 boundary_causes。資料格式加法變更（舊待辦照讀）。驗收：T-R19、T-R19b、T-R19c、T-R20、T-R3m、T-R21、T-R22。監控設計中與使用者裁決（decisions_log.md 2026-10-08 各段，含 Q-M1～Q-M3 與主代理裁定「門檻／模型改變時以新設定從游標往前 k−1 窗重算計數、不直接歸零」）或每線停機門檻（已 commit；設計 docs/handoff/designs/p1/stopgap_design_final.md＋docs/handoff/designs/p1/stopgap_addendum.md，見 docs/design/data_model_lifecycle.md §6.3.1）不同之處，以裁決與已 commit 的程式為準。★ 實作以 specs/P1-6-B.md 為準（§1.3 D-1、D-2：欄位是 segment_reentry、累加器是 reentry.fold，monitor.tail_segments 不改）。
 - **行為驗證（第二位檢查者在隔離環境實際操作）**：在暫存工作區：一條資料流線換線回來殘留偏移，資料分次長大跑自動監控，確認產線頁換線回來判定與一次評分逐段相同；開出的待辦卡片有換線回來加註，之後再跑不重寫；舊待辦照常顯示。
 
 ## 15 P1-6 C2（P1-6-C2-首頁換線回來觀察中-資料流線）

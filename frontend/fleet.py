@@ -88,7 +88,8 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
                     return out
                 if asset is not None and asset.get("stream"):
                     from health_index.deploy.assets import AssetStore
-                    out["realtime"] = live_realtime(workspace_dir, AssetStore(registry_path).get_process(process_id), asset)
+                    out["realtime"] = live_realtime(workspace_dir, AssetStore(registry_path).get_process(process_id),
+                                                    asset, registry_path=registry_path)
                 return out
         except (OSError, ValueError, KeyError) as exc:
             return dict(workspace_error=str(exc), process_id=process_id)
@@ -113,7 +114,7 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
         realtime = _deferred_realtime(asset)  # L1：延後摘要（完整時間線在下方證據區）
     elif asset is not None and asset.get("stream") and workspace_dir is not None:
         # P1-M6（§9.2、C1）：即時線讀自動監控已存的分數（與首頁、異常證據同一份），不回播建模資料
-        realtime = live_realtime(workspace_dir, history.get("process"), asset)
+        realtime = live_realtime(workspace_dir, history.get("process"), asset, registry_path=registry_path)
     elif asset is not None and asset["status"] in ("healthy", "alarm") and asset["bundle_path"]:
         # 2026-10 P0-9：用模型自己的窗長（window=None→bundle.window），與首頁、異常證據同一套定義；
         # 傳入的 window 只當沒有 bundle.window 的舊模型退路（交給 fleet_overview）。
@@ -260,24 +261,31 @@ def _next_line_view(overview: dict, current: str | None):
                        id={"type": "fleet-next", "pid": a["process_id"]}, n_clicks=0, className="pg-button")
 
 
-def live_realtime(workspace_dir, process: dict | None, asset: dict) -> dict:
+def live_realtime(workspace_dir, process: dict | None, asset: dict, *, registry_path=None) -> dict:
     """即時線（綁了資料來源、用自動監控評分）的「歷史健康趨勢」資料（P1-M6，§9.2）：``monitor.line_view`` 的已存分數
-    （最近 30 天的資料時間）、每段的模型版本與停機門檻、換模型／改門檻的標註點。燈號與首頁同一個來源（asset）。"""
+    （最近 30 天的資料時間）、每段的模型版本與停機門檻、換模型／改門檻的標註點。燈號與首頁同一個來源（asset）。
+    P1-6 B：另帶換線回來的判定（``registry_path``＝讀驗收紀錄定證據等級；None＝一律未驗證）。"""
     from health_index.deploy import monitor, policy
     ref = policy.line_ref(process)
-    view = monitor.line_view(workspace_dir, ref, points=True).get("stream") if ref and ref.get("created_at") else None
+    view = (monitor.line_view(workspace_dir, ref, points=True, registry_path=registry_path).get("stream")
+            if ref and ref.get("created_at") else None)
     if not view or not view["points"]:
         return {"unavailable": asset.get("unavailable_reason") or "自動監控還沒有評過這條線收進來的新資料。", "live": True}
     pts = [p for p in view["points"] if p.get("status") != "not_applicable"]
     skipped = len(view["points"]) - len(pts)
-    return {"points": pts, "n_alarms": sum(1 for p in pts if p.get("persisted_alarm")), "window": view.get("window"),
-            "warnings": [f"另有 {skipped} 段跨換線／停機或屬於模型不適用的產品、非穩態，未評分"] if skipped else [],
-            "has_y_mapping": False, "product": None, "n_quality_alarms": 0, "current_health": asset.get("health"),
-            "current_status": asset.get("status"), "pending": asset.get("pending", False),
-            "evidence_time": asset.get("evidence_time"), "stale_reason": asset.get("unavailable_reason"),
-            "live": True, "marks": view.get("marks") or [], "days": view.get("days"),
-            "n_excluded_windows": len(view["points"]) - len(pts), "stop_gap_minutes": view.get("stop_gap_minutes"),
-            "stop_gap_source": view.get("stop_gap_source"), "persistence_k": view.get("persistence_k")}
+    out = {"points": pts, "n_alarms": sum(1 for p in pts if p.get("persisted_alarm")), "window": view.get("window"),
+           "warnings": [f"另有 {skipped} 段跨換線／停機或屬於模型不適用的產品、非穩態，未評分"] if skipped else [],
+           "has_y_mapping": False, "product": None, "n_quality_alarms": 0, "current_health": asset.get("health"),
+           "current_status": asset.get("status"), "pending": asset.get("pending", False),
+           "evidence_time": asset.get("evidence_time"), "stale_reason": asset.get("unavailable_reason"),
+           "live": True, "marks": view.get("marks") or [], "days": view.get("days"),
+           "n_excluded_windows": len(view["points"]) - len(pts), "stop_gap_minutes": view.get("stop_gap_minutes"),
+           "stop_gap_source": view.get("stop_gap_source"), "persistence_k": view.get("persistence_k")}
+    for k in ("reentries", "reentry_evidence", "reentry_unavailable", "reentry_unknown", "reentry_truncated",
+              "reentry_error"):
+        if k in view:
+            out[k] = view[k]
+    return out
 
 
 def _source_info(workspace_dir, registry_path, models_dir, process_id):
@@ -734,7 +742,10 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         from frontend.replay_workspace import bound_panel
         section = _source_section(detail, source_result, actor)
         from frontend import workbench as wb  # P1-6（A2，§8.6）：套用線的封存證據不判定換線回來，明講
-        note = html.P(wb.REENTRY_WORKSPACE_NOTE, className="pg-help")
+        # P1-6 B（D-11）：綁了即時資料來源（D2b）時，下方即時資料流會判定，只說封存報告不判定（延後模式看 asset.stream）
+        live_src = (bool((detail.get("asset") or {}).get("stream")) if detail.get("deferred")
+                    else bool(detail.get("realtime")))
+        note = html.P(wb.REENTRY_WORKSPACE_LIVE_NOTE if live_src else wb.REENTRY_WORKSPACE_NOTE, className="pg-help")
         if detail.get("deferred"):
             return _workspace_deferred_panel(detail, note, section)
         panel = bound_panel(detail['workspace_view'], detail['process_id'])

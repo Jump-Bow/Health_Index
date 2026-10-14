@@ -61,7 +61,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 
-from . import activation, demo, policy, storage
+from . import activation, demo, policy, reentry, storage
 from .assets import AssetStore, RegistryUnreadable
 from .data_workspace import interrupted_alarms
 from .episodes import data_until, direction_of, incident_episodes, timeline_points, to_utc
@@ -721,6 +721,7 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
         tl = demo.score_timeline(path, dataset, stop_gap_minutes=eff["value"], stop_gap_source=eff["source"],
                                  line_name=p.get("display_name"))
         pts = timeline_points(tl)
+        _reentry_stamp_static(pts, tl)  # P1-6 B：回來段原因一起存（之後任何一輪開案都讀得到）
         tag_map = demo.tag_map_for(c.models_dir, dataset)
         for ep in incident_episodes(pts, "process"):  # 只對每個期間的最嚴重窗下鑽一次（Rule 6）；worst 是 pts 裡的同一個 dict
             w = ep["worst"]
@@ -737,6 +738,7 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
         version = _put_state(c.con, epoch["id"], version, carry, [(int(x["start"]), x) for x in pts])
         new_scores = len(pts)
     points = _scores(c.con, epoch["id"])
+    items = _reentry_items(c, key, points, k=int(carry.get("persistence_k") or 2), stream=False)
     base = {"source_mode": "static", "model_key": model["id"], "model_label": label,
             "model_version": carry.get("model_version"), "dataset": dataset, "epoch_id": epoch["id"],
             "stop_gap_minutes": eff["value"]}
@@ -748,7 +750,8 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
     result = sync_incidents(c, p=p, ref=ref, key=key, epoch=epoch, points=points, carry=carry, version=version,
                             evidence=base, title_prefix=activation.PERFORMANCE_UNVERIFIED if unverified else None, eff=eff,
                             detail=lambda w: w.get("detail") or {"top_cause": "(見窗下鑽)", "top_contributors": [],
-                                                                  "n_layers_consistent": 0, "direction": None})
+                                                                  "n_layers_consistent": 0, "direction": None},
+                            reentry_items=items)
     notices = []
     if unverified:
         notices.append(f"這條線的現役模型 {label} 是以「{activation.PERFORMANCE_UNVERIFIED}」啟用的現役模型"
@@ -1040,7 +1043,7 @@ def _stream_plan(c: _Ctx, cur: dict | None, binding: dict, window: int, k: int, 
         return {"start_row": 0, "state": RunnerState(cursor=0), "carry": carry, "chain_id": uuid4().hex}
     _v, pcarry = _state(c.con, cur["id"])
     prun = _runner(c.con, cur["id"]) or RunnerState(cursor=int(cur.get("start_row") or 0))
-    keep = {x: pcarry[x] for x in ("segment_start_ts", "last_row") if pcarry.get(x)}
+    keep = {x: pcarry[x] for x in ("segment_start_ts", "last_row", "reentry_acc") if pcarry.get(x)}
     synced = _synced_until(pcarry)
     if synced:
         keep["inherited_synced_until_ts"] = synced
@@ -1052,6 +1055,8 @@ def _stream_plan(c: _Ctx, cur: dict | None, binding: dict, window: int, k: int, 
                 "chain_id": cur.get("chain_id") or uuid4().hex}
     if continuing and binding.get("predecessor_stream_id") == cur.get("stream_id"):
         carry = {"segment_start_ts": pcarry.get("segment_start_ts")}
+        if pcarry.get("reentry_acc"):  # P1-6 B：換線原因累加器跨資料流承接（列號從 0 重來，_reentry_fold 處理）
+            carry["reentry_acc"] = pcarry["reentry_acc"]
         if synced:
             carry["inherited_synced_until_ts"] = synced
         last = _last_row(c, cur["stream_id"])
@@ -1187,6 +1192,86 @@ def _stream_since(carry: dict, *, window: int, k: int, every: float | None) -> d
     return start - margin
 
 
+def _reentry_fold(carry: dict, *, stream_id: str, cursor: int, start_row: int, tail: TailSeg, stored: list,
+                  bodies: list[dict], upto: int, stop_gap_minutes: float, stop_gap_source: str | None) -> dict:
+    """P1-6 B（設計 §4.6）：把這一輪評到的列折疊進換線原因累加器，並在每段分數寫 ``segment_reentry``（評分當下的原因與
+    當時的停機門檻）。回傳新的累加器（存 carry["reentry_acc"]）。失敗 → 記 log、這一輪的段不寫原因、累加器重設為未知
+    ——只少換線原因與加註，評分與開案照常（D-10）。
+
+    ``cursor``＝評分前的游標；``start_row``＝epoch 的起點；``upto``＝評分後的游標（只折疊到真的評到的列：積壓時下一輪
+    重算尾段不會重複累加）。新 epoch 的重算窗（``s.start < start_row``）不在 ``stored`` 裡、不折疊（舊 epoch 已處理過）。"""
+    raw = carry.get("reentry_acc")
+    if not isinstance(raw, dict) or raw.get("v") != reentry.ACC_VERSION:
+        acc = reentry.new_acc(stream_id, next_row=max(int(cursor), int(start_row)),
+                              known=int(cursor) == 0 and not carry.get("last_row"))
+    elif raw.get("stream_id") != stream_id:  # 接續的資料流（D-7）：列號從 0 重來，前一條的累加照承接
+        acc = {**copy.deepcopy(raw), "stream_id": stream_id, "next_row": 0}
+    else:
+        acc = copy.deepcopy(raw)
+    if int(acc["next_row"]) < int(tail.c0):  # 防衛：累加器落後於尾段（不該發生）→ 未知，不猜
+        acc = reentry.new_acc(stream_id, next_row=max(int(cursor), int(start_row)), known=False)
+    try:
+        for s, body in zip(stored, bodies):
+            reentry.fold(acc, tail.frame, tail.seg, tail.starts, tail.c0, upto=s.end,
+                         stop_gap_minutes=stop_gap_minutes, stop_gap_source=stop_gap_source)
+            reentry.stamp(body, acc)
+            reentry.fold_window(acc, s.status, s.raw_alarm, s.persisted_alarm)
+        reentry.fold(acc, tail.frame, tail.seg, tail.starts, tail.c0, upto=upto,
+                     stop_gap_minutes=stop_gap_minutes, stop_gap_source=stop_gap_source)
+    except Exception:  # noqa: BLE001 —— 換線原因只是附加資訊
+        log.exception("換線回來原因的累加失敗（這一輪的段不記錄換線原因，評分與待辦照常）：%s", stream_id)
+        for body in bodies:
+            body.pop(reentry.BOUNDARY_KEY, None)
+        acc = reentry.new_acc(stream_id, next_row=int(upto), known=False)
+    return acc
+
+
+def _reentry_stamp_static(pts: list[dict], tl: dict) -> None:
+    """static（設計 §4.6）：把 score_timeline 算好的回來段原因依段號寫進要存的分數（只有回來段有，其他段 None）。
+    score_timeline 沒有判定（reentry_unavailable：沒有訓練列、停機門檻衝突）→ 不寫鍵（不知道，不是「不是回來段」；D-1）。
+    失敗 → 記 log、不寫（之後的開案只少加註）。"""
+    if tl.get("reentry_unavailable"):
+        return
+    try:
+        reentry.stamp_segments(pts, tl.get("reentries") or [])
+    except Exception:  # noqa: BLE001
+        log.exception("換線回來原因寫入失敗（static）")
+        for p in pts:
+            p.pop(reentry.BOUNDARY_KEY, None)
+
+
+def _reentry_meta(epochs: list[dict], models: dict | None = None) -> dict[str, dict]:
+    """每個 stream epoch 的判定 k 與證據等級（設計 §2.5：用評分那個 epoch 的模型）。models＝登錄的模型紀錄
+    ``{id: record}``（None＝不讀登錄、一律未驗證；開案加註只用判定代碼，用不到證據等級）。資料管理套用版本當評分者
+    → 效能未驗證（D2b）。"""
+    out: dict[str, dict] = {}
+    for e in epochs:
+        k = int((e.get("settings") or {}).get("persistence_k") or 2)
+        mi = e.get("model") or {}
+        if models is None:
+            ev = reentry.evidence_of(None, k=k)
+        elif mi.get("kind") == "workspace":
+            ev = reentry.evidence_of(None, activation_mode=activation.UNVERIFIED_MODE, k=k)
+        else:
+            rec = models.get(str(mi.get("id"))) or {}
+            ev = reentry.evidence_of(rec.get("acceptance"), activation_mode=rec.get("activation_mode"), k=k)
+        out[str(e["id"])] = {"k": k, "evidence": ev}
+    return out
+
+
+def _reentry_items(c: _Ctx, key: str, points: list[dict], *, k: int, stream: bool,
+                   since: datetime | None = None) -> list[dict] | None:
+    """開案加註用的回來段（只要判定代碼）。失敗 → 記 log、回 None（不加註，開案照常）。"""
+    try:
+        # 以 epoch id 查表（每個已存分數帶自己的 epoch_id），不需限定同一條鏈；_stream_view 只收同鏈是因為它順便算目前 epoch
+        meta = _reentry_meta([e for e in _epochs(c.con, key) if _family(e) == "stream"]) if stream else None
+        return reentry.reentries_from_scores(points, k=int(k), evidence=reentry.evidence_of(None, k=int(k)),
+                                             stream=stream, epochs=meta, complete_after=since)["items"]
+    except Exception:  # noqa: BLE001
+        log.exception("換線回來判定失敗（開案不加註）：%s", key)
+        return None
+
+
 def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict, source: dict, scorer: dict,
                  report: dict | None = None) -> dict:
     """§6.5：綁了資料來源、有評分模型的線——用模型評收進來的新資料，存分數、同步待辦、寫線狀態。
@@ -1270,6 +1355,10 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
     tag_map = demo.tag_map_for(c.models_dir, p["dataset"])
     bodies = [_window_body(bundle, s, tail, columns, stream_id=sid, epoch=epoch, scorer=scorer, tag_map=tag_map,
                            stop_gap=gap) for s in stored]
+    # P1-6 B（§4.6）：這一輪評到的列折疊進換線原因累加器，每段分數記評分當下的原因與當時門檻
+    carry["reentry_acc"] = _reentry_fold(carry, stream_id=sid, cursor=state.cursor, start_row=start_row, tail=tail,
+                                         stored=stored, bodies=bodies, upto=new_state.cursor, stop_gap_minutes=gap,
+                                         stop_gap_source=eff["source"])
     if new_state.cursor - 1 >= tail.c0:
         carry["segment_start_ts"] = tail.segment_start_ts(new_state.cursor - 1)
     data_ts = tail.ts(n - 1) if n else carry.get("newest_data_ts", carry.get("data_until_ts"))
@@ -1286,7 +1375,9 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
         carry["takeover_until_ts"] = data_ts  # Q-M2：第一次接手時已經在資料流裡的資料＝補評歷史資料
     version = _put_state(c.con, epoch["id"], version, carry, [(int(s.start), b) for s, b in zip(stored, bodies)],
                          runner=new_state)
-    points = _chain_points(c.con, key, epoch.get("chain_id"), since=_stream_since(carry, window=w, k=k, every=every))
+    since = _stream_since(carry, window=w, k=k, every=every)
+    points = _chain_points(c.con, key, epoch.get("chain_id"), since=since)
+    items = _reentry_items(c, key, points, k=k, stream=True, since=since)
     evidence = {"source_mode": "stream", "model_key": scorer["id"], "model_label": scorer["label"],
                 "model_version": bundle.created_at, "stream_id": sid, "epoch_id": epoch["id"], "stop_gap_minutes": gap,
                 "data_source": (binding.get("spec") or {}).get("title")}
@@ -1296,7 +1387,7 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
     sync = sync_incidents(c, p=p, ref=ref, key=key, epoch=epoch, points=points, carry=carry, version=version,
                           evidence=evidence, title_prefix=activation.PERFORMANCE_UNVERIFIED if scorer["unverified"] else None,
                           eff=eff, detail=_stream_detail, binding_id=scorer.get("binding_id"), stream=True,
-                          takeover=_dt(first_carry.get("takeover_until_ts")))
+                          takeover=_dt(first_carry.get("takeover_until_ts")), reentry_items=items)
     return _finish_stream(c, p, ref, key, eff, epoch, source, scorer, report, points=points, carry=carry, sync=sync,
                           new_scores=len(bodies), backlog=backlog)
 
@@ -1620,7 +1711,8 @@ def _drop_final(inc: IncidentStore, ref: dict, todo: list[dict], points: list[di
 
 def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points: list[dict], carry: dict, version: int,
                    evidence: dict, title_prefix: str | None, eff: dict, detail: Any, binding_id: str | None = None,
-                   stream: bool = False, takeover: datetime | None = None) -> dict:
+                   stream: bool = False, takeover: datetime | None = None,
+                   reentry_items: list[dict] | None = None) -> dict:
     """由這個 epoch 的已存分數推出持續異常期間，逐件 ``upsert_episode``（§7.4）。冪等：內容相同 → 不寫檔；
     不靠「已同步」快取——事件檔被還原成較舊的版本，下一輪照算就把缺的補回、不重複（D-19）。
 
@@ -1630,7 +1722,10 @@ def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points
 
     ``stream=True``（批次 6）：``points``＝同一條資料流鏈各 epoch 的分數（§7.1）；已結束期間的證據範圍固定
     （``_freeze_ended``）；補評歷史資料依 ``takeover``（``_create_rule``）；另記最早一個未結束期間的開始
-    （``open_since_ts``，下一輪回看範圍用）。"""
+    （``open_since_ts``，下一輪回看範圍用）。
+
+    ``reentry_items``＝這次分數的回來段（``reentry.reentries_from_scores``）；開新案時對製程種類的期間寫換線回來加註
+    （設計 §5.3）；None＝不加註（workspace 模式）。"""
     out: dict[str, Any] = {"created": 0, "merged": 0, "unchanged": 0, "skipped": 0, "line_deleted": 0, "ok": True,
                            "message": None, "blocked": None}
     plans = demo.incident_plans(points, key=f"{epoch['mode']}|{epoch['id']}", evidence=evidence, detail=detail,
@@ -1683,10 +1778,12 @@ def sync_incidents(c: _Ctx, *, p: dict, ref: dict, key: str, epoch: dict, points
             plan = dict(pl)
             kind = plan.pop("kind")
             ok_create = allowed(plan["episode"], kind)
+            note = (reentry.note_for_episode(reentry_items, plan["episode"]) if kind == "process" and reentry_items
+                    else None)
             _rec, outcome = inc.upsert_episode(
                 line=ref, kind=kind, source_mode=evidence["source_mode"], stop_gap=stop_gap, line_alive=alive,
                 display_name=ref.get("display_name") or p.get("display_name"), title_prefix=title_prefix,
-                now=c.now, create=ok_create, note=epoch.get("note"), backfill=backfill(plan["episode"]),
+                now=c.now, create=ok_create, note=epoch.get("note"), backfill=backfill(plan["episode"]), reentry=note,
                 open_note=_epoch_note(str(epoch.get("reason") or "first"), list(epoch.get("changes") or []),
                                       str(epoch.get("started_at") or c.now), opening=True, mode=epoch.get("mode")),
                 **plan)
@@ -1905,9 +2002,13 @@ def _mark_text(epoch: dict) -> str:
     return f"{_short(epoch.get('started_at'))} " + ("、".join(parts) or "評分設定改變")
 
 
-def _stream_view(con, key: str, epochs: list[dict]) -> dict | None:
+def _stream_view(con, key: str, epochs: list[dict], *, models: dict | None = None) -> dict | None:
     """即時線（目前用 stream 方式評分）的逐段分數（產線明細、證據頁與首頁同一份已存分數；C1）：同一條資料流鏈、最近
-    ``STREAM_VIEW_DAYS`` 天的資料時間（Rule 6）；每段帶評分的模型版本與停機門檻；換 epoch 的點給圖上標示。"""
+    ``STREAM_VIEW_DAYS`` 天的資料時間（Rule 6）；每段帶評分的模型版本與停機門檻；換 epoch 的點給圖上標示。
+
+    P1-6 B：另回換線回來的判定（``reentries``、``reentry_evidence``＝目前 epoch 模型的證據、``reentry_unknown``、
+    ``reentry_truncated``）並把判定標進 points；``models``＝登錄的模型紀錄 ``{id: record}``（證據等級用；None＝一律
+    未驗證）。判定失敗只寫 ``reentry_error``，分數照常（D-10）。"""
     fam = [e for e in epochs if _family(e) == "stream"]
     if not fam:
         return None
@@ -1923,17 +2024,40 @@ def _stream_view(con, key: str, epochs: list[dict]) -> dict | None:
         if first is not None:
             marks.append({"ts": first.get("start_ts"), "start": first.get("start"), "text": _mark_text(e)})
     settings = cur.get("settings") or {}
-    return {"points": pts, "marks": marks, "stream_id": cur.get("stream_id"), "epoch": cur,
-            "window": settings.get("window"), "persistence_k": settings.get("persistence_k"),
-            "stop_gap_minutes": settings.get("stop_gap_minutes"), "stop_gap_source": settings.get("stop_gap_source"),
-            "since": since.isoformat() if since is not None else None, "days": STREAM_VIEW_DAYS}
+    out = {"points": pts, "marks": marks, "stream_id": cur.get("stream_id"), "epoch": cur,
+           "window": settings.get("window"), "persistence_k": settings.get("persistence_k"),
+           "stop_gap_minutes": settings.get("stop_gap_minutes"), "stop_gap_source": settings.get("stop_gap_source"),
+           "since": since.isoformat() if since is not None else None, "days": STREAM_VIEW_DAYS}
+    try:
+        meta = _reentry_meta(chain, models)
+        cur_meta = meta.get(str(cur["id"])) or {"k": int(settings.get("persistence_k") or 2),
+                                                "evidence": reentry.evidence_of(None)}
+        res = reentry.reentries_from_scores(pts, k=cur_meta["k"], evidence=cur_meta["evidence"], stream=True,
+                                            epochs=meta, complete_after=since,
+                                            stop_gap_now=settings.get("stop_gap_minutes"))
+        reentry.annotate_points(pts, res["items"], group_key="reentry_group")
+        out.update(reentries=res["items"], reentry_evidence=cur_meta["evidence"], reentry_unavailable=None,
+                   reentry_unknown=res["unknown_segments"], reentry_truncated=res["truncated_segments"])
+    except Exception as exc:  # noqa: BLE001 —— 判定失敗不得讓這一頁的分數消失（D-10）
+        log.exception("換線回來判定失敗（產線頁）：%s", key)
+        out["reentry_error"] = f"{type(exc).__name__}: {exc}"
+    return out
 
 
-def line_view(data_dir: Any, line_ref: dict, *, since: Any = None, points: bool = False) -> dict:
+def line_view(data_dir: Any, line_ref: dict, *, since: Any = None, points: bool = False,
+              registry_path: Any = None) -> dict:
     """產線明細與證據頁讀這條線的監控紀錄（唯讀）：``{line: 線狀態或 None, epochs: [...], current: 目前 epoch}``。
     跨 epoch 的換模型、改門檻點給畫面標示（§9.2）。``points=True``（批次 6）另回 ``stream``＝即時線的逐段分數
-    （``_stream_view``；這條線沒有用 stream 方式評過分 → None）。"""
+    （``_stream_view``；這條線沒有用 stream 方式評過分 → None）。``registry_path``（P1-6 B）＝讀這條線各版本模型的
+    驗收紀錄，決定換線回來判定的證據等級；None＝一律未驗證。"""
     key = line_key(line_ref)
+    models = None
+    if points and registry_path is not None and line_ref:
+        try:
+            models = {str(m["id"]): m for m in AssetStore(str(registry_path)).list_models(str(line_ref["id"]),
+                                                                                           include_deleted=True)}
+        except (RegistryUnreadable, KeyError, ValueError, OSError):
+            models = None
     with _ro(data_dir) as con:
         if con is None:
             return {"line": None, "epochs": [], "current": None, **({"stream": None} if points else {})}
@@ -1941,7 +2065,7 @@ def line_view(data_dir: Any, line_ref: dict, *, since: Any = None, points: bool 
         epochs = sorted((json.loads(r["body"]) for r in
                          con.execute("SELECT body FROM monitor_epochs WHERE line_key=?", (key,)).fetchall()),
                         key=lambda e: int(e.get("seq", 0)))
-        stream = _stream_view(con, key, epochs) if points else None
+        stream = _stream_view(con, key, epochs, models=models) if points else None
     if since is not None:
         lo = _dt(since)
         epochs = [e for e in epochs if lo is None or (_dt(e.get("started_at")) or lo) >= lo]

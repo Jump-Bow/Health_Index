@@ -92,6 +92,7 @@ class Incident:
     title_prefix: str | None = None
     stop_gap: dict | None = None        # {minutes, source, policy_version}：開案時用的停機門檻（可追溯）
     backfill: bool = False              # 自動監控第一次接手時補評歷史資料開出的案（使用者裁決 Q-M2：照開、每件標示）
+    reentry: dict | None = None  # P1-6 B：換線回來加註（開案時寫一次，之後不改；只存代碼，中文由 reentry.episode_note_text 產生）
 
 
 def severity_of(health: float, confidence: float, n_layers_consistent: int = 0) -> str:
@@ -542,6 +543,7 @@ class IncidentStore:
         now: str | None = None, display_name: str | None = None, title_prefix: str | None = None,
         stop_gap: dict | None = None, line_alive: Callable[[], bool] | None = None,
         create: bool = True, note: str | None = None, backfill: bool = False, open_note: str | None = None,
+        reentry: dict | None = None,
     ) -> tuple[dict, str]:
         """一段持續異常＝一件待辦（P1-2，監控設計 §7.2）；冪等，可重複呼叫。回傳 ``(待辦, 結果)``，結果為
         ``created``／``merged``／``unchanged``／``line_deleted``／``skipped``。
@@ -564,6 +566,8 @@ class IncidentStore:
         ``episode``＝``episodes.incident_episodes`` 的一筆；``evidence``＝這次證據（須有 ``key``，內容要確定性、不含
         牆鐘，否則每次重看都會被當成有變；應帶 ``data_until_ts``／``data_until_row``＝這次已評到的資料，見
         ``episodes.data_until``）。``stop_gap``＝開案時用的停機門檻 ``{minutes, source, policy_version}``。
+        ``reentry``＝換線回來加註（``reentry.episode_note``）；只在開新案時寫入，併案不改、不留歷程，不影響去重鍵與冪等
+        （設計 §5.3）。
         """
         span = _span(episode)
         if span is None:
@@ -599,6 +603,7 @@ class IncidentStore:
                     late_detection_s=(round((opened - confirmed).total_seconds(), 1)
                                       if confirmed is not None and opened is not None else None),
                     evidence=[dict(evidence)], title_prefix=title_prefix, stop_gap=stop_gap, backfill=bool(backfill),
+                    reentry=dict(reentry) if reentry else None,
                 )
                 items.append(asdict(inc))
                 self._save(items)
