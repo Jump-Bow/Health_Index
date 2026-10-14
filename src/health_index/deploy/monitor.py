@@ -1388,8 +1388,23 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
                           evidence=evidence, title_prefix=activation.PERFORMANCE_UNVERIFIED if scorer["unverified"] else None,
                           eff=eff, detail=_stream_detail, binding_id=scorer.get("binding_id"), stream=True,
                           takeover=_dt(first_carry.get("takeover_until_ts")), reentry_items=items)
+    watch, watch_error = _reentry_watch_stream(carry["reentry_acc"], tail, n=n, cursor=new_state.cursor, window=w, k=k,
+                                               stop_gap_minutes=gap, stop_gap_source=eff["source"], key=key)
     return _finish_stream(c, p, ref, key, eff, epoch, source, scorer, report, points=points, carry=carry, sync=sync,
-                          new_scores=len(bodies), backlog=backlog)
+                          new_scores=len(bodies), backlog=backlog, reentry_watch=watch, reentry_watch_error=watch_error)
+
+
+def _reentry_watch_stream(acc: dict, tail: TailSeg, *, n: int, cursor: int, window: int, k: int, stop_gap_minutes: float,
+                          stop_gap_source: str | None, key: str) -> tuple[dict | None, str | None]:
+    """P1-6 批次 C2（設計 §5.2）：即時線首頁「換線回來觀察中」的資料（``reentry.stream_watch``；只存代碼與數字，中文在
+    ``stream_asset`` 讀出時產生）。自己接住所有例外：失敗只回錯誤字串（線狀態記 ``reentry_watch_error``，首頁小字「暫時
+    無法計算」），這一輪的評分、開案與燈號照常（比照 C1 的 R2-M3、B 的 D-10）。"""
+    try:
+        return reentry.stream_watch(acc, tail.frame, tail.seg, tail.starts, tail.c0, n=n, cursor=cursor, window=window,
+                                    k=k, stop_gap_minutes=stop_gap_minutes, stop_gap_source=stop_gap_source), None
+    except Exception as exc:  # noqa: BLE001 —— 只少這行提示，不影響燈號
+        log.exception("換線回來觀察提示計算失敗（評分與燈號照常）：%s", key)
+        return None, f"{type(exc).__name__}: {exc}"
 
 
 def _stream_body(c: _Ctx, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict) -> dict:
@@ -1440,9 +1455,10 @@ def _stream_blocked(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dic
 
 def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict,
                    report: dict | None, *, points: list[dict], carry: dict, sync: dict, new_scores: int,
-                   backlog: int) -> dict:
+                   backlog: int, reentry_watch: dict | None = None, reentry_watch_error: str | None = None) -> dict:
     """§6.5-6／7：線狀態（燈號＝最後一個可評分段，與 _current_window 同定義）、還有幾段等評分、資料停止更新提醒、無法判讀
-    的位置（Q-M3）、換模型／改門檻的說明。"""
+    的位置（Q-M3）、換模型／改門檻的說明。P1-6 批次 C2：另記 ``reentry_watch``／``reentry_watch_error``（首頁「換線回來
+    觀察中」；燈號不受影響）。"""
     evaluated = [x for x in points if x.get("status") != "not_applicable"]
     last = evaluated[-1] if evaluated else None
     gap = float(eff["value"])
@@ -1497,7 +1513,8 @@ def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict
                 newest_data_ts=carry.get("newest_data_ts") or carry.get("data_until_ts"),
                 n_windows=carry.get("n_windows", 0), backlog_windows=backlog,
                 interrupted_alarms=interrupted_alarms(evaluated), notices=notices,
-                incidents={k: sync.get(k, 0) for k in ("created", "merged", "unchanged", "skipped")})
+                incidents={k: sync.get(k, 0) for k in ("created", "merged", "unchanged", "skipped")},
+                reentry_watch=reentry_watch, reentry_watch_error=reentry_watch_error)
     out = {"ok": bool(ok and source.get("ok")), "failed": not (ok and source.get("ok")), "mode": "stream",
            "new_scores": new_scores, "message": body["last"]["message"],
            **{k: sync.get(k, 0) for k in ("created", "merged", "unchanged", "skipped")}}
@@ -2082,7 +2099,12 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
     unavailable_reason／stop_gap_conflict）。
 
     自動監控超過停擺門檻（3 倍監控間隔）沒有更新這條線 → ``status="stale"``（灰色「過期」），附最後結果的時間——不能
-    一直顯示最後一次的綠燈（綠燈不能當放行依據）。"""
+    一直顯示最後一次的綠燈（綠燈不能當放行依據）。
+
+    P1-6 批次 C2（設計 §5.2）：有燈號（告警／健康／待確認）時另回 ``reentry_watch``（剛換線回來、本段已評的完整時段不到
+    m 個；自動監控每輪記在線狀態，這裡加 ``lamp_ts``＝燈號那一段結束的資料時間與 ``text``＝``reentry.watch_text``，與
+    static 線同一句話）或 ``reentry_watch_error``；過期、無法判讀等沒有燈號的狀態不提示（不能說「燈號仍是換線前的結果」）。
+    燈號欄位不受影響。"""
     base = {"stream": True, "health": None, "alarm": None, "pending": False, "evidence_time": None}
     light = (body or {}).get("light") if (body or {}).get("mode") == "stream" else None
     if not light:
@@ -2104,9 +2126,10 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
         return {**base, "status": "data_unavailable", "unavailable_reason": f"這條線本輪沒有評分：{last_run.get('message')}"}
     health = light.get("health")
     if state == "alarm":
-        return {**base, "status": "alarm", "alarm": True, "health": round(float(health), 3)}
+        return {**base, "status": "alarm", "alarm": True, "health": round(float(health), 3), **_watch_fields(body, light)}
     if state in ("pending", "healthy"):
-        return {**base, "status": "healthy", "alarm": False, "pending": state == "pending", "health": round(float(health), 3)}
+        return {**base, "status": "healthy", "alarm": False, "pending": state == "pending", "health": round(float(health), 3),
+                **_watch_fields(body, light)}
     if state == "stop_gap_conflict":
         return {**base, "status": "data_unavailable", "unavailable_reason": light.get("text"),
                 "stop_gap_conflict": light.get("stop_gap_conflict")}
@@ -2116,6 +2139,23 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
         return {**base, "status": "data_unavailable",
                 "unavailable_reason": "最後一段無法判讀" + (f"（{where}）" if where else "") + "；下一段照常評分。"}
     return {**base, "status": "data_unavailable", "unavailable_reason": light.get("text") or "還沒有可評分的完整時段。"}
+
+
+def _watch_fields(body: dict | None, light: dict) -> dict:
+    """``stream_asset`` 有燈號時的「換線回來觀察中」欄位（P1-6 批次 C2）：線狀態記的 ``reentry_watch`` 加 ``lamp_ts``
+    與中文 ``text``（``reentry.watch_text``，時間照 shown_time 規則）；產生文字失敗也只回 ``reentry_watch_error``。"""
+    b = body or {}
+    if b.get("reentry_watch_error"):
+        return {"reentry_watch": None, "reentry_watch_error": str(b["reentry_watch_error"])}
+    w = b.get("reentry_watch")
+    if not w:
+        return {"reentry_watch": None, "reentry_watch_error": None}
+    try:
+        info = dict(w, lamp_ts=light.get("evidence_time"))
+        info["text"] = reentry.watch_text(info)
+    except Exception as exc:  # noqa: BLE001 —— 只少這行提示，燈號照常
+        return {"reentry_watch": None, "reentry_watch_error": f"{type(exc).__name__}: {exc}"}
+    return {"reentry_watch": info, "reentry_watch_error": None}
 
 
 # ---------------------------------------------------------------- 指令列

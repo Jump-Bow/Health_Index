@@ -874,8 +874,10 @@ def new_acc(stream_id: str, *, next_row: int, known: bool) -> dict:
     - ``prev``：上一個可評分列 ``{"ts", "product", "machine"}``；``between``：依機台 ``{機台: {"products", "modes",
       "max_gap_seconds", "last_ts"}}``（與 ``between_summary`` 同格式，§4.6）；``seen``：依機台出現過的可評分產品
       （``first_run`` 用）。機台值是 None（沒有機台欄）時鍵用 ``""``。
-    - ``current``：目前這一段的 ``{"reentry": None 或 dict, "alarm_unresolved": bool}``；``None``＝不知道這段的原因
-      （不寫 ``segment_reentry``）。"""
+    - ``current``：目前這一段的 ``{"reentry": None 或 dict, "alarm_unresolved": bool, "since_ts", "product",
+      "n_windows"}``；``None``＝不知道這段的原因（不寫 ``segment_reentry``）。``since_ts``／``product``＝這段第一個可評分
+      列的時間與產品，``n_windows``＝本段已評的完整時段數（含無法判讀的；首頁「換線回來觀察中」用，P1-6 批次 C2）——
+      批次 C2 之前存的累加器沒有這三欄（不知道已評幾段，``stream_watch`` 不提示）。"""
     return {"v": ACC_VERSION, "stream_id": str(stream_id), "next_row": int(next_row), "known": bool(known),
             "prev": None, "between": {}, "seen": {}, "current": None}
 
@@ -936,7 +938,8 @@ def fold(acc: dict, frame: pd.DataFrame, seg, starts, c0: int, *, upto: int, sto
                             "prev_product": pp, "gap_minutes": between["max_gap_minutes"],
                             "stop_gap_minutes": float(stop_gap_minutes), "stop_gap_source": stop_gap_source,
                             "prev_alarm": bool(acc["current"] and acc["current"].get("alarm_unresolved"))}
-                acc["current"] = {"reentry": info, "alarm_unresolved": False}
+                acc["current"] = {"reentry": info, "alarm_unresolved": False, "since_ts": cur["ts"], "product": prod,
+                                  "n_windows": 0}
                 out.append({"row": i, "known": True, "reentry": info})
         seen = acc["seen"].setdefault(mkey, [])
         if prod is not None and prod not in seen:
@@ -949,10 +952,14 @@ def fold(acc: dict, frame: pd.DataFrame, seg, starts, c0: int, *, upto: int, sto
 
 def fold_window(acc: dict, status, raw_alarm, persisted_alarm) -> None:
     """一個已評分窗之後更新「目前這段最後一串持續告警是否還沒解除」：與 ``prev_alarm_of`` 同一條解除規則（持續告警之後
-    出現可判讀且未超標的窗才算解除；無法判讀不結束）。不知道這段（``current`` 是 None）或不評分的窗 → 不做事。"""
+    出現可判讀且未超標的窗才算解除；無法判讀不結束）。不知道這段（``current`` 是 None）或不評分的窗 → 不做事。
+    P1-6 批次 C2：本段已評的完整時段數 ``n_windows`` 加 1（無法判讀的也算，與 static ``watch`` 的「完整窗數」同口徑；
+    沒有這一欄＝批次 C2 之前開始的段，不從 0 起算）。"""
     cur = acc.get("current")
     if cur is None or status == "not_applicable":
         return
+    if cur.get("n_windows") is not None:
+        cur["n_windows"] = int(cur["n_windows"]) + 1
     if persisted_alarm:
         cur["alarm_unresolved"] = True
     elif status != "unavailable" and not raw_alarm:
@@ -1137,6 +1144,39 @@ def watch(frame: pd.DataFrame, segs, *, k: int, window: int, stop_gap_minutes: f
     return {"since_ts": cur["ts"], "causes": list(causes), "prev_products": prods if "product_change" in causes else [],
             "product": cur["product"], "gap_minutes": between["max_gap_minutes"],
             "stop_gap_minutes": float(stop_gap_minutes), "n_windows": int(n_windows), "m": m}
+
+
+def stream_watch(acc: dict, frame: pd.DataFrame, seg, starts, c0: int, *, n: int, cursor: int, window: int, k: int,
+                 stop_gap_minutes: float, stop_gap_source: str | None) -> dict | None:
+    """資料流線（即時線）的首頁「換線回來觀察中」（§5.2；批次 C2）。即時線的燈號讀自動監控已存的分數、不呼叫
+    ``_score_current``（監控定稿 M22），所以由自動監控每輪用換線原因累加器（carry 的目前段起點、原因、本段已評段數）算：
+    **資料最後一列**所在段是換線回來的段，且本段已評的完整時段數 < m＝max(k, 2) → 回傳與 ``watch`` 同格式的
+    ``{since_ts, causes, prev_products, product, gap_minutes, stop_gap_minutes, stop_gap_source, n_windows, m}``；否則 None。
+
+    ``acc``＝已折疊到游標（``cursor``）的累加器；``frame``／``seg``／``starts``／``c0``＝``monitor.TailSeg``（含游標之後、
+    還湊不滿一個時段的列）。游標到資料最後一列在**副本**上再折疊一次（不改要存回去的累加器），才知道最後一列所在段的
+    原因（剛換回來、0 個完整時段時那段的起點還沒被折疊）。
+
+    不提示（None）的情況：最後一列不適用（正在做別的產品，已知限制 §5.2）；不知道這段（``current`` 是 None，D-4）；
+    不是回來段；累加器沒有本段已評段數（批次 C2 之前開始的段——不知道就不猜）；游標之後還有至少一個完整時段沒評
+    （積壓：燈號落後是因為積壓，線狀態另有「還有 N 段等評分」，而且每輪重折疊整段積壓違反 Rule 6）。資料流不含建模
+    資料，沒有 no_training_rows 這一條（D-7）；停機門檻衝突時自動監控不評分、不會呼叫本函式。"""
+    n, cursor, w = int(n), int(cursor), int(window)
+    if n <= 0 or int(seg[n - 1]) < 1 or n - cursor >= w:
+        return None
+    probe = copy.deepcopy(acc)
+    fold(probe, frame, seg, starts, c0, upto=n, stop_gap_minutes=stop_gap_minutes, stop_gap_source=stop_gap_source)
+    cur: dict = probe.get("current") or {}
+    info = cur.get("reentry")
+    if not info or cur.get("n_windows") is None:
+        return None
+    m = max(int(k), 2)
+    if int(cur["n_windows"]) >= m:
+        return None
+    return {"since_ts": cur.get("since_ts"), "causes": list(info.get("causes") or []),
+            "prev_products": list(info.get("prev_products") or []), "product": cur.get("product"),
+            "gap_minutes": info.get("gap_minutes"), "stop_gap_minutes": info.get("stop_gap_minutes"),
+            "stop_gap_source": info.get("stop_gap_source"), "n_windows": int(cur["n_windows"]), "m": m}
 
 
 def watch_text(w: dict) -> str:
