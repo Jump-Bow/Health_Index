@@ -1,5 +1,8 @@
 # Health_Index — 泛化製程健康度 / 隱性飄移偵測
 
+> **中文導覽：從這裡開始 → [文件導覽](文件導覽.md)**（依「我想……」找文件、英文資料夾的中文對照）。
+> 常用：[操作手順](docs/operator_manual.html)｜[限制網路內試用指南](docs/guides/restricted_network_trial.md)｜[現場與 IT 需求詢問單](docs/guides/site_questionnaire.md)｜[使用者選擇紀錄](docs/design/user_choices.md)｜[目前進度](docs/handoff/checkpoint.md)
+
 取成大鄭芳田教授 **AVM（自動虛擬量測）精神**，做一個**泛化於任意多變量連續製程 + 軟量測**的健康度／
 隱性飄移偵測器：同一條產線跑產品 A → 換線 B/C 或維修 → 回頭跑 A 時，偵測 **A 有沒有隱性飄移**
 （每個感測器都還在單變數規格內、但多變量關係或 X→Y 映射已偏移，單變數 SPC 抓不到），且**早於單變數 SPC**。
