@@ -69,3 +69,35 @@
 - P3-10-c 第一次完整盤點兼補測試（P1、P2 全部完成後）：跑全套測試並輸出 junit；2 個 AI 檢查者逐個必要子項填帳（先試做 10 個子項量速度）；產出報告、缺口清單與第一份例外申請清單。另外替「功能已存在、卻沒有任何測試」的必要子項補測試：這是測試原則的明寫例外，以變異驗證證明有效，測試檔依領域命名。TG-9 檢查報告不含研究用語。
 - P3-10-d 正式驗收與簽核（與 P3-11 同一輪、同一個凍結 commit）：全套測試加 junit、型別比對、成績單、以固定種子抽樣的變異、瀏覽器抽查（port 在 8400–8499 中指定）、check --as-of、render；使用者讀報告後只簽一次，簽核寫進 signoff.json 並綁定證據帳的雜湊。
 - （不屬於 P3-10，但由 P3-10 的預分流產生）約 9～12 個缺口功能批：狀態表、匯入檢查、卡值與尖峰偵測、資料中斷事件、標籤來源、「還沒建模（已累積 a/b）」、精靈接著做、每週預期誤報、事件類型、環境身分、待辦逾期。各自另做設計，可以和 P1、P2 並行。
+
+## P3-10 缺口功能第一波設計的批次（設計完成，2026-10-14；排程等 `pending_decisions.md` E 節）
+
+### R0.4.1 狀態表（色碼集中、灰階可讀）（`designs/p3/gap/GAP-R0.4.1_status_table.md`）
+
+- P3-10-G-R0.4.1-a 狀態表與色碼集中（約 1～1.5 個標準批）：新建 src/health_index/deploy/status_table.py，內容有色調、形狀族、主狀態、變體、徽章（待確認加 ◇、新增追趕中）、退役字。workbench 新增 line_state、status_chip、status_text、badge 與產生 CSS 的函式；STATUS_LABELS 保留成唯讀別名。改 8 個前端檔約 80 處顏色（其中 27 處顏色真的會變、18 處要判斷意思）、29 處狀態字。demo_app._detail 的「無法判斷」改用狀態表的灰；資料管理檢查報告的點改成「只超一段＝琥珀、持續＝紅」。CSS 補上 .warning；直接改手冊第 03 節那張狀態表；寫 user_choices 附錄 A。批次工具三檔不動，由 P2-B3 負責。測試：T-ST1～T-ST6、T-ST12。依賴 UI-G4 已 commit、P3-9-1 之後。建議時機：P1 第 15a 批之後、第 16 批之前（看 Q1）。完成後把 P3-10-a 的 5 筆交接記下來。
+- P3-10-G-R0.4.1-b 時段結果一致＋圖上形狀（約半批）：新增 WINDOW_RESULTS（● 未超標、◇ 單次超標、× 持續告警、□ 無法判讀）與 window_result。改用的圖有 demo_app._timeline_fig、replay_workspace.figure（含 hover、表頭、結論句）、data_workspace.report_view，不碰 realtime_figure。_LEGEND 由狀態表產生；stream_asset 過期句的「健康」改成「未超標」；CSV 加一欄 result_zh；改手冊兩段。測試：T-ST7～T-ST9，並改 test_monitor_stream 約 L640 的期望值。建議時機：第 19 批清理之後、P2 開始前，和 P3-9-2 同一段。
+- P3-10-G-R0.4.1-c 「沒有分數」的原因清單（約半批到一批）：新增 REASONS 與 no_score 單一出口，15 處出口改走它（demo 7、monitor 6、replay_workspace 2）。_score_current 把儀表無效值（data_quality，附儀表名稱）和讀不到（data_unreadable）分開；加入 data_outage（R1.1.2.3）、other_product（R2.1.1）；附 R3.3.1 逐條對照。產線卡第二行改寫原因類別字，不加〔類別〕前綴。測試：T-ST10（用 AST 規定這三個狀態字只准出現在 no_score 內與比較運算中）、T-ST11。建議時機：P2 之後、P3-10-c 第一次完整盤點之前；若 P3-10-a 改判 C1，這一批取消。
+
+### R1.1.2.3 資料停送記成事件（`designs/p3/gap/GAP-R1.1.2.3_outage_events.md`）
+
+- P3-10-G-R1.1.2.3-a（約 1 個 P1 一般批次）：停送記成事件（monitor.py 加表、_track_outage、outage_text，並寫死 stream_asset 的判斷順序），首頁與產線頁上方不再沿用停送前的燈號（workbench.overview、fleet._deferred_view、demo_app._live_result），舊黃字改成正確的延遲說明，加結構掃描，M20 改名並改期望值，M2 加一行斷言，另改操作手冊、部署指南、data_model_lifecycle、monitor_design_final 與 user_choices。驗收測試：T-OUT-1～11、T-OUT-13～15、M20、M2。依賴 Q1、Q2 裁決與 P1 全部完成；建議排在 P3-9-2 之後。如果試點的線會綁即時來源，可以提前到 P1-6 C2 之後（代價見 §5）。
+- P3-10-G-R1.1.2.3-b（約半批）：產線頁「資料來源」的停送紀錄（data_sources.source_card，只在產線頁顯示；停送中那一筆放在「收資料」下面，不用點開），操作手冊補一句。驗收測試：T-OUT-12。依賴 -a；如果真實產線不綁即時來源，可以延後。
+
+### R2.1.1 未監控與「可建模」提醒（`designs/p3/gap/GAP-R2.1.1_not_monitored_todo.md`）
+
+- P3-10-G-R2.1.1-e（Q2 有答案後排第一；先等 R0.4.1-a、P1-6 C2）：在跑模型不認得的產品時不亮綠燈。新增狀態代碼 other_product 與 watched_elsewhere；產品清單由一個共用函式算（covered_of）；處理約 20 處讀狀態的地方（全廠計數、橫幅、篩選、健康度欄、排序）；套用的線讀報告最後一段；順帶讓 D2b 線只評宣告的產品。程式約 +270 行，測試 TE-1～TE-12 約 350 行，另改既有 T-H1／T-H1c 的期望值
+- P3-10-G-R2.1.1-a：累積進度。buildable.need_rows/scan/summary；自動監控三條資料流路徑做增量掃描（不改 _write_line）；靜態自家資料線與套用的線算完記住；網頁顯示時依當下登錄重算；首頁一行與「模型與版本」分頁的產品表；_duration_text 改成共用。程式約 +300 行，測試 TB-1～TB-11 約 400 行
+- P3-10-G-R2.1.1-b1：「可建模」提醒顯示，以及「不用監控」（可多選）和「由哪條產線監控」兩種標記（product_watch 與稽核）。提醒放首頁那條線、產品表、監控設定頁的完整清單；告警待辦頁只放一行連結。程式約 +200 行，測試 TR-1～TR-6 約 250 行
+- P3-10-G-R2.1.1-b2（等 UI-G4 commit 與 GAP-R2.2.4 設計定稿）：去建模。選段設定改為 {auto, product, features}，auto_golden 加 product；精靈預填產品、參數、每段筆數、區域、停機門檻建議值與 API 時段；建模成功後兩條線各記一筆 record_watch_after_build；「更換」誤用提醒；完全沒有模型時走 _build_entry。程式約 +250 行，測試 TR-7～TR-14 約 350 行
+- P3-10-G-R2.1.1-d（看 Q3 與 B(1)，只有滾動資料夾才做）：export_snapshot；超過 10 萬列或 10 MB 就拒絕並說明，與 pull_history 相同；預設範圍最多 4×b 筆；綁新線時預設用原資料來源設定。程式約 +150 行，測試 TD-1～TD-5 約 150 行
+- （原 c 批取消：套用的線已納入 a 批）
+
+### R2.2.4 建模精靈關掉後接著做（`designs/p3/gap/GAP-R2.2.4_wizard_resume.md`）
+
+- P3-10-G-R2.2.4-a 建模中斷不留孤兒（小、沒有新畫面）：新模組 build_journal.py，建模紀錄寫在 <MODELS_DIR>/_building/，建模期間握檔案鎖；build_model_for_process 加 before_save 參數；_build 寫 J1～J6（J1 寫不了就不建）；服務啟動時 reconcile 處理 R1（已存好的版本照實記下）、R2（孤兒模型檔搬到 _interrupted/、不刪）、R3（空殼產線收回，連同已寫入的停機門檻）；storage.verify 加一行 _interrupted 提醒。測試 T-BJ1～T-BJ8。依賴：17a 已 commit。
+- P3-10-G-R2.2.4-b 換關保存、未完成的建模清單、接著做第①～③關、放棄（最大，估計約與 UI-L2、L3 同級）：新模組 wizard_drafts.py（DraftStore、settings_key、resume_payload、close_reason）；新 Store wiz-draft、wiz-settled、drafts-refresh；新 callback _autosave_draft、_wiz_name_resume、_wiz_draft_info、_goto_confirm、_drafts_list、_discard_draft；改 _enter_wizard（Input 加在最後）、_wiz_source、_wiz_bind（輸出個數不變）、_reset_wiz_created、_reset_wiz_stopgap（理由不帶回）、_on_dataset、_golden_modes、_golden_preview、_invalidate_legacy（加入「載入中」判斷與 policy-refresh）、_build（載入中拒建）；改 _URL_NO_WIZARD 文字、手冊、部署指南。測試 T-WD1～T-WD5、T-WR1～T-WR5，另改既有 T-U5 一條。依賴：P3-9-1、G5a、G5b 已 commit。
+- P3-10-G-R2.2.4-c 接回已建好的版本（第④／⑤關）：_build 用 record_build 把結果記進草稿（同分頁才寫，被別的分頁改過的照常建模但不寫草稿）；建模紀錄加 draft、settings、key；reconcile 把結果寫進草稿（last_tab=system）；resume_payload 檢查建好的版本；close_reason 加三條規則（已是現役、已不是待啟用、這條線有更新的版本）；_invalidate_legacy 讓接回的版本在指紋相同時不作廢，判斷規則存檔仍作廢；抽出 _built_card（含效能未驗證、設定差異、wizard-build-head 的 id）。測試 T-WD6、T-WD7、T-WR6～T-WR9。依賴：批 a、批 b。
+
+### R2.3.1 每週預期誤報次數（`designs/p3/gap/GAP-R2.3.1_weekly_false_alarms.md`）
+
+- P3-10-G-R2.3.1（一批，初稿的 -a、-b 合併）：驗收紀錄多存三樣東西——取樣間隔（沿用 demo.sample_seconds）、段內／段外實際評分的時間範圍（只看至少有一段完整時段的區段）、段外在基準段之前／之後的段數（新增關鍵字參數 selection_last_row）。重疊檢查拒絕三種情況：段外與訓練列重疊、段外與段內重疊、段內與訓練列重疊；訓練列沒記錄時也拒絕。activation.weekly_view 是現場單位的唯一定義：先判代表性與能不能估，再做換算。建模精靈第④關由 demo_app._build 把兩句話的首屏結論框放在建模標題正下方（pg-notice 樣式，第一句用短句表）。驗收卡表格加時間範圍與外推／內插、加算法說明，刪掉卡片底部的重複提示框；own_data_notes 刪掉前兩條。acceptance_brief 加每週件數或「代表性未驗證」，自家資料舊版本讀 provenance 的取樣間隔。改動檔：acceptance.py、activation.py、workbench.py、demo_app.py、fleet.py、新測試 tests/test_weekly_false_alarms.py（T-WF-1～11）、既有 2 條測試改期望值（test_acceptance_outside T5-3、test_workspace_datasets T-W14），另更新 user_choices 與操作手冊。依賴：UI-G4 已 commit；G5a、G5b 已完成；若 P3-1-b2 已完成，首屏要帶 events。規模估計：程式 170–240 行、測試約 280 行（NOT VERIFIED）。時機依 Q3（建議 G5b 之後、UI-W 之前）。
