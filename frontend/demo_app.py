@@ -1855,7 +1855,8 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
     golden = gspec or {"range": list(grange or [0, 600])}  # 連續/勾選/自動 規格；無則退回 RangeSlider 連續
     feats = feats or []
     if feats and len(feats) < 2:  # 子集至少 2（PCA 需求）——前端先擋，給友善訊息
-        return None, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update, None
+        # 17a：callback 有 5 個輸出（含 wiz-created）；少回一個 Dash 會報錯、使用者看不到提示。wiz-created 不動（這一下沒建線）
+        return None, html.Span("❌ 監控參數至少需選 2 個", style={"color": _BAD}), no_update, None, no_update
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats  # 全選→None（全用）；子集→傳清單
     try:
@@ -1937,9 +1938,9 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                                                 style={"fontSize": "13px", "color": "#51607a"})])
         if back is not None:
             failed = html.Div([failed, back])
-        if anon_note is not None and (new_line is not None or (created or {}).get("process_id")):
-            # 產線已建立（未具名）：照實提醒；G3 收回了也一樣（建立與收回的紀錄都寫成「未具名」）
-            failed = html.Div([failed, anon_note])
+        note = _anon_failure_note(anon_note, new_line, created)
+        if note is not None:  # 產線已建立（未具名）：照實提醒；G3 收回了也一樣（建立與收回的紀錄都寫成「未具名」）
+            failed = html.Div([failed, note])
         return None, failed, no_update, None, created or no_update
     if r.get("saved"):
         _remember()
@@ -1951,7 +1952,8 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             gap_note += _GAP_CLEARED
     if r.get("block_reason") == "artifact_exists":  # P0-4：不覆寫既有模型檔，說明真正原因（不是波動太大）
         return (None, html.Div([html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
-                                html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), back]),
+                                html.Div(f"⛔ {r['message']}", style={"color": _BAD, "fontWeight": 500}), back,
+                                _anon_failure_note(anon_note, new_line, created)]),
                 no_update, None, created or no_update)
     if not r.get("saved"):  # 驗收跑不起來（acceptance_unavailable）：寫真正原因，不存檔
         why = r.get("block_message") or {"reason": acc.get("error") or "驗收無法完成。", "remedy": ""}
@@ -1961,6 +1963,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
             html.Div(why["remedy"], style={"fontSize": "13px", "color": "#51607a", "marginTop": "4px"}),
             *(_build_scorecard(acc, blocked=True) if acc.get("available") else []),
             back,
+            _anon_failure_note(anon_note, new_line, created),
         ]), no_update, None, created or no_update
     m, mod = r["build"], r["model"]
     proc = AssetStore(_REGISTRY).get_process(pid)
@@ -1991,6 +1994,15 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
                  style={"fontSize": "13px", "color": "#51607a", "marginTop": "6px"}),
     ])
     return bundle, msg, _dt.datetime.now().timestamp(), {"process_id": pid, "model_id": mod["id"]}, created or no_update
+
+
+def _anon_failure_note(anon_note, new_line, created):
+    """精靈建模失敗的三個出口（建模拋例外〔含寫本線停機門檻失敗〕、模型檔已存在、沒存檔）共用的「未具名」提醒條件（17a）：
+    頁首沒填目前使用者（``anon_note`` 不是 None），而且這一下建立過產線（含已收回）或沿用這次精靈已建立的產線 →
+    回傳 ``anon_note``；否則 None（沒有任何紀錄寫成「未具名」時不提醒）。"""
+    if anon_note is not None and (new_line is not None or (created or {}).get("process_id")):
+        return anon_note
+    return None
 
 
 _GAP_CLEARED = "產線收回時，這條線的停機門檻也一併清除（有修改紀錄）；再按一次「建立模型」會重新寫入第①關填的值。"
