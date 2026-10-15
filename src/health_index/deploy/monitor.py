@@ -110,7 +110,13 @@ CREATE TABLE IF NOT EXISTS monitor_scores(epoch_id TEXT NOT NULL, start_row INTE
                                           PRIMARY KEY(epoch_id, start_row));
 CREATE TABLE IF NOT EXISTS monitor_runs  (id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, ok INTEGER,
                                           body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS monitor_outages(id TEXT PRIMARY KEY, line_key TEXT NOT NULL, opened_at TEXT NOT NULL,
+                                           closed_at TEXT, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS monitor_outages_line ON monitor_outages(line_key, closed_at);
+CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_key) WHERE closed_at IS NULL;
 """
+# GAP-R1.1.2.3：monitor_outages＝資料停送事件（一條線同時最多一件停送中：只有持有 monitor.lock 的自動監控寫入，部分唯一
+# 索引 monitor_outages_open 在結構上擋下第二件）。網頁只讀（``outages``）。
 
 
 class MonitorBusy(ValueError):
@@ -562,7 +568,7 @@ def _process_line(c: _Ctx, p: dict) -> dict:
         binding = c.sources.binding_for(ref) if c.sources is not None else None
     except SourceError as exc:  # 資料來源紀錄讀不到：明講，不當成「沒綁」
         return _line_error(c, key, ref, "source", f"這條線的資料來源設定讀不到：{exc}")
-    source = _collect(c, binding) if binding else None
+    source = _collect(c, binding, key=key, ref=ref, eff=eff) if binding else None
     if head:
         out = _workspace_line(c, p, ref, key, eff, head)
         if binding is None or source is None:
@@ -625,13 +631,15 @@ def _source_key(c: _Ctx, binding: dict) -> str:
     return f"spec:{spec.get('id') or ''}"
 
 
-def _collect(c: _Ctx, binding: dict) -> dict:
+def _collect(c: _Ctx, binding: dict, *, key: str, ref: dict, eff: dict) -> dict:
     """向這條線綁定的資料來源收一次新資料（§6.5-1）。自動監控一律不在同一輪重試（下一輪就是重試；§4.6）。
     回傳寫進線狀態的摘要（抓取細節只在資料流的抓取紀錄，線狀態存它的 ``ingest_run_id`` 參照；§4.2）。
 
     §4.6 斷路與退避：同一個資料來源設定本輪第一次「連不上」之後，其他共用它的線本輪略過（不再各等一次）；連續失敗
     3 次後依 ``_next_try`` 退避（網頁「立即檢查」不受限）。略過也是這條線本輪收資料失敗（ok=False），不是「沒有新資料」；
-    之前已收、還沒評的資料照評（§6.5-1）。"""
+    之前已收、還沒評的資料照評（§6.5-1）。
+
+    GAP-R1.1.2.3：兩個出口都把資料停送的摘要放進 ``out["outage"]``（``_track_outage``；略過的種類只當參數傳、不存）。"""
     assert c.sources is not None
     sid = binding["stream_id"]
     spec_id = _source_key(c, binding)
@@ -639,22 +647,25 @@ def _collect(c: _Ctx, binding: dict) -> dict:
             "spec": binding.get("spec"), "machine": binding.get("machine"), "at": c.now}
     info = _stream_progress(c, sid)
     nxt = _next_try(c, info)
-    skip = None
+    skip, skip_kind = None, None
     if spec_id and spec_id in c.down:
-        skip = f"收資料失敗（暫時）：同一個資料來源本輪已連不上，略過（{c.down[spec_id]}）"
+        skip, skip_kind = f"收資料失敗（暫時）：同一個資料來源本輪已連不上，略過（{c.down[spec_id]}）", "down"
     elif nxt is not None and not c.interactive and (_dt(c.now) or nxt) < nxt:
         fails = int(info.get("consecutive_failures") or 0)
         ok_at = info.get("last_success_at")
         skip = (f"收資料失敗（暫時）：連續失敗 {fails} 次，下次 {_short(nxt.isoformat())} 再試；最後一次成功："
                 f"{_short(ok_at) if ok_at else '從未成功'}")
+        skip_kind = "backoff"
     if skip is not None:
-        return {**base, "ok": False, "status": "skipped", "ingest_run_id": None, "new_rows": 0,
-                "watermark": info.get("watermark"), "newest_data_ts": info.get("watermark"), "message": skip,
-                "error": {"code": "skipped", "message": skip, "retryable": True}, "notices": [], "removed_head": None,
-                "truncated": None, "corrections": {}, "late_rows": 0, "suspected_excursion": [], "invalid_text": [],
-                "pending": info.get("pending") or {}, "elapsed_s": 0.0,
-                "consecutive_failures": int(info.get("consecutive_failures") or 0),
-                "last_success_at": info.get("last_success_at"), "next_try_at": nxt.isoformat() if nxt else None}
+        out = {**base, "ok": False, "status": "skipped", "ingest_run_id": None, "new_rows": 0,
+               "watermark": info.get("watermark"), "newest_data_ts": info.get("watermark"), "message": skip,
+               "error": {"code": "skipped", "message": skip, "retryable": True}, "notices": [], "removed_head": None,
+               "truncated": None, "corrections": {}, "late_rows": 0, "suspected_excursion": [], "invalid_text": [],
+               "pending": info.get("pending") or {}, "elapsed_s": 0.0,
+               "consecutive_failures": int(info.get("consecutive_failures") or 0),
+               "last_success_at": info.get("last_success_at"), "next_try_at": nxt.isoformat() if nxt else None}
+        out["outage"] = _track_outage(c, key, ref, eff, binding, info, out, skip=skip_kind)
+        return out
     res = c.sources.ingest_once(sid, now=c.now, registry_path=c.registry, retries=0, fetch=c.fetch, environ=c.environ,
                                 timeout_s=INTERACTIVE_TIMEOUT_S if c.interactive else MONITOR_TIMEOUT_S,
                                 reader="網頁（立即檢查）" if c.interactive else "自動監控")
@@ -673,14 +684,233 @@ def _collect(c: _Ctx, binding: dict) -> dict:
     nxt = _next_try(c, after) if not res.ok else None
     if nxt is not None:
         message += f"；連續失敗 {fails} 次，下次 {_short(nxt.isoformat())} 再試"
-    return {**base, "ok": res.ok, "status": res.status, "ingest_run_id": res.run_id, "new_rows": res.new_rows,
-            "watermark": res.watermark_after, "newest_data_ts": res.newest_data_ts, "message": message,
-            "error": res.error, "notices": list(res.notices), "removed_head": res.removed_head,
-            "truncated": res.truncated, "corrections": {k: v for k, v in res.corrections.items() if k != "examples"},
-            "late_rows": res.late_rows, "suspected_excursion": list(res.suspected_excursion),
-            "invalid_text": list(res.invalid_text), "pending": res.pending, "elapsed_s": res.elapsed_s,
-            "consecutive_failures": fails, "last_success_at": after.get("last_success_at") if after else c.now,
-            "next_try_at": nxt.isoformat() if nxt else None}
+    out = {**base, "ok": res.ok, "status": res.status, "ingest_run_id": res.run_id, "new_rows": res.new_rows,
+           "watermark": res.watermark_after, "newest_data_ts": res.newest_data_ts, "message": message,
+           "error": res.error, "notices": list(res.notices), "removed_head": res.removed_head,
+           "truncated": res.truncated, "corrections": {k: v for k, v in res.corrections.items() if k != "examples"},
+           "late_rows": res.late_rows, "suspected_excursion": list(res.suspected_excursion),
+           "invalid_text": list(res.invalid_text), "pending": res.pending, "elapsed_s": res.elapsed_s,
+           "consecutive_failures": fails, "last_success_at": after.get("last_success_at") if after else c.now,
+           "next_try_at": nxt.isoformat() if nxt else None}
+    out["outage"] = _track_outage(c, key, ref, eff, binding, info, out, skip=None)
+    return out
+
+
+# ---------------------------------------------------------------- 資料停送事件（GAP-R1.1.2.3-a）
+
+OUTAGE_NO_CURSOR = "這一輪讀不到資料流游標，停送無法判斷"
+# 停送前最後一段（與「過期」那一句同一套字；R0.4.1-b 改狀態表用字時只改這一處，兩句一起換）
+_VERDICT_ZH = {"alarm": "持續告警", "pending": "待確認（單次超標）", "healthy": "健康", "unavailable": "無法判讀"}
+_OUTAGE_SUMMARY_KEYS = ("id", "since", "since_kind", "last_data_ts", "last_data_kind", "detected_at")
+
+
+def _outage_summary(ev: dict) -> dict:
+    """停送中的線狀態摘要（補-4 S1）：只放開事件時固定下來的值，不放經過時間或失敗次數（產線頁 60 秒簽名不能每輪變）。"""
+    last = (ev.get("causes") or [{}])[-1]
+    th = ev.get("threshold") or {}
+    return {"open": True, **{k: ev.get(k) for k in _OUTAGE_SUMMARY_KEYS}, "cause": last.get("kind"),
+            "cause_code": last.get("code"), "threshold_minutes": float(th.get("minutes") or 0),
+            "stop_gap_minutes": float(th.get("stop_gap_minutes") or 0),
+            "interval_minutes": float(th.get("interval_minutes") or 0)}
+
+
+def _outage_cause(out: dict, info: dict, skip: str | None) -> tuple[str, str | None]:
+    """這一輪沒收到新資料的原因（§3.1）：連得上但沒有新資料／連不上（或因此被略過）／其他收資料失敗（附錯誤代碼）。
+    退避略過輪依游標記的最後錯誤代碼分類（退避可能是設定或資料錯誤造成的，不能一律說成連不上）。"""
+    if skip == "down":  # c.down 只在 unavailable 時登記
+        return "unreachable", "unavailable"
+    if skip == "backoff":
+        code = (info.get("last_error") or {}).get("code")
+    elif out.get("ok"):
+        return "no_new_data", None
+    else:
+        code = (out.get("error") or {}).get("code")
+    return ("unreachable", "unavailable") if code == "unavailable" else ("fetch_failed", code)
+
+
+def _outage_sample_seconds(c: _Ctx, binding: dict) -> float | None:
+    """宣告的取樣間隔：綁定契約；沒有時用資料來源設定的欄位對應（建立資料來源時必填）。讀不到 → None（不猜）。"""
+    contract = binding.get("contract") or {}
+    if contract.get("sample_seconds"):
+        return float(contract["sample_seconds"])
+    assert c.sources is not None
+    spec = binding.get("spec") or {}
+    try:
+        mapping = c.sources.spec(spec["id"], spec.get("revision")).get("mapping") or {}
+    except (SourceError, KeyError, sqlite3.Error, OSError):
+        return None
+    return float(mapping["sample_seconds"]) if mapping.get("sample_seconds") else None
+
+
+def _track_outage(c: _Ctx, key: str, ref: dict, eff: dict, binding: dict, info: dict, out: dict, *,
+                  skip: str | None) -> dict:
+    """GAP-R1.1.2.3-a §3.1：這一輪有沒有收到新資料（到達時間，不看資料時間）→ 開、追加原因或結束這條線的停送事件；
+    回傳線狀態的停送摘要（補-4 的五種形狀）。``info``＝本輪收資料「之前」讀的資料流游標（讀不到＝{}）；``skip``＝本輪
+    略過收資料的種類（``down``／``backoff``／None；只當參數，不存檔）。讀寫失敗（資料庫、資料流、檔案、格式）降級成
+    ``{"open": None, "error": …}`` 並寫紀錄檔，不讓這條線本輪失敗；其他例外照舊由 ``_process_line_safe`` 記成失敗。"""
+    try:
+        return _track_outage_unsafe(c, key, ref, eff, binding, info, out, skip=skip)
+    except (sqlite3.Error, SourceError, OSError, ValueError) as exc:
+        log.warning("資料停送紀錄無法更新（%s）：%s", key, exc)
+        return {"open": None, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _track_outage_unsafe(c: _Ctx, key: str, ref: dict, eff: dict, binding: dict, info: dict, out: dict, *,
+                         skip: str | None) -> dict:
+    assert c.sources is not None
+    sid = binding["stream_id"]
+    arrived = bool(out.get("ok")) and int(out.get("new_rows") or 0) > 0
+    row = c.con.execute("SELECT id, body FROM monitor_outages WHERE line_key=? AND closed_at IS NULL",
+                        (key,)).fetchone()
+    if row is not None:  # 有停送中：收到新資料就結束；沒收到就看原因有沒有變（只在改變時追加）
+        ev = json.loads(row["body"])
+        if arrived:
+            _close_outage(c, key, eff, info, out, sid, ev)
+            return {"open": False}
+        kind, code = _outage_cause(out, info, skip)
+        last = (ev.get("causes") or [{}])[-1]
+        if (last.get("kind"), last.get("code")) != (kind, code):
+            ev["causes"] = list(ev.get("causes") or []) + [{"kind": kind, "code": code, "at": c.now}]
+            with c.con:
+                c.con.execute("UPDATE monitor_outages SET body=? WHERE id=?", (_json(ev), ev["id"]))
+        summary = _outage_summary(ev)
+        if not info:
+            summary["error"] = OUTAGE_NO_CURSOR
+        return summary
+    gap = float(eff["value"])
+    every = _outage_sample_seconds(c, binding)
+    if stop_gap_conflict(pd.DataFrame(), stop_gap_minutes=gap, sample_seconds=every) is not None:
+        # 門檻不大於取樣間隔：每兩筆之間都會開關一次，紀錄沒有意義（與 sources.stop_gap_conflict 同一條規則）
+        return {"open": False, "not_tracked": "stop_gap_conflict", "sample_seconds": float(every or 0),
+                "stop_gap_minutes": gap}
+    if arrived:
+        return {"open": False}
+    if not info:
+        return {"open": False, "error": OUTAGE_NO_CURSOR}
+    since, since_kind = info.get("last_new_data_at"), "last_arrival"
+    if not since:  # 綁定（或改綁）之後一直沒收到：從綁定的時間起算（綁定紀錄是真實時間）
+        since, since_kind = binding.get("at"), "bound_at"
+    interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
+    now_dt, since_dt = _dt(c.now), _dt(since)
+    if now_dt is None or since_dt is None or (now_dt - since_dt) <= timedelta(minutes=gap + interval):
+        return {"open": False}
+    last_ts, last_kind = info.get("watermark"), "stream"
+    if not last_ts and binding.get("predecessor_stream_id"):  # 新資料流還沒有資料：取改綁前那條資料流的水位
+        last_ts = _stream_progress(c, str(binding["predecessor_stream_id"])).get("watermark")
+        last_kind = "before_rebind"
+    kind, code = _outage_cause(out, info, skip)
+    ev = {"schema": 1, "id": uuid4().hex, "line": ref, "line_key": key,
+          "source": {"kind": "x_stream", "stream_id": sid, "binding_id": binding.get("id"),
+                     "title": (binding.get("spec") or {}).get("title")},
+          "since": since, "since_kind": since_kind, "last_data_ts": last_ts or None,
+          "last_data_kind": last_kind if last_ts else None,
+          "threshold": {"minutes": gap + interval, "stop_gap_minutes": gap, "stop_gap_source": eff.get("source"),
+                        "stop_gap_updated_at": eff.get("updated_at"), "interval_minutes": interval,
+                        "policy_version": int(c.pstate.get("version", 0))},
+          "detected_at": c.now, "detected_run_id": c.run_id, "detected_ingest_run_id": out.get("ingest_run_id"),
+          "causes": [{"kind": kind, "code": code, "at": c.now}],
+          "recovered_at": None, "recovered_run_id": None, "recovered_ingest_run_id": None, "recovered_stream_id": None,
+          "first_data_ts_after": None, "data_gap_minutes": None, "recovery_stop_gap_minutes": None, "backfilled": None,
+          "recovery_note": None}
+    with c.con:
+        c.con.execute("INSERT INTO monitor_outages VALUES (?,?,?,?,?)", (ev["id"], key, c.now, None, _json(ev)))
+    return _outage_summary(ev)
+
+
+def _close_outage(c: _Ctx, key: str, eff: dict, info: dict, out: dict, sid: str, ev: dict) -> None:
+    """恢復（§3.1）：記下發現收到新資料的那一輪、恢復後第一筆資料（本輪新列的第一列；資料流依資料時間遞增追加）、資料
+    本身的時間斷了多久，並用**恢復那一輪**這條線的停機門檻（與切段同一個值）判斷停送期間的資料後來有沒有補到。"""
+    assert c.sources is not None
+    first_after: str | None = None
+    gap_min: float | None = None
+    backfilled: bool | None = None
+    gap = float(eff["value"])
+    if info.get("rows") is not None:  # 讀不到收資料前的游標時不猜哪一列是第一筆新資料
+        r = int(info["rows"])
+        frame = c.sources.stream(sid, ()).frame(r, r + 1)
+        if len(frame):
+            first_after = pd.Timestamp(frame["timestamp"].iloc[0]).isoformat()
+    a, b = _dt(ev.get("last_data_ts")), _dt(first_after)
+    if a is not None and b is not None:
+        gap_min = round((b - a).total_seconds() / 60.0, 2)
+        backfilled = gap_min < gap
+    note = None
+    prev = _line_row(c.con, key)
+    upd, now_dt = _dt(prev[2] if prev else None), _dt(c.now)
+    interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
+    if upd is not None and now_dt is not None and (now_dt - upd) > timedelta(minutes=interval * STALL_FACTOR):
+        note = (f"自動監控在 {_short(upd.isoformat())} 到 {_short(now_dt.isoformat())} 之間沒有處理這條產線，"
+                "實際恢復時間可能更早。")
+    ev.update(recovered_at=c.now, recovered_run_id=c.run_id, recovered_ingest_run_id=out.get("ingest_run_id"),
+              recovered_stream_id=sid, first_data_ts_after=first_after, data_gap_minutes=gap_min,
+              recovery_stop_gap_minutes=gap if gap_min is not None else None, backfilled=backfilled,
+              recovery_note=note)
+    with c.con:
+        c.con.execute("UPDATE monitor_outages SET closed_at=?, body=? WHERE id=?", (c.now, _json(ev), ev["id"]))
+
+
+def outages(data_dir: Any, line_ref: dict, *, limit: int = 20) -> dict:
+    """這條線的資料停送紀錄（唯讀）：停送中的排最前，其餘依寫入先後新到舊（不用 ISO 文字比時間：注入的時間可能時差寫法
+    不同）。資料庫或停送表不存在 → ``tracked=False``（自動監控更新後還沒執行過；不是「沒有停送」）；讀不到 → ``error``。"""
+    try:
+        key = line_key(line_ref)
+        with _ro(data_dir) as con:
+            if con is None or con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_outages'"
+                                          ).fetchone() is None:
+                return {"tracked": False, "items": [], "error": None}
+            rows = con.execute("SELECT body FROM monitor_outages WHERE line_key=? "
+                               "ORDER BY (closed_at IS NULL) DESC, rowid DESC LIMIT ?", (key, int(limit))).fetchall()
+        return {"tracked": True, "items": [json.loads(r["body"]) for r in rows], "error": None}
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return {"tracked": True, "items": [], "error": f"{type(exc).__name__}: {exc}"}
+
+
+_OUTAGE_CAUSE_CLAUSE = {"no_new_data": "", "unreachable": "；連不上資料來源",
+                        "fetch_failed": "；收資料失敗，原因見『收資料』那一行"}
+_OUTAGE_CAUSE_NOTICE = {"no_new_data": "連得上資料來源，但沒有新資料（可能是停機，或來源停止匯出）",
+                        "unreachable": "連不上資料來源（見「收資料」那一行）",
+                        "fetch_failed": "收資料失敗（見「收資料」那一行）"}
+_OUTAGE_NEXT_STEP = {"no_new_data": "請負責資料匯出的人確認來源是否還在匯出（計畫停機可以不處理）",
+                     "unreachable": "請確認這台電腦連得到資料來源（共用資料夾或 API）；錯誤見產線頁「資料來源」的「收資料」"
+                                    "那一行",
+                     "fetch_failed": "收資料失敗：原因見產線頁「資料來源」的「收資料」那一行"}
+
+
+def outage_text(summary: dict, *, kind: str, evidence_time: Any = None, fmt: Any = _short) -> str:
+    """資料停送的所有畫面字句（GAP-R1.1.2.3 §3.4、補-6；畫面不自己組字）。``kind``：``reason``（首頁與產線頁的理由）、
+    ``notice``（只收資料的線的小字）、``next_step``（首頁建議下一步）、``headline``（產線頁上方與「完整趨勢」的摘要）；
+    其他值是程式錯誤（ValueError）。``fmt``＝時間寫法：monitor 層用 ``_short``，畫面層傳 ``workbench.shown_time``。停送前
+    最後一段只從 ``summary["before"]`` 經 ``_VERDICT_ZH`` 取（呼叫端不能傳別的字進來）。只含開事件時固定的時間與設定值，
+    不含經過時間。"""
+    def t(value: Any) -> str:
+        return fmt(value) or "未記錄"
+    cause = str(summary.get("cause") or "no_new_data")
+    verdict = _VERDICT_ZH.get(str(summary.get("before")))
+    if kind == "next_step":
+        return _OUTAGE_NEXT_STEP.get(cause, _OUTAGE_NEXT_STEP["fetch_failed"])
+    if kind == "headline":
+        if verdict is None:
+            return "資料停送，目前狀態未知"
+        return f"資料停送，目前狀態未知（停送前最後一段：{verdict}，資料時間 {t(evidence_time)}）"
+    if kind not in ("reason", "notice"):
+        raise ValueError(f"未知的資料停送字句種類：{kind}")
+    last = summary.get("last_data_ts")
+    if summary.get("since_kind") == "bound_at":
+        label = "改綁前最後一筆" if summary.get("last_data_kind") == "before_rebind" else "最後一筆資料"
+        head = (f"資料停送：{t(summary.get('since'))} 綁定（或改綁）資料來源之後一直沒有收到資料"
+                + (f"（{label} {t(last)}）" if last else ""))
+    else:
+        head = f"資料停送：{t(summary.get('since'))} 起沒有收到新資料（最後一筆資料 {t(last)}"
+    if kind == "notice":
+        if summary.get("since_kind") != "bound_at":
+            head += "）"
+        return (f"{head}；超過這條產線的停機門檻 {float(summary.get('stop_gap_minutes') or 0):g} 分鐘＋自動監控間隔 "
+                f"{float(summary.get('interval_minutes') or 0):g} 分鐘。原因："
+                f"{_OUTAGE_CAUSE_NOTICE.get(cause, _OUTAGE_CAUSE_NOTICE['fetch_failed'])}。")
+    clause = _OUTAGE_CAUSE_CLAUSE.get(cause, _OUTAGE_CAUSE_CLAUSE["fetch_failed"])
+    if summary.get("since_kind") == "bound_at":
+        return f"{head}{clause}。現在的狀態未知。"
+    return f"{head}{clause}）。現在的狀態未知" + (f"；停送前最後一段：{verdict}。" if verdict else "。")
 
 
 def _collect_only_line(c: _Ctx, ref: dict, key: str, source: dict) -> dict:
@@ -692,6 +922,9 @@ def _collect_only_line(c: _Ctx, ref: dict, key: str, source: dict) -> dict:
             "light": {"tone": "gray", "state": "collect_only", "text": "只收資料（不評分）"},
             "last": {"at": c.now, "run_id": c.run_id, "ok": ok, "stage": "collect" if ok else "source",
                      "message": message, "ingest_run_id": source["ingest_run_id"]}}
+    outage = source.get("outage") or {}
+    if outage.get("open") is True:  # GAP-R1.1.2.3 §3.4-B：只收資料的線首頁不是即時燈號，靠小字（只在停送中放）
+        body["notices"] = [outage_text(outage, kind="notice")]
     _write_line(c.con, key, body, c.now)
     return {"ok": ok, "failed": not ok, "mode": "stream", "collect_only": True, "new_rows": source["new_rows"],
             "message": message}
@@ -1504,9 +1737,12 @@ def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict
                        + "）；之後的段照常評分。")
     newest, now = _dt(carry.get("newest_data_ts") or carry.get("data_until_ts")), _dt(c.now)
     interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
-    if newest is not None and now is not None and (now - newest) > timedelta(minutes=gap + interval):
-        notices.append(f"最後一筆資料是 {_short(newest.isoformat())}，已超過這條線的停機門檻 {gap:g} 分鐘沒有新資料"
-                       f"（自動監控每 {interval:g} 分鐘一輪）。可能是停機，或來源停止匯出。")
+    # GAP-R1.1.2.3 §3.4-G：看的是資料時間（延遲說明，不是「沒有新資料」）；停送中不顯示（停送的說明在燈號理由）
+    stopped = (source.get("outage") or {}).get("open") is True
+    if newest is not None and now is not None and (now - newest) > timedelta(minutes=gap + interval) and not stopped:
+        notices.append(f"最新一筆資料的時間是 {_short(newest.isoformat())}，落後自動監控這一輪超過 {gap + interval:g} 分鐘"
+                       f"（停機門檻 {gap:g} 分鐘＋監控間隔 {interval:g} 分鐘）：燈號是那個資料時間的狀態，不是現在。資料一直有"
+                       "收到的話，可能是匯出端延遲，或匯出端與這台電腦的時鐘、時區設定不同。")
     if sync.get("skipped"):
         notices.append(f"有 {sync['skipped']} 段持續異常落在已判過的時段、沒有對應的舊待辦；依規則沒有另開新案。")
     ok = bool(sync.get("ok", True))
@@ -2127,7 +2363,11 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
     P1-6 批次 C2（設計 §5.2）：有燈號（告警／健康／待確認）時另回 ``reentry_watch``（剛換線回來、本段已評的完整時段不到
     m 個；自動監控每輪記在線狀態，這裡加 ``lamp_ts``＝燈號那一段結束的資料時間與 ``text``＝``reentry.watch_text``，與
     static 線同一句話）或 ``reentry_watch_error``；過期、無法判讀等沒有燈號的狀態不提示（不能說「燈號仍是換線前的結果」）。
-    燈號欄位不受影響。"""
+    燈號欄位不受影響。
+
+    GAP-R1.1.2.3-a：判斷順序寫死——過期 → 本輪評分失敗（error／config）→ **資料停送**（線狀態 ``source.outage.open``；
+    燈號是評分結果時）→ 原本的燈號。停送回 ``status="data_unavailable"``、``data_outage``＝停送摘要＋``before``（停送前
+    最後一段的燈號狀態），理由以「資料停送：」開頭。"""
     base = {"stream": True, "health": None, "alarm": None, "pending": False, "evidence_time": None}
     light = (body or {}).get("light") if (body or {}).get("mode") == "stream" else None
     if not light:
@@ -2135,7 +2375,7 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
                 "unavailable_reason": "自動監控還沒有評過這條線收進來的新資料（綁了資料來源的線，燈號依即時評分）。"}
     state = str(light.get("state"))
     base["evidence_time"] = light.get("evidence_time")
-    verdict = {"alarm": "持續告警", "pending": "待確認（單次超標）", "healthy": "健康", "unavailable": "無法判讀"}.get(state)
+    verdict = _VERDICT_ZH.get(state)
     upd, now_dt = _dt((body or {}).get("updated_at")), _dt(_ts(now))
     stall = (interval or float(policy.SETTINGS["monitor_interval_minutes"].default)) * STALL_FACTOR
     if upd is None or now_dt is None or (now_dt - upd) > timedelta(minutes=stall):
@@ -2147,6 +2387,12 @@ def stream_asset(body: dict | None, *, interval: float | None, now: Any = None) 
     if not last_run.get("ok", True) and last_run.get("stage") in ("error", "config"):
         # 這一輪評分本身失敗（模型讀不到、使用版本無法判斷…）：燈號不能停在上一次的結果
         return {**base, "status": "data_unavailable", "unavailable_reason": f"這條線本輪沒有評分：{last_run.get('message')}"}
+    outage = ((body or {}).get("source") or {}).get("outage") or {}
+    if outage.get("open") is True and state in ("alarm", "pending", "healthy", "unavailable", "none"):
+        # GAP-R1.1.2.3（R3.3.1、R4.1.1）：來源停送 → 不沿用停送前的燈號；契約不符、門檻衝突（設定擋住）維持原訊息
+        o = {**outage, "before": state if state != "none" else None}
+        return {**base, "status": "data_unavailable", "unavailable_reason": outage_text(o, kind="reason"),
+                "data_outage": o}
     health = light.get("health")
     if state == "alarm":
         return {**base, "status": "alarm", "alarm": True, "health": round(float(health), 3), **_watch_fields(body, light)}

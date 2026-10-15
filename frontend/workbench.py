@@ -2308,9 +2308,11 @@ def overview(data, search="", status="all", *, summary=True):
     labels = STATUS_LABELS
     next_steps = {"alarm": "查看異常時間與偏移參數", "healthy": "追蹤趨勢與待結事件", "placeholder": "建立並驗收監控基準",
                   "data_unavailable": "先查資料來源與模型載入紀錄", "stale": "確認自動監控是否在執行（見上方自動監控列）"}
+    from health_index.deploy import monitor as _monitor
     for a in assets:
         pid, state = a["process_id"], a["status"]
         pv = a.get("pending_version") if state == "placeholder" else None  # 3c：沒有現役、只有待啟用版本
+        outage = a.get("data_outage")  # GAP-R1.1.2.3：即時線資料停送中（停送前的燈號不沿用）
         if state in ("alarm", "healthy"):
             primary = button("查看製程與異常" if state == "alarm" else "查看製程", {"type": "ui-line", "pid": pid}, primary=True)
         elif pv:
@@ -2319,7 +2321,7 @@ def overview(data, search="", status="all", *, summary=True):
             primary = button("完成監控設定", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         elif a.get("stop_gap_conflict"):  # P1-0 收尾複驗：要做的事是改這條線的門檻，主按鈕就是它，不再推去查資料
             primary = stop_gap_button(pid, "home", primary=True)
-        elif state == "stale":  # P1-M6：看產線頁最後的分數與收資料狀態
+        elif state == "stale" or outage:  # P1-M6：看產線頁最後的分數與收資料狀態；停送：產線頁最上面就寫停送原因
             primary = button("查看製程", {"type": "ui-line", "pid": pid}, primary=True)
         else:
             primary = button("檢查資料與模型", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
@@ -2329,9 +2331,10 @@ def overview(data, search="", status="all", *, summary=True):
         if a.get("active_incidents"):
             actions.append(button(f"處理事件 ({a['active_incidents']})", {"type": "ui-events", "pid": pid, "source": "home"}))
         actions.extend(incident_notes(a))  # G3：最高嚴重度、幾件沒人接；讀不到寫「待辦數讀不到」
-        if state not in ("alarm", "healthy") and (str(a.get("dataset") or "").startswith("ws-")
-                                                  or (a.get("monitor_line") or {}).get("source")):
+        if state not in ("alarm", "healthy") and primary.id != {"type": "ui-line", "pid": pid} and (
+                str(a.get("dataset") or "").startswith("ws-") or (a.get("monitor_line") or {}).get("source")):
             # P1-M5：還沒有現役模型的自家資料線也要能到產線頁綁資料來源、看收資料的情形（§9.5）
+            # GAP-R1.1.2.3-a：主按鈕已到產線頁（過期、停送）就不再放——同一個 id 兩顆，Dash 只追蹤一顆，主按鈕按了沒反應
             actions.append(button("資料來源", {"type": "ui-line", "pid": pid}))
         conflict = state == "data_unavailable" and a.get("stop_gap_conflict")  # P1-0 收尾：不說成資料源問題
         status_cell = html.Span(f"○ 待啟用（v{pv['version']}）" if pv else
@@ -2339,7 +2342,9 @@ def overview(data, search="", status="all", *, summary=True):
                                 className=f"pg-status {state}")
         if a.get("pending"):  # 最後一段只超標一次：還不算告警，但不能只顯示綠色（使用者裁決 2）
             status_cell = html.Div([status_cell, html.Small("待確認：最後一段單次超標")])
-        watch = reentry_watch_note(a)
+        if outage and outage.get("before") == "alarm":  # 告警中的線斷線：不能被灰色蓋過（不是沿用上一筆結果當目前狀態）
+            status_cell = html.Div([status_cell, html.Small("停送前：持續告警", style={"color": RED})])
+        watch = None if outage else reentry_watch_note(a)  # 「換線回來觀察中」在說明燈號；停送中沒有燈號
         if watch is not None:  # P1-6 C1：剛換線回來，燈號可能仍是換線前的結果
             status_cell = html.Div([status_cell, watch])
         cells = [html.Div([html.Strong(a["display_name"]),
@@ -2347,10 +2352,12 @@ def overview(data, search="", status="all", *, summary=True):
                  status_cell,
                  hi3(a["health"]) if a.get("health") is not None else "尚無有效分數",
                  html.Div([_pending_next_step(pv) if pv else STOP_GAP_NEXT_STEP if conflict
+                           else _monitor.outage_text(outage, kind="next_step") if outage
                            else next_steps.get(state, "確認資料"), *version_cells(a),
                            html.Small(f"資料末窗 {shown_time(a.get('evidence_time')) or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
+                           html.Small(_monitor.outage_text(outage, kind="reason", fmt=shown_time)) if outage else
                            html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None,
                            html.Small(f"停機門檻 {stop_gap_label(a['stop_gap_minutes'], 'line')}")
                            if a.get("stop_gap_source") == "line" else None, *monitor_line_notes(a.get("monitor_line"))]),

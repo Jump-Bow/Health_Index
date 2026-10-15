@@ -207,6 +207,9 @@ def test_m2_stop_between_rounds_restarts_the_count(tmp_path, monkeypatch):
     assert stored[70]["status"] == "alarm"
     items = sorted(env.inc.list(), key=lambda it: it["episode"]["start_ts"])
     assert len(items) == 2 and items[0]["episode"]["end_reason"] == "segment_end"
+    # GAP-R1.1.2.3 驗收句 3 在資料流層的明確證據：停機缺口內不能多出補出來的列——資料流只有真的寫入的 90 列
+    # （第 0–59、105–134 分鐘）；收資料時若補出缺口列，這裡與上面第 60 列的斷言都會紅。
+    assert len(SourceCatalog(env.data).stream(line.binding["stream_id"], FEATURES)) == 90
 
 
 def test_m3_same_data_two_lines_each_uses_its_own_stop_gap(tmp_path, monkeypatch):
@@ -472,8 +475,11 @@ def test_m14_backlog_is_scored_over_several_rounds_without_skipping(tmp_path, mo
     assert len(env.inc.list(product=a.p["id"])) == len(env.inc.list(product=b.p["id"])) == 1
 
 
-def test_m20_data_that_stopped_arriving_is_a_yellow_notice_not_an_error(tmp_path, monkeypatch):
-    """M20 WHY：資料超過「停機門檻＋監控間隔」沒有更新 → 黃字提醒（可能真的停機，或來源停止匯出），但這一輪不是失敗。"""
+def test_m20_data_that_stopped_arriving_opens_a_stop_event_not_an_error(tmp_path, monkeypatch):
+    """M20 WHY：資料超過「停機門檻＋監控間隔」沒有收到新資料（可能真的停機，或來源停止匯出），這一輪不是失敗。
+    GAP-R1.1.2.3 改變的期望（原本斷言黃字「…沒有新資料」）：來源停了，首頁不能再沿用停送前的綠燈（R3.3.1「不得沿用上一筆
+    結果」、R4.1.1「資料中斷的線主狀態不是健康」）——線狀態記下停送摘要（最後一筆資料的時間）、首頁燈號是「無法判斷」；
+    舊黃字看的是資料時間、用詞說錯（資料一直有進來也會出現），改成延遲說明，而且停送中不顯示（停送的說明在燈號理由）。"""
     env = _env(tmp_path, monkeypatch)
     line = _line(env, "A 線")
     _write(line.folder, _csv(range(0, 60)))
@@ -482,7 +488,12 @@ def test_m20_data_that_stopped_arriving_is_a_yellow_notice_not_an_error(tmp_path
     rep = _run(env, now=_local(59 + 120))
     body = _body(env, line.key)
     assert rep.exit_code == 0 and body["last"]["ok"]
-    assert any("沒有新資料" in n and "停機門檻 30 分鐘" in n for n in body["notices"])
+    assert not any("沒有新資料" in n or "燈號是那個資料時間的狀態" in n for n in body["notices"])
+    outage = body["source"]["outage"]
+    assert outage["open"] is True and outage["last_data_ts"] == "2026-10-07T16:59:00+00:00"
+    a = monitor.stream_asset({**body, "updated_at": _local(59 + 120)}, interval=5, now=_local(59 + 120))
+    assert a["status"] == "data_unavailable" and a["status"] != "stale" and a["health"] is None
+    assert a["unavailable_reason"].startswith("資料停送：")
 
 
 def test_m21_contract_mismatch_is_not_scored_and_says_why(tmp_path, monkeypatch):
@@ -639,7 +650,18 @@ def test_c2_stalled_monitor_turns_the_stream_light_gray_stale(tmp_path, monkeypa
     assert a["status"] == "stale" and a["status"] not in ("healthy", "alarm") and ov["n_monitored"] == 0
     assert "過期" in a["unavailable_reason"] and "健康" in a["unavailable_reason"]
     from frontend import workbench as wb
-    assert "過期" in str(wb.overview(ov))
+    tree = wb.overview(ov)
+    assert "過期" in str(tree)
+    # GAP-R1.1.2.3-a 瀏覽器驗證補（P1-M6 既有缺陷）WHY：「過期」列的主按鈕「查看製程」已到產線頁（ui-line）；次要鈕
+    # 「資料來源」若再用同一個 id，Dash 只追蹤其中一顆，按主按鈕沒有反應（瀏覽器實測）。同一頁的按鈕 id 不得重複。
+    def walk(c):
+        yield c
+        ch = getattr(c, "children", None)
+        for x in ch if isinstance(ch, (list, tuple)) else [] if ch is None or isinstance(ch, (str, int, float)) else [ch]:
+            yield from walk(x)
+    ids = [json.dumps(c.id, sort_keys=True) for c in walk(tree) if type(c).__name__ == "Button"]
+    assert json.dumps({"pid": line.p["id"], "type": "ui-line"}, sort_keys=True) in ids
+    assert len(ids) == len(set(ids)), ids
 
 
 # ---------------------------------------------------------------- 證據的 data_until、補評歷史資料、已結束期間不重寫

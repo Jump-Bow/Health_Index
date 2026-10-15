@@ -51,7 +51,7 @@ def _deferred_realtime(asset: dict) -> dict:
             "current_health": asset.get("health"), "pending": bool(asset.get("pending", False)),
             "evidence_time": asset.get("evidence_time"), "version_label": _version_text(asset),
             "stale_reason": asset.get("unavailable_reason"), "reentry_watch": asset.get("reentry_watch"),
-            "reentry_watch_error": asset.get("reentry_watch_error")}
+            "reentry_watch_error": asset.get("reentry_watch_error"), "data_outage": asset.get("data_outage")}
 
 
 def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, process_id: str, *,
@@ -488,17 +488,24 @@ def _deferred_view(rt: dict) -> html.Div:
     """產線頁上方的延後摘要（L1 §2.2）：最後一段的燈號、健康度、資料時間與版本（首頁同一份 asset），待確認、過期原因、
     C1「換線回來觀察中」；完整趨勢在下方。"""
     from frontend import workbench as wb
+    from health_index.deploy import monitor
     _t, col = _STATUS.get(str(rt.get("current_status")), _STATUS["unknown"])
     hp = f"健康度 {_hi3(rt['current_health'])}" if rt.get("current_health") is not None else "沒有有效分數"
     when = wb.shown_time(rt.get("evidence_time")) or "未提供"
     ver = f"　·　{rt['version_label']}" if rt.get("version_label") else ""
-    rows: list = [html.Div(f"最後一段：{_t}　{hp}（資料時間 {when}）{ver}",
-                           style={"color": col, "fontSize": "14px", "fontWeight": 500, "marginBottom": "4px"})]
+    outage = rt.get("data_outage")  # GAP-R1.1.2.3：停送中「最後一段」其實判得出來，現在不知道的是「目前」
+    head = (monitor.outage_text(outage, kind="headline", evidence_time=rt.get("evidence_time"), fmt=wb.shown_time)
+            + ver) if outage else f"最後一段：{_t}　{hp}（資料時間 {when}）{ver}"
+    rows: list = [html.Div(head, style={"color": col, "fontSize": "14px", "fontWeight": 500, "marginBottom": "4px"})]
     if rt.get("pending"):
         rows.append(html.Div(f"待確認：最後一段單次超標（資料時間 {when}）", style={"color": "#946200", "fontSize": "13px"}))
-    if rt.get("current_status") in ("stale", "data_unavailable") and rt.get("stale_reason"):
+    if outage:
+        rows.append(html.Div(monitor.outage_text(outage, kind="reason", fmt=wb.shown_time),
+                             style={"color": "#946200", "fontSize": "13px"}))
+    elif rt.get("current_status") in ("stale", "data_unavailable") and rt.get("stale_reason"):
         rows.append(html.Div(rt["stale_reason"], style={"color": "#946200", "fontSize": "13px"}))
-    rows.append(wb.reentry_watch_note(rt))  # P1-6 C1：剛換線回來，燈號可能仍是換線前的結果
+    if not outage:  # 「換線回來觀察中」在說明燈號；停送中沒有燈號
+        rows.append(wb.reentry_watch_note(rt))  # P1-6 C1：剛換線回來，燈號可能仍是換線前的結果
     rows.append(html.P(("與首頁同一份分數（自動監控已存的結果）。" if rt.get("live") else "與首頁同一份分數。") + _EVIDENCE_HINT,
                        className="pg-help"))
     return html.Div([r for r in rows if r is not None])

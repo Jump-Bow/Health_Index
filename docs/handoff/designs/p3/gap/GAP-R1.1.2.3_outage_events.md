@@ -301,7 +301,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
 | `monitor.py:_collect_only_line` | 停送中時，`notices` 加 §3.4-B 的句子（只收資料的線首頁不是即時燈號，靠小字；簽名含 `notices`，開與關時各變一次） | -a |
 | `monitor.py:_finish_stream` | L1377–1381 的黃字改寫成 §3.4-G，並且只在**沒有停送中**時顯示（停送的說明由 `stream_asset` 的理由顯示，不重複） | -a |
 | `monitor.py:stream_asset` | **判斷順序寫死**：過期（L1972）→ 本輪 `error`／`config` 失敗（L1978）→ **停送**（新，插在 L1978 那段之後、L1982 `if state == "alarm"` 之前）→ 原本的 `alarm`／`pending`／`healthy`／`stop_gap_conflict`／`unavailable`／其他。停送分支條件：`source.outage.open is True` 且燈號狀態是評分結果（`alarm`、`pending`、`healthy`、`unavailable`、`none`）；契約不符（`contract`）、門檻衝突（`stop_gap_conflict`）這兩種「設定擋住、根本沒在評分」的狀態維持原訊息（要做的事是修設定）。停送分支回傳 `status="data_unavailable"`、`health`／`alarm` 為空、`pending=False`、`evidence_time` 保留（停送前最後一段的資料時間）、`unavailable_reason`＝`outage_text(kind="reason", fmt=_short)`、`data_outage`＝摘要＋`before`（停送前最後一段的狀態：`alarm`／`pending`／`healthy`／`unavailable`，`none` 時是 `None`）。「過期」優先：自動監控停了就不知道來源怎樣；本輪評分失敗優先：那是要先修的事 | -a |
-| `frontend/workbench.py:overview` | asset 有 `data_outage` 時：主按鈕走「過期」那一支（同一個字、`ui-line` 到產線頁；不新增字串，保留既有次要鈕「資料來源」）；建議下一步＝`outage_text(kind="next_step")`；「建議下一步」格裡的理由改用 `outage_text(kind="reason", fmt=shown_time)`（不用 `unavailable_reason` 的 `_short` 版，與同格「資料末窗」同一種時間寫法）；狀態欄 `before=="alarm"` 時加紅色小字「停送前：持續告警」；不顯示 `reentry_watch_note`（理由：它是在說明燈號，停送中沒有燈號） | -a |
+| `frontend/workbench.py:overview` | asset 有 `data_outage` 時：主按鈕走「過期」那一支（同一個字、`ui-line` 到產線頁；不新增字串，保留既有次要鈕「資料來源」）；建議下一步＝`outage_text(kind="next_step")`；「建議下一步」格裡的理由改用 `outage_text(kind="reason", fmt=shown_time)`（不用 `unavailable_reason` 的 `_short` 版，與同格「資料末窗」同一種時間寫法）；狀態欄 `before=="alarm"` 時加紅色小字「停送前：持續告警」；不顯示 `reentry_watch_note`（理由：它是在說明燈號，停送中沒有燈號） | -a（→ A5 實作擇定，主代理 2026-10-15 接受（Rule 7）：主按鈕已是 `{"type":"ui-line","pid":pid}` 到產線頁時（過期、停送）**不再加次要鈕「資料來源」**——兩顆去同一處，而且共用同一個 id 會讓 Dash 只認一顆、按了沒反應（行為驗證實測；「過期」從 P1-M6 起就有同一缺陷，一併修好）；還沒有資料的佔位線照舊保留「資料來源」鈕。T-OUT-13 與 C2 改斷言同一列按鈕 id 不重複。見 devlog 2026-10-15。） |
 | `frontend/fleet.py:_deferred_realtime`、`line_detail_data`、`_deferred_view` | 把 asset 的 `data_outage` 帶進 `rt`；`_deferred_view` 有 `data_outage` 時第一行改成 `outage_text(kind="headline", fmt=wb.shown_time)`，理由那行改用 `kind="reason"`。`_realtime_view` 的即時分支是舊路徑（批次 19 清理會移除）；實作時若仍在用，照同一規則改 | -a |
 | `frontend/demo_app.py:_live_result` | asset 有 `data_outage` 時，摘要句改成「{產線名稱}：」＋`outage_text(kind="headline", fmt=wb.shown_time)`，顏色同「無法判斷」（橘）；下方理由用 `kind="reason"` | -a |
 | `frontend/data_sources.py:card_data`、`source_card` | `card_data` 加 `outages`＝`monitor.outages(...)`；**只在 `where=="fleet"`（產線頁）顯示**：停送中的那一筆直接放在「收資料」那一行下面；已恢復的紀錄放收合區（§3.4-E）。建模精靈（`where=="wizard"`）不顯示：精靈是建模用，停送紀錄是監看用，放進去只是多一段要讀的字 | -b |
@@ -336,7 +336,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
   - `no_new_data`：「請負責資料匯出的人確認來源是否還在匯出（計畫停機可以不處理）」
   - `unreachable`：「請確認這台電腦連得到資料來源（共用資料夾或 API）；錯誤見產線頁「資料來源」的「收資料」那一行」
   - `fetch_failed`：「收資料失敗：原因見產線頁「資料來源」的「收資料」那一行」
-- 主按鈕：與「過期」同一個（HEAD 是「查看製程」，UI-G5b 後依定稿用語），`{"type": "ui-line", "pid": pid}` 到產線頁；產線頁最上面（§3.4-D）就寫停送原因。保留既有次要鈕「資料來源」。不新增按鈕字串。
+- 主按鈕：與「過期」同一個（HEAD 是「查看製程」，UI-G5b 後依定稿用語），`{"type": "ui-line", "pid": pid}` 到產線頁；產線頁最上面（§3.4-D）就寫停送原因。保留既有次要鈕「資料來源」。不新增按鈕字串。（→ A5 實作擇定，主代理 2026-10-15 接受（Rule 7）：主按鈕已是 `{"type":"ui-line","pid":pid}` 到產線頁時（過期、停送）**不再加次要鈕「資料來源」**——兩顆去同一處，而且共用同一個 id 會讓 Dash 只認一顆、按了沒反應（行為驗證實測；「過期」從 P1-M6 起就有同一缺陷，一併修好）；還沒有資料的佔位線照舊保留「資料來源」鈕。T-OUT-13 與 C2 改斷言同一列按鈕 id 不重複。見 devlog 2026-10-15。）
 
 **D. 產線頁上方摘要與「完整趨勢」摘要（`kind="headline"`）**
 
@@ -523,7 +523,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
 
 **補-7 首頁 `workbench.overview`（第 2286 行）**
 
-- 主按鈕：第 2322 行 `elif state == "stale":` 改成 `elif state == "stale" or a.get("data_outage"):`——同一個字「查看製程」、同一個去處（`ui-line`）。次要鈕「資料來源」的條件（第 2332–2335 行）不變，停送的線本來就符合。
+- 主按鈕：第 2322 行 `elif state == "stale":` 改成 `elif state == "stale" or a.get("data_outage"):`——同一個字「查看製程」、同一個去處（`ui-line`）。次要鈕「資料來源」的條件（第 2332–2335 行）不變，停送的線本來就符合。（→ A5 實作擇定（主代理 2026-10-15 接受）：主按鈕已到產線頁時不再加次要鈕「資料來源」，避免同 id 按了沒反應；見 §3.3 該列註記與 devlog 2026-10-15。）
 - 建議下一步：`a.get("data_outage")` 時，那一格第一個元素用 `monitor.outage_text(a["data_outage"], kind="next_step")`，取代 `next_steps["data_unavailable"]`「先查資料來源與模型載入紀錄」。
 - 同一格的理由（第 2354 行）：停送時改放 `outage_text(…, kind="reason", fmt=shown_time)`，不放 `unavailable_reason`（同一句的 `_short` 寫法，不重複）。其他元素與順序不動（「資料末窗 …」照舊出現）。
 - 狀態欄：`a["data_outage"]["before"] == "alarm"` 時 `status_cell = html.Div([status_cell, html.Small("停送前：持續告警", style={"color": RED})])`，放在第 2340 行 `pending` 那段之後（停送分支 `pending=False`，兩者不會同時出現）。
@@ -650,7 +650,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS monitor_outages_open ON monitor_outages(line_k
 | T-OUT-10 | 舊 `catalog.sqlite3`（沒有新表）：`monitor.outages` 回 `tracked=False`（不是空清單＋tracked=True）；舊線狀態沒有 `source.outage` → `stream_asset` 結果與改版前逐欄相同；跑一輪後表存在 | Rule 12：還沒開始記不能說成「沒有停送」；升版不能改舊線燈號 | `tracked` 恆為真 → 紅 |
 | T-OUT-11 | 依時間基準第 3 點：R2 開事件後連跑 R3、R4（沒有新資料）：`fleet.line_signature` 不變；開事件那一輪、恢復那一輪各變一次；每次比較前斷言不是 `stale` | L1 §2.5「沒變就不重畫」：停送文字若帶「已經 N 分鐘」或失敗次數，排程每輪重畫、展開的區塊被收起 | 摘要或理由加入經過時間 → 紅 |
 | T-OUT-12（-b） | `source_card(where="fleet")`：停送中一筆在「收資料」那一行之後、**不在** `Details` 裡、紅字、含 §3.4-E 字句；已恢復兩筆（補到／沒補到）各自的 `gap_text` 在收合區；`recovery_note`；沒有紀錄、`tracked=False`、讀不到、門檻衝突四種狀態字句各不相同；`where="wizard"` 沒有這一段 | 停送要在產線頁一眼看到；讀不到不能寫成「沒有停送」 | 讀不到時顯示「目前沒有」→ 紅；停送中那一筆收進收合區 → 紅 |
-| T-OUT-13 | 依時間基準第 3 點，首頁 `wb.overview(demo.assets_overview(...))`：停送中的即時線（停送前是持續告警）→ 狀態「無法判斷」、紅色小字「停送前：持續告警」、主按鈕與「過期」那一支同字同去處（`ui-line`）、次要鈕「資料來源」仍在、建議下一步是 `no_new_data` 那一句、理由用 `shown_time` 的寫法、沒有「換線回來觀察中」小字；`n_alarm` 不算它、`status_summary` 的「資料待確認」算它；資料夾改名後建議下一步換成 `unreachable` 那一句；另一條沒有停送的 `data_unavailable` 線維持「檢查資料與模型」；斷言兩條都不是 `stale` | 停送時「檢查資料與模型」去監控設定是繞路；建議要依原因；告警線斷線不能被灰色蓋過；全廠數字的變化是已告知使用者的行為 | 把所有 `data_unavailable` 都改成這個按鈕 → 紅；拿掉紅字 → 紅；建議不分原因 → 紅 |
+| T-OUT-13 | 依時間基準第 3 點，首頁 `wb.overview(demo.assets_overview(...))`：停送中的即時線（停送前是持續告警）→ 狀態「無法判斷」、紅色小字「停送前：持續告警」、主按鈕與「過期」那一支同字同去處（`ui-line`）、次要鈕「資料來源」仍在、建議下一步是 `no_new_data` 那一句、理由用 `shown_time` 的寫法、沒有「換線回來觀察中」小字；`n_alarm` 不算它、`status_summary` 的「資料待確認」算它；資料夾改名後建議下一步換成 `unreachable` 那一句；另一條沒有停送的 `data_unavailable` 線維持「檢查資料與模型」；斷言兩條都不是 `stale` | 停送時「檢查資料與模型」去監控設定是繞路；建議要依原因；告警線斷線不能被灰色蓋過；全廠數字的變化是已告知使用者的行為 | 把所有 `data_unavailable` 都改成這個按鈕 → 紅；拿掉紅字 → 紅；建議不分原因 → 紅（→ A5 實作擇定（主代理 2026-10-15 接受）：主按鈕已到產線頁時不再加次要鈕「資料來源」，避免同 id 按了沒反應；見 §3.3 該列註記與 devlog 2026-10-15。） |
 | T-OUT-14 | 依時間基準第 3 點：`fleet._deferred_view`（產線頁上方）與 `demo_app._live_result` 在停送中的摘要句是 §3.4-D（「資料停送，目前狀態未知（停送前最後一段：…」），不是「最後一段：○ 資料源不可得」「最後一段 無法判斷」 | 最後一段其實判得出來，現在不知道的是「目前」 | 拿掉任一處的分支 → 紅 |
 | T-OUT-15 | 用 `_rebound` 改綁到另一個資料夾、真實時間：(1) 停送開著時改綁 → 事件繼續開著，新資料流收到資料後恢復、`recovered_stream_id`＝新資料流；(2) 改綁時沒有停送、之後新資料流一直沒資料超過時限 → `since_kind=="bound_at"`、`since`＝改綁時間、`last_data_kind=="before_rebind"`、`last_data_ts`＝舊資料流水位 | 改綁會換資料流，一件停送可能跨兩條；改綁後的線不能少了「最後資料時間」（R4.1.1） | 改綁時把事件關掉 → 紅；`last_data_ts` 取 `continues_from_ts` 或留空 → 紅 |
 

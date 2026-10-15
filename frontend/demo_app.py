@@ -936,6 +936,13 @@ def _live_result(bundle, live):
     msg = f"{title}：最後一段 {verdict}（資料時間 {wb.shown_time(last.get('end_ts')) if last else '未提供'}）"
     color = _BAD if asset["status"] == "alarm" else (_OK if asset["status"] == "healthy" and not asset.get("pending")
                                                     else "#b26a00")
+    outage = asset.get("data_outage")  # GAP-R1.1.2.3：停送中現在的狀態未知（灰，與產線頁上方同一句、同一色）
+    if outage:
+        msg = f"{title}：" + monitor.outage_text(outage, kind="headline", evidence_time=asset.get("evidence_time"),
+                                                fmt=wb.shown_time)
+        color = _fleet._STATUS["data_unavailable"][1]
+    reason = (monitor.outage_text(outage, kind="reason", fmt=wb.shown_time) if outage
+              else asset.get("unavailable_reason"))
     alarmed = [x for x in pts if x.get("persisted_alarm")]
     worst = min(alarmed, key=lambda x: x["health_index"]) if alarmed else None
     worst_line = html.Div(f"② 最嚴重：{wb.shown_time(worst.get('start_ts'))} 起的一段　主因 "
@@ -956,8 +963,7 @@ def _live_result(bundle, live):
                  "每段由當時的模型版本與停機門檻評分，換模型／改門檻處有標註。"
                  + (f"另有 {len(stream['points']) - len(pts)} 段跨換線／停機或屬於模型不適用的產品、非穩態，未評分。"
                     if len(stream["points"]) > len(pts) else ""), className="pg-help"),
-        html.Div(asset.get("unavailable_reason"), style={"color": "#b26a00", "fontSize": "13px"})
-        if asset.get("unavailable_reason") else None,
+        html.Div(reason, style={"color": "#b26a00", "fontSize": "13px"}) if reason else None,
         # 自動監控這條線的提醒（無法判讀的位置、還有幾段等評分、資料停止更新…；Q-M3「下一段照常評分」要看得到）
         *[html.Div(n, style={"color": "#b26a00", "fontSize": "13px"}) for n in body.get("notices") or []],
         _unverified_notice(bundle),

@@ -362,6 +362,7 @@ def tail_segments(src, *, cursor, n, stop_gap_minutes, sample_seconds, grades, s
 5. 對 `raw_alarm=True` 的段補算 `confidence`、`alarms.build_alarm_event` 的層與 RBC 排行、`direction`（§7.3）；`nonfinite_input` 的段指名儀表與原檔位置（`source_ref`）。
 6. 線狀態 `light`＝最後一個 `status != not_applicable` 的段（與 `_current_window` 同定義）。`backlog_windows = (n − cursor) // w`，> 0 時寫「還有 N 段資料等下一輪評分」（不跳過）。
 7. 資料停止更新：`now − newest_data_ts > eff.value + 監控間隔` → 黃字提醒（不是錯誤，可能真的停機）。
+   - **由 GAP-R1.1.2.3 取代**（2026-10-15，`designs/p3/gap/GAP-R1.1.2.3_outage_events.md` 批 a）：停送改看「最後一次收到新資料的系統時間」並記成事件、首頁燈號改「無法判斷」；這行黃字改成依資料時間的延遲說明，停送中不顯示。
 
 ### 6.6 static 與 workspace 模式
 - **static**（沒綁來源、有現役模型；目前的示範線）：每個 epoch 算一次 `demo.score_timeline(bundle_path, dataset, stop_gap_minutes=eff.value, stop_gap_source=eff.source, line_name=…)`（與證據頁同一函式、同一停機門檻；T9 掃描涵蓋），`all_points` 轉成段格式存入 `monitor_scores`；之後同一 epoch 不再算。製程待辦用 `persisted_alarm`；品質待辦用 `y_quality_raw`／`y_quality_persisted`（`kind="quality"`，嚴重度沿用 `quality_incident_decision`）。首頁燈對 static 線不改（仍是 `_score_current`，P0-9 已驗證一致）。
@@ -697,6 +698,7 @@ class LockBusy(ValueError)                                # 「另一個程式�
 - M12 來源不可得（檔案模式：共用資料夾不存在）→ 「暫時連不上（第 1 次）」、不顯示「沒有新資料」；恢復後收齊、評分段數與一直正常時相同。WHY：P1-4。
 - M14 首次 500 段、上限 120 → 本輪 120、`backlog_windows=380`；5 輪後與一次評完逐段相同。WHY：Rule 6、不跳窗。
 - M20 資料停止更新 → 黃色、`ok` 仍 True。M21 契約不符 → 不評分、白話原因。
+  - M20 **由 GAP-R1.1.2.3 取代**（2026-10-15）：改名 `test_m20_data_that_stopped_arriving_opens_a_stop_event_not_an_error`，`ok` 仍 True，但改成記停送事件、首頁「無法判斷」，不再斷言舊黃字。
 - M22 stream 線 `assets_overview` 燈號＝最後一個可評分段判定，且不呼叫 `_score_current`。
 - ★ C1 同一個資料時間窗，在首頁、產線明細、異常證據三處的狀態與連續數相同；證據頁下鑽的 X 與 `StreamSource.frame(start, end)` 相同。WHY：P0-9；紅隊指出證據頁原本回播建模快照。
 - ★ C2 監控超過停擺門檻未更新 → stream 線燈號灰色「過期」，不是最後一次的綠燈。WHY：綠燈不能當放行依據。
