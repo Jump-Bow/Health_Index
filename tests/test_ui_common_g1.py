@@ -21,6 +21,7 @@ from dash import no_update
 from dash.development.base_component import Component
 
 from frontend import demo_app as ui
+from frontend import fleet
 from frontend import workbench as wb
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -157,6 +158,11 @@ def _dynamic_views(tmp_path, actor):
                                        "live": False,
                                        "gate": "用目前的判斷規則看，v1 可以啟用；退回不重新檢查這一點（恢復的是先前核可過的狀態）。",
                                        "newer_pending": []}, actor=actor),
+        # 期望值改變（A8 b1）：產線頁「不檢查卡值的例外」的新增與解除會讓一支儀表卡住時不被發現，要留下是誰做的——姓名欄
+        # （新增與解除共用）要帶入目前使用者，理由欄（新增、每一筆的解除）不帶入
+        "exempt": fleet.exempt_section({"pid": "A", "columns": ["TI101", "PI201"], "error": None, "records": [
+            {"id": "if-1", "column": "PI201", "declared_by": "王小明", "declared_at": _AT, "reason": "閥門全開",
+             "resolved_at": None}]}, actor=actor),
     }
 
 
@@ -194,13 +200,16 @@ def test_tn4_dynamic_forms_are_born_with_the_current_user(tmp_path):
                        ("policy-line-actor", views["policy"]), ("src-actor", views["source_unbound"]),
                        ("src-actor", views["source_bound"]), ("src-rebase-actor", views["source_bound"]),
                        ("del-proc-actor", views["settings"]), ("restore-proc-actor", views["restore"]),
-                       ("rollback-actor", views["rollback"])):  # 期望值改變（A7）：退回紅框的姓名欄
+                       ("rollback-actor", views["rollback"]),  # 期望值改變（A7）：退回紅框的姓名欄
+                       ("exempt-actor", views["exempt"])):  # 期望值改變（A8 b1）：例外表單的姓名欄
         fields = _by_type(view, kind)
         assert fields and all(f.value == "王小明" for f in fields), kind
     # 理由欄不帶入
     for kind, view in (("policy-reason", views["policy"]), ("src-reason", views["source_bound"]),
                        ("del-proc-reason", views["settings"]), ("activate-note", views["activation"]),
-                       ("rollback-reason", views["rollback"])):  # 期望值改變（A7）：退回的理由不帶入
+                       ("rollback-reason", views["rollback"]),  # 期望值改變（A7）：退回的理由不帶入
+                       ("exempt-reason", views["exempt"]),  # 期望值改變（A8 b1）：例外的理由（新增、解除）不帶入
+                       ("exempt-resolve-reason", views["exempt"])):
         assert all(not getattr(f, "value", None) for f in _by_type(view, kind)), kind
 
 
@@ -730,7 +739,10 @@ def test_ts1_every_result_area_registers_autoscroll_and_exists():
                    "dm-save-message", "dm-eval-message", "rv-report-body", "rv-preview", "rv-commit-message",
                    "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
                    "window-detail", "event-evidence", "line-evidence",  # line-evidence：L3 產線頁的參數面板（§1.4 名單）
-                   "dm-window-body"):  # 13a UI-G4b WHY：選時段後的排行結果在報告下方、常在畫面外，要捲過去
+                   "dm-window-body",  # 13a UI-G4b WHY：選時段後的排行結果在報告下方、常在畫面外，要捲過去
+                   # 期望值改變（A8 b1）WHY：例外表單在「儀表問題紀錄」那一節最下面，回饋區在產線頁上方、離按鈕約一千多
+                   # 像素；沒填理由按「標記」或「解除」時面板不變，不捲過去就完全看不到「沒有標記／請填寫理由」
+                   "fleet-exempt-feedback"):
         assert target in wb.AUTOSCROLL_TARGETS, target
     for target in wb.AUTOSCROLL_TARGETS:
         assert target in layout_ids, target

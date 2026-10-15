@@ -1980,6 +1980,13 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
             criteria = None  # 待啟用版本只給版本號，不猜能不能啟用
     stop_gap: float | None = (_policy.effective(pstate, "stop_gap_minutes", None)["value"]
                               if pstate is not None else None)  # 全系統預設（首頁說明用）
+    faults_error = None  # A8（b1）：儀表例外紀錄讀不到 → 首頁頂端明講；靜態線不評分（不改用沒有例外的設定）
+    if workspace_dir is not None:
+        from . import instrument_faults as _faults
+        try:
+            _faults.read(workspace_dir)
+        except _faults.FaultsUnreadable as exc:
+            faults_error = str(exc)
     if workspace_dir is not None:
         from . import storage
         from .assets import RegistryUnreadable
@@ -2054,6 +2061,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                                  version_label=f"模型 v{cur['version']}{activation.UNVERIFIED_TAG}")
                     if policy_error:
                         a.update(status="data_unavailable", workspace_error=policy_error, policy_error=policy_error)
+                    elif faults_error:  # A8（b1）：不評分、不改用沒有例外的設定（產線頁寫同一句）
+                        a.update(status="data_unavailable", workspace_error=faults_error, faults_error=faults_error)
                     else:
                         extra: dict = {}
                         eff = _policy.effective(pstate or {}, "stop_gap_minutes", _policy.line_ref(p))
@@ -2108,7 +2117,7 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
     out = {"plant_status": plant_status, "n_assets": len(assets), "n_monitored": n_monitored,
            "n_alarm": n_alarm, "n_placeholder": n_placeholder, "configured": any(a["area"] for a in assets),
            "areas": areas, "assets": assets, "stop_gap_minutes": stop_gap, "n_line_stop_gap": n_line,
-           "policy_error": policy_error}
+           "policy_error": policy_error, "faults_error": faults_error}
     if st is not None and ctx is not None:
         from . import storage
         out.update(storage=st, incidents_error=incidents_error, monitor=monitor_state, backfill_open=backfill_open)

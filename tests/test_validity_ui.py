@@ -149,6 +149,14 @@ def test_tdq8_screens_send_people_to_the_right_place_and_waiting_text_matches_th
               "選段", "訓練用的列", "退回上一個啟用過的版本", "另一條路", "只能等儀表修好", "這是可以改的做法",
               "R1.1.1.2-Q3"):
         assert s in static_wait and s in stream_wait, s
+    # 期望值改變（A8 b1，設計 §3.5-C「b1 批補的字」）：有了逐支例外之後，第一句的出路多一條；同時要講清楚不能用例外讓灰色
+    # 消失（例外會把卡住的值放回評分）
+    for t in (static_wait, stream_wait):
+        assert "直到這支儀表的值恢復變動、標了「不檢查卡值」的例外、或改用不含它的版本為止" in t
+        assert "不要用「不檢查卡值」的例外讓灰色消失" in t and "例外只給本來就會長時間停在同一個值的儀表用" in t
+    [mis_ol] = [c for c in _walk(_details(_section(_quality([_item()])), MISJUDGE_TITLE)[0]) if type(c).__name__ == "Ol"]
+    assert _text(mis_ol.children[0]).startswith("在下方「不檢查卡值的例外」標這支儀表")  # b1：最前面插一點
+    assert "所有產線一起變" in _text(mis_ol.children[1])  # 原第 1 點往後移
     step4 = lambda t: t.split("儀表修好、值恢復變動之後")[1].split("按過資料管理")[0]  # noqa: E731
     assert "整份重新評分" in step4(static_wait) and "不重算" not in step4(static_wait)
     assert "已評過的時段不重算" in step4(stream_wait)
@@ -185,6 +193,8 @@ def test_tdq8_screens_send_people_to_the_right_place_and_waiting_text_matches_th
     screen = "\n".join(rendered)
     missing = sorted(n for n in names if n not in whitelist and n not in screen)
     assert not missing, missing
+    # A8 b1：「誤判時怎麼辦」第 1 點叫人到下方「不檢查卡值的例外」標記——那一節要真的畫在產線頁上（不能指到不存在的地方）
+    assert fleet.EXEMPT_TITLE == "不檢查卡值的例外" and fleet.EXEMPT_TITLE in screen
     assert {"管理此製程的監控基準", "重建基準", "監控參數", "每窗資料筆數", "建立模型", "退回上一個啟用過的版本",
             "模型與版本"} <= names
     # CSV 最後一欄分得出卡值與無效值（沒有 kind 的舊明細算無效值）

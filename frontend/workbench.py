@@ -399,6 +399,15 @@ def notice(title, text, tone="info"):
     return html.Div([html.Strong(title), html.Div(text)], className=f"pg-notice {tone}", role="status")
 
 
+# A8（b1，設計 §3.5-H）：儀表例外與故障紀錄讀不到時，首頁、產線頁、證據區同一句
+FAULTS_TITLE = "儀表例外與故障紀錄讀不到"
+
+
+def faults_text(error):
+    """``instrument_faults.FaultsUnreadable`` 的訊息（含路徑與原因）＋出路。"""
+    return f"{error}，請從備份還原；修好之前自動監控不評分，也不能新增或解除。"
+
+
 def shown_time(value, *, seconds=False):
     """畫面上的資料／紀錄時間（P0 收尾，最終驗收：多處直接顯示 UTC 或去掉時區的字串，看錯 8 小時）。
 
@@ -537,7 +546,7 @@ USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶
 PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
                   "wiz-api-by", "dm-api-by")
 PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
-                   "del-proc-actor", "restore-proc-actor", "rollback-actor")
+                   "del-proc-actor", "restore-proc-actor", "rollback-actor", "exempt-actor")
 
 
 def current_user_box():
@@ -591,7 +600,10 @@ AUTOSCROLL_TARGETS = ("build-result", "fwer-preview-result", "golden-readout",
                       "cw-fit-message", "cw-compare-message", "rv-report-body", "rv-preview", "rv-commit-message",
                       "wizard-activate-feedback", "history-activate-feedback", "segview-status", "np-status",
                       "window-detail", "event-evidence", "line-evidence", "dm-check-next", "cw-next", "rv-next",
-                      "dm-window-body")  # 13a UI-G4b：檢查報告選時段後的參數排行
+                      "dm-window-body",  # 13a UI-G4b：檢查報告選時段後的參數排行
+                      # A8 b1：例外表單在「儀表問題紀錄」最下面、回饋區在產線頁上方（行為驗證實測相距約 1,100 px），
+                      # 沒填理由時面板不變、不捲就看不到結果（偏離施工圖 A7 附錄 A.5「不加進名單」，待主代理裁定）
+                      "fleet-exempt-feedback")
 
 
 def autoscroll_js(target):
@@ -2425,6 +2437,8 @@ def overview(data, search="", status="all", *, summary=True):
         head.append(row)
     if data.get("policy_error"):  # 判斷規則設定檔損壞：明講，相關的線不評分（不改用預設值）
         head.append(notice("判斷規則設定檔無法讀取", data["policy_error"], "warning"))
+    if data.get("faults_error"):  # A8（b1）：儀表例外紀錄損壞——不能假裝沒有例外，自動監控不評分、表單停用
+        head.append(notice(FAULTS_TITLE, faults_text(data["faults_error"]), "warning"))
     if not all_assets and storage_blocked(data):  # 資料不見或損壞：不顯示空狀態與新增引導（P0-3）
         return html.Div(head)
     if not all_assets:

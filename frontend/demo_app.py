@@ -33,6 +33,7 @@ from health_index.deploy.assets import AssetStore, RollbackStale, rollback_targe
 from health_index.deploy.episodes import has_values
 from health_index.deploy.events import IncidentChanged, IncidentStore
 from health_index.deploy.filelock import LockBusy
+from health_index.deploy.instrument_faults import FaultsUnreadable
 
 try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_app.py）兩種啟動方式
     from frontend import batch_wizard as _bw
@@ -2422,10 +2423,23 @@ def _timeline_fig(pts, threshold):
     return fig
 
 
-def _validity_ctx():
-    """A7（GAP-R1.1.1.2-a）：卡值檢查的評分設定（判斷規則讀不到 → 往外丟 PolicyUnreadable，呼叫端照既有規則處理）。"""
+def _validity_ctx(line=None):
+    """A7（GAP-R1.1.1.2-a）：卡值檢查的評分設定（判斷規則讀不到 → 往外丟 PolicyUnreadable，呼叫端照既有規則處理）。
+    A8（b1）：line＝這條線（``policy.line_ref``），套用這條線的「不檢查卡值」例外（與自動監控同一份設定）；宣告檔讀不到
+    → 往外丟 FaultsUnreadable（呼叫端明講、不評分，不改用沒有例外的設定）。"""
     from health_index.deploy import validity_context
-    return validity_context.context(_DATA_DIR, None)
+    return validity_context.context(_DATA_DIR, line)
+
+
+def _bundle_line(bundle):
+    """A8（b1）：bundle 的產線（例外紀錄要對到哪一條線）；沒有 process_id 或登錄查不到 → None（沒有例外）。"""
+    pid = (bundle or {}).get("process_id")
+    if not pid:
+        return None
+    try:
+        return policy.line_ref(AssetStore(_REGISTRY).get_process(pid))
+    except (KeyError, ValueError, OSError):
+        return None
 
 
 def _bundle_stop_gap(bundle):
@@ -2578,8 +2592,11 @@ def _run(screen, bundle, name, window):
     except ValueError as exc:
         return wb.notice("無法判斷這條線的停機門檻", str(exc), "unknown"), go.Figure(), go.Figure(), []
     rec = _bundle_model(bundle) or {}  # P1-6（A2）：所選模型紀錄（含待啟用版本）的驗收證據；查不到＝未驗證（保守）
+    try:  # A8（b1）：這條線的例外；宣告檔讀不到 → 明講、不評分（不改用沒有例外的設定）
+        vctx = _validity_ctx(sg.get("line"))
+    except FaultsUnreadable as exc:
+        return wb.notice(wb.FAULTS_TITLE, wb.faults_text(exc), "warning"), go.Figure(), go.Figure(), []
     try:
-        vctx = _validity_ctx()
         tl = demo.score_timeline(bundle["bundle_path"], name, window=None,  # A20：用 bundle.window 單一真相（非精靈輸入）
                                  stop_gap_minutes=sg["value"], stop_gap_source=sg["source"], line_name=sg["line_name"],
                                  acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
@@ -2820,10 +2837,14 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
             data_name = _wsd.stream_dataset_name(live["stream_id"])
             d = demo.window_detail(os.path.join(root, model["path"]), data_name,
                                    start, end, tag_map=demo.tag_map_for(_MODELS_DIR, name),
-                                   feature_map=model.get("feature_map"), validity=_validity_ctx(), stored=live)
+                                   feature_map=model.get("feature_map"), validity=_validity_ctx(_bundle_line(bundle)),
+                                   stored=live)
         else:
             d = demo.window_detail(bundle["bundle_path"], name, start, end,
-                                   tag_map=demo.tag_map_for(_MODELS_DIR, name), validity=_validity_ctx())
+                                   tag_map=demo.tag_map_for(_MODELS_DIR, name),
+                                   validity=_validity_ctx(_bundle_line(bundle)))
+    except FaultsUnreadable as exc:  # A8（b1）：宣告檔讀不到 → 明講、不評分
+        return wb.notice(wb.FAULTS_TITLE, wb.faults_text(exc), "warning")
     except Exception as e:
         return html.Span(f"❌ 詳細指標載入失敗：{e}", style={"color": _BAD})
     if d.get("status") == "unavailable":
@@ -2996,10 +3017,14 @@ def _dl_timeline(_n, bundle, displayed=None):
     except ValueError as exc:
         return no_update, wb.notice("無法判斷這條線的停機門檻，未匯出時間線", str(exc), "unknown")
     rec = _bundle_model(bundle) or {}  # P1-6（A2）：與異常證據同一份驗收證據，CSV 的 reentry_zh 才會與畫面相同
+    try:  # A8（b1）：這條線的例外；宣告檔讀不到 → 明講、不匯出
+        vctx = _validity_ctx(sg.get("line"))
+    except FaultsUnreadable as exc:
+        return no_update, wb.notice(wb.FAULTS_TITLE + "，未匯出時間線", wb.faults_text(exc), "warning")
     tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=sg["value"],
                              stop_gap_source=sg["source"], line_name=sg["line_name"],
                              acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
-                             validity=_validity_ctx())
+                             validity=vctx)
     used = tl.get("stop_gap_minutes", sg["value"])  # 評分當下實際用的門檻與來源，逐列寫進 CSV（可追溯）
     label = f"{used:g} 分鐘（未綁產線，用全系統預設）" if sg["unbound"] else wb.stop_gap_label(used, sg["source"])
     return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used,
@@ -3145,6 +3170,96 @@ def _rollback(clicks, actors=None, reasons=None, labels=None):
               prevent_initial_call=True)
 def _clear_rollback_feedback(_pid):
     """換線（或重新進入模型與版本分頁）時清掉上一條線的退回結果（A7）。"""
+    return ""
+
+
+# ---------- A8（b1，規格 A7 附錄 A.5）：產線頁「不檢查卡值的例外」的新增與解除（比照 _del_proc；一般色、單步，§11 D19） ----------
+def _value_by(group, values, **keys):
+    """ALL 的 State 裡，id 的各鍵都等於 keys 的那一格的值（對不到回 None，不猜別的格）。"""
+    try:
+        ids = [x["id"] for x in ctx.states_list[group]]
+    except (AttributeError, IndexError, KeyError, TypeError, MissingCallbackContextException):
+        return None
+    for i, v in zip(ids, values or []):
+        if isinstance(i, dict) and all(i.get(k) == want for k, want in keys.items()):
+            return v
+    return None
+
+
+def _exempt_line(pid):
+    try:
+        return policy.line_ref(AssetStore(_REGISTRY).get_process(pid))
+    except KeyError:
+        raise ValueError("找不到這條線（可能已刪除），請重新整理。") from None
+
+
+@app.callback(Output("registry-refresh", "data", allow_duplicate=True),
+              Output("fleet-exempt-feedback", "children", allow_duplicate=True),
+              Input({"type": "exempt-add", "pid": ALL}, "n_clicks"),
+              State({"type": "exempt-column", "pid": ALL}, "value"),
+              State({"type": "exempt-actor", "pid": ALL}, "value"),
+              State({"type": "exempt-reason", "pid": ALL}, "value"), prevent_initial_call=True)
+def _exempt_add(clicks, columns=None, actors=None, reasons=None):
+    """標記這條線的某支儀表「不檢查卡值」（不限時間，直到解除）。姓名、理由、儀表必填；寫入前檢查資料可寫；成功後
+    registry-refresh 讓產線頁重畫（表格、下拉的「已標記」）。重新掛載的按鈕（值 0）不是點擊。"""
+    t = ctx.triggered_id
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
+        return no_update, no_update
+    pid = t["pid"]
+    col = str(_value_for(pid, 0, columns) or "").strip()
+    actor = str(_value_for(pid, 1, actors) or "").strip()
+    reason = str(_value_for(pid, 2, reasons) or "").strip()
+    if not actor:
+        return no_update, wb.notice("沒有標記", "請填寫姓名／工號（標記會讓這支儀表卡住時不被發現，要留下是誰做的）。", "warning")
+    if not reason:
+        return no_update, wb.notice("沒有標記", "請填寫理由（例如：儀電確認閥門本來就全開）。", "warning")
+    if not col:
+        return no_update, wb.notice("沒有標記", "請先選儀表。", "warning")
+    from health_index.deploy import instrument_faults
+    at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        storage.require_writable(_storage_ctx(), "registry_write")  # P0-3：資料不見或損壞時不寫
+        instrument_faults.add(_DATA_DIR, _exempt_line(pid), col, by=actor, reason=reason, at=at)
+    except (ValueError, OSError) as exc:  # 含 FaultsUnreadable、StorageBlocked、LockBusy、RegistryUnreadable
+        return no_update, wb.notice("沒有標記", str(exc), "warning")
+    return (_dt.datetime.now().timestamp(),
+            wb.notice("已標記", f"{col} 不檢查卡值（{actor}）。這條線之後的評分不檢查它卡值（資料來源凍結照常判斷）；固定資料"
+                               "的線下一輪自動監控整份重新評分，即時資料流已評過的時段不重算；首頁會一直提醒。下方完整趨勢最晚"
+                               " 5 分鐘內（或重新整理後）用新設定重算。"))
+
+
+@app.callback(Output("registry-refresh", "data", allow_duplicate=True),
+              Output("fleet-exempt-feedback", "children", allow_duplicate=True),
+              Input({"type": "exempt-resolve", "rid": ALL, "pid": ALL}, "n_clicks"),
+              State({"type": "exempt-resolve-reason", "rid": ALL, "pid": ALL}, "value"),
+              State({"type": "exempt-actor", "pid": ALL}, "value"), prevent_initial_call=True)
+def _exempt_resolve(clicks, reasons=None, actors=None):
+    """解除一筆例外（恢復檢查卡值）：姓名用觸發者的線（pid）那一欄、理由用觸發者那一筆（rid）的解除理由欄。"""
+    t = ctx.triggered_id
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
+        return no_update, no_update
+    pid, rid = t["pid"], t["rid"]
+    reason = str(_value_by(0, reasons, rid=rid, pid=pid) or "").strip()
+    actor = str(_value_for(pid, 1, actors) or "").strip()
+    if not actor:
+        return no_update, wb.notice("沒有解除", "請填寫姓名／工號（標記會讓這支儀表卡住時不被發現，要留下是誰做的）。", "warning")
+    if not reason:
+        return no_update, wb.notice("沒有解除", "請填寫理由（例如：儀電確認閥門本來就全開）。", "warning")
+    from health_index.deploy import instrument_faults
+    at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        storage.require_writable(_storage_ctx(), "registry_write")
+        rec = instrument_faults.resolve(_DATA_DIR, rid, line=_exempt_line(pid), by=actor, reason=reason, at=at)
+    except (ValueError, OSError) as exc:
+        return no_update, wb.notice("沒有解除", str(exc), "warning")
+    return (_dt.datetime.now().timestamp(),
+            wb.notice("已解除", f"{rec['column']} 恢復檢查卡值（{actor}）。之後的評分會檢查它卡值。"))
+
+
+@app.callback(Output("fleet-exempt-feedback", "children", allow_duplicate=True), Input("fleet-line", "data"),
+              prevent_initial_call=True)
+def _clear_exempt_feedback(_pid):
+    """換線時清掉上一條線的標記／解除結果（A8）。"""
     return ""
 
 
@@ -3812,7 +3927,7 @@ def _event_evidence_view(incident_id, where="events"):
         dataset = (ev or {}).get("dataset") or p["dataset"]
         tag_map = demo.tag_map_for(_MODELS_DIR, dataset)
         d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), dataset, *it["window"], tag_map=tag_map,
-                               validity=_validity_ctx())
+                               validity=_validity_ctx(policy.line_ref(p)))  # A8（b1）：這條線的例外
         # A7：依目前的卡值檢查這段無法判讀（升級前因卡值被報成製程偏移、已開的待辦正是這種案子）→ 不提早結束：照樣畫
         # 開案時存的主因與一起偏的參數，加一個框說明（這次的排行是空的，不用）
         unreadable = d.get("status") == "unavailable"
@@ -3840,6 +3955,8 @@ def _event_evidence_view(incident_id, where="events"):
                            className="pg-help"))
         body.append(_evidence_actions(it, where))
         return html.Section(body, className="pg-panel")
+    except FaultsUnreadable as exc:  # A8（b1）：宣告檔讀不到 → 明講、不評分
+        return wb.notice(wb.FAULTS_TITLE, wb.faults_text(exc), "warning")
     except Exception as exc:
         return wb.notice("無法載入異常證據", str(exc), "unknown")
 
@@ -3921,7 +4038,8 @@ app.clientside_callback(_BUSY_JS, [Output("pg-controls", "className"), Output("u
 _PREFILL_KEYS = {"activate-actor": {"mid": ALL, "where": ALL}, "policy-actor": {"key": ALL},
                  "policy-line-actor": {"key": ALL}, "src-actor": {"pid": ALL, "where": ALL},
                  "src-rebase-actor": {"pid": ALL, "where": ALL}, "del-proc-actor": {"pid": ALL},
-                 "restore-proc-actor": {"pid": ALL}, "rollback-actor": {"pid": ALL}}
+                 "restore-proc-actor": {"pid": ALL}, "rollback-actor": {"pid": ALL},
+                 "exempt-actor": {"pid": ALL}}  # A8（b1）：產線頁「不檢查卡值的例外」新增與解除共用的姓名欄
 assert set(_PREFILL_KEYS) == set(wb.PREFILL_PATTERN)
 
 
@@ -3996,6 +4114,30 @@ app.clientside_callback(_label_js("    return [L(actor, (tpl || {}).action || ''
                         Output({"type": "rollback-model", "pid": MATCH}, "disabled"),
                         Input({"type": "rollback-actor", "pid": MATCH}, "value"),
                         State({"type": "rollback-label", "pid": MATCH}, "data"), prevent_initial_call=True)
+# A8（b1，規格附錄 A.4 第 4、5 點）：「不檢查卡值」新增鈕的文字與停用跟著儀表與姓名欄；解除鈕跟著姓名欄（一般色、不寫
+# 「以 某某 的名義」：不是 UI-G1 危險動作，§11 D19）。宣告檔讀不到（meta.locked）→ 整組停用。
+_EXEMPT_ADD_JS = """function(col, actor, meta) {
+    if ((meta || {}).locked) return ['儀表例外與故障紀錄讀不到', true];
+    if (!col) return ['請先選儀表', true];
+    if (!String(actor || '').trim()) return ['請先填姓名，再標記 ' + col + ' 不檢查卡值', true];
+    return ['標記 ' + col + ' 不檢查卡值', false];
+}"""
+_EXEMPT_RESOLVE_JS = """function(actor, meta, clicks) {
+    var off = Boolean((meta || {}).locked) || !String(actor || '').trim();
+    return (clicks || []).map(function() { return off; });
+}"""
+app.clientside_callback(_EXEMPT_ADD_JS,
+                        Output({"type": "exempt-add", "pid": MATCH}, "children"),
+                        Output({"type": "exempt-add", "pid": MATCH}, "disabled"),
+                        Input({"type": "exempt-column", "pid": MATCH}, "value"),
+                        Input({"type": "exempt-actor", "pid": MATCH}, "value"),
+                        State({"type": "exempt-meta", "pid": MATCH}, "data"), prevent_initial_call=True)
+app.clientside_callback(_EXEMPT_RESOLVE_JS,
+                        Output({"type": "exempt-resolve", "rid": ALL, "pid": MATCH}, "disabled"),
+                        Input({"type": "exempt-actor", "pid": MATCH}, "value"),
+                        State({"type": "exempt-meta", "pid": MATCH}, "data"),
+                        State({"type": "exempt-resolve", "rid": ALL, "pid": MATCH}, "n_clicks"),
+                        prevent_initial_call=True)
 app.clientside_callback(_label_js("    return L(actor, (tpl || {}).action || '');"),
                         Output({"type": "activate-model", "mid": MATCH, "where": MATCH}, "children"),
                         Input({"type": "activate-actor", "mid": MATCH, "where": MATCH}, "value"),

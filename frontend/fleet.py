@@ -86,7 +86,9 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
                     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
                     out.update(deferred=True, asset=asset, alarms=history["incidents"], model_info=history,
                                realtime=_deferred_realtime(asset) if asset is not None else
-                               {"unavailable": "（找不到此產線）"})
+                               {"unavailable": "（找不到此產線）"},
+                               exempt=_exempt_info(workspace_dir, history.get("process"),
+                                                   _applied_columns(out["workspace_view"])))
                     return out
                 if asset is not None and asset.get("stream"):
                     from health_index.deploy.assets import AssetStore
@@ -100,7 +102,7 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
     asset = next((a for a in ov["assets"] if a["process_id"] == process_id), None)
     if asset is not None and asset["status"] == "data_unavailable" and asset.get("workspace_error"):
         return dict(workspace_error=asset["workspace_error"], process_id=process_id,  # 不退回舊模型評分（P0-3）
-                    policy_error=bool(asset.get("policy_error")))
+                    policy_error=bool(asset.get("policy_error")), faults_error=bool(asset.get("faults_error")))
     history = demo.model_history(registry_path, process_id, incidents_path=incidents_path)
     if workspace_dir is not None:  # 驗收快照摘要依目前判斷規則（最少時段數、計法）顯示；讀不到就用建模當時的
         from health_index.deploy import activation, policy
@@ -128,11 +130,13 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
             gap, src = eff["value"], eff["source"]
         # P1-6（A2）：換線回來判定的證據等級用這個模型紀錄的驗收紀錄與啟用方式（查不到＝None＝未驗證，保守）
         rec = next((m for m in history.get("models") or [] if m.get("id") == asset.get("current_model_id")), None) or {}
-        from health_index.deploy import validity_context
+        from health_index.deploy import policy as _policy, validity_context
         tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=None, max_windows=max_windows,
                                  stop_gap_minutes=gap, stop_gap_source=src, line_name=asset.get("display_name"),
                                  acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
-                                 validity=validity_context.context(workspace_dir, None))
+                                 # A8（b1）：這條線的「不檢查卡值」例外（與自動監控同一份設定）
+                                 validity=validity_context.context(workspace_dir,
+                                                                   _policy.line_ref(history.get("process"))))
         realtime = {"points": tl["points"], "n_alarms": tl["n_alarms"], "window": tl["window"],
                     "has_y_mapping": tl["has_y_mapping"], "product": tl["product"],
                     "n_quality_alarms": tl.get("n_quality_alarms", 0),
@@ -152,7 +156,50 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
             realtime["stop_gap_fix"] = process_id
     # P1-6 A3：「換線回來的那一段」的待辦欄要寫自動監控上次何時執行（首頁同一份 monitor.status；沒有工作區＝None）
     return {"asset": asset, "realtime": realtime, "alarms": alarms, "model_info": history, "monitor": ov.get("monitor"),
-            "source": _source_info(workspace_dir, registry_path, models_dir, process_id)}
+            "source": _source_info(workspace_dir, registry_path, models_dir, process_id),
+            "exempt": _exempt_info(workspace_dir, history.get("process"), _model_columns(models_dir, history))}
+
+
+def _model_columns(models_dir, history: dict) -> list | None:
+    """A8（b1）例外表單的儀表選項：這條線現役模型的資料欄（登錄模型的資料欄＝x_columns），依模型順序。新紀錄讀登錄的
+    x_columns；舊紀錄讀模型檔（不重放指紋）；沒有現役模型 → []；讀不到 → None（畫面寫讀不到，不拿資料集的全部參數頂替）。"""
+    proc = history.get("process") or {}
+    cur = next((m for m in history.get("models") or [] if m.get("id") == proc.get("current_model_id")), None)
+    if cur is None:
+        return []
+    if cur.get("x_columns") is not None:
+        return [str(c) for c in cur["x_columns"]]
+    from health_index.deploy.bundle import load
+    try:
+        return [str(c) for c in load(os.path.join(models_dir, cur["path"]), verify=False).x_columns]
+    except Exception:  # noqa: BLE001 —— 只影響下拉選項
+        return None
+
+
+def _applied_columns(view: dict) -> list | None:
+    """套用的線：檢查報告用的模型參數經報告宣告的欄位對應（feature_map）後的資料欄，依模型順序；讀不到 → None。"""
+    try:
+        report, binding = view["report"], view["binding"]
+        role = (binding.get("evidence") or {}).get("role") or "reference"
+        fmap = (report.get("declaration") or {}).get("feature_map") or {}
+        return [str(fmap.get(c, c)) for c in report["artifacts"][role]["x_columns"]]
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def _exempt_info(workspace_dir, process: dict | None, columns) -> dict | None:
+    """A8（b1）產線頁「不檢查卡值的例外」小節的資料：這條線的全部例外紀錄（新的在上）、可標的儀表、宣告檔讀不到的原因。
+    沒有工作區（舊呼叫、單元測試）或找不到線 → None（不畫這一節）。"""
+    if workspace_dir is None or not process:
+        return None
+    from health_index.deploy import instrument_faults, policy
+    line = policy.line_ref(process)
+    info = {"pid": process.get("id"), "columns": columns, "records": [], "error": None}
+    try:
+        info["records"] = instrument_faults.for_line(instrument_faults.read(workspace_dir), line)
+    except instrument_faults.FaultsUnreadable as exc:
+        info["error"] = str(exc)
+    return info
 
 
 def line_bundle(registry_path, models_dir, workspace_dir, process_id) -> dict | None:
@@ -230,6 +277,12 @@ def line_signature(registry_path, incidents_path, workspace_dir, models_dir, pro
         from health_index.deploy.replay_workspace import ReplayWorkspace
         grab("workspace", lambda: (ReplayWorkspace(workspace_dir).head(registry_path, process_id) or {}).get("binding_id"))
         grab("policy", lambda: policy.read(workspace_dir).get("version"))
+
+        def _faults():  # A8（b1）：別人在另一個分頁標或解除例外時，這一頁的例外表也要跟著重畫
+            from health_index.deploy import instrument_faults
+            return instrument_faults.for_line(instrument_faults.read(workspace_dir),
+                                              policy.line_ref(store.get_process(process_id)))
+        grab("faults", _faults)
 
         def _monitor_line():
             ref = policy.line_ref(store.get_process(process_id))
@@ -769,7 +822,7 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
                     else bool(detail.get("realtime")))
         note = html.P(wb.REENTRY_WORKSPACE_LIVE_NOTE if live_src else wb.REENTRY_WORKSPACE_NOTE, className="pg-help")
         if detail.get("deferred"):
-            return _workspace_deferred_panel(detail, note, section)
+            return _workspace_deferred_panel(detail, note, section, actor=actor)
         panel = bound_panel(detail['workspace_view'], detail['process_id'])
         live = None
         if detail.get("realtime"):  # P1-M6（D2b）：工作區模型即時評分的結果
@@ -777,6 +830,8 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         return html.Div([x for x in (panel, note, live, section) if x is not None])
     if 'workspace_error' in detail:
         from frontend import workbench as wb
+        if detail.get('faults_error'):  # A8（b1）：靜態線不評分；回退版本修不好它，不放那顆鈕
+            return html.Div(wb.notice(wb.FAULTS_TITLE, wb.faults_text(detail['workspace_error']), 'unknown'))
         title = '判斷規則設定檔無法讀取' if detail.get('policy_error') else '目前使用版本無法讀取'
         return html.Div([wb.notice(title, detail['workspace_error'], 'unknown'),
                          wb.button('檢查與回退版本', {'type': 'ui-validation', 'pid': detail['process_id']})])
@@ -798,7 +853,7 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         _section("目前狀態" if deferred else "歷史健康趨勢",
                  _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]), **_reentry_todo_args(detail))),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
-        quality_section(detail),
+        quality_section(detail, actor=actor),
         _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
     ], style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
@@ -881,7 +936,8 @@ def _waiting_text(live: bool) -> list:
             "自動監控下一輪起用它把這份資料整份重新評分，之前評過分的時段維持原待辦")
     return [
         html.P([html.Strong("目前的做法"), "：一支儀表卡住時，含有卡住那幾筆的時段都無法判讀，所以這條線會整條暫停評分，首頁"
-                "顯示灰色「無法判斷」，直到這支儀表的值恢復變動、或改用不含它的版本為止。同一個值要連續超過門檻筆數才算卡住（各參數"
+                "顯示灰色「無法判斷」，直到這支儀表的值恢復變動、標了「不檢查卡值」的例外、或改用不含它的版本為止。同一個值要連續"
+                "超過門檻筆數才算卡住（各參數"
                 "要多久，見下方「卡值怎麼判斷」），在那之前照常評分。灰色是照實告訴大家「這段時間沒有在監看」，不會被當成健康，也不會"
                 "開新的製程待辦。"]),
         html.P([html.Strong("代價"), "：儀表要等料或等維修的那幾天，這條線完全沒有監看。例如等料件 3 天＝這 3 天這條線沒有監看。"
@@ -908,6 +964,9 @@ def _waiting_text(live: bool) -> list:
                     "儀表還卡著就退回，這條線會馬上又整條變灰。另一條路：照 1～3 再做一次，把這支儀表勾回來，建一個新版本並啟用（會重新"
                     "驗收）。兩條路都沒做，這支儀表會一直被排除在監看之外。"),
         ]),
+        # A8（b1，設計 §3.5-C「b1 批補的字」：第 4 步之後加一句）
+        html.P("不要用「不檢查卡值」的例外讓灰色消失：例外會把卡住的值放回評分，這支儀表真的壞了也看不出來；例外只給本來就會"
+               "長時間停在同一個值的儀表用。"),
         html.P([html.Strong("按過資料管理「套用」的線"), "（包括原本用建模精靈建的；版本寫「工作區 rN」開頭，監控設定那一列的按鈕是"
                 "「驗證／更換／回退」）：候選模型會沿用原模型的全部參數，去不掉一支儀表；這種線目前只能等儀表修好。"]),
         html.P([html.Strong("這是可以改的做法"), "：如果現場常常要等料好幾天，可以改成「去掉壞掉的儀表、其他儀表照常監看」（系統"
@@ -943,9 +1002,10 @@ def _threshold_text(q: dict | None) -> list:
     return [head, html.Ul(items), tail]
 
 
-def quality_section(detail: dict) -> html.Div:
+def quality_section(detail: dict, *, actor=None) -> html.Div:
     """產線頁「儀表問題紀錄」（GAP-R1.1.1.2-a）：讀自動監控寫在線狀態的 quality 摘要（資料流＝最近 30 天的已存分數、
-    靜態線＝整份時間線），不在頁面重算；另有等料說明與門檻清單。"""
+    靜態線＝整份時間線），不在頁面重算；另有等料說明與門檻清單。A8（b1）：最後一個子節「不檢查卡值的例外」（紀錄表、
+    新增與解除表單；``detail["exempt"]`` 由 ``line_detail_data`` 讀好，沒有＝不畫）；actor＝目前使用者（UI-G1 帶入）。"""
     asset = detail.get("asset") or {}
     body = asset.get("monitor_line") or {}
     q = body.get("quality")
@@ -969,6 +1029,9 @@ def quality_section(detail: dict) -> html.Div:
         parts.append(html.P(_QUALITY_GRAY, className="pg-help"))
     stuck_now = any(it.get("ongoing") and it.get("kind") == "stuck" for it in ((q or {}).get("items") or []))
     parts.append(html.Details([html.Summary("儀表其實正常、被誤判成卡值時怎麼辦"), html.Ol([
+        # A8（b1，設計 §3.5-C 第 1 點）：最前面插例外這條出路（原 1、2 往後移）
+        html.Li("在下方「不檢查卡值的例外」標這支儀表：只影響這條線的這支儀表；它真的卡住時也不會被發現，所以要確定它本來就會"
+                "長時間停在同一個值（例如設定值、全開的閥）。"),
         html.Li("到「監控設定 → 判斷規則設定」把「卡值倍數」調大：所有產線一起變，只讓本來就常停住的儀表更晚被判卡值（變化快的"
                 "儀表仍是 5 筆）。"),
         html.Li("建一個不含這支儀表的版本（步驟與限制見下一個收合區「儀表卡住時，…」的第 1～4 步）：新版本可能只能以「效能未驗證」"
@@ -979,10 +1042,74 @@ def quality_section(detail: dict) -> html.Div:
     parts.append(html.Details([html.Summary("儀表卡住時，整條線為什麼變灰？等料、維修要很久怎麼辦"), *_waiting_text(live)],
                               open=False, className="pg-optional-tools"))
     parts.append(html.Details([html.Summary("卡值怎麼判斷"), *_threshold_text(q)], open=False, className="pg-optional-tools"))
+    if detail.get("exempt") is not None:
+        parts.append(exempt_section(detail["exempt"], actor=actor))
     return _section("儀表問題紀錄", html.Div(parts))
 
 
-def _workspace_deferred_panel(detail: dict, note, section) -> html.Div:
+EXEMPT_TITLE = "不檢查卡值的例外"
+EXEMPT_HELP = ("只在確定這支儀表本來就會長時間停在同一個值時使用（例如設定值、全開的閥）。線一直灰色不是標這個的理由：標了之後"
+               "它真的卡住也不會被發現，它的值照常用來評分。只影響這條線；首頁會一直提醒這條線標了例外。")
+
+
+def exempt_section(info: dict, *, actor=None) -> html.Div:
+    """A8（b1，規格 A7 附錄 A.4；設計 §3.5-H）：「不檢查卡值的例外」——說明、這條線的全部紀錄（新的在上）、新增表單
+    （一般色、單步，§11 D19）、每一筆未解除紀錄的解除欄。宣告檔讀不到 → 頂端紅字、表單整組停用（``exempt-meta.locked``）。
+    按鈕文字與停用由 demo_app 的 clientside callback 跟著儀表與姓名欄即時更新；這裡畫出的初始狀態與它的規則相同。"""
+    from frontend import workbench as wb
+    pid = info.get("pid")
+    locked = bool(info.get("error"))
+    name = str(actor or "").strip()
+    records = list(info.get("records") or [])
+    parts: list = [html.H4(EXEMPT_TITLE, style={"margin": "12px 0 6px"})]
+    if locked:
+        parts.append(wb.notice(wb.FAULTS_TITLE, wb.faults_text(info["error"]), "unknown"))
+    parts.append(html.P(EXEMPT_HELP, className="pg-help"))
+    rows = []
+    for r in records:
+        rid = r.get("id")
+        if r.get("resolved_at") is not None:
+            undo: object = f"{r.get('resolved_by')} {wb.shown_time(r.get('resolved_at')) or r.get('resolved_at')}：" \
+                        f"{r.get('resolve_reason')}"
+        else:
+            undo = html.Div([
+                html.Small(f"解除後，這條線之後的評分，{r.get('column')} 重新檢查卡值。請填理由。",
+                           style={"display": "block"}),
+                dcc.Input(id={"type": "exempt-resolve-reason", "rid": rid, "pid": pid}, type="text",
+                          placeholder="解除理由（必填）", disabled=locked),
+                html.Button("解除（恢復檢查卡值）", id={"type": "exempt-resolve", "rid": rid, "pid": pid}, n_clicks=0,
+                            className="pg-button", disabled=locked or not name)])
+        rows.append(html.Tr([html.Td(r.get("column")),
+                             html.Td(f"{r.get('declared_by')} {wb.shown_time(r.get('declared_at')) or r.get('declared_at')} 起"),
+                             html.Td(r.get("reason")), html.Td(undo)]))
+    if rows:
+        parts.append(html.Table([html.Thead(html.Tr([html.Th(x) for x in ("儀表", "生效", "理由", "解除")])),
+                                 html.Tbody(rows)], className="pg-evidence-table"))
+    elif not locked:
+        parts.append(html.P("這條線沒有標不檢查卡值的儀表。", className="pg-help"))
+    columns = info.get("columns")
+    marked = {r.get("column") for r in records if r.get("resolved_at") is None}
+    options = [{"label": f"{c}（已標記）", "value": c, "disabled": True} if c in marked else {"label": c, "value": c}
+               for c in (columns or [])]
+    if columns is None:
+        parts.append(html.P("讀不到這條線現役模型的參數，無法列出可以標的儀表。", className="pg-help"))
+    elif not columns:
+        parts.append(html.P("這條線還沒有現役模型，沒有可以標的儀表。", className="pg-help"))
+    parts.append(html.Div([
+        dcc.Dropdown(id={"type": "exempt-column", "pid": pid}, options=options, placeholder="儀表", disabled=locked,
+                     style={"minWidth": "180px"}),
+        dcc.Input(id={"type": "exempt-actor", "pid": pid}, type="text", value=name, placeholder="姓名／工號（必填）",
+                  disabled=locked),
+        dcc.Input(id={"type": "exempt-reason", "pid": pid}, type="text",
+                  placeholder="理由（必填，例如：儀電確認閥門本來就全開）", style={"width": "320px"}, disabled=locked),
+        html.Button("儀表例外與故障紀錄讀不到" if locked else "請先選儀表", id={"type": "exempt-add", "pid": pid},
+                    n_clicks=0, className="pg-button", disabled=True),
+        dcc.Store(id={"type": "exempt-meta", "pid": pid}, data={"locked": locked}),
+    ], className="pg-toolbar"))
+    return html.Div(parts)
+
+
+def _workspace_deferred_panel(detail: dict, note, section, *, actor=None) -> html.Div:
     """套用線（資料管理套用的版本）在合併頁上方的畫法（L1 §2.2）：延後摘要、告警列（主因、偏高或偏低）、資料來源卡。
     使用版本區塊（``bound_panel``）整頁恰好一份：沒綁來源 → 在下方證據區（``_workspace_result``），這裡不畫；
     綁了來源（D2b）→ 證據區走即時資料流、不畫它，所以這裡畫一份。"""
@@ -1003,7 +1130,7 @@ def _workspace_deferred_panel(detail: dict, note, section) -> html.Div:
     parts.append(_section("告警紀錄與偏移線索", html.Div([
         _alarm_history_view(alarms),
         html.P(_WORKSPACE_ALARM_NOTE, className="pg-help") if alarms and not live else None])))
-    parts.append(quality_section(detail))  # A7：套用的線也有等料說明（沒綁來源時紀錄指到檢查報告）
+    parts.append(quality_section(detail, actor=actor))  # A7：套用的線也有等料說明（沒綁來源時紀錄指到檢查報告）
     parts.append(section)
     return html.Div([x for x in parts if x is not None],
                     style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
@@ -1027,6 +1154,9 @@ def layout() -> list:
         ]),
         html.Div(id="fleet-next", className="pg-actions"),  # L1：下一條需要確認的產線
         html.Details([html.Summary("切換其他製程"), html.Div(id="fleet-metrics", style={"margin": "14px 0"})], className="pg-optional-tools"),
+        # A8（b1）：「不檢查卡值的例外」標記／解除的結果（放在會重畫的 fleet-detail 之外：寫入後面板重畫不會洗掉；換線清空；
+        # 表單在面板下方，結果寫入後自動捲到這裡＝wb.AUTOSCROLL_TARGETS）
+        html.Div(id="fleet-exempt-feedback", role="status"),
         # L1 §2.5：真的有新資料要重畫時，舊內容半透明留著（不整塊消失）；半秒內畫完就不顯示轉圈
         dcc.Loading(html.Div(id="fleet-detail"), overlay_style={"visibility": "visible", "opacity": 0.6}, delay_show=500),
         # L3（§3.2）：告警列「看這個參數的趨勢」的面板（在 fleet-detail 外：摘要每分鐘依簽名重畫時不會被清掉；換線清空）

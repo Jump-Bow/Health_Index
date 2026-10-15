@@ -61,7 +61,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 
-from . import activation, demo, policy, reentry, storage, validity, validity_context
+from . import activation, demo, instrument_faults, policy, reentry, storage, validity, validity_context
 from .assets import AssetStore, RegistryUnreadable
 from .data_workspace import interrupted_alarms
 from .episodes import data_until, direction_of, incident_episodes, timeline_points, to_utc
@@ -273,6 +273,21 @@ def _scores(con, epoch_id: str) -> list[dict]:
 _OPENED_TAIL = "：這段在變更前沒有對應的待辦，用新設定判出持續異常後開立此案"
 
 
+def _exempt_note(ch: dict) -> str:
+    """A8（b1，設計 §3.5-G）：「{儀表} 標記不檢查卡值（{人}：{理由}）」／「{儀表} 恢復檢查卡值（{人}：{理由}）」。"""
+    parts = [f"{r.get('column')} 標記不檢查卡值（{r.get('by')}：{r.get('reason')}）" for r in ch.get("added") or []]
+    for r in ch.get("removed") or []:
+        got = r.get("resolved")
+        parts.append(f"{r.get('column')} 恢復檢查卡值" + (f"（{got.get('by')}：{got.get('reason')}）" if got
+                                                         else "（解除紀錄讀不到）"))
+    return "；".join(parts)
+
+
+def exempt_notice(records: list[dict] | None) -> list[str]:
+    """A8（b1）：例外生效中，首頁燈號旁的琥珀小字「{儀表} 標了不檢查卡值（{人} {日期} 起）。」（文字只在標或解除時變）。"""
+    return [f"{r.get('column')} 標了不檢查卡值（{r.get('by')} {str(r.get('at') or '')[:10]} 起）。" for r in records or []]
+
+
 def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = False,
                 mode: str | None = None) -> str | None:
     """新 epoch 的白話說明（寫進線狀態與之後開出／併入的待辦歷程；stopgap §8.1-3）。
@@ -293,8 +308,16 @@ def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = Fa
                     "：已用新門檻重新評分；改門檻前已判過的時段維持原待辦，不回溯開新案")
             texts.append(f"本線停機門檻於 {when} 由 {float(ch['from']):g} 改為 {float(ch['to']):g} 分鐘"
                          + (f"（{src}）" if src else "") + ("" if opening else tail))
+        elif ch["item"] == "validity" and (ch.get("from_rule"), ch.get("from")) == (ch.get("to_rule"), ch.get("to")):
+            # A8（b1，設計 §3.5-G）：只有「不檢查卡值」例外變了（規則與倍數相同）
+            texts.append(_exempt_note(ch) + ("" if opening else (
+                "：之後的新資料用新設定判斷；之前已評過的段不重算" if live else
+                "：已用新設定重新評分；之前評過分的時段維持原待辦；之前因卡值無法判讀、這次評得到的時段若持續異常，"
+                "會補開待辦（標「補評歷史資料」）")))
         elif ch["item"] == "validity":  # A7（GAP-R1.1.1.2-a，設計 §3.5-G）：卡值檢查的規則或倍數改了
             to = float(ch.get("to") or 0)
+            if ch.get("added") or ch.get("removed"):  # A8：同時改了例外（同一個 epoch 的說明一起寫）
+                texts.append(_exempt_note(ch))
             if ch.get("from_rule") is None:  # 升級後第一次（升級前每個時段都評過分，沒有因卡值而沒評過的時段）
                 head = f"系統更新：開始檢查儀表卡值（卡值倍數 {to:g}）"
                 tail = ("。之前已評過的段不重算" if live else
@@ -364,11 +387,20 @@ def _changes(old: dict, new: dict) -> list[dict]:
         out.append({"item": "stop_gap_minutes", "from": os_.get("stop_gap_minutes"), "to": ns.get("stop_gap_minutes"),
                     "from_source": os_.get("stop_gap_source"), "to_source": ns.get("stop_gap_source"),
                     "updated_at": ns.get("stop_gap_updated_at")})
+    # A8（b1）：「不檢查卡值」例外比欄的集合（舊 epoch 沒有這個鍵＝沒有例外，與 [] 相同、不產生項目）
+    o_ex = {str(r.get("column")): r for r in os_.get("stuck_exempt") or []}
+    n_ex = {str(r.get("column")): r for r in ns.get("stuck_exempt") or []}
     if new.get("mode") == old.get("mode") and new.get("mode") in ("static", "stream") and (
-            os_.get("validity_rule"), os_.get("stuck_multiplier")) != (ns.get("validity_rule"), ns.get("stuck_multiplier")):
+            (os_.get("validity_rule"), os_.get("stuck_multiplier")) != (ns.get("validity_rule"), ns.get("stuck_multiplier"))
+            or set(o_ex) != set(n_ex)):
+        resolved = {r.get("id"): r for r in ns.get("stuck_exempt_resolved") or []}
         out.append({"item": "validity", "from_rule": os_.get("validity_rule"), "to_rule": ns.get("validity_rule"),
                     "from": os_.get("stuck_multiplier"), "to": ns.get("stuck_multiplier"),
-                    "updated_at": ns.get("stuck_multiplier_updated_at")})
+                    "updated_at": ns.get("stuck_multiplier_updated_at"),
+                    "added": [n_ex[c] for c in sorted(set(n_ex) - set(o_ex))],
+                    # 解除的人與理由：新 epoch 讀到的已解除紀錄（依編號對到）；對不到 → None（說明句寫讀不到）
+                    "removed": [{"column": c, "id": o_ex[c].get("id"),
+                                 "resolved": resolved.get(o_ex[c].get("id"))} for c in sorted(set(o_ex) - set(n_ex))]})
     if new.get("mode") == "stream" and ns.get("grades_rule") and (
             os_.get("grades_rule") != ns.get("grades_rule") or os_.get("grades") != ns.get("grades")):
         out.append({"item": "grades", "from": os_.get("grades"), "to": ns.get("grades")})
@@ -501,6 +533,8 @@ def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str,
         store = AssetStore(registry)
         processes = store.list_processes()
         pstate = policy.read(data_dir)
+        # A8（b1）：儀表例外紀錄讀不到 → 本輪不評分（不能假裝沒有例外，也不能拿掉例外照評；與判斷規則損壞同一類）
+        instrument_faults.read(data_dir)
         st = storage.inspect(storage.context(models_dir, data_dir))
         bad = [i for i in st.issues if i.code in _FATAL_STORAGE]
         if bad:
@@ -509,6 +543,8 @@ def _run_lines(con, report: RunReport, run: dict, t0: float, *, models_dir: str,
         fatal = {"code": "registry_unreadable", "message": str(exc)}
     except policy.PolicyUnreadable as exc:
         fatal = {"code": "policy_unreadable", "message": str(exc)}
+    except instrument_faults.FaultsUnreadable as exc:
+        fatal = {"code": "faults_unreadable", "message": str(exc)}
     if fatal is not None:
         log.error("自動監控本輪無法開始：%s", fatal["message"])
         return _finish(con, report, run, t0, fatal=fatal)
@@ -984,7 +1020,17 @@ def _settings(eff: dict, pstate: dict) -> dict:
 def _validity_settings(vctx: dict, pstate: dict) -> dict:
     """A7：epoch settings 的卡值檢查設定（static、stream 才加；套用線依檢查報告，不加、不換 epoch）。"""
     return {"validity_rule": validity.RULE, "stuck_multiplier": float(vctx["multiplier"]),
-            "stuck_multiplier_updated_at": ((pstate.get("values") or {}).get("stuck_multiplier") or {}).get("updated_at")}
+            "stuck_multiplier_updated_at": ((pstate.get("values") or {}).get("stuck_multiplier") or {}).get("updated_at"),
+            # A8（b1）：這個 epoch 生效的「不檢查卡值」例外（_changes 比欄的集合）與已解除的紀錄（說明句寫解除人與理由）
+            "stuck_exempt": list(vctx.get("exempt_records") or []),
+            "stuck_exempt_resolved": list(vctx.get("exempt_resolved") or [])}
+
+
+def _exempt_key(vctx: dict) -> list:
+    """A8（b1）：評分摘要最後加的例外項——**只在有例外時才加**（比照 TF-3 的 grades 規則標記）：沒有例外的線摘要與 A7
+    相同，部署 b1 後不換 epoch（無條件加 [] 會讓每條線部署後第一輪都無聲換 epoch：靜態線整份重評、資料流倒回 k−1 段）。"""
+    ex = sorted(str(c) for c in vctx.get("exempt") or [])
+    return [ex] if ex else []
 
 
 # ---------------------------------------------------------------- static 模式
@@ -995,7 +1041,7 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
     label = f"v{model['version']}"
     vctx = validity_context.context(c.data_dir, ref, pstate=c.pstate)  # A7：卡值檢查（規則版本與倍數進摘要）
     digest = _digest(["static", model["id"], dataset, float(eff["value"]), SEGMENT_RULE, validity.RULE,
-                      float(vctx["multiplier"])])
+                      float(vctx["multiplier"]), *_exempt_key(vctx)])
     epoch = resolve_epoch(c.con, key, digest, {
         "line": ref, "mode": "static", "dataset": dataset,
         "model": {"id": model["id"], "version": model["version"], "label": label, "path": model["path"],
@@ -1047,6 +1093,7 @@ def _static_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, model: dict) 
                        f"{activation.PERFORMANCE_UNVERIFIED}」；沒有告警不代表沒有偏移。")
     if carry.get("stop_gap_conflict"):
         notices.append(carry["stop_gap_conflict"])
+    notices += exempt_notice(vctx.get("exempt_records"))  # A8（b1，T-KF7）：例外生效中一直提醒
     # A7（§3.13(1)）：「儀表問題紀錄」＝這一輪的整份時間線點（新 epoch 整份重評：舊版本期間、目前模型沒有的欄照抄上一輪）
     prev = _line_row(c.con, key)
     vinfo = carry.get("validity") or {}
@@ -1170,6 +1217,9 @@ def _workspace_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, head: dict
     if report_gap is not None and float(report_gap) != float(eff["value"]):
         notices.append(f"此線的待辦依驗證報告（停機門檻 {float(report_gap):g} 分鐘）；這條線目前設定 "
                        f"{float(eff['value']):g} 分鐘。要用目前設定，請到資料管理重新驗證。")
+    # A8（b1）：套用的線也能標例外（資料管理重新檢查時生效），首頁同樣一直提醒（綁了來源時 _stream_line 濾掉這句、由
+    # _finish_stream 寫，不重複）
+    notices += exempt_notice(validity_context.context(c.data_dir, ref, pstate=c.pstate).get("exempt_records"))
     return _finish_line(c, key, ref, epoch, eff, points, carry, result_sync, mode="workspace", new_scores=new_scores,
                         extra={"notices": notices, "workspace": {"report_id": report.get("id"),
                                                                  "report_title": report.get("title"),
@@ -1605,7 +1655,7 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
     if report is not None:  # 依檢查報告同步時寫的提醒（例如報告與目前停機門檻不同）要留在線狀態上
         row = _line_row(c.con, key)
         report = {**report, "notices": [n for n in ((row[1] if row else {}).get("notices") or [])
-                                        if "不會即時評分" not in n]}
+                                        if "不會即時評分" not in n and "標了不檢查卡值" not in n]}  # A8：例外由下面寫
     bundle = _load_scorer(c, scorer)
     w = int(getattr(bundle, "window", None) or bundle.config.drift_window)
     k = int(resolve_persistence_k(bundle))
@@ -1622,7 +1672,8 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
     rule = [APPLIED_GRADES_RULE] if scorer["kind"] == "workspace" and scorer.get("product") else []
     vctx = validity_context.context(c.data_dir, ref, pstate=c.pstate)  # A7：卡值檢查（規則版本與倍數進摘要）
     scoring_key = _digest([scorer["kind"], scorer["id"], model_info["bundle_model_id"], w, w, k, fwer, gap, True,
-                           SEGMENT_RULE, every, columns, *rule, validity.RULE, float(vctx["multiplier"])])
+                           SEGMENT_RULE, every, columns, *rule, validity.RULE, float(vctx["multiplier"]),
+                           *_exempt_key(vctx)])
     digest = _digest(["stream", sid, scoring_key])
     fam = [e for e in _epochs(c.con, key) if _family(e) == "stream"]
     cur = fam[-1] if fam else None
@@ -1735,7 +1786,7 @@ def _stream_line(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, binding: dict
                                                stop_gap_minutes=gap, stop_gap_source=eff["source"], key=key)
     return _finish_stream(c, p, ref, key, eff, epoch, source, scorer, report, points=points, carry=carry, sync=sync,
                           new_scores=len(bodies), backlog=backlog, reentry_watch=watch, reentry_watch_error=watch_error,
-                          quality_th=th)
+                          quality_th=th, exempt=vctx.get("exempt_records"))
 
 
 def _reentry_watch_stream(acc: dict, tail: TailSeg, *, n: int, cursor: int, window: int, k: int, stop_gap_minutes: float,
@@ -1800,12 +1851,12 @@ def _stream_blocked(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dic
 def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict, source: dict, scorer: dict,
                    report: dict | None, *, points: list[dict], carry: dict, sync: dict, new_scores: int,
                    backlog: int, reentry_watch: dict | None = None, reentry_watch_error: str | None = None,
-                   quality_th: dict | None = None) -> dict:
+                   quality_th: dict | None = None, exempt: list[dict] | None = None) -> dict:
     """§6.5-6／7：線狀態（燈號＝最後一個可評分段，與 _current_window 同定義）、還有幾段等評分、資料停止更新提醒、無法判讀
     的位置（Q-M3）、換模型／改門檻的說明。P1-6 批次 C2：另記 ``reentry_watch``／``reentry_watch_error``（首頁「換線回來
     觀察中」；燈號不受影響）。A7：無法判讀的提醒依種類寫（卡值、資料來源凍結不寫「之後的段照常評分」）；線狀態另記
     ``quality``（儀表問題紀錄：本輪讀的最近 30 天分數）、``light.quality_since``（首頁原因句的起點每輪不跳）、
-    ``light.n_columns``（模型參數個數）。"""
+    ``light.n_columns``（模型參數個數）。A8（b1）：``exempt``＝生效中的「不檢查卡值」例外（琥珀小字一直提醒）。"""
     evaluated = [x for x in points if x.get("status") != "not_applicable"]
     n_cols = len(((quality_th or {}).get("columns")) or {})
     last = evaluated[-1] if evaluated else None
@@ -1834,6 +1885,7 @@ def _finish_stream(c: _Ctx, p: dict, ref: dict, key: str, eff: dict, epoch: dict
                          for col, v in (bad[-1].get("invalid_inputs") or {}).items())
         notices.append(f"有 {len(bad)} 段無法判讀（最近一段 {_short(bad[-1].get('start_ts'))}" + (f"：{where}" if where else "")
                        + "）；之後的段照常評分。")
+    notices += exempt_notice(exempt)  # A8（b1，T-KF7）：例外生效中一直提醒
     newest, now = _dt(carry.get("newest_data_ts") or carry.get("data_until_ts")), _dt(c.now)
     interval = float(c.pstate["values"]["monitor_interval_minutes"]["value"])
     # GAP-R1.1.2.3 §3.4-G：看的是資料時間（延遲說明，不是「沒有新資料」）；停送中不顯示（停送的說明在燈號理由）
@@ -2384,9 +2436,12 @@ def _mark_text(epoch: dict) -> str:
         elif ch["item"] == "grades":
             parts.append(f"只評產品 {'、'.join(ch.get('to') or [])}")
         elif ch["item"] == "validity":  # A7
-            parts.append("開始檢查儀表卡值" if ch.get("from_rule") is None else "卡值檢查規則改版"
-                         if ch.get("from_rule") != ch.get("to_rule") else
-                         f"卡值倍數 {float(ch.get('from') or 0):g}→{float(ch.get('to') or 0):g}")
+            parts += [f"{r.get('column')} 不檢查卡值" for r in ch.get("added") or []]  # A8（b1）
+            parts += [f"{r.get('column')} 恢復檢查卡值" for r in ch.get("removed") or []]
+            if (ch.get("from_rule"), ch.get("from")) != (ch.get("to_rule"), ch.get("to")):
+                parts.append("開始檢查儀表卡值" if ch.get("from_rule") is None else "卡值檢查規則改版"
+                             if ch.get("from_rule") != ch.get("to_rule") else
+                             f"卡值倍數 {float(ch.get('from') or 0):g}→{float(ch.get('to') or 0):g}")
     return f"{_short(epoch.get('started_at'))} " + ("、".join(parts) or "評分設定改變")
 
 
