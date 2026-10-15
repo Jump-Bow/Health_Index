@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 from typing import Any
 from urllib.parse import quote
@@ -565,9 +566,10 @@ MANUAL_RANGE_HINT = "請改用「進階：自選連續區間」，選一段你�
 
 
 class AutoSuggestFailed(ValueError):
-    """A4b N1：自動建議的變點計算本身失敗（記憶體不足或其他錯誤）。訊息＝白話說明＋指路（第②關、試算、建模直接顯示）；
-    ``detail``＝原始錯誤文字（第②關放「系統訊息」小字，回報時附上）、``rows``＝送進計算的那段乾淨資料筆數、``memory``＝
-    是不是記憶體不足。ValueError 的子類：呼叫端照舊當成使用者看得懂的錯誤。"""
+    """A4b N1：自動建議的變點計算本身失敗（記憶體不足或其他錯誤）；H7b 起也包括「事先估算這台電腦算不動、沒有開始算」。
+    訊息＝白話說明＋指路（第②關、試算、建模直接顯示）；``detail``＝原始錯誤文字（H7b 的事先估算放估算式；第②關放「系統
+    訊息」小字，回報時附上）、``rows``＝送進計算的那段乾淨資料筆數、``memory``＝是不是記憶體不足。ValueError 的子類：
+    呼叫端照舊當成使用者看得懂的錯誤。"""
     rows: int = 0
     memory: bool = False
     detail: str = ""
@@ -589,6 +591,73 @@ def _auto_failed(fr: pd.DataFrame, s: int, e: int, exc: Exception) -> AutoSugges
     return err
 
 
+# H7b（使用者 2026-10-16「H7b  依照這邊說明建議，先估算」）：變點計算開始前依筆數估算記憶體，算不動就不算
+# rbf 變點偵測的記憶體峰值＝20×筆數² 位元組（ruptures 1.1.10、numpy 2.2.6、scipy 1.15.3 的原始碼推導＋實測，與參數
+# 個數無關；升級這三個套件時要重量；規格 H7b §10-1）
+CPD_BYTES_PER_ROW2 = 20
+MEMORY_PERCENT = 60  # 估算峰值超過實體記憶體總量的這個百分比就不算（規格 H7b §11 D2）
+FALLBACK_PHYSICAL_BYTES = 8 * 2**30  # 讀不到實體記憶體總量時當成 8 GiB（規格 H7b §11 D1）
+
+
+def _physical_memory_bytes() -> int | None:
+    """H7b：這台電腦的實體記憶體總量（位元組）；讀不到回 None。Windows 用 ``GlobalMemoryStatusEx``，其他系統用
+    ``os.sysconf``（專案沒有 psutil，不加套件）。每次重讀（微秒級，不快取）。"""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            total = int(status.ullTotalPhys)
+        else:
+            total = int(os.sysconf("SC_PAGE_SIZE")) * int(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, ImportError, OSError, ValueError):
+        return None
+    return total if total > 0 else None
+
+
+def _memory_too_small(rows: int) -> tuple[int, int | None] | None:
+    """H7b：變點計算 rows 筆的估算峰值（``CPD_BYTES_PER_ROW2``×rows²）超過實體記憶體的 ``MEMORY_PERCENT``% →
+    (估算位元組, 實體記憶體位元組；讀不到為 None，以 ``FALLBACK_PHYSICAL_BYTES`` 比較)；算得動 → None。整數比較。"""
+    total = _physical_memory_bytes()
+    est = CPD_BYTES_PER_ROW2 * rows * rows
+    if est * 100 <= MEMORY_PERCENT * (FALLBACK_PHYSICAL_BYTES if total is None else total):
+        return None
+    return est, total
+
+
+def _auto_refused(fr: pd.DataFrame, s: int, e: int, est: int, total: int | None) -> AutoSuggestFailed:
+    """H7b：事先估算算不動 → 白話＋指路（沒有開始計算）。段落寫法同 ``_auto_failed``；GB＝1024³ 位元組（與 Windows
+    「設定 → 系統 → 關於」括號裡的「可用」數字一致；工作管理員右上角是安裝量，會大一點）。"""
+    a, b = (fr[TIMESTAMP].iloc[i].tz_convert("Asia/Taipei").strftime("%Y-%m-%d %H:%M") for i in (s, e - 1))
+    rows = e - s
+    if total is None:
+        fb = f"{FALLBACK_PHYSICAL_BYTES / 2**30:,.0f} GB"
+        machine = f"這台電腦的記憶體大小讀不到，先當成 {fb} 估算，超過 {fb} 的 {MEMORY_PERCENT}%"
+        have = f"實體記憶體讀不到（以 {FALLBACK_PHYSICAL_BYTES:,} 位元組估算）"
+    else:
+        machine = f"超過這台電腦記憶體（{total / 2**30:,.1f} GB）的 {MEMORY_PERCENT}%"
+        have = f"實體記憶體 {total:,} 位元組"
+    why = (f"最早一段夠長、每個勾選參數都有變化的連續乾淨資料（同一產品；台灣時間 {a}～{b}，列 [{s}:{e}]）有 {rows:,} 筆，"
+           f"自動建議要在這一整段上計算，估計要用約 {est / 2**30:,.1f} GB 記憶體（大約和筆數的平方成正比），{machine}；"
+           "算下去電腦可能變得很慢或停住，所以沒有開始計算。")
+    err = AutoSuggestFailed(why + MANUAL_RANGE_HINT)
+    err.rows, err.memory = rows, True
+    err.detail = (f"事先估算（沒有開始計算）：{CPD_BYTES_PER_ROW2} × {rows:,}² ＝ {est:,} 位元組；{have}；"
+                  f"上限 {MEMORY_PERCENT}%")
+    return err
+
+
 def auto_golden(name: str, prefer: str, *, window: int | None = None, features=None) -> np.ndarray:
     """自家資料的自動建議（第②關；D-9）：在**最早**一段長度 ≥ 2×建模最少列數、段內每個參數都有變化的乾淨區段內，呼叫
     既有的 ``_auto_select_golden``（穩定優先／長度優先），最少段長＝2×建模最少列數；這段乾淨資料不夠切出兩段時整段
@@ -596,7 +665,9 @@ def auto_golden(name: str, prefer: str, *, window: int | None = None, features=N
     擋下的段）。回傳 bool mask。沒有符合的區段 → ValueError（白話，請改用自選連續區間或匯入更長的資料）。
     TF-2：features＝第①關勾選的參數（None＝全部），「段內每個參數都有變化」只看這些；退化警告只在最後採用的不是整段
     乾淨資料時轉發（§3.4(3)）。
-    A4b：變點計算本身失敗（記憶體不足等）拋 ``AutoSuggestFailed``（白話＋指路，原文在 ``detail``）；算得出來時結果不變。"""
+    A4b：變點計算本身失敗（記憶體不足等）拋 ``AutoSuggestFailed``（白話＋指路，原文在 ``detail``）；算得出來時結果不變。
+    H7b：變點計算開始前依筆數估算記憶體（約 20×筆數² 位元組），超過這台電腦實體記憶體的 60% 就不算、拋
+    ``AutoSuggestFailed``（``detail`` 寫估算）；算得動時結果逐位不變。"""
     from ..adapters.dataframe import _auto_select_golden
     if prefer not in ("stable", "long"):
         raise ValueError(f"未知的自動選段方式 {prefer!r}（stable｜long）")
@@ -619,6 +690,9 @@ def auto_golden(name: str, prefer: str, *, window: int | None = None, features=N
     if e - s < 2 * need:  # 這段乾淨資料切不出兩段夠長的區間：整段建議（不再細分，也不發「結果不可信」的退化警告）
         mask[s:e] = True
         return mask
+    big = _memory_too_small(e - s)  # H7b：開始算之前估算；算不動 → 不配置任何大陣列，白話＋指路（算得動時以下照舊）
+    if big is not None:
+        raise _auto_refused(fr, s, e, *big)
     x = fr.iloc[s:e][cols].to_numpy(dtype=float)
     labels = fr[GRADE_LABEL].iloc[s:e].to_numpy()
     # 退化警告先收下，看最後採用哪一段再決定要不要轉發（TF-2 (a)）；結果一律落在這段乾淨資料內、長度 ≥ need

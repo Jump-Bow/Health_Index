@@ -54,9 +54,10 @@ def test_ta4b_1_auto_suggestion_that_runs_out_of_memory_says_why_and_points_to_a
     只有知道答案的人繞得過去。要：主畫面白話說明＋指路（與 TF-2「結果不可信」黃框同一句指路），英文原文只放「系統訊息」
     小字給回報用；建模、試算按下去也是同一段白話（三條路都經 auto_golden）；記憶體以外的計算失敗同樣白話，但不說成記憶體。
     讀數那一句不再是綠字、不和「系統已提出平穩候選段」互相矛盾（N8）。
-    不改結果（H7 先不改）：算得出來時選段一筆不變、不出現新黃框；6 萬筆的長段也照舊整段送進變點計算——偷加「太長就
-    不算」的預判（依列數或依記憶體）在 600 筆的資料上永遠不會觸發，所以要用長段鎖。用 monkeypatch 讓變點計算拋
-    MemoryError 重現，不真的吃掉記憶體；_auto_select_golden 與其他程式都是原本的。"""
+    不改結果（H7 先不改）：算得出來時選段一筆不變、不出現新黃框；6 萬筆的長段在記憶體夠大的電腦上也照舊整段送進變點
+    計算——H7b（使用者 2026-10-16）起只依這台電腦的實體記憶體事先估算（另見 test_h7b_memory_estimate.py），依列數的
+    固定門檻在 600 筆的資料上永遠不會觸發，所以要用長段、假的大記憶體鎖。用 monkeypatch 讓變點計算拋 MemoryError 重現，
+    不真的吃掉記憶體；_auto_select_golden 與其他程式都是原本的。"""
     o = _steady_own(tmp_path, monkeypatch)
     ui = _wizard(o, monkeypatch)
     monkeypatch.setattr(_df, "detect_change_points", _raise(MemoryError(_OOM)))
@@ -96,7 +97,9 @@ def test_ta4b_1_auto_suggestion_that_runs_out_of_memory_says_why_and_points_to_a
     assert np.flatnonzero(wsd.auto_golden(o["name"], "stable", window=W)).tolist() == list(range(300))
     text = _text(ui._golden_preview("auto", [0, 600], [], None, pv, W, FEATURES, _OPTS, {"mode": "new"}, None, None)[1])
     assert "共 300 筆" in text and wb.AUTO_FAILED_TITLE not in text, text
-    # 反向（不預判）：6 萬筆的乾淨段（20×筆數² 約 72 GB）照舊整段送進變點計算、結果照變點切——依列數或記憶體的預判都會紅
+    # 反向（記憶體夠大時不預判）：假的 2 TiB 記憶體上（H7b 的估算算得動），6 萬筆的乾淨段（20×筆數² 約 72 GB）照舊整段
+    # 送進變點計算、結果照變點切——依列數的預判會紅
+    monkeypatch.setattr(wsd, "_physical_memory_bytes", lambda: 2 ** 41)
     seen = []
 
     def half(X, config=None):
