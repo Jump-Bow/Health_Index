@@ -13,6 +13,7 @@
   舊資料沒有 ``pending_activation`` 鍵＝已啟用過（舊模型都是建好就設為現役）。
 - 2026-10 P1-M4b（使用者裁決 Q-M1 (b)）：沒有標準答案的資料只豁免「偵測力未驗證」；這樣啟用的模型記
   ``activation_mode="performance_unverified"``（沒有這個欄位＝一般啟用），稽核 ``activate_unverified``。
+- A7：``rollback_current`` 只刪現役、目標＝``rollback_target``；不讓舊版本『再啟用』。
 
 確定性、無 LLM（Rule 5）。命名刻意避開 ``ModelRegistry``（lifecycle.py）/ ``registry``（adapters.registry）。
 """
@@ -86,6 +87,28 @@ def _status_of(incident_store, incident_id: str) -> str | None:
     return None if rec is None else rec.get("status")
 
 
+class RollbackStale(ValueError):
+    """畫面上寫的現役或退回目標和此刻登錄算出來的不同（畫面開著時有人啟用、刪除了版本）；登錄不變。"""
+
+
+def rollback_target(models: list[dict], current_id: str | None) -> dict | None:
+    """「退回上一個啟用過的版本」的目標（A7）：同一條線、不是現役、未刪除、已啟用（沒有 pending_activation 或為 False）
+    的最高版——也就是刪掉現役之後 ``_recompute_current`` 會選的那一版。現役不存在、已刪除，或目標版本號不小於現役
+    （有人手改過登錄，不變式不成立）→ None（不提供退回）。models＝同一條線的模型紀錄（含已刪除的也可以）。"""
+    cur = next((m for m in models if m.get("id") == current_id), None)
+    if cur is None or cur.get("deleted"):
+        return None
+    live = [m for m in models if m.get("id") != current_id and not m.get("deleted") and not m.get("pending_activation")]
+    if not live:
+        return None
+    best = max(live, key=lambda m: int(m["version"]))
+    return best if int(best["version"]) < int(cur["version"]) else None
+
+
+def _label(m: dict | None) -> str:
+    return "（沒有）" if m is None else f"v{m['version']}"
+
+
 class AssetStore:
     """JSON 檔製程/模型/稽核 registry；原子寫入、可重啟、可稽核（log存取）。"""
 
@@ -126,9 +149,13 @@ class AssetStore:
         raise KeyError(f"找不到製程 '{pid}'")
 
     @staticmethod
-    def _audit(d: dict, *, actor, action, process_id, model_id=None, detail="", at=None) -> None:
-        d["audit"].append({"at": _iso(at), "actor": str(actor or _ANON), "action": action,
-                           "process_id": process_id, "model_id": model_id, "detail": detail})
+    def _audit(d: dict, *, actor, action, process_id, model_id=None, detail="", at=None,
+               extra: dict | None = None) -> None:
+        rec = {"at": _iso(at), "actor": str(actor or _ANON), "action": action,
+               "process_id": process_id, "model_id": model_id, "detail": detail}
+        if extra:
+            rec.update(extra)  # A7：退回寫 from_model_id／to_model_id／reason（時間軸讀；舊稽核沒有這些鍵）
+        d["audit"].append(rec)
 
     def _recompute_current(self, d: dict, pid: str) -> None:
         """current_model_id 指向同製程**最高版、已啟用、未刪** model，無則 None（不變式：永不指向已刪或待啟用）。"""
@@ -167,13 +194,16 @@ class AssetStore:
     def record_build(self, process_id: str, *, path: str, dataset: str, golden_range, fingerprint_hi: float,
                      has_y_health: bool = False, acceptance: dict | None = None,
                      by: str = _ANON, at: str | None = None, note: str = "", activate: bool = True,
-                     provenance: dict | None = None) -> dict:
+                     provenance: dict | None = None, x_columns: list[str] | None = None,
+                     window: int | None = None) -> dict:
         """登錄一個新模型版本（version 由單調計數器給）→ 設為現役。v1=build_model、v>1=swap_model（重建基準）。
 
         activate=False（2026-10 第三步 3c）：存成待啟用版本（``pending_activation=True``），不動現役、稽核 build_pending；
         之後由 ``activate_model`` 依啟用關卡設為現役。預設 True 維持舊行為（工具與既有呼叫端不變）。
         provenance（2026-10 P1-7，自家資料才有）：資料版本、機台、單位、取樣、時區、人工確認等來源紀錄；加法欄位，
         沒給就不寫（示範資料的紀錄與改動前相同）。
+        x_columns、window（A7，使用者 10/14 16:26）：監控參數與每窗資料筆數寫進登錄，版本表直接讀（退回包裝也拿來和
+        模型檔比對）；沒有這兩欄的舊紀錄，畫面讀模型檔。有給才寫（舊呼叫端與 tools/ 不變）。
         """
         d = self._load()
         p = self._proc(d, process_id)
@@ -193,6 +223,10 @@ class AssetStore:
             rec["pending_activation"] = True
         if provenance is not None:
             rec["provenance"] = provenance
+        if x_columns is not None:
+            rec["x_columns"] = [str(c) for c in x_columns]
+        if window is not None:
+            rec["window"] = int(window)
         d["models"].append(rec)
         p["updated_at"] = now
         if activate:
@@ -281,6 +315,44 @@ class AssetStore:
                     detail=f"reason={reason}", at=at)
         self._save(d)
         return m
+
+    def rollback_current(self, process_id: str, *, expected_current_id: str, expected_target_id: str, by: str,
+                         reason: str, at: str | None = None) -> dict:
+        """退回上一個啟用過的版本（A7，使用者 2026-10-14 16:26）：把現役標成已刪除，現役由 _recompute_current 回到
+        rollback_target。畫面送來的現役與退回目標都要和此刻登錄相同（否則 RollbackStale）；姓名、理由必填；任何一項
+        不符 → 拋錯、檔案一個位元組都不變（先檢查，最後才 _save）。回傳 {"from": 被刪的紀錄, "to": 新現役紀錄}。
+
+        不加檔案鎖：與 activate_model、soft_delete_model 相同（兩人同時改時後寫的贏；expected_* 只擋「畫面過時」）。"""
+        if not str(by or "").strip():
+            raise ValueError("請填寫姓名／工號（退回會改變監看用的模型，要留下是誰做的）。")
+        if not str(reason or "").strip():
+            raise ValueError("請填寫退回的理由（例如哪支儀表已修好）。")
+        d = self._load()
+        p = self._proc(d, process_id)
+        if p["deleted"]:
+            raise ValueError(f"「{p['display_name']}」已移除，不能退回。")
+        models = [m for m in d["models"] if m["process_id"] == process_id]
+        cur_id = p["current_model_id"]
+        target = rollback_target(models, cur_id)
+        if target is None and cur_id == expected_current_id:
+            raise ValueError("沒有可以退回的版本（要有另一個較舊、啟用過、還沒刪除的版本），這次沒有退回。")
+        m_cur = next((m for m in models if m["id"] == cur_id), None)
+        if cur_id != expected_current_id or target is None or target["id"] != expected_target_id:
+            raise RollbackStale(f"畫面上的版本已經不是目前的狀態（現役是 {_label(m_cur)}，可以退回的是 {_label(target)}），"
+                                "這次沒有退回；請重新整理這一頁再確認。")
+        if m_cur is None:  # target 不是 None ⇒ 現役紀錄存在（rollback_target 的前提）；fail loud
+            raise RuntimeError("退回前找不到現役紀錄，沒有寫入。")
+        m_cur["deleted"] = True
+        self._recompute_current(d, process_id)
+        if p["current_model_id"] != target["id"]:
+            raise RuntimeError("退回後的現役和預期不同，沒有寫入。")
+        why = str(reason).strip()
+        p["updated_at"] = _iso(at)
+        self._audit(d, actor=str(by).strip(), action="rollback_model", process_id=process_id, model_id=m_cur["id"],
+                    detail=f"現役由 v{m_cur['version']} 退回 v{target['version']}（v{m_cur['version']} 已刪除）；理由：{why}",
+                    at=at, extra={"from_model_id": m_cur["id"], "to_model_id": target["id"], "reason": why})
+        self._save(d)
+        return {"from": m_cur, "to": target}
 
     def soft_delete_process(self, process_id: str, *, reason: str = "", by: str = _ANON,
                             at: str | None = None, incident_store=None) -> dict:

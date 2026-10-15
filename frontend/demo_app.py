@@ -14,6 +14,7 @@ import datetime as _dt
 import glob
 import json
 import os
+import sqlite3
 import sys
 
 # Direct script execution puts frontend/, not the project root, on sys.path.
@@ -28,7 +29,7 @@ from flask import send_file
 
 from health_index.deploy import catalog, demo, policy, storage
 from health_index.deploy import workspace_datasets as _wsd
-from health_index.deploy.assets import AssetStore
+from health_index.deploy.assets import AssetStore, RollbackStale, rollback_target
 from health_index.deploy.episodes import has_values
 from health_index.deploy.events import IncidentChanged, IncidentStore
 from health_index.deploy.filelock import LockBusy
@@ -735,6 +736,7 @@ def _history_view():
             # L4（§2.7）：「← 監控設定」（btn-hist-home）拿掉——分頁列與瀏覽器上一頁取代它（L2 過渡期到此為止）
         ]),
         html.Div(id="history-activate-feedback", role="status"),
+        html.Div(id="history-rollback-feedback", role="status"),  # A7：退回上一個啟用過的版本的結果
         dcc.Store(id="hist-step-scroll"),  # L4：步驟條「去啟用」clientside callback 的輸出（只捲畫面）
         dcc.Loading(html.Div(id="history-body", style={"marginTop": "12px"})),
     ]
@@ -1049,7 +1051,8 @@ def _open_step(clicks):
     檢查 → 資料管理「用原模型檢查」並預選現役模型（選項與值同一次送出：Dash 4 的下拉選單在選項還沒到時會把值清掉；
     讀不到模型名冊或現役不在選項裡就只切模式）；建候選、比較 → 「建立候選並比較」；驗證、回退 → 「驗證與使用版本」並選好
     這條線（同 ui-validation：產線選項與值同一次送出；登錄讀不到就只切模式）；去建第一個模型 → 建模精靈（同 build-cta）；
-    去啟用（不能啟用時按鈕寫「看 vN 為什麼還不能啟用」）→ 不換頁（clientside 捲到版本表）。重新掛載的按鈕（值 0）不是點擊。"""
+    去啟用（不能啟用時按鈕寫「看 vN 為什麼還不能啟用」）→ 不換頁（clientside 捲到版本表）；去退回 vN（A7）→ 不換頁
+    （clientside 捲到退回區）。重新掛載的按鈕（值 0）不是點擊。"""
     t = ctx.triggered_id
     none = (no_update,) * 8
     if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not any(c for c in (clicks or []) if c):
@@ -1082,13 +1085,14 @@ def _open_step(clicks):
 
 
 # L4：步驟條「去啟用 vN」——啟用就在這一頁下方的版本表，只捲過去（不換頁、不推歷史）；輸出寫到一個沒有人讀的 Store。
+# A7：「去退回 vN」同樣只捲到版本表上方的退回區（hist-revert）。
 app.clientside_callback("""function(clicks) {
     var cc = (window.dash_clientside || {}).callback_context || {};
     var t = (cc.triggered || [])[0];
     if (!t || !t.value) return window.dash_clientside.no_update;
     var id = JSON.parse(t.prop_id.slice(0, t.prop_id.lastIndexOf('.')));
-    if (id.step !== 'activate') return window.dash_clientside.no_update;
-    var el = document.getElementById('hist-versions');
+    if (id.step !== 'activate' && id.step !== 'revert') return window.dash_clientside.no_update;
+    var el = document.getElementById(id.step === 'revert' ? 'hist-revert' : 'hist-versions');
     if (el) { el.scrollIntoView({block: 'start'}); }
     return window.dash_clientside.no_update;
 }""", Output("hist-step-scroll", "data"), Input({"type": "ui-step", "pid": ALL, "step": ALL}, "n_clicks"),
@@ -3082,12 +3086,66 @@ def _del_proc(clicks, actors=None, reasons=None):
     return _dt.datetime.now().timestamp(), feedback
 
 
+@app.callback(Output("registry-refresh", "data", allow_duplicate=True), Output("history-rollback-feedback", "children"),
+              Input({"type": "rollback-model", "pid": ALL}, "n_clicks"),
+              State({"type": "rollback-actor", "pid": ALL}, "value"),
+              State({"type": "rollback-reason", "pid": ALL}, "value"),
+              State({"type": "rollback-label", "pid": ALL}, "data"), prevent_initial_call=True)
+def _rollback(clicks, actors=None, reasons=None, labels=None):
+    """「退回上一個啟用過的版本」（A7）：只經 demo.rollback_current_model（不接 delete_model）。要退回的兩個版本**只**取畫面上
+    的 rollback-label（不得在這裡重算 rollback_target 換掉：按下去刪的、退到的必須是畫面寫的那兩個，T-RB7）。
+    姓名、理由必填；連點兩下時第二下寫「已經退回過了」，不把成功蓋成警告。重新掛載的按鈕（值 0）不是點擊。"""
+    t = ctx.triggered_id
+    if not isinstance(t, dict) or not ctx.triggered[0].get("value") or not clicks or not any(c for c in clicks if c):
+        return no_update, no_update
+    pid = t["pid"]
+    actor = str(_value_for(pid, 0, actors) or "").strip()
+    reason = str(_value_for(pid, 1, reasons) or "").strip()
+    label = _value_for(pid, 2, labels)
+    if not actor:
+        return no_update, wb.notice("沒有退回", "請先填姓名／工號（退回會改變監看用的模型，要留下是誰做的）。", "warning")
+    if not reason:
+        return no_update, wb.notice("沒有退回", "請填寫退回的理由（例如哪支儀表已修好）。", "warning")
+    if not isinstance(label, dict) or not label.get("from_id") or not label.get("to_id"):
+        return no_update, wb.notice("沒有退回", "讀不到畫面上要退回的版本，請重新整理這一頁再確認。", "warning")
+    at = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        rec = demo.rollback_current_model(_REGISTRY, _MODELS_DIR, _DATA_DIR, pid, from_id=label["from_id"],
+                                          to_id=label["to_id"], by=actor, reason=reason, at=at,
+                                          storage_ctx=_storage_ctx())
+    except RollbackStale as exc:
+        try:
+            now_cur = AssetStore(_REGISTRY).get_process(pid)["current_model_id"]
+        except (KeyError, OSError, ValueError):
+            now_cur = None  # 讀失敗當作不相等
+        if now_cur == label["to_id"]:  # 連點兩下：第一下已退回
+            return no_update, wb.notice("已經退回過了",
+                                        f"現役已經是 {str(label.get('action', '退回')).replace('退回 ', '')}，這一下沒有再退回。")
+        return no_update, wb.notice("沒有退回", str(exc), "warning")
+    except (ValueError, KeyError, RuntimeError, OSError, sqlite3.Error) as exc:
+        return no_update, wb.notice("沒有退回", str(exc), "warning")
+    _remember()
+    to, frm = rec["to"]["version"], rec["from"]["version"]
+    return (_dt.datetime.now().timestamp(),
+            wb.notice("已退回", f"現役改回 v{to}（{actor}）；v{frm} 已標成已刪除（模型檔與紀錄保留）。首頁與產線頁改用 v{to}；"
+                               "自動監控下一輪起用它評分。"))
+
+
+@app.callback(Output("history-rollback-feedback", "children", allow_duplicate=True), Input("hist-proc", "data"),
+              prevent_initial_call=True)
+def _clear_rollback_feedback(_pid):
+    """換線（或重新進入模型與版本分頁）時清掉上一條線的退回結果（A7）。"""
+    return ""
+
+
 @app.callback(Output("history-body", "children"), Input("hist-proc", "data"), Input("registry-refresh", "data"),
               Input("policy-refresh", "data"), State(*wb.CURRENT_USER), prevent_initial_call=True)
 def _history_body(pid, _r, _policy_refresh=0, actor=None):
     """製程歷史/稽核：版本清單（含 acceptance 快照）+ 稽核 log + 服役期事件；已刪製程給還原入口。
     G1：啟用人與還原人的姓名欄帶入目前使用者（actor）。
-    L4（§2.7）：head 區之後插入步驟條（已刪除的線不放）與版本時間軸（v 與工作區版本 rN 同一條）。"""
+    L4（§2.7）：head 區之後插入步驟條（已刪除的線不放）與版本時間軸（v 與工作區版本 rN 同一條）。
+    A7：版本表多「監控參數」「每窗資料筆數」兩欄、golden 格寫建模時選的段；版本表上方有可以退回時放「退回上一個啟用過的
+    版本」紅框（_rollback_info 判斷），步驟條 ⑤ 同一個判斷加「去退回 vN」。"""
     if not pid:
         return ""
     try:
@@ -3139,13 +3197,24 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
         act = (_activation_panel(m, pid, where="history", actor=actor) if pending else "—")
         if pending:
             activatable[m["id"]] = _panel_allowed(act)
+        cols, win = _version_columns(m)  # A7：監控參數與每窗資料筆數（已刪除的版本也列）
         vrows.append(html.Tr([html.Td(f"v{m['version']}{tag}"), html.Td(_version_state(m, cur, cur_rec, bound, criteria)),
-                              html.Td(str(m.get("golden_range"))), html.Td(accs), html.Td(fwer),
+                              html.Td(wb.version_golden_cell(m)), html.Td(wb.version_params_cell(cols)),
+                              html.Td(wb.version_window_cell(win)), html.Td(accs), html.Td(fwer),
                               html.Td(wb.shown_time(m.get("created_at")) or "未記錄"), html.Td(m.get("created_by", "")),
                               html.Td(act)]))  # G2 V3：紀錄時間換台灣時間，不印原始 ISO
+    try:  # A7：退回區用目前的判斷規則寫「v前 能不能啟用」（只寫、不擋）；讀不到照實寫
+        criteria_now = activation.criteria_from_values(policy.read(_DATA_DIR)["values"])
+    except policy.PolicyUnreadable:
+        criteria_now = None
+    info = None
+    if not p["deleted"]:
+        info = _rollback_info(p, h["models"], cur, bool(bound), criteria_now, demo._bound_to_source(_DATA_DIR, p),
+                              pid in storage.inspect(_storage_ctx()).lines)
     if not p["deleted"]:  # 步驟條「⑤」的按鈕文字用上面版本表「啟用」欄同一個判斷（activatable）
         head.append(wb.lifecycle_bar(wb.lifecycle_steps(pid, models=h["models"], current_model_id=cur, head=bound,
-                                                        activatable=activatable)))
+                                                        activatable=activatable,
+                                                        revert={"to": info["to"]["version"]} if info else None)))
     head.append(wb.version_timeline_view(rows, bindings_error=bindings_error, head_unresolved=unresolved))
     shown = next((m for m in h["models"] if m["id"] == cur), None) or next(
         (m for m in reversed(h["models"]) if not m["deleted"]), None)
@@ -3153,8 +3222,8 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
     if diff_notes:
         diff_notes = [html.Div(f"v{shown['version']} 與目前的判斷規則設定不同：", style={"fontSize": "12px", "marginTop": "8px"}),
                       *diff_notes]
-    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "狀態", "golden", "驗收快照", "加強檢查", "建立時間",
-                                                                  "建立者", "啟用")])),
+    vtable = html.Table([html.Thead(html.Tr([html.Th(x) for x in ("版本", "狀態", "golden", "監控參數", "每窗資料筆數",
+                                                                  "驗收快照", "加強檢查", "建立時間", "建立者", "啟用")])),
                         html.Tbody(vrows)], style={"width": "100%", "fontSize": "13px", "borderCollapse": "collapse",
                                                    "marginTop": "10px"})
     # 稽核 log（log存取）
@@ -3165,7 +3234,8 @@ def _history_body(pid, _r, _policy_refresh=0, actor=None):
                                                    "marginTop": "10px"})
     return html.Div(head + [
         html.Div("模型版本（含驗收快照——判斷是否該回退）", id="hist-versions",
-                 style={"fontWeight": 500, "marginTop": "12px"}), vtable,
+                 style={"fontWeight": 500, "marginTop": "12px"}),
+        *([wb.rollback_panel(info, actor=actor)] if info else []), vtable,
         *diff_notes,
         html.Div(f"服役期事件：{len(h['incidents'])} 件", style={"fontSize": "13px", "color": "#51607a", "marginTop": "10px"}),
         html.Div("稽核 log（log 存取）", style={"fontWeight": 500, "marginTop": "12px"}), atable,
@@ -3202,6 +3272,53 @@ def _restore_box(pid, actor):
                                placeholder="還原人姓名／工號"),
                      _btn("還原此製程", {"type": "restore-proc", "pid": pid}, primary=True)],
                     className="pg-toolbar", style={"marginTop": "8px"})
+
+
+def _version_columns(m):
+    """版本表兩欄（A7）：新紀錄讀登錄的 x_columns／window；沒有的舊紀錄讀模型檔（bundle.load(verify=False)，不重放
+    指紋；撰寫時實測暖快取每個 8～10 ms，規格 §10-2）；讀不到 → (None, None)，畫面寫「讀不到」，不拿資料集的全部
+    參數或預設筆數頂替。"""
+    if m.get("x_columns") is not None and m.get("window") is not None:
+        return list(m["x_columns"]), int(m["window"])
+    from health_index.deploy.bundle import load
+    try:
+        b = load(os.path.join(_MODELS_DIR, m["path"]), verify=False)
+        return list(b.x_columns), int(getattr(b, "window", None) or b.config.drift_window)
+    except Exception:  # noqa: BLE001 —— 只影響這兩格的顯示
+        return None, None
+
+
+def _rollback_info(p, models, cur, bound, criteria, live, moved=False):
+    """版本表上方退回區要不要出現與內容（A7）：線沒刪、沒有工作區使用版本（含無法判斷：bound 為真）、上次用的工作區
+    使用版本沒有被搬走（moved 為假）、有現役、assets.rollback_target 有目標 → info；否則 None（不出現，不是停用）。
+    gate＝用目前的判斷規則看目標能不能啟用（activation.describe；只寫、不擋，規格 §11 D3）。"""
+    from health_index.deploy import activation
+    if p["deleted"] or bound or moved or cur is None:
+        return None
+    target = rollback_target(models, cur)
+    frm = next((m for m in models if m["id"] == cur), None)
+    if target is None or frm is None:
+        return None
+    to = target["version"]
+    cols, w = _version_columns(target)
+    tail = "；退回不重新檢查這一點（恢復的是先前核可過的狀態）。"
+    if criteria is None:
+        gate = f"判斷規則設定讀不到，無法用目前的規則檢查 v{to}" + tail
+    else:
+        view = activation.describe(target.get("acceptance"), criteria)
+        if view["allowed"] and view.get("unverified"):
+            gate = f"用目前的判斷規則看，v{to} 可以啟用（{activation.PERFORMANCE_UNVERIFIED}）" + tail
+        elif view["allowed"]:
+            gate = f"用目前的判斷規則看，v{to} 可以啟用" + tail
+        else:
+            why = "；".join(b["reason"].rstrip("。") for b in activation.hard_blockers(view["blockers"]))
+            gate = f"用目前的判斷規則看，v{to} 不能啟用（{why}）" + tail
+    newer_pending = sorted(m["version"] for m in models if m.get("pending_activation") and not m["deleted"]
+                           and target["version"] < m["version"] < frm["version"])
+    return {"pid": p["id"], "from": {"id": frm["id"], "version": frm["version"]},
+            "to": {"id": target["id"], "version": to, "n_params": None if cols is None else len(cols), "window": w,
+                   "unverified": activation.is_unverified(target)},
+            "live": live, "gate": gate, "newer_pending": newer_pending}
 
 
 def _version_state(m, cur, cur_rec, bound, criteria):
@@ -3787,7 +3904,7 @@ app.clientside_callback(_BUSY_JS, [Output("pg-controls", "className"), Output("u
 _PREFILL_KEYS = {"activate-actor": {"mid": ALL, "where": ALL}, "policy-actor": {"key": ALL},
                  "policy-line-actor": {"key": ALL}, "src-actor": {"pid": ALL, "where": ALL},
                  "src-rebase-actor": {"pid": ALL, "where": ALL}, "del-proc-actor": {"pid": ALL},
-                 "restore-proc-actor": {"pid": ALL}}
+                 "restore-proc-actor": {"pid": ALL}, "rollback-actor": {"pid": ALL}}
 assert set(_PREFILL_KEYS) == set(wb.PREFILL_PATTERN)
 
 
@@ -3857,6 +3974,11 @@ app.clientside_callback(_label_js("    return [L(actor, '移除「' + (tpl || {}
                         Output({"type": "del-proc", "pid": MATCH}, "disabled"),
                         Input({"type": "del-proc-actor", "pid": MATCH}, "value"),
                         State({"type": "del-proc-label", "pid": MATCH}, "data"), prevent_initial_call=True)
+app.clientside_callback(_label_js("    return [L(actor, (tpl || {}).action || ''), " + _NO_NAME + "];"),  # A7：退回
+                        Output({"type": "rollback-model", "pid": MATCH}, "children"),
+                        Output({"type": "rollback-model", "pid": MATCH}, "disabled"),
+                        Input({"type": "rollback-actor", "pid": MATCH}, "value"),
+                        State({"type": "rollback-label", "pid": MATCH}, "data"), prevent_initial_call=True)
 app.clientside_callback(_label_js("    return L(actor, (tpl || {}).action || '');"),
                         Output({"type": "activate-model", "mid": MATCH, "where": MATCH}, "children"),
                         Input({"type": "activate-actor", "mid": MATCH, "where": MATCH}, "value"),

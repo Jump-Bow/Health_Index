@@ -280,7 +280,9 @@ def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = Fa
     ``opening``＝寫在這個 epoch **新開**的待辦第一筆歷程（P1-M3 主代理修正，程式審查 minor）：新開的案本身就是改設定
     後才開的，不能寫「不回溯開新案／併入原待辦，不另開」——只說變了什麼，以及為什麼開這件。
     ``mode="stream"``（批次 6）：即時評分不重評已評過的資料，只從之後的新資料起用新設定（主代理裁定：連續計數用新設定
-    從前 k−1 段重算），說法與整段重算的 static 不同。"""
+    從前 k−1 段重算），說法與整段重算的 static 不同。
+    A7：退回（``_changes`` 標 ``rollback``：登錄模型換到較舊的版本）寫「改回較舊的 vX」，不寫成「新版本」；也不寫
+    「已刪除」（版本號變小也可能是登錄檔從備份還原，這裡查不到；刪除由版本時間軸交代，規格 §11 D1）。"""
     live = mode == "stream"
     texts = []
     for ch in changes:
@@ -291,6 +293,12 @@ def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = Fa
                     "：已用新門檻重新評分；改門檻前已判過的時段維持原待辦，不回溯開新案")
             texts.append(f"本線停機門檻於 {when} 由 {float(ch['from']):g} 改為 {float(ch['to']):g} 分鐘"
                          + (f"（{src}）" if src else "") + ("" if opening else tail))
+        elif ch["item"] == "model" and ch.get("rollback"):
+            head = f"{_short(at)} 起改回較舊的 {ch['to']} 評分（原 {ch['from']}）"
+            tail = (f"：之後的新資料用 {ch['to']} 評分（連續超標次數用 {ch['to']} 從前幾段重算），已評過的時段不重算；"
+                    "同一段異常併入原待辦，不另開" if live else
+                    f"：已用 {ch['to']} 把這份資料整份重新評分；同一段資料若仍異常，併入原待辦，不另開")
+            texts.append(head + ("" if opening else tail))
         elif ch["item"] == "model":
             tail = ("：之後的新資料用新版本評分（連續超標次數用新版本從前幾段重算）；同一段異常併入原待辦，不另開" if live else
                     "：同一段資料若仍異常，併入原待辦，不另開")
@@ -316,9 +324,13 @@ def _changes(old: dict, new: dict) -> list[dict]:
     out = []
     if old.get("mode") != new.get("mode"):
         out.append({"item": "mode", "from": old.get("mode"), "to": new.get("mode")})
-    if (old.get("model") or {}).get("id") != (new.get("model") or {}).get("id") and new.get("model"):
-        out.append({"item": "model", "from": (old.get("model") or {}).get("label") or "（無）",
-                    "to": new["model"].get("label")})
+    om, nm = old.get("model") or {}, new.get("model") or {}
+    if om.get("id") != nm.get("id") and new.get("model"):
+        item = {"item": "model", "from": om.get("label") or "（無）", "to": nm.get("label")}
+        if (om.get("kind", "model") == nm.get("kind", "model") == "model" and om.get("version") is not None
+                and nm.get("version") is not None and int(nm["version"]) < int(om["version"])):
+            item["rollback"] = True  # A7：登錄模型換到較舊的版本（退回；或登錄檔從備份還原成較舊的狀態）
+        out.append(item)
     if old.get("dataset") != new.get("dataset") and new.get("dataset"):
         out.append({"item": "dataset", "from": old.get("dataset"), "to": new.get("dataset")})
     ow, nw = old.get("workspace") or {}, new.get("workspace") or {}

@@ -149,6 +149,14 @@ def _dynamic_views(tmp_path, actor):
         "source_api_bound": ds.source_card(_source_info(True, tmp_path, api=True), where="fleet", actor=actor),
         "settings": wb.settings_list([(p, {"version": 1}), (removed, None)], actor=actor, open_counts={"A": 2}),
         "restore": ui._restore_box("R", actor),
+        # 期望值改變（A7）：使用者 10/14 16:26 加「退回上一個啟用過的版本」，會刪除現役、改變監看用的模型，屬 UI-G1 §1.3
+        # 危險動作（沒有其他關卡 → 兩步紅框）；姓名欄要帶入目前使用者、理由欄不帶入
+        "rollback": wb.rollback_panel({"pid": "A", "from": {"id": "A__v2", "version": 2},
+                                       "to": {"id": "A__v1", "version": 1, "n_params": 3, "window": 30,
+                                              "unverified": False},
+                                       "live": False,
+                                       "gate": "用目前的判斷規則看，v1 可以啟用；退回不重新檢查這一點（恢復的是先前核可過的狀態）。",
+                                       "newer_pending": []}, actor=actor),
     }
 
 
@@ -185,12 +193,14 @@ def test_tn4_dynamic_forms_are_born_with_the_current_user(tmp_path):
     for kind, view in (("activate-actor", views["activation"]), ("policy-actor", views["policy"]),
                        ("policy-line-actor", views["policy"]), ("src-actor", views["source_unbound"]),
                        ("src-actor", views["source_bound"]), ("src-rebase-actor", views["source_bound"]),
-                       ("del-proc-actor", views["settings"]), ("restore-proc-actor", views["restore"])):
+                       ("del-proc-actor", views["settings"]), ("restore-proc-actor", views["restore"]),
+                       ("rollback-actor", views["rollback"])):  # 期望值改變（A7）：退回紅框的姓名欄
         fields = _by_type(view, kind)
         assert fields and all(f.value == "王小明" for f in fields), kind
     # 理由欄不帶入
     for kind, view in (("policy-reason", views["policy"]), ("src-reason", views["source_bound"]),
-                       ("del-proc-reason", views["settings"]), ("activate-note", views["activation"])):
+                       ("del-proc-reason", views["settings"]), ("activate-note", views["activation"]),
+                       ("rollback-reason", views["rollback"])):  # 期望值改變（A7）：退回的理由不帶入
         assert all(not getattr(f, "value", None) for f in _by_type(view, kind)), kind
 
 
@@ -566,7 +576,9 @@ def test_tk4_long_and_startup_computations_only_lock_their_own_tool():
 
 # ---------------------------------------------------------------- §1.3 危險動作
 
-_DANGER_TYPES = ("del-proc", "activate-model", "policy-line-reset", "policy-line-clear", "src-rebase")
+# 期望值改變（A7）：使用者 10/14 16:26 加「退回上一個啟用過的版本」（rollback-model），會刪除現役、改變監看用的模型，
+# 屬 UI-G1 §1.3 危險動作（沒有其他關卡 → 兩步紅框）
+_DANGER_TYPES = ("del-proc", "activate-model", "policy-line-reset", "policy-line-clear", "src-rebase", "rollback-model")
 
 
 def _danger_details(view, kind):
@@ -585,7 +597,9 @@ def test_td1_two_step_danger_actions_hide_the_final_button_and_name_the_actor(tm
     cases = (("del-proc", views["settings"], "1號反應器"), ("policy-line-clear", views["policy"], "舊線"),
              ("policy-line-reset", views["policy"], "這條線"), ("src-rebase", views["source_bound"], "重新開始收"),
              ("src-bind", views["source_bound"], "改綁"), ("src-bind", views["source_api_bound"], "最新版本"),
-             ("src-bind", views["source_unbound"], "綁定資料來源"), ("src-bind", views["source_api_unbound"], "綁定資料來源"))
+             ("src-bind", views["source_unbound"], "綁定資料來源"), ("src-bind", views["source_api_unbound"], "綁定資料來源"),
+             # 期望值改變（A7）：「退回上一個啟用過的版本」刪除現役、改變監看用的模型 → 兩步紅框、寫明以誰的名義退回哪一版
+             ("rollback-model", views["rollback"], "退回 v1"))
     for kind, view, target in cases:
         boxes = _danger_details(view, kind)
         assert boxes, kind

@@ -23,7 +23,7 @@ from ..interface import GRADE_LABEL, TIMESTAMP, Y_VALUE
 from ..y_health import YHealthIndex
 from .acceptance import acceptance_from_dataset
 from .alarms import build_alarm_event
-from .assets import AssetStore
+from .assets import AssetStore, RollbackStale, rollback_target
 from .bundle import build_bundle, load, save
 from .episodes import direction_of, incident_episodes
 from .events import _SEVERITY_RANK, IncidentStore, closed_by_text, history_lines, severity_of
@@ -1502,7 +1502,8 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     rec = store.record_build(process_id, path=f"{stem}.joblib", dataset=dataset, golden_range=m["golden_range"],
                              fingerprint_hi=m["fingerprint_hi"], has_y_health=m["has_y_health"],
                              acceptance=acc if acc.get("available") else None, by=by, at=at, activate=False,
-                             provenance=provenance)
+                             provenance=provenance, x_columns=list(bundle.x_columns),
+                             window=bundle.window)  # A7：版本表兩欄（＝上面 m 的兩鍵）
     if rec["version"] != version:  # fail-loud：版本 peek 與登錄不一致（registry 被並發改動）
         raise RuntimeError(f"版本不一致：peek v{version} vs 登錄 v{rec['version']}")
     gate = activation.describe(rec["acceptance"], activation.criteria_from_values(policy.get("values") or {}))
@@ -1543,6 +1544,79 @@ def activate_model_for_process(registry_path: str, models_dir: str, data_dir, mo
         storage.remember(ctx, storage.inspect(ctx))
     except OSError:
         pass  # 記錄失敗不影響啟用；下一次刷新首頁會再記
+    return rec
+
+
+def rollback_current_model(registry_path: str, models_dir: str, data_dir, process_id: str, *, from_id: str,
+                           to_id: str, by: str, reason: str, at: str, storage_ctx=None) -> dict:
+    """「退回上一個啟用過的版本」（A7）：與 activate_model_for_process 同等的包裝；按鈕只能呼叫這一個（不得接
+    demo.delete_model）。依序檢查，任何一項不符拋錯（ValueError／KeyError／OSError），登錄不變：
+    資料不見或損壞不寫、上次用的工作區使用版本沒有被搬走 → 沒有工作區使用版本（含無法判斷）→ 產線沒刪 → 畫面上的
+    現役與目標仍成立 → 目標模型檔存在、指紋重放相符，而且和登錄紀錄的指紋（與參數、窗長）相同 → 綁了資料來源的線，
+    目標和資料來源契約相符 → AssetStore.rollback_current（姓名、理由、再比一次 id、寫稽核）。回傳 {"from", "to"}。
+
+    退回不重跑啟用關卡（規格 §11 D3：恢復的是先前核可過的狀態；畫面照實寫目前規則看得結果）。"""
+    import sqlite3
+    from . import storage
+    from .ingest import SourceCatalog, SourceError
+    from .replay_workspace import ReplayWorkspace
+    ctx = storage_ctx or storage.StorageContext(
+        models_dir=str(models_dir), data_dir=str(data_dir), registry_path=str(registry_path),
+        incidents_path=os.path.join(str(models_dir), "incidents.json"))
+    st = storage.require_writable(ctx, "registry_write")
+    if process_id in st.lines:  # 上次用的工作區使用版本被搬走：自動監控對這條線報錯，退回等於沒生效（§11 D30）
+        raise ValueError(f"這條線上次使用的版本找不到，退回不會生效，這次沒有退回：{st.lines[process_id]}")
+    try:
+        head = ReplayWorkspace(data_dir).head(registry_path, process_id)
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        raise ValueError(f"這條線的使用版本無法判斷（{exc}），這次沒有退回；請到「資料管理 → 驗證與使用版本」處理。") from exc
+    if head:
+        raise ValueError("此製程已有工作區使用版本，退回不會改變首頁；要換版本請到「資料管理 → 驗證與使用版本」回退。")
+    store = AssetStore(registry_path)
+    p = store.get_process(process_id)
+    if p["deleted"]:
+        raise ValueError(f"「{p['display_name']}」已移除，不能退回。")
+    models = store.list_models(process_id, include_deleted=True)
+    cur_id = p["current_model_id"]
+    target = rollback_target(models, cur_id)
+    if target is None and cur_id == from_id:
+        raise ValueError("沒有可以退回的版本（要有另一個較舊、啟用過、還沒刪除的版本），這次沒有退回。")
+    m_cur = next((m for m in models if m["id"] == cur_id), None)
+    if cur_id != from_id or target is None or target["id"] != to_id:
+        def label(m):
+            return "（沒有）" if m is None else f"v{m['version']}"
+        raise RollbackStale(f"畫面上的版本已經不是目前的狀態（現役是 {label(m_cur)}，可以退回的是 {label(target)}），"
+                            "這次沒有退回；請重新整理這一頁再確認。")
+    try:
+        bundle = load(os.path.join(models_dir, target["path"]), verify=True)
+    except Exception as exc:  # noqa: BLE001 —— 不見、壞掉、指紋重放不符都是「不能退回」
+        raise ValueError(f"v{target['version']} 的模型檔不見或被換過，不能退回：{exc}") from exc
+    # 和登錄紀錄比（verify 只比模型檔自己存的指紋，換成另一個完好的模型檔照樣通過；啟用有同一缺口，屬既有問題不改）
+    window = int(getattr(bundle, "window", None) or bundle.config.drift_window)
+    if (round(float(bundle.fingerprint_hi), 4) != target["fingerprint_hi"]
+            or (target.get("x_columns") is not None and [str(c) for c in bundle.x_columns] != target["x_columns"])
+            or (target.get("window") is not None and window != target["window"])):
+        raise ValueError(f"v{target['version']} 的模型檔和登錄紀錄不符（可能被換過），不能退回。")
+    cat = SourceCatalog(data_dir)  # 資料來源契約（設計疑點 2，§11 D2）
+    try:
+        binding = cat.binding_for(_policy.line_ref(p))
+    except (SourceError, sqlite3.Error, OSError, ValueError) as exc:
+        raise ValueError(f"讀不到這條線的資料來源紀錄，無法確認退回後的版本和資料來源是否相符，這次沒有退回：{exc}") from exc
+    if binding is not None:
+        problems = cat.contract_problems(binding, bundle, target)  # columns=None：登錄模型與資料流同名
+        if problems:
+            p_cur = m_cur["version"] if m_cur is not None else "?"
+            raise ValueError(
+                f"退回後的 v{target['version']} 和這條線綁定的資料來源不相符，自動監控會停止評分，這次沒有退回："
+                f"{'；'.join(problems)}。這條線的資料來源是在 v{p_cur} 期間綁定或改綁的，只列了 v{p_cur} 的參數；"
+                "退回前沒辦法把少掉的參數加回去（改綁時列的是現役版本的參數）。請改走「重建一個含這些參數的版本並啟用」，"
+                "啟用後到產線頁「資料來源」按「儲存改綁這條線的資料來源」重新存一次。")
+    rec = store.rollback_current(process_id, expected_current_id=from_id, expected_target_id=to_id, by=by,
+                                 reason=reason, at=at)
+    try:
+        storage.remember(ctx, storage.inspect(ctx))
+    except OSError:
+        pass  # 記錄失敗不影響退回；下一次刷新首頁會再記
     return rec
 
 

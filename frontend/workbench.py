@@ -158,6 +158,34 @@ def _time_key(value):
     return (0, t.timestamp())
 
 
+def version_golden_cell(m):
+    """版本表「golden」格（A7）：自家資料寫建模時選的正常基準段（TF-2 存的 provenance.baseline_span，列號與精靈
+    第②關「進階：自選連續區間」同一套），訓練用的列不同時括號附上；示範資料與沒有 baseline_span 的舊紀錄只有
+    golden_range（＝訓練用的列，前後各半時只有前半），照實標「訓練用的列」，不猜當時選的段。"""
+    span = ((m.get("provenance") or {}).get("baseline_span") or {}).get("rows")
+    g = m.get("golden_range")
+    if span:
+        s, e = int(span[0]), int(span[1])
+        extra = f"（訓練用 [{int(g[0])}, {int(g[1])}]）" if g and [int(g[0]), int(g[1])] != [s, e] else ""
+        return f"選段 [{s}:{e}]{extra}"
+    return f"訓練用的列 [{int(g[0])}, {int(g[1])}]" if g else "讀不到"
+
+
+def version_params_cell(columns):
+    """版本表「監控參數」欄（A7）：依模型的參數順序；6 個以內直接列，多於 6 個收合（摘要列前 3 個）；None＝讀不到。"""
+    if columns is None:
+        return "讀不到"
+    cols = [str(c) for c in columns]
+    if len(cols) <= 6:
+        return f"{len(cols)} 個：" + "、".join(cols)
+    return html.Details([html.Summary(f"{len(cols)} 個：{'、'.join(cols[:3])}…（展開）"), html.Div("、".join(cols))])
+
+
+def version_window_cell(window):
+    """版本表「每窗資料筆數」欄（A7；與精靈第③關的標籤同名，等料第 2 步照填）；None＝讀不到。"""
+    return "讀不到" if window is None else f"{int(window)} 筆"
+
+
 def version_timeline(models, bindings, *, current_model_id, head_binding_id, audit=()):
     """模型版本 v 與工作區版本 rN 排成一條（依實際時間；同時間 v 在 r 前，r 依版本號）。回傳列：
     ``{at, when, kind（model／binding）, text, who, detail, current}``。
@@ -169,6 +197,8 @@ def version_timeline(models, bindings, *, current_model_id, head_binding_id, aud
     - ``bindings=None``＝工作區紀錄讀不到：只列 v（畫面由 ``version_timeline_view`` 寫明讀不到，不當成沒有）。
     - 目前使用：有 ``head_binding_id`` → 那一筆 r；否則 ``current_model_id`` 的啟用列（沒有啟用時間就是它的建立列）；兩者
       都沒有（例如使用版本無法判斷）→ 一列都不標。
+    - A7：退回（稽核 ``rollback_model``）寫成一列「退回 vX 為現役（刪除 vY）」，那次刪除不另寫「已刪除」；退回後的現役標在
+      最後一次退回到它的那一列。
     """
     from health_index.deploy.replay_workspace import evidence_label
     rows = []
@@ -178,9 +208,14 @@ def version_timeline(models, bindings, *, current_model_id, head_binding_id, aud
                      "detail": str(detail or ""), "key": key, "order": order, "current": False})
 
     deleted_at = {}
+    rolled = {}
     for a in audit or ():
         if a.get("action") == "delete_model" and a.get("model_id"):
             deleted_at[a["model_id"]] = a.get("at")
+        elif a.get("action") == "rollback_model" and a.get("model_id"):  # A7
+            rolled[a["model_id"]] = a
+            deleted_at[a["model_id"]] = a.get("at")
+    versions = {m.get("id"): m.get("version") for m in models or []}
     for m in models or []:
         n = m.get("version")
         if m.get("pending_activation") or m.get("activated_at"):
@@ -194,7 +229,13 @@ def version_timeline(models, bindings, *, current_model_id, head_binding_id, aud
             note = m.get("activation_note")
             add(m["activated_at"], "model", f"啟用 v{n} 為現役{tag}", m.get("activated_by"),
                 f"理由：{note}" if note else "", key=("activated", m.get("id")), order=1)
-        if m.get("deleted"):
+        if m.get("deleted") and m.get("id") in rolled:  # A7：退回刪的寫成一列「退回 vX 為現役（刪除 vY）」
+            r = rolled[m["id"]]
+            to_ver = versions.get(r.get("to_model_id"))
+            text = (f"退回 v{to_ver} 為現役（刪除 v{n}）" if to_ver is not None else f"退回上一個版本為現役（刪除 v{n}）")
+            add(r.get("at"), "model", text, r.get("actor"), f"理由：{r['reason']}" if r.get("reason") else "",
+                key=("rollback_to", r.get("to_model_id")), order=2)
+        elif m.get("deleted"):
             add(deleted_at.get(m.get("id")), "model", f"v{n} 已刪除", order=2)
     revisions = {b.get("id"): b.get("revision") for b in bindings or []}
     for b in bindings or []:
@@ -218,11 +259,11 @@ def version_timeline(models, bindings, *, current_model_id, head_binding_id, aud
     if head_binding_id:
         want = [("binding", head_binding_id)]
     elif current_model_id:
-        want = [("activated", current_model_id), ("created", current_model_id)]
+        want = [("rollback_to", current_model_id), ("activated", current_model_id), ("created", current_model_id)]
     else:
         want = []
-    for key in want:
-        hit = next((x for x in rows if x["key"] == key), None)
+    for key in want:  # 退回列取時間最晚的那一列（rows 已依時間排序，從後往前找）
+        hit = next((x for x in (reversed(rows) if key[0] == "rollback_to" else rows) if x["key"] == key), None)
         if hit is not None:
             hit["current"] = True
             break
@@ -264,13 +305,15 @@ def version_timeline_view(rows, *, bindings_error=None, head_unresolved=False):
                      table if rows else html.P("還沒有任何版本紀錄。", className="pg-help")])
 
 
-def lifecycle_steps(pid, *, models, current_model_id, head, activatable=None):
+def lifecycle_steps(pid, *, models, current_model_id, head, activatable=None, revert=None):
     """步驟條「這條線的模型怎麼更新」（L4，§2.7；第一版不算次數）：五步，每顆按鈕 id ``{"type":"ui-step","pid","step"}``
     （demo_app._open_step 帶這條線過去）。另外只寫從紀錄判斷得出的兩種狀態：有待啟用版本 vN（比現役新、未刪除）、目前使用
     工作區版本 rN。head：None＝沒有工作區使用版本；``{"unresolved": 原因}``＝無法判斷（寫無法判斷，不寫成沒有）。
     activatable：``{模型 id: 能不能啟用}``，取自版本表「啟用」欄的同一個判斷（demo_app 讀版本表算好的結果，這裡不另算
     規則）；「⑤」的按鈕依它寫「去啟用 vN」或「看 vN 為什麼還不能啟用」，沒給（判斷不到）寫中性的「看待啟用的 vN」。
     沒有現役模型、也沒有工作區使用版本的線沒有原模型或報告可以驗證：「④」不給按鈕、寫原因。
+    revert（A7）：``{"to": 版本號}``＝版本表上方有「退回上一個啟用過的版本」（demo_app 用退回區同一個判斷傳進來，這裡
+    不另算；None＝不提供）→「⑤」加「去退回 vN」（只捲到退回區、不塗紅）。
     回傳 ``{"states": [...], "steps": [{key, label, buttons: [{text, id}], note}]}``。"""
     def btn(text, step):
         return {"text": text, "id": {"type": "ui-step", "pid": pid, "step": step}}
@@ -314,16 +357,22 @@ def lifecycle_steps(pid, *, models, current_model_id, head, activatable=None):
         n = int(top["version"])
         finish.append(btn(f"去啟用 v{n}" if ok else (f"看 v{n} 為什麼還不能啟用" if ok is False else f"看待啟用的 v{n}"),
                           "activate"))
+    if revert:
+        finish.append(btn(f"去退回 v{revert['to']}", "revert"))
     if bound or unresolved:
         finish.append(btn("去回退", "rollback"))
+    revert_note = (f"要改回上一個啟用過的 v{revert['to']}，用版本表上方的「退回上一個啟用過的版本」（紅框，要填姓名與理由）。"
+                   if revert else "")
     if pending and (bound or unresolved):
         note = "啟用在下方版本表（能不能啟用、原因寫在那一列）；這條線首頁用的是工作區版本，回退在資料管理「驗證與使用版本」。"
     elif pending:
-        note = "啟用在下方版本表（能不能啟用、原因寫在那一列）。"
+        note = "啟用在下方版本表（能不能啟用、原因寫在那一列）。" + revert_note
+    elif revert:
+        note = revert_note
     elif finish:
         note = "回退在資料管理「驗證與使用版本」。"
     else:
-        note = "目前沒有待啟用的版本，也沒有可以回退的工作區版本。"
+        note = "目前沒有待啟用的版本，也沒有可以回退的工作區版本或更早啟用過的版本。"
     steps.append({"key": "finish", "label": "⑤ 啟用或回退", "buttons": finish, "note": note})
     return {"states": states, "steps": steps}
 
@@ -488,7 +537,7 @@ USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶
 PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
                   "wiz-api-by", "dm-api-by")
 PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
-                   "del-proc-actor", "restore-proc-actor")
+                   "del-proc-actor", "restore-proc-actor", "rollback-actor")
 
 
 def current_user_box():
@@ -2145,7 +2194,9 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
     if allowed:  # G1 §1.3：後果寫在按鈕正上方
         parts.append(html.Div(f"按下後，首頁、產線頁與自動監控改用 v{m['version']}"
                               + (f"，各處標「{act.PERFORMANCE_UNVERIFIED}」" if unverified else "")
-                              + "；畫面上沒有一鍵改回舊版本。", className="pg-danger-consequence"))
+                              + (f"；之後要改回 v{current['version']}，到產線頁「模型與版本」分頁按「退回上一個啟用過的版本」"
+                                 f"（v{m['version']} 會被標成已刪除）。" if current is not None else "。"),
+                              className="pg-danger-consequence"))
     parts.append(html.Div([
         ack,
         dcc.Input(id={"type": "activate-actor", **key}, type="text", value=actor or "", disabled=not allowed,
@@ -2159,6 +2210,41 @@ def activation_panel(m, *, current=None, criteria=None, policy_error=None, bound
         danger_button(action, {"type": "activate-model", **key}, actor, disabled=not allowed or unverified)],
         className="pg-actions"))
     return html.Div(parts, className="pg-activation")
+
+
+def rollback_panel(info, *, actor=None):
+    """「退回上一個啟用過的版本」兩步紅框（A7；UI-G1 §1.3：沒有其他關卡 → danger_action）。info 由 demo_app
+    ``_rollback_info`` 算好：{pid, from: {id, version}, to: {id, version, n_params, window, unverified}, live, gate,
+    newer_pending: [版本號…]}；這裡只組字，不讀登錄。後果與按鈕只用 info 的值：按下去刪的、退到的必須是畫面寫的那兩個
+    （callback 不得重新查「最新的上一版」換掉）。"""
+    pid, frm, to = info["pid"], info["from"], info["to"]
+    n, w = to.get("n_params"), to.get("window")
+    how = PERFORMANCE_UNVERIFIED if to.get("unverified") else "一般啟用"
+    spec = (f"監控 {n} 個參數、每窗 {w} 筆、{how}" if n is not None and w is not None
+            else f"監控參數與每窗資料筆數讀不到、{how}")
+    parts = [f"按下後，現役 v{frm['version']} 會被標成已刪除（模型檔與紀錄保留、歷史看得到，但不能再啟用；之後要再用只能"
+             f"重建），首頁、產線頁與自動監控改用 v{to['version']}（{spec}）。"]
+    if info.get("live"):
+        parts.append(f"自動監控下一輪起，之後的新資料用 v{to['version']} 評分，已評過的時段不重算、維持原判。")
+    else:
+        parts.append(f"自動監控下一輪起用 v{to['version']} 把這份資料整份重新評分，之前評過分的時段維持原待辦。")
+    if info.get("gate"):
+        parts.append(str(info["gate"]))
+    newer = info.get("newer_pending") or []
+    if newer:
+        parts.append(f"退回後，待啟用的 {'、'.join(f'v{x}' for x in newer)} 比 v{to['version']} 新，可以按啟用"
+                     "（仍要通過啟用條件）。")
+    parts.append("中間若還啟用過別的版本，要一版一版退。")
+    action = f"退回 v{to['version']}"
+    body = [dcc.Input(id={"type": "rollback-actor", "pid": pid}, type="text", value=actor or "",
+                      placeholder="姓名／工號（必填）"),
+            dcc.Input(id={"type": "rollback-reason", "pid": pid}, type="text",
+                      placeholder="理由（必填，例如：PI310 已修好，值恢復變動）", style={"width": "320px"}),
+            dcc.Store(id={"type": "rollback-label", "pid": pid},
+                      data={"action": action, "from_id": frm["id"], "to_id": to["id"]}),
+            danger_button(action, {"type": "rollback-model", "pid": pid}, actor)]
+    return html.Div(danger_action(f"退回上一個啟用過的版本（v{to['version']}）…", "".join(parts), body),
+                    id="hist-revert", className="pg-row-menu")
 
 
 def version_cells(a):
