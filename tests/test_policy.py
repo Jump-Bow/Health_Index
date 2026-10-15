@@ -95,8 +95,14 @@ def test_registry_is_extensible_for_step3_settings():
     # 期望值改變（第三步 3a）：原斷言「只有停機門檻」是第二步當時的範圍；使用者裁決第三步加入四項，
     # 仍要求「只有這五項」，多出未經裁決的規則或漏掉任何一項都應該紅。
     # 期望值改變（P1-M3，監控設計 §9.6）：加入「自動監控間隔」（決定首頁何時提醒停擺與每輪預算，不影響判斷）。
+    # 期望值改變（GAP-R1.1.1.2-a，A7 T-DQ9，使用者 10/14 Q2：卡值倍數放判斷規則設定、只能調大）：加入「卡值倍數」，
+    # 即時生效（改了自動監控從下一輪起用新值）、預設 2、2～20（調小會讓本來就常停住的儀表被誤判，不開放）。
     assert set(policy.SETTINGS) == {"stop_gap_minutes", "fwer_min_cal_windows", "fwer_max_seconds_per_window",
-                                    "acceptance_min_windows", "acceptance_alarm_count", "monitor_interval_minutes"}
+                                    "acceptance_min_windows", "acceptance_alarm_count", "monitor_interval_minutes",
+                                    "stuck_multiplier"}
+    spec = policy.SETTINGS["stuck_multiplier"]
+    assert (spec.scope, spec.default, spec.minimum, spec.maximum) == ("live", 2, 2, 20)
+    assert "暫定" in spec.help and "正常資料" in spec.help
 
 
 def test_settings_page_panel_explains_each_rule_and_requires_name_and_reason(tmp_path):
@@ -171,9 +177,13 @@ def test_step3_settings_defaults_ranges_scope(tmp_path):
     assert (s["fwer_min_cal_windows"].default, s["fwer_max_seconds_per_window"].default,
             s["acceptance_min_windows"].default, s["acceptance_alarm_count"].default) == (8, 2.0, 0, 2)
     # 期望值改變（P1-M3）：新增「自動監控間隔」，即時生效（live）；它不影響判斷，見 policy.OPS_KEYS。
+    # 期望值改變（A7，GAP-R1.1.1.2-a）：新增「卡值倍數」，即時生效（live；自動監控從下一輪起用新值），而且會影響評分結果
+    # （不在 OPS_KEYS：要列進「建模當時 vs 目前」的差異）。
     assert {k: v.scope for k, v in s.items()} == {
         "stop_gap_minutes": "live", "fwer_min_cal_windows": "model", "fwer_max_seconds_per_window": "model",
-        "acceptance_min_windows": "decision", "acceptance_alarm_count": "decision", "monitor_interval_minutes": "live"}
+        "acceptance_min_windows": "decision", "acceptance_alarm_count": "decision", "monitor_interval_minutes": "live",
+        "stuck_multiplier": "live"}
+    assert "stuck_multiplier" not in policy.OPS_KEYS
     for bad, match in (("3", "介於"), ("1.5", "整數")):
         with pytest.raises(ValueError, match=match):
             policy.update(tmp_path, "acceptance_alarm_count", bad, by="a", reason="r")

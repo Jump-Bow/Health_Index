@@ -18,6 +18,7 @@ import pandas as pd
 from ..health import HealthIndex
 from . import fwer_rule as _fwer_rule
 from . import policy as _policy
+from . import validity_context
 from .bundle import build_bundle, load
 from .data_workspace import (DataWorkspace, ISO_CLOCK, _digest, _json, _line_of, _now, score_snapshot, invalid_points,
                              rows_text)
@@ -391,12 +392,13 @@ class CandidateWorkspace(DataWorkspace):
             results, calibration = {}, {}
             ref = plan['reference']
             stop = self.stop_gap_for(_line_of(ref))  # 兩個模型用同一個停機門檻（原模型所屬那條線的值；P1-0）
+            vctx = validity_context.context(self.root, _line_of(ref))  # A7：卡值檢查（兩個模型各用自己的門檻）
             for name, bundle in [('reference', reference), ('candidate', model)]:
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter('always')
                     results[name] = score_snapshot(bundle, block, rec['mapping'], d, stop_gap_minutes=stop['value'],
                                                    stop_gap_source=stop['source'], line_name=ref.get('display_name'),
-                                                   pid=ref.get('process_id'))
+                                                   pid=ref.get('process_id'), validity=vctx, history=frame)
                 messages = [str(w.message) for w in caught]
                 if name == 'candidate': messages += candidate['calibration']['warnings']
                 calibration[name] = _calibration(bundle, messages)

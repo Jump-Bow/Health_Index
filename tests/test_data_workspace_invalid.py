@@ -25,8 +25,12 @@ def test_declared_sentinel_window_is_unknown_not_healthy(tmp_path):
     raw = fx3_frame()
     data, _ = normalize_frame(raw, spec())
     before = score_snapshot(bundle, data, spec(), declaration(), stop_gap_minutes=30)
-    assert before['points'][11]['raw_alarm'] is not None and before['points'][13]['raw_alarm'] is not None
-    assert 'invalid_inputs' not in before and 'invalid_inputs' not in before['points'][11]
+    # 期望值改變（A7，GAP-R1.1.1.2-a 評分前的卡值檢查，預設開）：沒宣告時，PRES 連續 5 筆都是 -9999 → 現在被卡值檢查
+    # 判成「卡值」而無法判讀（同一個值連續 5 筆，模型建模資料裡這一欄最長只停 1 筆）；這不是宣告的作用（宣告仍沒套用），
+    # 所以種類寫卡值、不是無效值。TEMP 只有一筆 99999（不連續）卡值檢查抓不到、照舊被當真值評分——宣告仍然必要。
+    assert before['points'][13]['raw_alarm'] is not None and 'invalid_inputs' not in before['points'][13]
+    assert before['points'][11]['raw_alarm'] is None and before['points'][11]['invalid_inputs']['PRES']['kind'] == 'stuck'
+    assert set(before['invalid_inputs']) == {'PRES'}
 
     data, summary = normalize_frame(raw, declared())
     assert summary['invalid_x'] == {'FEED': 0, 'TEMP': 1, 'PRES': 5}

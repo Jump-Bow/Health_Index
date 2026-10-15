@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlencode
 
 from dash import Output, ctx, dcc, html
 from dash.exceptions import MissingCallbackContextException
-from health_index.deploy import catalog, policy
+from health_index.deploy import catalog, policy, validity
 from health_index.deploy.activation import (ACTIVATE_UNVERIFIED, CAN_ACTIVATE_UNVERIFIED, EVIDENCE_FLAG,
                                             EVIDENCE_UNVERIFIED, PERFORMANCE_UNVERIFIED, UNVERIFIED_ACK_TEXT,
                                             UNVERIFIED_TAG, is_unverified)
@@ -1989,6 +1989,12 @@ def policy_diff_notes(diffs):
             out.append(html.Div(f"建模快照屬於另一條線（{other.get('display_name') or other.get('id')}，"
                                 f"建立於 {_record_time(other.get('created_at'))}），無法和這條線目前的停機門檻比較；"
                                 "要一致，請為這條線重新建模。", style={"fontSize": "12px", "color": AMBER}))
+        elif d["scope"] == "live" and d["key"] == "stuck_multiplier":  # A7：不能被說成停機門檻（Rule 12）
+            out.append(html.Div(f"驗收時卡值倍數是 {then:g} 倍，線上目前用 {now:g} 倍；驗收的無法判讀段數可能和線上不同。"
+                                "要一致，請重新建模。", style={"fontSize": "12px", "color": AMBER}))
+        elif d["scope"] == "live" and d["key"] != "stop_gap_minutes":
+            out.append(html.Div(f"驗收時{d['label']}是 {then:g}{unit}，線上目前用 {now:g}{unit}。",
+                                style={"fontSize": "12px", "color": AMBER}))
         elif d["scope"] == "live":
             when = SOURCE_ZH.get(d.get("then_source")) or "當時為全系統設定"
             now_where = f"（{SOURCE_ZH[d['now_source']]}）" if d.get("now_source") in SOURCE_ZH else ""
@@ -2235,6 +2241,7 @@ def rollback_panel(info, *, actor=None):
         parts.append(f"退回後，待啟用的 {'、'.join(f'v{x}' for x in newer)} 比 v{to['version']} 新，可以按啟用"
                      "（仍要通過啟用條件）。")
     parts.append("中間若還啟用過別的版本，要一版一版退。")
+    parts.append("被排除的儀表如果還卡著，這條線會馬上又整條變灰。")  # A7 a（規格 §3.17-6）
     action = f"退回 v{to['version']}"
     body = [dcc.Input(id={"type": "rollback-actor", "pid": pid}, type="text", value=actor or "",
                       placeholder="姓名／工號（必填）"),
@@ -2245,6 +2252,31 @@ def rollback_panel(info, *, actor=None):
             danger_button(action, {"type": "rollback-model", "pid": pid}, actor)]
     return html.Div(danger_action(f"退回上一個啟用過的版本（v{to['version']}）…", "".join(parts), body),
                     id="hist-revert", className="pg-row-menu")
+
+
+def stuck_build_note(info):
+    """建模結果的卡值提醒（A7，設計 §3.5-I；只加字、不擋）：info＝``build_model_for_process`` 回傳 build 的 ``validity``
+    ＝{thresholds, n_train, sample_seconds}。正常資料裡停很久（最長停留超過訓練列的一成）的參數、完全沒有變過（不檢查）
+    的參數各一句；都沒有 → None。"""
+    if not info:
+        return None
+    cols = (info.get("thresholds") or {}).get("columns") or {}
+    n = int(info.get("n_train") or 0)
+    every = info.get("sample_seconds")
+    long = [(c, t) for c, t in cols.items() if not t.get("not_applicable") and t.get("longest") is not None
+            and t["longest"] > 0.1 * n]
+    flat = [c for c, t in cols.items() if t.get("not_applicable")]
+    if not long and not flat:
+        return None
+    lines = []
+    if long:
+        each = "；".join(f"{c} 最長停 {t['longest']} 筆"
+                        + (f"（{validity.duration_text(t['longest'] * float(every))}）" if every else "")
+                        + f"，卡值門檻是 {t['k']} 筆" for c, t in long)
+        lines.append(html.Div(f"這幾個參數在建模用的正常資料裡停很久：{each}。若那段期間其實是儀表卡住，請換一段正常基準段重建。"))
+    if flat:
+        lines.append(html.Div(f"{'、'.join(flat)} 在建模用的正常資料裡完全沒有變過，不檢查卡值。"))
+    return html.Div(lines, className="pg-help")
 
 
 def version_cells(a):
@@ -2423,7 +2455,9 @@ def overview(data, search="", status="all", *, summary=True):
             primary = button("完成監控設定", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
         elif a.get("stop_gap_conflict"):  # P1-0 收尾複驗：要做的事是改這條線的門檻，主按鈕就是它，不再推去查資料
             primary = stop_gap_button(pid, "home", primary=True)
-        elif state == "stale" or outage:  # P1-M6：看產線頁最後的分數與收資料狀態；停送：產線頁最上面就寫停送原因
+        elif state == "stale" or outage or a.get("data_quality"):
+            # P1-M6：看產線頁最後的分數與收資料狀態；停送：產線頁最上面就寫停送原因；A7：卡值、資料來源凍結 → 產線頁
+            # 「儀表問題紀錄」（不是監控設定：要找的是儀電或資料來源，不是模型）
             primary = button("查看製程", {"type": "ui-line", "pid": pid}, primary=True)
         else:
             primary = button("檢查資料與模型", {"type": "ui-config", "pid": pid, "source": "home"}, primary=True)
@@ -2455,11 +2489,14 @@ def overview(data, search="", status="all", *, summary=True):
                  hi3(a["health"]) if a.get("health") is not None else "尚無有效分數",
                  html.Div([_pending_next_step(pv) if pv else STOP_GAP_NEXT_STEP if conflict
                            else _monitor.outage_text(outage, kind="next_step") if outage
+                           else validity.quality_text(a["data_quality"], kind="next_step") if a.get("data_quality")
                            else next_steps.get(state, "確認資料"), *version_cells(a),
                            html.Small(f"資料末窗 {shown_time(a.get('evidence_time')) or '未提供時間戳'}")
                            if a.get('workspace_revision') is not None or a.get('evidence_time') else None,
                            html.Small(a['workspace_error']) if a.get('workspace_error') else None,
                            html.Small(_monitor.outage_text(outage, kind="reason", fmt=shown_time)) if outage else
+                           html.Small(validity.quality_text(a["data_quality"], kind="reason", fmt=shown_time))
+                           if a.get("data_quality") else
                            html.Small(a['unavailable_reason']) if a.get('unavailable_reason') else None,
                            html.Small(f"停機門檻 {stop_gap_label(a['stop_gap_minutes'], 'line')}")
                            if a.get("stop_gap_source") == "line" else None, *monitor_line_notes(a.get("monitor_line"))]),

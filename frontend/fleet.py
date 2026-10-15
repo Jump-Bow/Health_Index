@@ -18,6 +18,8 @@ import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from health_index.deploy import demo
+from health_index.deploy.activation import ACTIVATE_UNVERIFIED as _ACTIVATE_UNVERIFIED
+from health_index.deploy.activation import UNVERIFIED_ACK_TEXT as _UNVERIFIED_ACK_TEXT
 from health_index.deploy.activation import UNVERIFIED_TAG as _UNVERIFIED_TAG
 
 _OK, _BAD, _CONF, _ACCENT = "#23734d", "#b42332", "#1565c0", "#2457a7"
@@ -126,9 +128,11 @@ def line_detail_data(registry_path: str, models_dir: str, incidents_path: str, p
             gap, src = eff["value"], eff["source"]
         # P1-6（A2）：換線回來判定的證據等級用這個模型紀錄的驗收紀錄與啟用方式（查不到＝None＝未驗證，保守）
         rec = next((m for m in history.get("models") or [] if m.get("id") == asset.get("current_model_id")), None) or {}
+        from health_index.deploy import validity_context
         tl = demo.score_timeline(asset["bundle_path"], asset["dataset"], window=None, max_windows=max_windows,
                                  stop_gap_minutes=gap, stop_gap_source=src, line_name=asset.get("display_name"),
-                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
+                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
+                                 validity=validity_context.context(workspace_dir, None))
         realtime = {"points": tl["points"], "n_alarms": tl["n_alarms"], "window": tl["window"],
                     "has_y_mapping": tl["has_y_mapping"], "product": tl["product"],
                     "n_quality_alarms": tl.get("n_quality_alarms", 0),
@@ -183,7 +187,8 @@ def line_bundle(registry_path, models_dir, workspace_dir, process_id) -> dict | 
 # （updated_at、last.at、last.run_id、last.ingest_run_id）、本輪收資料統計（source）、本輪待辦計數（incidents、report）、
 # 延後說明（deferred.at）不算：否則排程一開，沒有新資料摘要也每輪重畫。新待辦由簽名的 incidents 一節反映。
 _MONITOR_SIG_KEYS = ("mode", "epoch_id", "epoch", "light", "scoring", "scored_until_ts", "data_until_ts", "newest_data_ts",
-                     "n_windows", "backlog_windows", "interrupted_alarms", "notices", "stop_gap", "workspace")
+                     "n_windows", "backlog_windows", "interrupted_alarms", "notices", "stop_gap", "workspace",
+                     "quality")  # A7：儀表問題紀錄變了產線頁才重畫
 
 
 def _monitor_signature(rec: dict, interval) -> dict:
@@ -793,10 +798,188 @@ def detail_panel(detail: dict, *, source_result=None, actor=None) -> html.Div:
         _section("目前狀態" if deferred else "歷史健康趨勢",
                  _realtime_view(detail["realtime"], **_reentry_flags(detail["model_info"]), **_reentry_todo_args(detail))),
         _section("告警紀錄與偏移線索", _alarm_history_view(detail["alarms"])),
+        quality_section(detail),
         _source_section(detail, source_result, actor),
         html.Details([html.Summary("查看使用的模型與建立資訊"), _model_info_view(detail["model_info"])], className="pg-optional-tools"),
     ], style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",
               "background": "#fff", "marginTop": "8px"})
+
+
+_QUALITY_GRAY = ("這些時段因為儀表的值不能用而無法判讀：不評分、不算健康也不算告警、不開待辦、不算進誤報率。一支儀表的值"
+                 "不能用時，整段都無法判讀（2026-10-14 的決定），所以一支儀表卡住或故障期間，這條線整條看不到。")
+_VALVE_NOTE = ("控制閥開度、控制器輸出被製程推到全開或全關並停在那裡時（正常資料裡沒出現過），也會被判成卡值，整條線變灰、"
+               "指名這支儀表。儀電確認儀表正常時，請製程工程師查製程——這時候製程可能正在出事，而這條線沒有在監看。")
+
+
+def _when(value):
+    import pandas as pd
+    try:
+        t = pd.Timestamp(value)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(t):
+        return None
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def _overlapping_alarm(item: dict, alarms: list):
+    """與這筆紀錄期間重疊、還沒解除的持續告警（不是品質種類）的開始時間；沒有 → None（只加註，不改開案規則）。"""
+    import pandas as pd
+    now = pd.Timestamp.now(tz="UTC")
+    lo = _when(item.get("since_ts"))
+    hi = now if item.get("ongoing") else _when(item.get("end_ts"))
+    if lo is None or hi is None:
+        return None
+    for a in alarms or []:
+        ep = a.get("episode") or {}
+        if a.get("kind") == "quality" or a.get("status") not in ("open", "ack") or ep.get("cleared_ts") is not None:
+            continue
+        a_lo = _when(ep.get("start_ts"))
+        a_hi = _when(ep.get("last_seen_ts")) or now
+        if a_lo is not None and a_lo <= hi and lo <= a_hi:
+            return ep.get("start_ts")
+    return None
+
+
+def _quality_rows(q: dict, alarms: list) -> html.Table:
+    from frontend import workbench as wb
+    from health_index.deploy import validity
+
+    def t(value, row=None):
+        return wb.shown_time(value) or (f"第 {row} 列" if row is not None else "未記錄")
+    rows = []
+    for it in q["items"]:
+        head = "" if it.get("since_exact") else "至少從 "
+        since = t(it.get("since_ts"), it.get("since_row"))
+        if it.get("ongoing"):
+            period = f"{head}{since}～（進行中）"
+        else:
+            period = f"{head}{since}～{t(it.get('end_ts'))}"
+            lo, hi = _when(it.get("since_ts")), _when(it.get("end_ts"))
+            if it.get("end_reason") != "not_monitored" and it.get("since_exact") and lo is not None and hi is not None:
+                period += f"（{validity.duration_text((hi - lo).total_seconds())}）"
+        notes = []
+        if it.get("kind") == "stuck" and it.get("value") is not None:
+            notes.append(f"同一個值 {validity.num(it['value'])}")
+        if it.get("end_reason") == "not_monitored":
+            notes.append(f"之後改用不含這支儀表的 {it.get('replaced_by') or '版本'}，沒有再檢查它（是否還卡著不知道）。")
+        started = _overlapping_alarm(it, alarms)
+        if started is not None:
+            notes.append(f"同期間還有沒解除的持續告警（{t(started)} 起），可能是這支儀表卡住前後的值造成的，請先確認儀表再處理"
+                         "那件待辦。")
+        rows.append(html.Tr([html.Td(it.get("column") or "（全部參數）"), html.Td(validity.KIND_ZH.get(it.get("kind"),
+                                                                                                   str(it.get("kind")))),
+                             html.Td(period), html.Td("；".join(notes))]))
+    return html.Table([html.Thead(html.Tr([html.Th(x) for x in ("儀表", "問題", "期間", "說明")])), html.Tbody(rows)],
+                      className="pg-evidence-table")
+
+
+def _waiting_text(live: bool) -> list:
+    """等料收合區（設計 §3.5-C a 批原文，2026-10-14 複審後修正＋稍後修訂；第 2、4 步照 a2 的版本表欄位與退回按鈕寫）。
+    按鈕、欄名、分頁名稱用畫面上的實際字面（T-DQ8 (3) 對照畫出來的元件核對）。"""
+    then = ("自動監控下一輪起，之後的新資料用它評分，已評過的時段不重算" if live else
+            "自動監控下一輪起用它把這份資料整份重新評分，之前評過分的時段維持原待辦")
+    return [
+        html.P([html.Strong("目前的做法"), "：一支儀表卡住時，含有卡住那幾筆的時段都無法判讀，所以這條線會整條暫停評分，首頁"
+                "顯示灰色「無法判斷」，直到這支儀表的值恢復變動、或改用不含它的版本為止。同一個值要連續超過門檻筆數才算卡住（各參數"
+                "要多久，見下方「卡值怎麼判斷」），在那之前照常評分。灰色是照實告訴大家「這段時間沒有在監看」，不會被當成健康，也不會"
+                "開新的製程待辦。"]),
+        html.P([html.Strong("代價"), "：儀表要等料或等維修的那幾天，這條線完全沒有監看。例如等料件 3 天＝這 3 天這條線沒有監看。"
+                "另外，儀表壞了但數字還在跳（不是卡住）時，系統看不出來，會照常評分，可能報成製程問題；確定要等料很久時，請照下面的"
+                "做法先建一個不含它的版本。"]),
+        html.P([html.Strong("要等很久時，可以先這樣頂著"), "（只適用於監控設定那一列有「重建基準」按鈕的線；版本寫「工作區 rN」的"
+                "線不適用，見下一段）："]),
+        html.Ol([
+            html.Li("在產線頁上方按「管理此製程的監控基準」，到監控設定頁這條線那一列按「重建基準」，進入建模精靈。"),
+            html.Li("第①關「監控的製程參數」預設是全部勾選（不是原版本的參數）：照「模型與版本」分頁版本表原版本那一列的「監控參數」"
+                    "勾，再取消勾選這支儀表（至少要留 2 個）。第②關的正常基準段建議和原版本同一段：同一列的「golden」欄寫「選段 [起:迄]」"
+                    "時（例如「選段 [120:720]」），那就是原版本建模時選的段，選「進階：自選連續區間」設成這個範圍（讀數「列 [起:迄]」對得"
+                    "上；括號裡的「訓練用」是系統拿前半建模的列，不用照填）；那一欄只寫「訓練用的列」時（示範資料或較早建的版本），那是"
+                    "建模實際用的列、不一定是當時選的整段，請找建模的人確認；原版本若是勾選生產批次建的，這個範圍會包含沒勾的批次，也請"
+                    "找建模的人確認。自家資料的線，第②關要重新勾確認並填核對人與依據。第③關「每窗資料筆數」填同一列的「每窗資料筆數」。"
+                    "第④關按「建立模型」。"),
+            html.Li("建好後在精靈下方（或「模型與版本」分頁版本表的「啟用」欄）按「把 vN 設為現役」（按鈕上會寫「以 您的名字 的名義…」；"
+                    f"自家資料的線是「把 vN {_ACTIVATE_UNVERIFIED}」，要先勾「{_UNVERIFIED_ACK_TEXT}」並填理由）。啟用後"
+                    "這條線恢復評分，只是不看這支儀表；新版本的驗收結果在「模型與版本」分頁。如果那裡寫「不能啟用」，照寫的原因處理；處理"
+                    "不了，這條線只能等儀表修好。"),
+            html.Li("儀表修好、值恢復變動之後，到「模型與版本」分頁，按「退回上一個啟用過的版本」：頂替用的版本會被標成已刪除（模型檔"
+                    "與紀錄保留、歷史看得到，但不能再啟用），現役改回上一個啟用過的版本——也就是原版本，參數、每窗資料筆數、驗收都是原來"
+                    f"的；{then}。按鈕上會寫要退回哪一版，最後的紅色按鈕寫「以 您的名字 的名義…」。中間若還啟用過別的版本，要一版一版退。"
+                    "儀表還卡著就退回，這條線會馬上又整條變灰。另一條路：照 1～3 再做一次，把這支儀表勾回來，建一個新版本並啟用（會重新"
+                    "驗收）。兩條路都沒做，這支儀表會一直被排除在監看之外。"),
+        ]),
+        html.P([html.Strong("按過資料管理「套用」的線"), "（包括原本用建模精靈建的；版本寫「工作區 rN」開頭，監控設定那一列的按鈕是"
+                "「驗證／更換／回退」）：候選模型會沿用原模型的全部參數，去不掉一支儀表；這種線目前只能等儀表修好。"]),
+        html.P([html.Strong("這是可以改的做法"), "：如果現場常常要等料好幾天，可以改成「去掉壞掉的儀表、其他儀表照常監看」（系統"
+                "拿同一段正常資料臨時建一個模型，標「效能未驗證」）。這要另外開發，也會改掉「一支儀表的值不能用時，整段無法判讀」的"
+                "規則（2026-10-14 的決定）；需要時請找系統負責人（系統負責人可查使用者選擇紀錄 R1.1.1.2-Q3：2026-10-14 選了「整條線"
+                "變灰」）。"]),
+    ]
+
+
+def _threshold_text(q: dict | None) -> list:
+    from frontend import workbench as wb  # noqa: F401（與其他節同一個字型樣式）
+    from health_index.deploy import validity
+    th = (q or {}).get("thresholds")
+    m = float((th or {}).get("multiplier") or (q or {}).get("multiplier") or validity.DEFAULT_MULTIPLIER)
+    head = html.P(f"一支儀表停在同一個值，連續的筆數超過『它在建模用的正常資料裡最長停過的 {m:g} 倍』、而且至少 5 筆，就算卡值；"
+                  "從那一筆起不用來評分。建模精靈把正常基準段切成前後兩半時，『建模用的正常資料』只有前半。所有參數同時停住，算資料"
+                  "來源凍結。建模用的資料和之後收的資料，小數位數要一樣：建模用全精度、之後收的檔只留 1～2 位小數時，變化慢的儀表會常常"
+                  "連續好幾筆相同，被誤判成卡值。各參數目前的門檻：")
+    if not th:
+        items = [html.Li("門檻要等自動監控下一次評分才看得到。")]
+    else:
+        every = (q or {}).get("sample_seconds")
+        items = []
+        for col, t in (th.get("columns") or {}).items():
+            if t.get("k") is None:
+                items.append(html.Li(f"{col}：建模用的正常資料裡完全沒有變過，無法分辨卡住或本來就不動，不檢查卡值"))
+                continue
+            dur = validity.duration_text(float(t["k"]) * float(every)) if every else None
+            items.append(html.Li(f"{col}：{t['k']} 筆（" + (f"{dur}；" if dur else "")
+                                 + f"建模用的正常資料裡最長停過 {t.get('longest')} 筆）"))
+    tail = html.P(f"5 筆與 {m:g} 倍都是暫定值；倍數可在「監控設定 → 判斷規則設定」調大。只看完全相同的數字，所以變化很小但每筆"
+                  "不同的值不算卡值。")
+    return [head, html.Ul(items), tail]
+
+
+def quality_section(detail: dict) -> html.Div:
+    """產線頁「儀表問題紀錄」（GAP-R1.1.1.2-a）：讀自動監控寫在線狀態的 quality 摘要（資料流＝最近 30 天的已存分數、
+    靜態線＝整份時間線），不在頁面重算；另有等料說明與門檻清單。"""
+    asset = detail.get("asset") or {}
+    body = asset.get("monitor_line") or {}
+    q = body.get("quality")
+    live = bool(asset.get("stream"))
+    applied = "workspace_view" in detail
+    parts: list = []
+    if applied and not live:
+        parts.append(html.P("這條線用資料管理套用的版本：因為儀表的值不能用而無法判讀的時段，寫在那份檢查報告裡（資料管理 →"
+                            "「驗證與使用版本」）。", className="pg-help"))
+    elif q is None:
+        parts.append(html.P("自動監控還沒有評過這條線，儀表問題紀錄要等自動監控評過才有（可以按下方「立即檢查這條線」，或等下"
+                            "一輪）。", className="pg-help"))
+    elif not q.get("items"):
+        parts.append(html.P(f"最近 {q.get('days')} 天沒有因為儀表的值不能用而無法判讀的時段（只檢查評分當時的版本監看的參數）。"
+                            if q.get("scope") == "stream" else
+                            "這份資料沒有因為儀表的值不能用而無法判讀的時段（只檢查目前版本監看的參數）。", className="pg-help"))
+    else:
+        parts.append(_quality_rows(q, detail.get("alarms") or []))
+        if q.get("more"):
+            parts.append(html.P(f"另有 {q['more']} 筆較早的紀錄沒有列出。", className="pg-help"))
+        parts.append(html.P(_QUALITY_GRAY, className="pg-help"))
+    stuck_now = any(it.get("ongoing") and it.get("kind") == "stuck" for it in ((q or {}).get("items") or []))
+    parts.append(html.Details([html.Summary("儀表其實正常、被誤判成卡值時怎麼辦"), html.Ol([
+        html.Li("到「監控設定 → 判斷規則設定」把「卡值倍數」調大：所有產線一起變，只讓本來就常停住的儀表更晚被判卡值（變化快的"
+                "儀表仍是 5 筆）。"),
+        html.Li("建一個不含這支儀表的版本（步驟與限制見下一個收合區「儀表卡住時，…」的第 1～4 步）：新版本可能只能以「效能未驗證」"
+                "啟用（首頁會標示）；儀表修好或確認之後，到「模型與版本」分頁按「退回上一個啟用過的版本」改回原版本（或再建一個含它"
+                "的版本並啟用），否則它會一直被排除在外。按過資料管理「套用」的線（監控設定那一列沒有「重建基準」、版本寫「工作區 rN」）"
+                "做不到這一步（候選模型沿用原模型的全部參數）。"),
+    ]), html.P(_VALVE_NOTE, className="pg-help")], open=stuck_now, className="pg-optional-tools"))
+    parts.append(html.Details([html.Summary("儀表卡住時，整條線為什麼變灰？等料、維修要很久怎麼辦"), *_waiting_text(live)],
+                              open=False, className="pg-optional-tools"))
+    parts.append(html.Details([html.Summary("卡值怎麼判斷"), *_threshold_text(q)], open=False, className="pg-optional-tools"))
+    return _section("儀表問題紀錄", html.Div(parts))
 
 
 def _workspace_deferred_panel(detail: dict, note, section) -> html.Div:
@@ -820,6 +1003,7 @@ def _workspace_deferred_panel(detail: dict, note, section) -> html.Div:
     parts.append(_section("告警紀錄與偏移線索", html.Div([
         _alarm_history_view(alarms),
         html.P(_WORKSPACE_ALARM_NOTE, className="pg-help") if alarms and not live else None])))
+    parts.append(quality_section(detail))  # A7：套用的線也有等料說明（沒綁來源時紀錄指到檢查報告）
     parts.append(section)
     return html.Div([x for x in parts if x is not None],
                     style={"border": "1px solid #e3e8ef", "borderRadius": "12px", "padding": "16px 18px",

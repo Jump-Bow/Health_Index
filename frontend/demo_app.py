@@ -2074,6 +2074,7 @@ def _build(_n, wp, wiz_name, name, gspec, grange, window, feats, feat_opts, crea
         html.Div(gap_note, style={"fontSize": "13px", "color": "#51607a"}) if gap_note else None,
         anon_note,
         own_notice,
+        wb.stuck_build_note(m.get("validity")),  # A7（設計 §3.5-I）：卡值提醒（只加字、不擋）
         html.Div("這個模型好不好：", style={"fontSize": "13px", "fontWeight": 500, "marginTop": "6px"}),
         *_build_scorecard(acc, blocked=act_blocked, line=policy.line_ref(proc)),
         tech,
@@ -2421,6 +2422,12 @@ def _timeline_fig(pts, threshold):
     return fig
 
 
+def _validity_ctx():
+    """A7（GAP-R1.1.1.2-a）：卡值檢查的評分設定（判斷規則讀不到 → 往外丟 PolicyUnreadable，呼叫端照既有規則處理）。"""
+    from health_index.deploy import validity_context
+    return validity_context.context(_DATA_DIR, None)
+
+
 def _bundle_stop_gap(bundle):
     """異常證據與 CSV 用的停機門檻（P1-0 §3.3 #9–#10）：bundle 有 process_id → 這條線的值（登錄找不到 → ValueError，
     不猜成全系統值）；沒有 process_id（直接呼叫或舊狀態）→ 全系統預設並標「未綁產線」（維持既有行為；不拿資料集名稱
@@ -2572,9 +2579,11 @@ def _run(screen, bundle, name, window):
         return wb.notice("無法判斷這條線的停機門檻", str(exc), "unknown"), go.Figure(), go.Figure(), []
     rec = _bundle_model(bundle) or {}  # P1-6（A2）：所選模型紀錄（含待啟用版本）的驗收證據；查不到＝未驗證（保守）
     try:
+        vctx = _validity_ctx()
         tl = demo.score_timeline(bundle["bundle_path"], name, window=None,  # A20：用 bundle.window 單一真相（非精靈輸入）
                                  stop_gap_minutes=sg["value"], stop_gap_source=sg["source"], line_name=sg["line_name"],
-                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
+                                 acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
+                                 validity=vctx)
     except Exception as e:
         return html.Span(f"❌ 模擬失敗：{e}", style={"color": _BAD}), go.Figure(), go.Figure(), []
     tl["stop_gap_unbound"] = sg["unbound"]
@@ -2594,7 +2603,7 @@ def _run(screen, bundle, name, window):
     tag_map = demo.tag_map_for(_MODELS_DIR, name)  # 肇因也顯 DCS 位號（紅隊現場工程師）
 
     def _detail(p):
-        return demo.incident_detail(bundle["bundle_path"], name, p["start"], p["end"], tag_map=tag_map)
+        return demo.incident_detail(bundle["bundle_path"], name, p["start"], p["end"], tag_map=tag_map, validity=vctx)
     worst = min(all_alarmed, key=lambda p: p["health_index"]) if all_alarmed else None
     worst_top = _detail(worst)["top_cause"] if worst is not None else None  # 下鑽較慢：算完再確認使用版本
     if _workspace_head(bundle):  # 計算期間這條線剛被切到工作區版本：顯示新版本，不顯示舊模型的結果
@@ -2811,10 +2820,10 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
             data_name = _wsd.stream_dataset_name(live["stream_id"])
             d = demo.window_detail(os.path.join(root, model["path"]), data_name,
                                    start, end, tag_map=demo.tag_map_for(_MODELS_DIR, name),
-                                   feature_map=model.get("feature_map"))
+                                   feature_map=model.get("feature_map"), validity=_validity_ctx(), stored=live)
         else:
             d = demo.window_detail(bundle["bundle_path"], name, start, end,
-                                   tag_map=demo.tag_map_for(_MODELS_DIR, name))
+                                   tag_map=demo.tag_map_for(_MODELS_DIR, name), validity=_validity_ctx())
     except Exception as e:
         return html.Span(f"❌ 詳細指標載入失敗：{e}", style={"color": _BAD})
     if d.get("status") == "unavailable":
@@ -2989,7 +2998,8 @@ def _dl_timeline(_n, bundle, displayed=None):
     rec = _bundle_model(bundle) or {}  # P1-6（A2）：與異常證據同一份驗收證據，CSV 的 reentry_zh 才會與畫面相同
     tl = demo.score_timeline(bundle["bundle_path"], name, window=None, stop_gap_minutes=sg["value"],
                              stop_gap_source=sg["source"], line_name=sg["line_name"],
-                             acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"))
+                             acceptance=rec.get("acceptance"), activation_mode=rec.get("activation_mode"),
+                             validity=_validity_ctx())
     used = tl.get("stop_gap_minutes", sg["value"])  # 評分當下實際用的門檻與來源，逐列寫進 CSV（可追溯）
     label = f"{used:g} 分鐘（未綁產線，用全系統預設）" if sg["unbound"] else wb.stop_gap_label(used, sg["source"])
     return ({"content": demo.timeline_to_csv(tl.get("all_points", tl["points"]), stop_gap_minutes=used,
@@ -3801,9 +3811,11 @@ def _event_evidence_view(incident_id, where="events"):
             raise ValueError("找不到事件對應的模型版本，請先查看模型歷史。")
         dataset = (ev or {}).get("dataset") or p["dataset"]
         tag_map = demo.tag_map_for(_MODELS_DIR, dataset)
-        d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), dataset, *it["window"], tag_map=tag_map)
-        if d.get("status") == "unavailable":
-            return wb.notice("此窗目前無法判讀", str(d.get("reasons") or d.get("verdict")), "unknown")
+        d = demo.window_detail(os.path.join(_MODELS_DIR, m["path"]), dataset, *it["window"], tag_map=tag_map,
+                               validity=_validity_ctx())
+        # A7：依目前的卡值檢查這段無法判讀（升級前因卡值被報成製程偏移、已開的待辦正是這種案子）→ 不提早結束：照樣畫
+        # 開案時存的主因與一起偏的參數，加一個框說明（這次的排行是空的，不用）
+        unreadable = d.get("status") == "unavailable"
         direction = it.get("direction") or {}
         column = _trend_column(direction, tag_map)
         unit = wb.declared_unit(dataset, column)
@@ -3813,12 +3825,17 @@ def _event_evidence_view(incident_id, where="events"):
                           + ("。舊事件未保存模型版本，本次以現役模型重算。" if not version and ev is None
                              else "。使用這件待辦最嚴重時段對應的模型重算。")),
                 wb.instrument_card(it, unit=unit)]
+        if unreadable:
+            opened = wb.shown_time(it.get("opened_at")) if it.get("opened_at") else "較早"
+            body.insert(2, wb.notice("此窗依目前的卡值檢查無法判讀",
+                                     f"依目前的卡值檢查，這段無法判讀（{(d.get('verdict') or {}).get('reason')}）；這件待辦是 "
+                                     f"{opened} 依當時的規則開立的。下面是開案時存的內容；先確認儀表，再處理這件待辦。", "unknown"))
         if it.get("kind") == "quality":
             body.append(wb.quality_evidence(d.get("soft_sensor") or {}))
         else:
             body.append(_evidence_trend(dataset, direction, it.get("window"), column=column, unit=unit))
-        # 一起偏的參數：待辦存的那一份（開案時算的）；舊待辦沒存 → 用這次重算的排行
-        body.append(wb.contributor_table(it.get("top_contributors") or d.get("rbc_ranking") or []))
+        # 一起偏的參數：待辦存的那一份（開案時算的）；舊待辦沒存 → 用這次重算的排行（無法判讀時這次的排行是空的，不用）
+        body.append(wb.contributor_table(it.get("top_contributors") or ([] if unreadable else d.get("rbc_ranking")) or []))
         body.append(html.P("先核對資料有效性，再對照當時操作與檢驗紀錄。參數排序提供查核線索，不直接指定調整方向。",
                            className="pg-help"))
         body.append(_evidence_actions(it, where))

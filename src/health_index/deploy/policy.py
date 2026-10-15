@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from . import validity
 from .runner import atomic_json_write
 
 POLICY_FILE = 'policy.json'
@@ -100,6 +101,15 @@ SETTINGS: dict[str, Setting] = {
         help='自動監控每輪之間隔多久。這個值要和 Windows 工作排程器（或監控視窗）的設定一致——系統讀不到工作排程器。'
              '首頁超過 3 倍這個時間沒有完成一輪，就顯示「自動監控可能已停擺」（3 倍為暫定）；每輪最多用這個時間的一半'
              '評分，其餘的線下一輪優先處理。不影響任何告警判斷。'),
+    # GAP-R1.1.1.2-a（A7，使用者 10/14 Q2）：評分前的卡值檢查；預設值常數在 validity（被快取的評分路徑不讀設定檔）
+    'stuck_multiplier': Setting(
+        key='stuck_multiplier', label='卡值倍數', unit='倍', default=validity.DEFAULT_MULTIPLIER, minimum=2, maximum=20,
+        integer=False, scope='live',
+        help='一支儀表停在同一個值，連續的筆數超過它在模型建模用的正常資料裡最長停過的這個倍數（而且至少 5 筆），就當作卡值：'
+             '那幾筆不用來評分，含有它們的時段無法判讀並指名這支儀表。正常資料裡完全沒有變過的參數不檢查。'
+             '調大：本來就常停住的儀表（例如全開的閥）比較不會被誤判，但真的卡住時也比較晚發現；變化快的儀表仍是 5 筆。'
+             '2 是暫定值，之後用真實資料重校。改了以後，自動監控從下一輪起用新值（即時資料流已評過的時段不重算；'
+             '固定資料的線重新評分；畫面會註明改過）；資料管理已保存的報告不變，重新檢查才用新值。'),
 }
 # 只影響自動監控的排程與首頁提醒、不影響任何評分結果的設定：模型快照照記，但不列入「建模當時 vs 目前」的差異
 # （diff 的 live 說明是寫給停機門檻的，套到這裡會變成錯的話）。

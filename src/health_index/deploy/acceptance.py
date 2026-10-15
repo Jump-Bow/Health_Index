@@ -23,7 +23,7 @@ import warnings
 import numpy as np
 
 from ..health import HealthIndex
-from . import activation, fwer_rule
+from . import activation, fwer_rule, validity
 from .activation import fpr_lower95, fpr_upper95  # noqa: F401  （對外沿用 acceptance.fpr_upper95 的名稱）
 from .bundle import ModelBundle
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k
@@ -235,8 +235,9 @@ def _frame_source(X: np.ndarray, x_columns) -> FrameSource:
     return FrameSource(pd.DataFrame(np.asarray(X, dtype=float), columns=list(x_columns)), x_columns)
 
 
-def _y_holdout_fpr(bundle, G, y_holdout, golden_indices, y_available_rows, w, target_fpr):
-    """增量9 #3：Y 側在基準段後半的誤報率（新舊路徑共用同一段程式；內容與原本相同）。回 (y_fpr, y_fpr_ok)。"""
+def _y_holdout_fpr(bundle, G, y_holdout, golden_indices, y_available_rows, w, target_fpr, skip=None):
+    """增量9 #3：Y 側在基準段後半的誤報率（新舊路徑共用同一段程式；內容與原本相同）。回 (y_fpr, y_fpr_ok)。
+    skip（A7，設計 R-6）＝與 G 同長度的布林：某一段含被標成卡值等的列 → 跳過這一段（品質側不偷用被標的值）。"""
     y_fpr = y_fpr_ok = None
     yh = bundle.y_health
     if yh is not None and y_holdout is not None:
@@ -245,6 +246,8 @@ def _y_holdout_fpr(bundle, G, y_holdout, golden_indices, y_available_rows, w, ta
             flags = []
             starts = [i for s, e in _runs(golden_indices, len(G)) for i in range(s, e - w + 1, w)]
             for i in starts:
+                if skip is not None and bool(np.asarray(skip)[i:i + w].any()):
+                    continue
                 yw = yH[i : i + w]
                 if y_available_rows is not None:
                     cutoff = golden_indices[i + w - 1] if golden_indices is not None else i + w - 1
@@ -393,12 +396,14 @@ def acceptance_report(
     )
 
 
-def _score_group(bundle, x_all, rows, w, segments, *, cap=None):
+def _score_group(bundle, x_all, rows, w, segments, *, cap=None, bad=None):
     """依連續區段逐段 poll_once（每段從自己的第一列起算格線，與資料管理 score_runs 相同）。
 
     cap：最多評幾段；超過時依時間順序取**完整**的連續區段（不拆區段，持續計數才不被切斷）；第一個區段本身就
     超過時只取它的前段（前段的計數不受截斷影響），否則會一段都評不到。
     回傳 (runs=[(scores, 段號)], 實際評分的列區段, 全部段數, 是否截斷, 收到的警告)。
+    bad（A7，設計 R-6）＝與 x_all 同形狀的布林（True＝被標成卡值等的格子）；給了就在複本把它們設成 NaN 再評（只有段外
+    群組傳：使用者選的正常段與真值偏移段不檢查卡值，免得建不了模型）。
     """
     cols = bundle.x_columns
     spans = _row_runs(rows)
@@ -421,7 +426,11 @@ def _score_group(bundle, x_all, rows, w, segments, *, cap=None):
         seg = None if segments is None else np.asarray(segments)[a:b]
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always")
-            part, _ = poll_once(bundle, _frame_source(x_all[a:b], cols), RunnerState(), window=w, segments=seg)
+            xs = x_all[a:b]
+            if bad is not None:
+                xs = np.array(xs, dtype=float, copy=True)
+                xs[np.asarray(bad)[a:b]] = np.nan
+            part, _ = poll_once(bundle, _frame_source(xs, cols), RunnerState(), window=w, segments=seg)
         caught += [str(r.message) for r in rec if issubclass(r.category, RuntimeWarning)]
         runs.append((part, seg))
     return runs, spans, total, capped, caught
@@ -484,8 +493,13 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
                          "includes_clean_reentry": None}
     else:
         out_rows = np.asarray(out_rows, dtype=int)
+        # A7（設計 R-6）：段外才做卡值檢查；倍數取傳進來的 policy（＝存進模型快照的那一份；不另加 validity=，§11 D15）
+        vctx = validity.acceptance_context(policy)
+        vf = validity.flags(x_all, columns=list(bundle.x_columns),
+                            thresholds=validity.thresholds(bundle, vctx["multiplier"]), ctx=vctx)
+        flagged_rows = vf.flagged_rows()
         o_runs, o_spans, total, capped, caught = _score_group(bundle, x_all, out_rows, w, segments,
-                                                              cap=OUTSIDE_MAX_WINDOWS)
+                                                              cap=OUTSIDE_MAX_WINDOWS, bad=vf.bad(0, len(x_all)))
         notes += caught
         outside = _group_dict("truth_normal", out_rows, o_spans, _group_stats(o_runs, k), timestamps)
         neg = np.flatnonzero(np.asarray(segments) < 0) if segments is not None else np.array([], dtype=int)
@@ -495,7 +509,7 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
             outside["windows_total"] = int(total)
             notes.append(f"段外共 {total} 段，只評了前 {outside['windows']} 段（避免建模等太久）。")
         if outside["unavailable"]:
-            notes.append(f"段外有 {outside['unavailable']} 段無法評分（資料缺值或算不出分數），已排除，不算進誤報分母。")
+            notes.append(f"段外有 {outside['unavailable']} 段無法評分（資料缺值、儀表卡值或算不出分數），已排除，不算進誤報分母。")
     primary = activation.choose_primary(mode, outside.get("eligible"), inside.get("eligible"),
                                         outside["source"] != "unavailable")
 
@@ -537,7 +551,8 @@ def _acceptance_report_v2(bundle, *, x_all, groups, segments, policy, target_fpr
             keep |= (y_rows >= a) & (y_rows < b)
         y_vals = None if y_holdout is None else np.asarray(y_holdout, dtype=float)[keep]
         y_av = None if y_available_rows is None else np.asarray(y_available_rows)[keep]
-        y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, x_all[y_rows[keep]], y_vals, y_rows[keep], y_av, w, target_fpr)
+        y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, x_all[y_rows[keep]], y_vals, y_rows[keep], y_av, w, target_fpr,
+                                         skip=flagged_rows[y_rows[keep]])
     else:
         y_fpr, y_fpr_ok = _y_holdout_fpr(bundle, G, y_holdout, inside_rows, y_available_rows, w, target_fpr)
     report = AcceptanceReport(

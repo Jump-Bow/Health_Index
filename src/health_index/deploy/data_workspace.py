@@ -27,6 +27,8 @@ import pytz
 from ..preprocess.temporal import time_index
 from ..interface import RESERVED as INTERFACE_RESERVED
 from . import policy as _policy
+from . import validity as validity_mod
+from . import validity_context
 from .bundle import load
 from .runner import RunnerState, poll_once
 from .sources import (SEG_SHORT_GAP, SEG_STOP, FrameSource, StopGapConflict, segment_starts, stop_gap_conflict,
@@ -881,7 +883,7 @@ def _line_of(entry):
 
 
 def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, stop_gap_source=None, line_name=None,
-                   pid=None):
+                   pid=None, validity=None, history=None):
     """Keep production boundaries before selecting a product; no fit and no Y inference.
 
     分段規則（2026-10 使用者裁決 3：與時間線、排程同一套，``sources.segment_starts``）：產品／模式／campaign 改變，
@@ -890,6 +892,12 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
     （``stop_gap_source``：line／global）記在 ``settings`` 裡供追溯。
     門檻不大於宣告的取樣間隔時（例如每小時一筆、門檻 30 分鐘），每一筆都會被當成停機：直接拋 ``StopGapConflict``
     （ValueError 的子類；帶 pid、線名、建議值）講明原因。已封存的舊報告不變（當時是「差一筆就切段」），重新檢查才用新規則。
+
+    GAP-R1.1.1.2-a（A7）：``validity``＝卡值檢查的評分設定（``validity_context.context`` 由呼叫端算好；None＝預設）。
+    評分前把卡值、資料來源凍結的格子換成 NaN（只改送去評分的複本，原始資料不改），含它們的時段無法判讀；明細另加種類與
+    起點、報告記 ``settings.validity``、有卡值時段時加 ``validity_ratio``。連續筆數從 ``history``（同一機台、時間順序的
+    整份資料，含 ``frame`` 的列、index 相同；None＝``frame`` 本身）算起：只評一段範圍時，範圍開頭不從 0 重算（與自動監控、
+    時間線同一列判得一樣，P1-M6）。
     """
     if stop_gap_minutes is None:
         raise TypeError('stop_gap_minutes 必須明確給這條線的停機門檻（DataWorkspace.stop_gap_for），不接受 None')
@@ -927,6 +935,13 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
     selected = frame[frame.machine_id == machine].copy()
     if selected.empty or product not in selected.grade_label.values:
         raise ValueError('資料沒有指定的機台／產品。')
+    ctx = validity or validity_mod.default_context()
+    hist = history[history.machine_id == machine] if history is not None else selected
+    th = validity_mod.thresholds(bundle, ctx['multiplier'], columns=source_cols)
+    vf = validity_mod.flags(hist[source_cols].to_numpy(dtype=float), columns=source_cols, thresholds=th, ctx=ctx,
+                            timestamps=[t.isoformat() for t in hist.timestamp])
+    flagged = vf.bad(0, len(hist))  # 每一格是否被標成卡值／資料來源凍結（hist 的位置）
+    pos = pd.Series(np.arange(len(hist)), index=hist.index)
     stop_gap = stop_gap_minutes
     if stop_gap_conflict(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence) is not None:
         # 每一筆都會被判成停機、一窗都評不了；原因是門檻設定，不是停機——直接講明，不產生「停機 N 處」的空報告
@@ -936,7 +951,9 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
     settings = dict(window=int(w), step=int(w), persistence_k=int(bundle.config.drift_persistence_k),
                     compute_fwer=bool(getattr(bundle, 'compute_fwer', True)), sample_seconds=cadence,
                     anchor=anchor.isoformat(), window_source='bundle' if getattr(bundle, 'window', None) else 'legacy_config',
-                    stop_gap_minutes=stop_gap, segment_rule='stop_gap_v1')
+                    stop_gap_minutes=stop_gap, segment_rule='stop_gap_v1',
+                    validity=dict(rule=ctx['rule'], multiplier=float(ctx['multiplier']),
+                                  exempt=sorted(ctx.get('exempt') or [])))
     if stop_gap_source is not None:  # P1-0：本線設定／全系統預設（舊報告沒有此鍵＝當時只有全系統值）
         settings['stop_gap_source'] = stop_gap_source
     codes = pd.Series(segment_starts(selected, stop_gap_minutes=stop_gap, sample_seconds=cadence), index=selected.index)
@@ -966,7 +983,9 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
         if not count:
             continue
         block = group.iloc[leading:leading + count]
-        xv = block[source_cols].to_numpy(dtype=float)
+        rows = pos.loc[block.index].to_numpy()
+        xv = np.array(block[source_cols].to_numpy(dtype=float), copy=True)
+        xv[flagged[rows]] = np.nan  # A7：被標的格子不評分（原始資料不改，只改送去評分的複本）
         x = pd.DataFrame(xv, columns=bundle.x_columns)
         scores, _ = poll_once(bundle, FrameSource(x, bundle.x_columns), RunnerState(), window=int(w), step=int(w))
         for score in scores:
@@ -976,6 +995,14 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
                      'source_rows': piece.source_row.astype(int).tolist()}
             if score.status == 'unavailable' and 'nonfinite_input' in score.reasons:  # 2026-10 P0-11：指名儀表
                 found = invalid_points(xv[score.start:score.end], point['source_rows'], bundle.x_columns, source_cols)
+                wrows = rows[score.start:score.end]
+                if found and len(wrows) and int(wrows[-1]) - int(wrows[0]) + 1 == len(wrows):
+                    det = vf.detail(int(wrows[0]), int(wrows[-1]) + 1)
+                    for model_col, source in zip(bundle.x_columns, source_cols):  # A7：卡值等種類與起點併進明細
+                        item = det.get(source)
+                        if item and item.get('kind') in validity_mod.QUALITY_KINDS and model_col in found:
+                            found[model_col].update({k: item[k] for k in ('kind', 'kinds', 'since_ts', 'since_exact',
+                                                                          'since_row', 'value')})
                 if found:
                     point['invalid_inputs'] = found
             points.append(point)
@@ -996,8 +1023,15 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
             agg = invalid.setdefault(column, dict(source=item['source'], windows=0, rows=0))
             agg['windows'] += 1
             agg['rows'] += item['rows']
+            for kind, n in (item.get('kinds') or {}).items():  # A7：只有卡值等種類的明細才有 kinds（純無效值與 HEAD 相同）
+                agg.setdefault('kinds', {})
+                agg['kinds'][kind] = agg['kinds'].get(kind, 0) + int(n)
     if invalid:
         result['invalid_inputs'] = invalid
+    n_quality = sum(1 for p in points if any((item or {}).get('kind') in validity_mod.QUALITY_KINDS
+                                             for item in (p.get('invalid_inputs') or {}).values()))
+    if n_quality:  # A7：卡值而無法判讀的時段比例（只在有時加；舊報告與乾淨資料的結果不變）
+        result['validity_ratio'] = round(n_quality / max(1, len(points)), 4)
     interrupted = interrupted_alarms(points)
     if interrupted:
         result['interrupted_by_unavailable'] = interrupted
@@ -1362,7 +1396,7 @@ class DataWorkspace:
             try:
                 result = score_snapshot(bundle, frame, rec['mapping'], declaration, stop_gap_minutes=stop['value'],
                                         stop_gap_source=stop['source'], line_name=entry['display_name'],
-                                        pid=entry['process_id'])
+                                        pid=entry['process_id'], validity=validity_context.context(self.root, line))
             except StopGapConflict as exc:  # 連帶影響要講：改這條線的門檻也會改它在首頁等處的判斷
                 raise StopGapConflict(
                     str(exc) + '改這條線的停機門檻，也會改變這條線在首頁與產線頁的判斷（若它還沒套用工作區版本）。',

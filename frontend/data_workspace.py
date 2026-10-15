@@ -291,14 +291,30 @@ def invalid_view(result, zone):
     invalid = result.get('invalid_inputs')
     if not invalid:
         return [html.P(f"另有 {result['unavailable_windows']} 個完整視窗因資料無效而無法判讀。", className='pg-help')]
-    summary = '；'.join(f"{i['source']} {i['windows']} 個時段、共 {i['rows']} 筆無效值" for i in invalid.values())
+
+    def each(i):  # A7：依種類（卡值、資料來源凍結）；純無效值照原字
+        kinds = i.get('kinds') or {}
+        if kinds.get('stuck'):
+            return f"{i['source']} {i['windows']} 個時段（卡值 {kinds['stuck']} 筆）"
+        if kinds.get('frozen_row'):
+            return f"{i['source']} {i['windows']} 個時段（資料來源凍結）"
+        return f"{i['source']} {i['windows']} 個時段、共 {i['rows']} 筆無效值"
+    summary = '；'.join(each(i) for i in invalid.values())
     points = [p for p in result['points'] if p.get('invalid_inputs')]
     shown = [html.Li(f"{_local_clock(p['timestamp'], zone)}–{_local_clock(p['end_timestamp'], zone)[11:]}"
                      f"（{zone_display(zone) or 'UTC'}）：{reason_text(p)}") for p in points[:10]]
     if len(points) > 10:
         shown.append(html.Li(f'…另有 {len(points) - 10} 個'))
-    return [html.P(f"有 {result['unavailable_windows']} 個時段無法判讀（不算健康也不算告警）：{summary}。",
-                   style={'color': ORANGE, 'fontWeight': 600}), html.Ul(shown, className='pg-help')]
+    out = [html.P(f"有 {result['unavailable_windows']} 個時段無法判讀（不算健康也不算告警）：{summary}。",
+                  style={'color': ORANGE, 'fontWeight': 600}), html.Ul(shown, className='pg-help')]
+    ratio = result.get('validity_ratio', 0) or 0
+    if ratio > 0.2:  # A7：顯示門檻（不影響判斷）——匯出方式不同是試點最可能踩到的誤判
+        from frontend import workbench as wb
+        out.insert(0, wb.notice('大量時段因儀表卡值而無法判讀',
+                                f'有 {ratio:.0%} 的時段因儀表卡值而無法判讀。卡值門檻來自模型建模用的正常資料；這份資料的取樣、'
+                                '小數位數或壓縮方式和建模資料不同時，會大量誤判卡值。請確認兩者的匯出方式一樣，或到「監控設定 → '
+                                '判斷規則設定」調大卡值倍數。', 'warning'))
+    return out
 
 
 def interrupted_notice(result):

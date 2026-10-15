@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from . import policy as _policy
+from . import validity, validity_context
 from .activation import PERFORMANCE_UNVERIFIED, is_unverified
 from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
 from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
@@ -42,11 +43,16 @@ def evidence_label(evidence, report):
 # 無法判讀／降級時段的原因代碼 → 中文（2026-10 3d；P0-11 之後會再指名到儀表）
 REASON_TEXT = {'nonfinite_input': '資料有空白或無效值', 'nonfinite_score': '分數算不出有限值',
                'fwer_unavailable': '加強檢查算不出結果', 'scoring_error': '評分時發生錯誤'}
+# A7（GAP-R1.1.1.2-a）：卡值、資料來源凍結造成的排除（設計原寫「儀表卡值或已宣告故障」；a 沒有宣告，b2 時改字）
+STUCK_EXCLUDED = '儀表卡值或資料來源凍結'
+_KIND_TAG = {'stuck': '（卡值）', 'frozen_row': '（資料來源凍結）', 'invalid': '（無效值）'}
 
 
 def _excluded_label(point):
     """一個被排除時段的白話原因（只用 REASON_TEXT 的代碼）。降級時段（有判定、加強檢查算不出結果）的 reasons 也列著
     觸發的硬閘代碼（例如 'spe'），那不是排除原因：只認 REASON_TEXT 的代碼，所以降級時段只算「加強檢查算不出結果」。"""
+    if validity.quality_of(point.get('invalid_inputs'), n_columns=1) is not None:
+        return [STUCK_EXCLUDED]
     codes = {str(reason).split(':', 1)[0] for reason in point['reasons']}
     return [text for code, text in REASON_TEXT.items() if code in codes] or ['無法判讀']
 
@@ -61,16 +67,69 @@ def reason_text(point):
     for reason in point.get('reasons') or []:
         code = str(reason).split(':', 1)[0]
         if code == 'nonfinite_input' and point.get('invalid_inputs'):
-            texts.append('；'.join(f"{item['source']} {item['rows']} 筆無效值（原檔列 {rows_text(item)}）"
-                                  for item in point['invalid_inputs'].values()))
+            texts.append('；'.join(_item_text(item)
+                                  for item in point['invalid_inputs'].values()
+                                  if not (item.get('kind') == 'frozen_row' and item is not _first_frozen(point))))
         else:
             texts.append(REASON_TEXT.get(code, str(reason)))
     return '；'.join(texts)
 
 
+def _first_frozen(point):
+    return next((i for i in (point.get('invalid_inputs') or {}).values() if i.get('kind') == 'frozen_row'), None)
+
+
+def _item_text(item):
+    """一欄的白話原因（A7：依種類；資料來源凍結整段只寫一次，由 reason_text 濾掉其他欄）。"""
+    if item.get('kind') == 'stuck':
+        return f"{item['source']} 卡值 {item['kinds']['stuck']} 筆（原檔列 {rows_text(item)}）"
+    if item.get('kind') == 'frozen_row':
+        return f"全部參數同時不動 {item['kinds']['frozen_row']} 筆（原檔列 {rows_text(item)}）"
+    return f"{item['source']} {item['rows']} 筆無效值（原檔列 {rows_text(item)}）"
+
+
+def _role_parts(result):
+    """一個角色的被標時段（A7）：{欄: [(時段, 明細)]}、每欄後面加種類、時段鍵集合。"""
+    per = {}
+    for p in result['points']:
+        for item in (p.get('invalid_inputs') or {}).values():
+            per.setdefault(item['source'], []).append((p, item))
+    parts = []
+    for source, hits in per.items():
+        kinds = {h.get('kind') or 'invalid' for _p, h in hits}
+        tag = ''.join(_KIND_TAG[k] for k in ('stuck', 'frozen_row', 'invalid') if k in kinds)
+        shown = [f"{local_time(p['timestamp'])[:16]}～{local_time(p['end_timestamp'])[11:16]}（台灣時間），原檔列 {rows_text(item)}"
+                 for p, item in hits[:3]]
+        more = f'…另有 {len(hits) - 3} 段' if len(hits) > 3 else ''
+        parts.append(f"{source}{tag} {len(hits)} 段、共 {sum(item['rows'] for _, item in hits)} 筆（{'；'.join(shown)}{more}）")
+    keys = {(p['timestamp'], source, h.get('kind') or 'invalid') for source, hits in per.items() for p, h in hits}
+    windows = sum(1 for p in result['points'] if p.get('invalid_inputs'))
+    return per, parts, keys, windows
+
+
 def invalid_inputs_check(results):
     """驗證範圍內因儀表無效值而無法判讀的時段，指名儀表、筆數、台灣時間與原檔列（2026-10 P0-11；第四步 Q2 放寬：
-    另計、不擋，橘色 warn）。沒有就回 None。兩個模型用同一份資料，所以用原模型（沒有就第一個角色）的時段。"""
+    另計、不擋，橘色 warn）。沒有就回 None。兩個模型用同一份資料，所以用原模型（沒有就第一個角色）的時段。
+
+    A7（GAP-R1.1.1.2-a）：卡值門檻每個模型不同（依各自的建模資料），有卡值或資料來源凍結時兩個角色**各自**整理、
+    每欄後面標種類；兩角色的被標時段相同只寫一份。只有無效值時照舊（只看原模型、原句）。"""
+    if any((item or {}).get('kind') in validity.QUALITY_KINDS for r in results.values() for p in r['points']
+           for item in (p.get('invalid_inputs') or {}).values()):
+        roles = [(role, _role_parts(results[role])) for role in ('reference', 'candidate') if role in results] or \
+            [(role, _role_parts(r)) for role, r in results.items()]
+        ref_per = roles[0][1][0]
+        if not any(per for _role, (per, *_rest) in roles):
+            return None
+        if len(roles) == 1 or all(info[2] == roles[0][1][2] for _role, info in roles[1:]):
+            body = '、'.join(roles[0][1][1])
+        else:
+            body = '；'.join(f"{'原模型' if role == 'reference' else '候選模型'}：{'、'.join(info[1]) or '沒有'}"
+                             for role, info in roles)
+        n = max(info[3] for _role, info in roles)
+        return check('invalid_inputs', True,
+                     f"其中 {n} 段是儀表問題造成（無效值、卡值或資料來源凍結），不算進比較，也不算健康或告警：{body}。"
+                     '如果排除的時段太多，請確認儀表或改選驗證範圍。', warn=True,
+                     instruments={source: len(hits) for source, hits in ref_per.items()})
     result = results.get('reference') or next(iter(results.values()))
     per = {}
     for p in result['points']:
@@ -158,7 +217,8 @@ def validation_checks(*, results, summary, independence, window, min_windows):
             if not bad:
                 continue
             # 每段只算一次：同一段（兩個模型）有多種原因時合併成一項，所以加總＝排除段數
-            label = '＋'.join(t for t in [*REASON_TEXT.values(), '無法判讀'] if any(t in _excluded_label(p) for p in bad))
+            label = '＋'.join(t for t in [*REASON_TEXT.values(), STUCK_EXCLUDED, '無法判讀']
+                             if any(t in _excluded_label(p) for p in bad))
             counts[label] = counts.get(label, 0) + 1
         detail = '、'.join(f'{label} {n} 段' for label, n in sorted(counts.items(), key=lambda kv: -kv[1]))
         out.append(check('unreadable_excluded', True,
@@ -448,6 +508,8 @@ class ReplayWorkspace(CandidateWorkspace):
             # 原模型所屬那條線的停機門檻（P1-0）；兩個模型同一個值
             stop = self.stop_gap_for(dict(identity, display_name=proc.get('display_name')))
             min_windows = _policy.value(self.root, 'acceptance_min_windows')  # 啟用當下判斷；損壞 → 擋下
+            # A7：卡值檢查（迴圈外算一次；兩個角色各用自己的門檻：thresholds 在 score_snapshot 裡依各自的模型算）
+            vctx = validity_context.context(self.root, dict(identity, display_name=proc.get('display_name')))
             models = {role: self._model(artifact) for role, artifact in artifacts.items()}
             window = int(getattr(models['reference'], 'window', None) or models['reference'].config.drift_window)
             independence = dict(status='unconfirmed', time_overlap_rows=0, identical_training_rows=0,
@@ -462,7 +524,7 @@ class ReplayWorkspace(CandidateWorkspace):
                     results[role] = score_snapshot(model, block, rec['mapping'], d, stop_gap_minutes=stop['value'],
                                                    stop_gap_source=stop['source'],
                                                    line_name=proc.get('display_name'),
-                                                   pid=identity['id'])
+                                                   pid=identity['id'], validity=vctx, history=selected)
                 calibration[role] = _calibration(model, [str(m.message) for m in caught])
                 if role == 'candidate':
                     calibration[role]['warnings'] = list(dict.fromkeys(
@@ -519,11 +581,19 @@ class ReplayWorkspace(CandidateWorkspace):
         bundle = self._model(dict(path=path, sha256=digest))
         stop = self.stop_gap_for(dict(identity, display_name=p.get('display_name')))  # 這條線的停機門檻（P1-0）
         tl = demo.score_timeline(str(self.root / path), p['dataset'], stop_gap_minutes=stop['value'],
-                                 stop_gap_source=stop['source'], line_name=p.get('display_name'))
+                                 stop_gap_source=stop['source'], line_name=p.get('display_name'),
+                                 validity=validity_context.context(self.root,
+                                                                   dict(identity, display_name=p.get('display_name'))))
         points = []
         for i, point in enumerate(tl.get('all_points', tl.get('points', []))):
             # 2026-10 P1-6（A1）：封存報告不判定換線回來（沒有記錄換產品或停機的原因，設計 §4.7、§8.6）→ 剔除 reentry* 欄位
             point = {k: v for k, v in point.items() if not k.startswith('reentry')}
+            if point.get('invalid_inputs'):  # A7：時間線的明細 → 報告的明細形狀（欄名、原檔列；報告畫面與文字共用）
+                point['invalid_inputs'] = {c: {'source': c, 'rows': int(it['rows']), 'source_rows': [int(it['first_row'])],
+                                               'last_row': int(it['last_row']),
+                                               **{k: it[k] for k in ('kind', 'kinds', 'since_ts', 'since_exact',
+                                                                     'since_row', 'value') if k in it}}
+                                           for c, it in point['invalid_inputs'].items()}
             # 2026-10 P0-8：保留時間線的段號（換產品／停機處斷開）；舊時間線沒有段號時才用 0
             points.append({**point, 'segment': point.get('segment', 0), 'timestamp': point.get('ts'),
                 'end_timestamp': point.get('evaluated_at'), 'source_rows': list(range(point['start'], point['end'])),
@@ -536,7 +606,10 @@ class ReplayWorkspace(CandidateWorkspace):
         record = dict(id=uuid4().hex, schema_version=1, created_at=_now(), title=p['dataset'] + ' · 首次切換前快照',
             snapshot_id='', source_dataset=p['dataset'], process_id=pid, artifacts=dict(reference=artifact),
             results=dict(reference=dict(points=points, settings=dict(window=tl['window'], stop_gap_minutes=tl.get('stop_gap_minutes'),
-                                                                     stop_gap_source=stop['source']),
+                                                                     stop_gap_source=stop['source'],
+                                                                     **({'validity': {'rule': tl['validity']['rule'],
+                                                                                      'multiplier': tl['validity']['multiplier']}}
+                                                                        if tl.get('validity') else {})),
                 persisted_alarm_windows=sum(bool(s['persisted_alarm']) for s in points))),
             scope='offline_replay', performance=dict(status='unknown'),
             limitations=['封存首次切換前的模型與完整評分結果；原資料為內建 adapter，未保存原始 X 曲線。',

@@ -29,6 +29,7 @@ from .episodes import direction_of, incident_episodes
 from .events import _SEVERITY_RANK, IncidentStore, closed_by_text, history_lines, severity_of
 from . import activation
 from . import policy as _policy
+from . import validity as _validity
 from . import reentry as _reentry
 from .roi import estimate_roi
 from .runner import RunnerState, WindowScore, poll_once, resolve_persistence_k, run_replay
@@ -577,6 +578,7 @@ def score_timeline(
     line_name: str | None = None,
     acceptance: dict | None = None,
     activation_mode: str | None = None,
+    validity: dict | None = None,
     **build_kwargs,
 ) -> dict:
     """步驟4：載入模型 → 重放資料集 → 回傳健康指標時間線（P1-6 A2 起不帶真值標記；換線回來判定見下）。
@@ -592,6 +594,9 @@ def score_timeline(
     不會寫「乾淨回來了」）。另回傳 ``reentries``（換線回來的每一段與判定，``reentry.reentries``）、``reentry_unavailable``
     （None／``stop_gap_conflict``／``no_training_rows``：不判定的原因）、``reentry_evidence``（``reentry.evidence_of``），
     並把判定寫進每個 point（``reentry``、``reentry_zh``、``reentry_mark``、``reentry_mark_text``）。只用評分結果，不看真值。
+    GAP-R1.1.1.2-a（A7）：validity＝卡值檢查的評分設定（``validity_context.context`` 由呼叫端算好；None＝預設，**預設就
+    檢查卡值**）。評分前把卡值、資料來源凍結的格子換成 NaN（原始資料不改），含它們的段無法判讀；無法判讀的點加
+    ``invalid_inputs``（被標的欄、種類、格數，含純無效值）；回傳加 ``validity``＝{rule, multiplier, thresholds, sample_seconds}。
 
     Returns:
         {product, window, points:[...], n_alarms, has_y_mapping, subsampled, n_windows, excluded_windows,
@@ -615,7 +620,14 @@ def score_timeline(
     # 門檻不大於取樣間隔：每一筆都會被判成停機（規則不改，使用者裁決 1），但原因要講對，不能說成停機（Rule 12）
     conflict = stop_gap_conflict(ds.frame, stop_gap_minutes=stop_gap)
     gap_reason = "stop_gap_not_above_sampling" if conflict is not None else "time_gap"
-    scores = run_replay(bundle, src, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k,
+    ctx = validity if validity is not None else _validity.default_context()  # 預設就檢查卡值
+    cols = list(bundle.x_columns)
+    th = _validity.thresholds(bundle, ctx["multiplier"])
+    ts_all = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None
+    ts_txt = [str(t) for t in ts_all] if ts_all is not None else None  # 與點的 ts 同寫法
+    vf = _validity.flags(ds.frame[cols].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx, timestamps=ts_txt)
+    vsrc = _validity.ValiditySource(src, vf)
+    scores = run_replay(bundle, vsrc, window=window, step=step, compute_fwer=compute_fwer, persistence_k=persistence_k,
                         segments=segs)
     grade = ds.frame[GRADE_LABEL].to_numpy() if GRADE_LABEL in ds.frame.columns else None
     # P1-7（D-10）：有 mode 欄時，非穩態的不評分窗原因是 nonsteady（先看非穩態，再看其他產品）
@@ -671,6 +683,9 @@ def score_timeline(
             pt.update(spe_mean=None, t2_mean=None, gsi_mean=None, confidence=None,
                       y_observed=False, y_actual_mean=None, y_map_health=None, y_flagged=None,
                       quality_status="unavailable", y_quality_raw=False)
+            bad = vsrc.detail(s.start, s.end)  # A7：指名被標的欄與種類（含純無效值：HEAD 靜態線不指名，這次補）
+            if bad:
+                pt["invalid_inputs"] = bad
             points.append(pt)
             continue
         pt.update({
@@ -793,6 +808,9 @@ def score_timeline(
         "data_until_ts": (str(ts_col.dropna().max()) if (ts_col is not None and n and ts_col.notna().any()) else None),
         "data_until_row": int(n),
         "reentries": re_items, "reentry_unavailable": re_unavailable, "reentry_evidence": re_evidence,
+        # A7：卡值檢查的設定與門檻（自動監控寫「儀表問題紀錄」用；取樣間隔與 demo.sample_seconds 示範資料同一算法）
+        "validity": {"rule": ctx["rule"], "multiplier": float(ctx["multiplier"]), "thresholds": th,
+                     "sample_seconds": stop_gap_conflict(ds.frame, stop_gap_minutes=0.0)},
     }
 
 
@@ -898,6 +916,8 @@ def window_detail(
     as_of_time=None,
     tag_map: dict | None = None,
     feature_map: dict | None = None,
+    validity: dict | None = None,
+    stored: dict | None = None,
     **build_kwargs,
 ) -> dict:
     """單一窗的**詳細 AVM 指標**（點選時間線某窗時的下鑽，C1）：GSI/T²/SPE 原始值與控制限、RBC 肇因
@@ -908,6 +928,11 @@ def window_detail(
 
     回答使用者「demo 看不到 GSI/RI 等詳細指標」：本函式把偵測器內部量（原 subscores 摺疊掉的 GSI/T²/SPE/
     RBC/p-value）攤開供工程師下鑽。Y 側（軟測量 Ŷ + 可信度）在 C2 另接（需 bundle.y_health）。
+
+    GAP-R1.1.1.2-a（A7）：靜態資料在這一窗之前的資料上做卡值檢查（``validity``；None＝預設），被標的段回 unavailable、
+    ``verdict.reason`` 寫哪支儀表卡值或資料來源凍結、``invalid_inputs`` 列明細，不算排行。資料流（``st-``）以已存分數為準
+    （P1-UI-F0）：``stored``＝這一段已存的分數；已存的是卡值等無法判讀段 → 不讀資料、直接回說明；其他情況照舊只讀這一段、
+    不套卡值檢查（評過分的段當時就沒有被標的格子；之後改了倍數也不改寫已評的段）。
 
     Args:
         bundle_path: 已存檔 bundle 路徑（載入走指紋 verify）。
@@ -925,7 +950,12 @@ def window_detail(
     bundle = load(bundle_path)
     cols = list(bundle.x_columns)
     base = 0
-    if _wsd.parse_stream_name(name) is not None and int(start) >= 0:
+    stream = _wsd.parse_stream_name(name) is not None
+    if stream and stored is not None and stored.get("status") == "unavailable" and \
+            _validity.quality_of(stored.get("invalid_inputs"), n_columns=len(cols)) is not None:
+        return {**_unavailable_detail(_validity.drill_text(stored["invalid_inputs"], n_columns=len(cols))),
+                "invalid_inputs": stored["invalid_inputs"]}
+    if stream and int(start) >= 0:
         frame = _wsd.stream_rows(name, int(start), int(end))  # 只讀這一窗（第 0 列＝資料流第 start 列）
         base = int(start)
     else:
@@ -941,14 +971,23 @@ def window_detail(
         raise ValueError("as_of_cursor must be between window end and source length")
     if s0 < 0 or e0 <= s0 or e0 > len(frame):
         raise ValueError("invalid window bounds")
-    scores, _ = poll_once(bundle, FrameSource(frame.iloc[:e0], cols), RunnerState(cursor=s0),
+    src = FrameSource(frame.iloc[:e0], cols)
+    vsrc = None
+    if not stream:  # A7：靜態資料在這一窗之前的資料上做卡值檢查（連續筆數只看之前的列，算到 e0 與整份算的結果相同）
+        ctx = validity or _validity.default_context()
+        th = _validity.thresholds(bundle, ctx["multiplier"])
+        head = frame.iloc[:e0]
+        ts = [str(t) for t in head[TIMESTAMP]] if TIMESTAMP in head.columns else None
+        vf = _validity.flags(head[cols].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx, timestamps=ts)
+        vsrc = _validity.ValiditySource(src, vf)
+    scores, _ = poll_once(bundle, vsrc if vsrc is not None else src, RunnerState(cursor=s0),
                           window=e0 - s0, compute_fwer=compute_fwer)
     score = _replace(scores[0], start=int(start), end=int(end))
     if score.status == "unavailable":
-        return {"status": "unavailable", "alarm": None, "confidence": None, "health_index": None,
-                "rbc_ranking": [], "layers": {}, "subscores": {}, "mspc": {}, "fwer_pvalues": None,
-                "soft_sensor": {"available": False, "status": "unavailable", "n_y_obs": 0},
-                "verdict": {"label": "無法判斷", "tone": "warn", "reason": "資料缺漏或非有限值"}}
+        if vsrc is None:
+            return _unavailable_detail("資料缺漏或非有限值")
+        d = vsrc.detail(s0, e0)
+        return {**_unavailable_detail(_validity.drill_text(d, n_columns=len(cols))), "invalid_inputs": d}
     hi = bundle.health
     m = hi.mspc_
     t2, spe, gsi = m.t2(X), m.spe(X), m.gsi(X)
@@ -1030,6 +1069,14 @@ def window_detail(
     detail["as_of_time"] = str(as_of_time) if as_of_time is not None else None
     detail["reassessment"] = as_of_time is not None or (as_of_cursor is not None and as_of_cursor > int(end))
     return detail
+
+
+def _unavailable_detail(reason: str) -> dict:
+    """``window_detail`` 無法判讀時的回傳（HEAD 的形狀；reason＝白話說明）。"""
+    return {"status": "unavailable", "alarm": None, "confidence": None, "health_index": None,
+            "rbc_ranking": [], "layers": {}, "subscores": {}, "mspc": {}, "fwer_pvalues": None,
+            "soft_sensor": {"available": False, "status": "unavailable", "n_y_obs": 0},
+            "verdict": {"label": "無法判斷", "tone": "warn", "reason": reason}}
 
 
 def acceptance_summary(name: str, *, holdout_frac: float = 0.5, window: int = 60,
@@ -1116,11 +1163,12 @@ _NO_DETAIL = "(見窗下鑽)"
 
 
 def incident_detail(bundle_path: str, name: str, start: int, end: int, *, tag_map: dict | None = None,
-                    **build_kwargs) -> dict:
+                    validity: dict | None = None, stored: dict | None = None, **build_kwargs) -> dict:
     """待辦的主因欄位（一次 ``window_detail``，與證據頁同一算法）：``{top_cause, top_contributors（前 5）,
     n_layers_consistent（L1/L2/L4 同時異常層數，A19）, direction（§7.3）}``。下鑽失敗 → 主因「(見窗下鑽)」（既有行為）。"""
     try:
-        d = window_detail(bundle_path, name, start, end, tag_map=tag_map, **build_kwargs)
+        d = window_detail(bundle_path, name, start, end, tag_map=tag_map, validity=validity, stored=stored,
+                          **build_kwargs)
     except Exception:
         return {"top_cause": _NO_DETAIL, "top_contributors": [], "n_layers_consistent": 0, "direction": None}
     rbc = d.get("rbc_ranking") or []
@@ -1270,6 +1318,8 @@ def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None
     stop_gap_source：給了就逐列加 stop_gap_source 欄（line＝本線設定、global＝全系統預設；P1-0）。
     2026-10 P1-6（A2）：``region`` 欄（照標準答案貼的標籤）改成 ``segment, reentry, reentry_zh``（位置不變），值直接讀
     point 的同名欄位（``score_timeline`` 已寫好；缺就空白）——CSV 不自己產生文字，與畫面同一份。
+    GAP-R1.1.1.2-a：最後一欄 invalid_inputs＝無法判讀的段被標的欄與種類（例 ``TI101:stuck;PRES:invalid``），畫面看得出卡值
+    與無效值，匯出也分得出來。
     """
     import csv
     import io
@@ -1282,11 +1332,12 @@ def timeline_to_csv(points: list[dict], *, stop_gap_minutes: float | None = None
     if stop_gap_source is not None:
         extra["stop_gap_source"] = stop_gap_source
     cols += list(extra)
+    cols.append("invalid_inputs")
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     for p in points:
-        w.writerow({**p, **extra})
+        w.writerow({**p, **extra, "invalid_inputs": _validity.csv_text(p.get("invalid_inputs"))})
     return buf.getvalue()
 
 
@@ -1507,6 +1558,12 @@ def build_model_for_process(registry_path: str, models_dir: str, process_id: str
     if rec["version"] != version:  # fail-loud：版本 peek 與登錄不一致（registry 被並發改動）
         raise RuntimeError(f"版本不一致：peek v{version} vs 登錄 v{rec['version']}")
     gate = activation.describe(rec["acceptance"], activation.criteria_from_values(policy.get("values") or {}))
+    try:  # A7（設計 §3.5-I）：建模結果訊息的卡值提醒用（不寫進登錄）；取樣間隔讀不到 → None
+        every = sample_seconds(dataset)
+    except Exception:  # noqa: BLE001 —— 只少換算成時間
+        every = None
+    m["validity"] = {"thresholds": _validity.thresholds(bundle, _validity.acceptance_context(policy)["multiplier"]),
+                     "n_train": int(len(bundle.training_rows or [])), "sample_seconds": every}
     return {"saved": True, "pending": True, "acceptance": acc, "model": rec, "build": m, "process_id": process_id,
             "activation": gate}
 
@@ -1695,12 +1752,15 @@ def model_history(registry_path: str, process_id: str, *, incidents_path: str | 
     return {**h, "incidents": incs}
 
 
-def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
+def _current_window_detail(b, frame, w: int, stop_gap_minutes: float,
+                           validity: dict | None = None) -> tuple[WindowScore, dict]:
     """首頁燈（2026-10 P0-9）：與 score_timeline 同格線、同分段、同一個 poll_once 計數的「最後一個可評分窗」。
 
     持續告警 ⇔ 該窗連續計數 ≥ k ⇔ 最後 k 窗都單次超標、在同一段、中間沒有不可評分的窗；所以從第 last−k+1 窗、
     計數 0 起跑，結果和從頭回播相同。快速路徑：先只評最後一窗；沒超標就是 0（健康的線只評 1 窗），
     超標才補評前 k−1 窗（共 1+k 窗）。計數一律由 poll_once 算，不另寫一套。最後不足一窗的列等下次（同線上 runner）。
+    GAP-R1.1.1.2-a（A7）：評分前做卡值檢查（validity；None＝預設，與時間線同一個 flags），回傳 (窗, 明細)；明細＝這一窗
+    無法判讀時被標的欄與種類（``ValiditySource.detail``），評得到分時是空的。
     """
     segs = _timeline_segments(b, frame, w, stop_gap_minutes)[0]
     complete = len(frame) // w  # 時間線的格線：[j*w, (j+1)*w)
@@ -1712,7 +1772,13 @@ def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
     if last is None:
         raise ValueError("no applicable complete window")
     end = (last + 1) * w
-    src = FrameSource(frame.iloc[:end], b.x_columns)
+    ctx = validity or _validity.default_context()
+    th = _validity.thresholds(b, ctx["multiplier"])
+    cols = list(b.x_columns)
+    ts = [str(t) for t in frame[TIMESTAMP].iloc[:end]] if TIMESTAMP in frame.columns else None
+    vf = _validity.flags(frame[cols].iloc[:end].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx,
+                         timestamps=ts)
+    src = _validity.ValiditySource(FrameSource(frame.iloc[:end], b.x_columns), vf)
 
     def run(first):
         scores, _ = poll_once(b, src, RunnerState(cursor=first * w), window=w, segments=segs[:end])
@@ -1721,12 +1787,17 @@ def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
     k = resolve_persistence_k(b)
     if s.raw_alarm and k > 1:
         s = run(max(0, last - k + 1))  # 單窗超標才補評前 k-1 窗（最後一窗重評，共 1+k 窗）
-    return s
+    return s, (src.detail(s.start, s.end) if s.status == "unavailable" else {})
+
+
+def _current_window(b, frame, w: int, stop_gap_minutes: float) -> WindowScore:
+    """舊入口（簽名與回傳型別不變；``tests/test_demo.py`` 直接呼叫）：``_current_window_detail`` 的窗，用預設卡值設定。"""
+    return _current_window_detail(b, frame, w, stop_gap_minutes)[0]
 
 
 def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | None = None, *,
                    stop_gap_minutes: float, stop_gap_source: str | None = None, line_name: str | None = None,
-                   pid: str | None = None) -> tuple:
+                   pid: str | None = None, validity: dict | None = None) -> tuple:
     """評現役模型的首頁燈。回傳 (health, alarm, status)；資料源/檔不可得→(None,None,'data_unavailable')。
 
     2026-10 P0-9：與時間線、產線明細、異常證據同一套定義——「最後一個可評分窗是否為持續告警」（連續 k 段超標），
@@ -1737,6 +1808,9 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
     TypeError，不會被吞成「資料不可得」）。
     2026-10 P1-6 C1：有燈號時另填 reentry_watch（剛換線回來、完整時段不到 2 個；None＝不提示）或 reentry_watch_error
     （提示算不出來；``_reentry_watch_safe`` 自己接住例外，燈號不變）。
+    GAP-R1.1.1.2-a：最後一段因儀表的值不能用而無法判讀 → extra 填原因句與 data_quality（卡值、資料來源凍結），首頁建議
+    下一步與主按鈕據此改（workbench.overview）；只有無效值時填原因句（列號），沒有 data_quality。``validity``＝卡值檢查的
+    評分設定（呼叫端算好；None＝預設）。
     """
     stop = _require_stop_gap(stop_gap_minutes)
     try:
@@ -1758,8 +1832,21 @@ def _score_current(models_dir: str, model_rec: dict, window: int, extra: dict | 
                                                                         line_name=line_name, short=True)
                 extra["stop_gap_conflict"] = {"sample_seconds": conflict, "suggest": suggest_stop_gap_minutes(conflict)}
             raise ValueError("stop gap threshold not above sampling interval")
-        s = _current_window(b, ds.frame, w, stop)
+        s, detail = _current_window_detail(b, ds.frame, w, stop, validity=validity)
         if s.status == "unavailable" or s.health_index is None:
+            if extra is not None and detail:
+                ts_col = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None
+                ts_end = str(ts_col.iloc[s.end - 1]) if ts_col is not None else None
+                dq = _validity.quality_of(detail, n_columns=len(b.x_columns))
+                if dq is not None:
+                    extra.update(unavailable_reason=_validity.quality_text(dq, kind="reason"), data_quality=dq,
+                                 evidence_time=ts_end, window_start=s.start, window_end=s.end)
+                else:  # 純無效值：寫法比照資料流的純無效值句，用列號代替原檔位置
+                    where = "；".join(f"{c} 在第 {v.get('first_row')}–{v.get('last_row')} 列" for c, v in detail.items())
+                    extra.update(unavailable_reason=f"最後一段無法判讀（{where}）；下一段照常評分。",
+                                 evidence_time=ts_end, window_start=s.start, window_end=s.end)
+            if detail:
+                return None, None, "data_unavailable"
             raise ValueError("monitoring score unavailable")
         if extra is not None:
             ts = ds.frame[TIMESTAMP] if TIMESTAMP in ds.frame.columns else None
@@ -1971,9 +2058,12 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                         extra: dict = {}
                         eff = _policy.effective(pstate or {}, "stop_gap_minutes", _policy.line_ref(p))
                         a.update(stop_gap_minutes=eff["value"], stop_gap_source=eff["source"])
+                        from . import validity_context as _validity_context
+                        vctx = (_validity_context.context(workspace_dir, _policy.line_ref(p), pstate=pstate)
+                                if workspace_dir is not None else _validity.default_context())
                         a["health"], a["alarm"], a["status"] = _score_current(
                             models_dir, cur, window, extra=extra, stop_gap_minutes=eff["value"],
-                            stop_gap_source=eff["source"], line_name=p["display_name"], pid=p["id"])
+                            stop_gap_source=eff["source"], line_name=p["display_name"], pid=p["id"], validity=vctx)
                         a.update(pending=bool(extra.get("pending", False)), evidence_time=extra.get("evidence_time"))
                         # P1-6 C1：首頁「換線回來觀察中」（算不出來時只有 error，燈號照常）
                         a["reentry_watch"] = extra.get("reentry_watch")
@@ -1982,6 +2072,8 @@ def assets_overview(registry_path: str, models_dir: str, *, incidents_path: str 
                             a["unavailable_reason"] = extra["unavailable_reason"]
                         if extra.get("stop_gap_conflict"):
                             a["stop_gap_conflict"] = extra["stop_gap_conflict"]
+                        if extra.get("data_quality"):  # A7：最後一段卡值或資料來源凍結（首頁講對要找誰）
+                            a["data_quality"] = extra["data_quality"]
                 else:
                     try:  # 只是附加資訊：最小或舊格式的登錄紀錄（缺欄位）照舊顯示 placeholder，不讓整條線變成不可得
                         a.update(_pending_version(store.list_models(p["id"]), criteria))
