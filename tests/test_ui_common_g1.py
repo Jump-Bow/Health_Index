@@ -537,8 +537,11 @@ def _run_busy_js(flags):
 
 def test_tk4_long_and_startup_computations_only_lock_their_own_tool():
     """T-K4 WHY：6 分鐘的小波法、範圍越長越久的 API 抓取、一開程式就跑的資料預覽，整頁鎖會讓整個分頁看不到告警（程式一開就鎖住）；
-    只停用自己的工具，頂端仍寫在算什麼、已等幾秒。短計算（建模）照舊整頁鎖。"""
-    long_ops = ("segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview")
+    只停用自己的工具，頂端仍寫在算什麼、已等幾秒。短計算（建模）照舊整頁鎖。
+    A4b（規格 specs/A4b.md §6、§11 D9）：用原模型檢查（data_check）檢查點 1 實測 114～216 秒（2～4 分鐘），照 G1 §1.1
+    長計算列與使用者選擇 #3「超過 1 分鐘的計算不鎖整頁（只停用那個工具）」加進 long_ops——期望值跟著已定的規則走，
+    不是放寬；其餘斷言照舊。"""
+    long_ops = ("segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview", "data_check")
     for op in long_ops:
         assert wb.BUSY_LABELS[op][2] is False, op
     assert all(v[2] for op, v in wb.BUSY_LABELS.items() if op not in long_ops)

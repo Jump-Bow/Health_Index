@@ -560,13 +560,43 @@ def _flat_hint(fr: pd.DataFrame, cols: list, x_all: np.ndarray, long_runs: list)
             "這種參數若本來就不會動（例如設定值、開關狀態），請在第①關取消勾選後再自動建議。")
 
 
+# A4b N1：自動建議沒有結果時的指路句（與 frontend/workbench.AUTO_UNTRUSTED_TEXT 的後半句同一句；T-A4b-1 鎖兩者一致）
+MANUAL_RANGE_HINT = "請改用「進階：自選連續區間」，選一段你確定正常、同一產品、連續的期間（對照操作日誌與品質紀錄）。"
+
+
+class AutoSuggestFailed(ValueError):
+    """A4b N1：自動建議的變點計算本身失敗（記憶體不足或其他錯誤）。訊息＝白話說明＋指路（第②關、試算、建模直接顯示）；
+    ``detail``＝原始錯誤文字（第②關放「系統訊息」小字，回報時附上）、``rows``＝送進計算的那段乾淨資料筆數、``memory``＝
+    是不是記憶體不足。ValueError 的子類：呼叫端照舊當成使用者看得懂的錯誤。"""
+    rows: int = 0
+    memory: bool = False
+    detail: str = ""
+
+
+def _auto_failed(fr: pd.DataFrame, s: int, e: int, exc: Exception) -> AutoSuggestFailed:
+    """A4b N1：變點計算的例外 → 白話＋指路（只改失敗時的說法；選段的算法與結果不動）。時間寫法同 ``_flat_hint``。
+    記憶體：rbf 變點偵測要兩兩配對，約 20×筆數² 位元組（ruptures 1.1.10 實測，規格 A4b §10）。"""
+    a, b = (fr[TIMESTAMP].iloc[i].tz_convert("Asia/Taipei").strftime("%Y-%m-%d %H:%M") for i in (s, e - 1))
+    where, rows, memory = f"台灣時間 {a}～{b}，列 [{s}:{e}]", e - s, isinstance(exc, MemoryError)
+    if memory:
+        why = (f"最早一段夠長、每個勾選參數都有變化的連續乾淨資料（同一產品；{where}）有 {rows:,} 筆，自動建議要在這一整段上"
+               "計算，需要的記憶體超過這台電腦能用的（大約和筆數的平方成正比），所以這次沒有建議。")
+    else:
+        why = (f"自動建議在最早一段夠長、每個勾選參數都有變化的連續乾淨資料（同一產品；{where}，{rows:,} 筆）上計算時出錯，"
+               "所以這次沒有建議。")
+    err = AutoSuggestFailed(why + MANUAL_RANGE_HINT)
+    err.rows, err.memory, err.detail = rows, memory, str(exc) or type(exc).__name__
+    return err
+
+
 def auto_golden(name: str, prefer: str, *, window: int | None = None, features=None) -> np.ndarray:
     """自家資料的自動建議（第②關；D-9）：在**最早**一段長度 ≥ 2×建模最少列數、段內每個參數都有變化的乾淨區段內，呼叫
     既有的 ``_auto_select_golden``（穩定優先／長度優先），最少段長＝2×建模最少列數；這段乾淨資料不夠切出兩段時整段
     建議；挑出來的子段若有參數沒有變化（或不夠長），改建議整段乾淨資料（P1-M4 收尾：與建模同一條件，不建議一定會被
     擋下的段）。回傳 bool mask。沒有符合的區段 → ValueError（白話，請改用自選連續區間或匯入更長的資料）。
     TF-2：features＝第①關勾選的參數（None＝全部），「段內每個參數都有變化」只看這些；退化警告只在最後採用的不是整段
-    乾淨資料時轉發（§3.4(3)）。"""
+    乾淨資料時轉發（§3.4(3)）。
+    A4b：變點計算本身失敗（記憶體不足等）拋 ``AutoSuggestFailed``（白話＋指路，原文在 ``detail``）；算得出來時結果不變。"""
     from ..adapters.dataframe import _auto_select_golden
     if prefer not in ("stable", "long"):
         raise ValueError(f"未知的自動選段方式 {prefer!r}（stable｜long）")
@@ -592,10 +622,13 @@ def auto_golden(name: str, prefer: str, *, window: int | None = None, features=N
     x = fr.iloc[s:e][cols].to_numpy(dtype=float)
     labels = fr[GRADE_LABEL].iloc[s:e].to_numpy()
     # 退化警告先收下，看最後採用哪一段再決定要不要轉發（TF-2 (a)）；結果一律落在這段乾淨資料內、長度 ≥ need
-    with warnings.catch_warnings(record=True) as caught:  # TF-2 (a)：先收下，看最後採用哪一段再決定要不要轉發
-        warnings.simplefilter("always")
-        mask[s:e] = np.asarray(_auto_select_golden(x, config=DEFAULT, min_frac=(need + 0.5) / (e - s), stacklevel=3,
-                                                   prefer=prefer, labels=labels), dtype=bool)
+    try:  # A4b N1：變點計算本身失敗（大段資料記憶體不足等）→ 白話＋指路；算得出來時結果一筆不變
+        with warnings.catch_warnings(record=True) as caught:  # TF-2 (a)：先收下，看最後採用哪一段再決定要不要轉發
+            warnings.simplefilter("always")
+            mask[s:e] = np.asarray(_auto_select_golden(x, config=DEFAULT, min_frac=(need + 0.5) / (e - s), stacklevel=3,
+                                                       prefer=prefer, labels=labels), dtype=bool)
+    except Exception as exc:  # noqa: BLE001 - 原文放 AutoSuggestFailed.detail，不吞掉
+        raise _auto_failed(fr, s, e, exc) from exc
     if int(mask.sum()) < need or not _varies(x_all[mask]):  # 挑出來的子段會被基準段規則擋下：改建議整段（整段符合）
         mask[:] = False
         mask[s:e] = True

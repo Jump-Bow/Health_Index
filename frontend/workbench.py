@@ -447,7 +447,7 @@ BUSY_LABELS = {
     "score": ("評分批次", None, True),
     "quick": ("建立批次品質模型", None, True),
     "save_batch": ("保存批次分析", None, True),
-    "data_check": ("檢查這份資料", None, True),
+    "data_check": ("檢查這份資料", "2.8 萬～10 萬列的檔約 2～4 分鐘", False),  # 出處：檢查點 1 實測 114～216 秒（checkpoints/A4_result.md §6）；A4b D9：超過 1 分鐘只鎖自己的工具
     "candidate_fit": ("建立候選模型", None, True),
     "candidate_compare": ("比較候選與原模型", None, True),
     "validation": ("執行工程驗證", None, True),
@@ -780,6 +780,10 @@ def data_span(start_ts, end_ts):
 AUTO_UNTRUSTED_TITLE = "自動建議的結果不可信"
 AUTO_UNTRUSTED_TEXT = ("系統的自動建議沒有把握，只能先給上面這一段；用它建出來的模型可能通不過驗收、不能啟用。"
                        "請改用「進階：自選連續區間」，選一段你確定正常、同一產品、連續的期間（對照操作日誌與品質紀錄）。")
+
+
+# A4b N1：自動建議的計算本身失敗（記憶體不足等）。內文用後端的白話訊息（結尾是 workspace_datasets.MANUAL_RANGE_HINT）
+AUTO_FAILED_TITLE = "自動建議算不出來"
 
 
 def baseline_period_text(span):
@@ -1580,6 +1584,11 @@ def _full_fit_cost_notice(acc):
     return None
 
 
+def _has_cjk(text):
+    """A4b N7：字串裡有沒有中日韓統一表意文字（系統自己寫給人看的訊息都是中文；計算套件的警告是英文）。"""
+    return any("\u4e00" <= ch <= "\u9fff" for ch in str(text))
+
+
 def acceptance_card(acc, criteria):
     """第④關驗收卡（設計 §8.3）：段外／段內誤報、可判定時段數、誤報事件、醒目的 95% 上限、偵測力、啟用條件。
 
@@ -1661,8 +1670,12 @@ def acceptance_card(acc, criteria):
     if not full and not in_view["denom"] and acc.get("primary_group") == "outside":
         parts.append(html.Div(f"基準段後半未量測：只有 {inside.get('rows', 0)} 筆、可判定的時段 0 段，"
                               "只用段外資料判斷。", style=small_font))
+    tech = []  # A4b N7：計算套件的英文警告（不含中文字）收進最下方「技術細節」，不放主畫面；系統自己的中文提醒照舊
     for note in acc.get("warnings") or []:
-        parts.append(html.Div(note, style=small_font))
+        if _has_cjk(note):
+            parts.append(html.Div(note, style=small_font))
+        else:
+            tech.append(str(note))
     contamination = acc.get("selection_contamination") or {}
     if contamination.get("drift_rows"):
         used = ("但整段建模時全部用於訓練" if full else "但訓練用到的前半仍包含它們")
@@ -1745,7 +1758,10 @@ def acceptance_card(acc, criteria):
     parts.append(html.Details([
         html.Summary("技術細節", style={"fontSize": "12px", "color": "#888", "cursor": "pointer"}),
         html.Div(f"{acc.get('verdict', '')}｜判斷規則 v{pol.get('version', '?')}（建模時讀取：{pol.get('taken_at', '')}）",
-                 style={"fontSize": "12px", "color": "#888"})]))
+                 style={"fontSize": "12px", "color": "#888"}),
+        *([html.Div(f"計算套件的英文警告 {len(tech)} 則（原文，回報問題時可附上；上面的數字照常算完）：",
+                    style={"fontSize": "12px", "color": "#888", "marginTop": "4px"})]
+          + [html.Div(t, style={"fontSize": "12px", "color": "#888"}) for t in tech] if tech else [])]))  # A4b N7
     return html.Div(parts, className="pg-acceptance")
 
 

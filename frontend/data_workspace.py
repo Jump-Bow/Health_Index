@@ -438,6 +438,20 @@ def section_styles(action):
 UPLOAD_LIMIT_NOTE = (f'檔案超過 {MAX_BYTES // (1024 * 1024)} MB 時不會有任何反應：請切成較短期間或加大取樣間隔；'
                      '.xlsx 約比 CSV 小三成。')
 
+# A4b N15：「用所選模型檢查」的核對勾選框原文（沒勾時的提示引用同一句）
+CONFIRM_LABEL = '已核對機台／產品適用範圍、參數定義、單位、取樣間隔與視窗起點'
+# A4b N6：檢查算的時候按鈕下方的提示（出處：檢查點 1 實測 114～216 秒，checkpoints/A4_result.md §6）
+EVAL_BUSY_TEXT = '正在用所選模型檢查這份資料；2.8 萬～10 萬列的檔約要 2～4 分鐘，算完結果會出現在這裡。'
+
+
+def confirm_missing_text(actor, note):
+    """A4b N15：沒勾「已核對…」時的提示。改了機台、產品、參數對應或單位、取樣間隔、視窗起算時間（reset_confirmation），
+    或換了模型／資料版本（model_mapping 輸出 dm-confirm＝[]），勾選會被清掉（刻意的）；原本只說「請填姓名與依據」，
+    人會以為漏的是姓名。姓名或依據也沒填時一起講。欄位名照畫面標籤（「視窗起算時間（含時區）」等）。"""
+    need = '請填核對人姓名／工號與核對依據，並勾選' if not str(actor or '').strip() or not str(note or '').strip() else '請勾選'
+    return (f'{need}「{CONFIRM_LABEL}」，再按「用所選模型檢查」。改過機台、產品、參數對應或單位、取樣間隔、視窗起算時間，'
+            '或換了模型／資料版本之後，這個勾選會自動清掉，要重新勾選。')
+
 
 def layout():
     return html.Div([
@@ -570,8 +584,9 @@ def layout():
                     _field('核對人姓名／工號', dcc.Input(id='dm-actor', type='text')),
                     _field('核對依據', dcc.Textarea(id='dm-note', placeholder='例如：依模型建置紀錄核對位號、量項、單位、產品與採樣周期。')),
                 ], className='dm-grid'),
-                dcc.Checklist(id='dm-confirm', options=[{'label': '已核對機台／產品適用範圍、參數定義、單位、取樣間隔與視窗起點', 'value': 'confirmed'}], value=[]),
+                dcc.Checklist(id='dm-confirm', options=[{'label': CONFIRM_LABEL, 'value': 'confirmed'}], value=[]),
                 wb.button('用所選模型檢查', 'dm-evaluate', primary=True),
+                html.Div(EVAL_BUSY_TEXT, id='dm-eval-busy', className='pg-help', style={'display': 'none'}),  # A4b N6
                 html.Div(id='dm-eval-message', role='status'),
             ], id='dm-eval-fields', className='dm-fieldset'),
         ], className='dm-section', id='dm-existing'),
@@ -1122,12 +1137,20 @@ def register(app, *, data_dir, registry_path, models_dir):
         Input('dm-evaluate', 'n_clicks'), *[State(id, prop) for id, prop in [('dm-snapshot','value'),('dm-model','value'),
         ('dm-model-info','data'),('dm-feature-map','data'),('dm-eval-machine','value'),('dm-eval-product','value'),
         ('dm-model-cadence','value'),('dm-anchor','value'),('dm-actor','value'),('dm-note','value'),('dm-confirm','value')]],
-        prevent_initial_call=True, running=wb.busy_controls('data_check'))
+        prevent_initial_call=True,
+        running=wb.busy_controls('data_check') + [  # A4b N6：藏起上一次的訊息、寫計算中；不鎖整頁（D9），只鎖這個工具
+            (Output('dm-eval-fields', 'disabled'), True, False),
+            (Output('dm-eval-fields', 'className'), 'dm-fieldset pg-tool-busy', 'dm-fieldset'),
+            (Output('dm-snapshot', 'disabled'), True, False),
+            (Output('dm-eval-message', 'style'), {'display': 'none'}, {}),
+            (Output('dm-eval-busy', 'style'), {'display': 'block'}, {'display': 'none'})])
     def evaluate(n, snapshot_id, model_id, info, rows, machine, product, cadence, anchor, actor, note, confirmed):
         if not n:
             return (no_update,) * 5
         try:
             validate_model_selection(info, model_id, snapshot_id)
+            if 'confirmed' not in (confirmed or []):  # A4b N15：沒勾就先講清楚（後端訊息只說姓名與依據），不送出
+                raise ValueError(confirm_missing_text(actor, note))
             review = dict(machine=machine, product=product, feature_map={r['model']: r.get('source') for r in rows or []},
                           model_units={r['model']: str(r.get('unit') or '').strip() for r in rows or []},
                           sample_seconds=cadence, anchor=anchor, actor=actor, note=note,

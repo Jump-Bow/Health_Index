@@ -495,6 +495,12 @@ def _source_options():
             {"label": " 從 API 抓一段歷史資料（抓完先存成資料版本）", "value": "api"}]
 
 
+def _initial_dataset():
+    """A4b N5（TF-2 (d) 殘留）：第①關資料下拉的初始值。沒有示範資料時不預選 tep_tp——否則一開程式 _on_dataset 就去讀
+    TEP，第①關先閃出紅字「無法載入資料集：…請下載」，進精靈後 _wiz_bind 改選自家資料才消失。有示範資料時照舊。"""
+    return "tep_tp" if demo.demo_data_ready() else None
+
+
 def _wizard_view():
     return [
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
@@ -536,7 +542,7 @@ def _wizard_view():
                         _btn("抓取並存成資料版本", "wiz-api-pull", style={"marginTop": "6px", "padding": "6px 14px"}),
                         dcc.Loading(html.Div(id="wiz-api-result", role="status", style={"fontSize": "13px", "marginTop": "6px"})),
                     ])]),
-                dcc.Dropdown(id="dataset", clearable=False, value="tep_tp", style={"width": "560px", "maxWidth": "100%"},
+                dcc.Dropdown(id="dataset", clearable=False, value=_initial_dataset(), style={"width": "560px", "maxWidth": "100%"},
                              options=[{"label": catalog.describe(d)["title"], "value": d} for d in demo.available_datasets()]),
                 html.Div(id="overview", style={"marginTop": "10px", "fontSize": "14px", "color": "#51607a"}),
                 # P1-0（使用者裁決 Q2 (a)）：停機門檻不大於這份資料的取樣間隔時，才出現「這條線的停機門檻」欄位；
@@ -607,8 +613,9 @@ def _wizard_view():
                                   style={"fontSize": "13px"}, labelStyle={"display": "block", "margin": "2px 0"}),
                 ]),
                 html.Div(id="gm-auto", children=[
-                    html.Div("系統已提出平穩候選段。請先核對操作與品質紀錄；本流程的自動選段不等於品質放行。",
-                             style={"fontSize": "13px", "color": _OK}),
+                    # A4b N8：不論有沒有建議都成立的說明（原「系統已提出平穩候選段」綠字，算不出來時互相矛盾）
+                    html.Div("自動建議的結果寫在下方（自家資料另寫期間與產品；算不出來時寫原因與改用的方法）。請先核對操作與"
+                             "品質紀錄；本流程的自動選段不等於品質放行。", style={"fontSize": "13px", "color": "#51607a"}),
                     _btn("重新自動挑選", "btn-auto-golden", style={"marginTop": "6px", "padding": "6px 14px"}),
                 ]),
                 html.Div(id="golden-readout", style={"fontSize": "13px", "color": _OK, "marginTop": "8px"}),
@@ -1671,6 +1678,7 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
     seg_by = {s["id"]: s for s in pv["segments"]}
     note = None
     untrusted = None  # TF-2 (a)：後端「結果不可信」警告原文
+    failed = None  # A4b N1：自動建議的計算本身失敗 → (白話訊息, 原文)；只存字串，不存例外物件（§9）
     all_feats = [o["value"] for o in (feat_opts or [])]
     features = None if (not feats or set(feats) == set(all_feats)) else feats
     fkey = sorted(features) if features else None  # TF-2 (f)：自家資料的自動建議依第①關勾選的參數
@@ -1696,14 +1704,17 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
                 if mode == "auto_long" and any("沒有可延長" in str(c.message) for c in caught):
                     note = "沒有可延長的平穩段，已退回穩定優先的結果。"
                 untrusted = _untrusted_message(caught)
+            except _wsd.AutoSuggestFailed as exc:  # A4b N1：白話說明＋指路放黃框；英文原文只放「系統訊息」小字
+                runs, failed = [], (str(exc), exc.detail)  # 只存字串：存例外物件會經 traceback 留住變點計算配置的大陣列
             except Exception as exc:  # 自家資料找不到夠長的乾淨資料：講原因（Rule 12），不默默空白
                 runs = []
                 if own:
                     note = f"無法自動建議：{exc}"
         spec, n_sel = mode, sum(e - s for s, e in runs)
         kind = "長度優先" if mode == "auto_long" else "穩定優先"
-        readout = (f"已建議訓練候選段（{kind}）：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）"
-                   if runs else ("目前沒有自動建議的段（原因見下方）" if own and note else "系統會建議平穩訓練候選段"))
+        readout = (f"已建議訓練候選段（{kind}）：{len(runs)} 段、共 {n_sel} 筆（請對照紀錄確認）" if runs
+                   else (html.Span("目前沒有自動建議的段（原因見下方）", style={"color": "#946200"})  # A4b N8：不用綠字
+                         if own and (note or failed) else "系統會建議平穩訓練候選段"))
     else:  # range
         s, e = (rng or [0, 0])
         runs, spec = [[s, e]], {"range": [s, e]}
@@ -1726,7 +1737,10 @@ def _golden_preview(mode, rng, segs, auto_runs, pv, window=60, feats=None, feat_
     warn = (html.Div([wb.notice(wb.AUTO_UNTRUSTED_TITLE, wb.AUTO_UNTRUSTED_TEXT, "warning"),
                       html.Small(f"系統訊息（回報問題時可附上）：{untrusted}", className="pg-help")])
             if untrusted and runs else None)  # TF-2 (a)
-    extra = [x for x in (period, warn,
+    fail = (html.Div([wb.notice(wb.AUTO_FAILED_TITLE, failed[0], "warning"),
+                      html.Small(f"系統訊息（回報問題時可附上）：{failed[1]}", className="pg-help")])
+            if failed is not None else None)  # A4b N1
+    extra = [x for x in (period, warn, fail,
                          html.Div(note, style={"fontSize": "12px", "color": "#946200"}) if note else None,
                          plan_line, length_hint) if x is not None]
     # P1-0 收尾複驗：同一次精靈「建立模型」後 wiz-created 改變，只是這條線剛建好（寫入的就是第①關的值），選段沒變；
