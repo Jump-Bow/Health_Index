@@ -891,3 +891,129 @@ def test_new_file_before_start_gets_a_notice_even_before_any_row_was_collected(t
     r = cat.ingest_once(b["stream_id"], registry_path=reg)
     assert r.ok and r.new_rows == 0
     assert any("L1_0001.csv" in n and "開始收的時間" in n and "沒有收" in n for n in r.notices), r.notices
+
+
+# ---------------------------------------------------------------- T-LS9 標籤空白、模式看不懂時的出路（GAP-R1.1.3.1 批 1，A6）
+
+LABEL_MAPPING = {**{k: v for k, v in MAPPING.items() if k != "product"}, "product_column": "prod"}
+
+
+def _label_csv(idx, *, prod=None, mode=None):
+    """time,prod[,mode],TI101,PI201；prod／mode＝{分鐘: 值}（沒列的分鐘：產品 A；mode 給了才有模式欄，預設 steady）。"""
+    head = "time,prod," + ("mode," if mode is not None else "") + "TI101,PI201\n"
+    lines = []
+    for i in idx:
+        t = (T0 + pd.Timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M")
+        cells = [t, (prod or {}).get(i, "A")] + ([mode.get(i, "steady")] if mode is not None else []) + [str(_ti(i)),
+                                                                                                         str(_pi(i))]
+        lines.append(",".join(cells))
+    return head + "".join(x + "\n" for x in lines)
+
+
+def _restart_time(message):
+    """出路句「時間填 {時間} 或更晚」裡的時間文字（值班人員要貼進「重新開始收」那一格的就是它）。"""
+    assert "時間填 " in message and " 或更晚" in message, message
+    return message.split("時間填 ", 1)[1].split(" 或更晚", 1)[0]
+
+
+def _rebase_like_the_button(data_dir, reg, pid, at):
+    """照訊息的時間按「重新開始收」：走按鈕實際呼叫的純函式（先經 _parse_time 再交給 rebase；補-12、獨立檢查 F4）。"""
+    from frontend.data_sources import rebase_action
+    out = rebase_action(data_dir, reg, pid, {"at": at, "actor": "值班 林", "reason": "照收資料失敗的訊息重新開始收"})
+    assert out["ok"], out
+    return out["binding"]
+
+
+def test_tls9_file_blank_product_names_rows_whom_to_notify_and_a_restart_time_that_really_works(tmp_path):
+    """T-LS9 (1) WHY：線停收時，值班人員要知道是哪幾列、找誰、怎麼救；出路一定要走得通——時間給錯（例如給第一列空白、
+    或沒有時差而貼不進那一格），照著重新開始收也救不回來。時間要**等於最後一列空白本身**：開始收的時間那一列本身不收，
+    給它就夠；再晚（例如下一分鐘、下一整秒）會少收空白之後第一筆好資料（補-4 理由第 3 點）。"""
+    cat, b, folder, reg, p, _ = _setup(tmp_path, mapping=LABEL_MAPPING)
+    _write(folder / "L1_a.csv", _label_csv(range(0, 10)))
+    assert cat.ingest_once(b["stream_id"], registry_path=reg).new_rows == 10
+    _write(folder / "L1_b.csv", _label_csv(range(10, 20), prod={10: "", 11: ""}))
+    r = cat.ingest_once(b["stream_id"], registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid", r.error
+    msg = r.error["message"]
+    assert msg.startswith("L1_b.csv：prod（產品欄）有 2 列空白：第 2～3 列（時間「2026-10-08 00:10」～「2026-10-08 00:11」）"), msg
+    assert "這條線先停住" in msg and "通知負責這條線資料來源的工程師" in msg
+    assert "模式填 maintenance" not in msg  # 模式是固定值：沒有模式欄可以填（F1）
+    at = _restart_time(msg)
+    assert at == pd.Timestamp("2026-10-08 00:11", tz="Asia/Taipei").isoformat() == "2026-10-08T00:11:00+08:00"
+    assert len(_rows(cat, b)) == 10  # 這批一列都沒收
+    nb = _rebase_like_the_button(tmp_path / "ws", reg, p["id"], at)
+    r = cat.ingest_once(nb["stream_id"], registry_path=reg)
+    assert r.ok and r.new_rows == 8, r.error
+    fr = _rows(cat, nb)
+    assert pd.Timestamp(fr["timestamp"].iloc[0]) == pd.Timestamp("2026-10-08 00:12", tz="Asia/Taipei")  # 空白後第一筆
+
+
+def test_tls9_file_mode_codes_tell_whom_to_notify_and_never_send_people_to_settings_that_do_not_exist(tmp_path):
+    """T-LS9 (2) WHY：檔案資料流的欄位對應是綁定時從建模用的資料版本整份複製來的，產線頁沒有地方改；初稿的訊息叫人
+    去「改這份資料來源設定」，是畫面上不存在的死路（違反使用者 10/10 Q2「沒有死路」）。出路只能是請匯出端寫成三個值
+    （建模前在 Excel 換過代碼的，放進資料夾的檔也要同樣換）。"""
+    mapping = {**{k: v for k, v in LABEL_MAPPING.items() if k != "mode"}, "mode_column": "mode"}
+    cat, b, folder, reg, *_ = _setup(tmp_path, mapping=mapping)
+    _write(folder / "L1.csv", _label_csv(range(0, 10), mode={i: "RUN" for i in range(10)}))
+    r = cat.ingest_once(b["stream_id"], registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid", r.error
+    msg = r.error["message"]
+    assert "mode（模式欄）有 10 列不是 steady、transition、maintenance（例如「RUN」10 列）" in msg, msg
+    assert "通知" in msg and "steady" in msg and "在產線頁不能改" in msg and "同樣換過" in msg
+    for dead_end in ("改這份資料來源設定", "改選", "固定模式"):
+        assert dead_end not in msg, msg
+    assert len(_rows(cat, b)) == 0
+
+
+def test_tls9_file_blank_machine_says_restarting_cannot_help_and_to_fix_or_move_the_file(tmp_path):
+    """T-LS9 (3) WHY：檔案資料夾的機台欄在讀檔時整個檔都檢查（在「只收開始收的時間之後」那道篩選之前），所以
+    「從某個時間之後重新開始收」救不了；訊息要直接說要修正這個檔或把它移出資料夾，不能給一個照填也沒用的時間。"""
+    mapping = {k: v for k, v in MAPPING.items() if k != "machine"}
+    mapping["machine_column"] = "machine"
+    cat, b, folder, reg, *_ = _setup(tmp_path, mapping=mapping)
+    _write(folder / "L1.csv", _csv([(0, "L1"), (1, ""), (2, "L1")], machine_col=True))
+    r = cat.ingest_once(b["stream_id"], registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid", r.error
+    msg = r.error["message"]
+    assert "machine（機台欄）有 1 列空白：第 3 列" in msg, msg
+    assert "移出資料夾" in msg and "救不了" in msg and "時間填" not in msg
+
+
+def test_tls9_file_restart_time_is_never_before_what_was_already_collected(tmp_path):
+    """T-LS9 (7) WHY（補-4 理由第 4 點、獨立檢查 F5）：檔案被整份重寫時，已收過的舊列也會再檢查一次；舊列被改成空白時，
+    訊息給的時間若是那一列（早於已收到的時間），照填會在新資料流重收舊資料流已經有的時段，違反「不重收、不重評已收過的
+    時段」。時間要取已存的水位（第 29 分），重新開始收之後只收第 30 分以後。"""
+    cat, b, folder, reg, p, _ = _setup(tmp_path, mapping=LABEL_MAPPING)
+    _write(folder / "L1.csv", _label_csv(range(0, 30)))
+    assert cat.ingest_once(b["stream_id"], registry_path=reg).new_rows == 30
+    _write(folder / "L1.csv", _label_csv(range(0, 40), prod={10: ""}))
+    r = cat.ingest_once(b["stream_id"], registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid", r.error
+    msg = r.error["message"]
+    assert "第 12 列（時間「2026-10-08 00:10」）" in msg, msg
+    at = _restart_time(msg)
+    assert at == "2026-10-08T00:29:00+08:00", msg
+    nb = _rebase_like_the_button(tmp_path / "ws", reg, p["id"], at)
+    r = cat.ingest_once(nb["stream_id"], registry_path=reg)
+    assert r.ok and r.new_rows == 10, r.error
+    fr = _rows(cat, nb)
+    assert pd.Timestamp(fr["timestamp"].iloc[0]) == pd.Timestamp("2026-10-08 00:30", tz="Asia/Taipei")
+
+
+def test_tls9_file_restart_time_uses_what_was_stored_before_this_round_not_rows_read_earlier_in_the_failed_round(tmp_path):
+    """T-LS9 (7b) WHY（補-4 擇定第 1 點）：同一輪先讀的檔會把「讀到哪裡」往前推，但這一輪因為後面的檔標籤空白而失敗時，
+    那些列一列都沒存。訊息給的時間若用這個被推過的位置（第 35 分），照填會把第 30～35 分永遠跳過；要用這一輪開始前
+    已存的位置（第 29 分）。（(7) 只有一個檔，殺不掉「改用 self.wm」這個變異，這條補上。）"""
+    cat, b, folder, reg, p, _ = _setup(tmp_path, mapping=LABEL_MAPPING)
+    _write(folder / "L1_a.csv", _label_csv(range(0, 20)))
+    _write(folder / "L1_b.csv", _label_csv(range(20, 30)))
+    assert cat.ingest_once(b["stream_id"], registry_path=reg).new_rows == 30
+    _write(folder / "L1_0.csv", _label_csv(range(15, 36)))  # 第一筆比 L1_b 早 → 這一輪先讀：新列 30～35
+    _write(folder / "L1_b.csv", _label_csv(range(20, 30), prod={25: ""}))  # 已收過的第 25 分被改成空白
+    r = cat.ingest_once(b["stream_id"], registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid" and r.error["message"].startswith("L1_b.csv："), r.error
+    at = _restart_time(r.error["message"])
+    assert at == "2026-10-08T00:29:00+08:00", r.error["message"]
+    nb = _rebase_like_the_button(tmp_path / "ws", reg, p["id"], at)
+    r = cat.ingest_once(nb["stream_id"], registry_path=reg)
+    assert r.ok and r.new_rows == 6, r.error

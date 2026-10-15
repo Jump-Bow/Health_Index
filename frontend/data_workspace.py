@@ -14,10 +14,10 @@ import pytz
 import plotly.graph_objects as go
 from dash import ALL, Input, Output, State, ctx, dash_table, dcc, html, no_update
 
-from health_index.deploy.data_workspace import (DataWorkspace, MAX_BYTES, RangeConfirmationRequired, _zone, clock_preview,
-                                                excursion_warning, fixed_zone_text, local_span, number_text,
-                                                read_model_catalog, rows_text, split_codes, suspected_columns, zone_display,
-                                                zone_trap)
+from health_index.deploy.data_workspace import (DataWorkspace, LabelProblem, MAX_BYTES, RangeConfirmationRequired, _zone,
+                                                clock_preview, excursion_warning, fixed_zone_text, label_problem_advice,
+                                                local_span, number_text, read_model_catalog, rows_text, split_codes,
+                                                suspected_columns, zone_display, zone_trap)
 from health_index.deploy.replay_workspace import reason_text
 from health_index.deploy.bundle import load
 from health_index.deploy import demo
@@ -1004,6 +1004,9 @@ def register(app, *, data_dir, registry_path, models_dir):
                     snapshot_choices(store().snapshots()), {'display': 'none'}, [])
         except RangeConfirmationRequired as exc:  # 使用者裁決 Q5：醒目提醒＋顯示勾選框，沒勾不保存
             return wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {}, no_update
+        except LabelProblem as exc:  # A6：標籤空白、模式值看不懂 → 事實句（哪幾列、什麼時間）＋怎麼補
+            return (wb.notice('尚未保存', f'{exc}{label_problem_advice(exc, "upload")}', 'warning'), no_update, no_update,
+                    no_update, no_update, no_update)
         except Exception as exc:
             return wb.notice('尚未保存', str(exc), 'warning'), no_update, no_update, no_update, no_update, no_update
 

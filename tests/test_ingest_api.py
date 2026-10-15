@@ -66,8 +66,8 @@ def _conn(url, **over):
     return c
 
 
-def _spec(url, title="A 線 PI API", **over):
-    return {"kind": "api", "title": title, "connection": _conn(url, **over), "mapping": dict(MAPPING)}
+def _spec(url, title="A 線 PI API", mapping=None, **over):
+    return {"kind": "api", "title": title, "connection": _conn(url, **over), "mapping": dict(mapping or MAPPING)}
 
 
 def _setup(tmp_path, url, *, start_after=START, name="A 線", **over):
@@ -744,3 +744,68 @@ def test_error_response_summary_is_readable_chinese_and_secrets_stay_masked(tmp_
     assert "說說說" in msgs[1], msgs[1]
     for m in msgs:
         assert r"\u" not in m and TOKEN not in m and TOKEN[:6] not in m, m
+
+
+# ---------------------------------------------------------------- T-LS9 標籤空白時的出路（GAP-R1.1.3.1 批 1，A6）
+
+def test_tls9_api_stream_blank_product_gives_data_times_asks_the_api_owner_and_the_last_blank_time(tmp_path):
+    """T-LS9 (4) WHY：API 沒有原檔——「第幾列」只是那次請求回傳的第幾筆，位置要另外寫出資料時間（和沒宣告文字的訊息同一種
+    寫法），出路是請負責資料來源的工程師向 API 的負責人確認，不能叫人「在原檔補上」。重新開始收的時間給最後一筆空白
+    本身：開始收的時間那一筆在分類時就被篩掉，產品檢查只看篩過的列，給它就救得回來、也不少收（補-4）。"""
+    from test_ingest_file import LABEL_MAPPING, _restart_time
+    recs = [_rec(i, prod="A") for i in range(30)]
+    recs[5]["prod"] = None
+    recs[6]["prod"] = ""
+    with MockSourceApi(recs, token=TOKEN) as api:
+        cat, b, reg, *_ = _setup(tmp_path, api.url, mapping=LABEL_MAPPING)
+        r = cat.ingest_once(b["stream_id"], now="2026-10-08T02:00:00+08:00", environ=ENV, registry_path=reg)
+    assert not r.ok and r.error["code"] == "data_invalid", r.error
+    msg = r.error["message"]
+    assert "prod（產品欄）有 2 列空白：第 6～7 列（資料時間 10/08 00:05（Asia/Taipei）～10/08 00:06（Asia/Taipei））" in msg, msg
+    assert "原檔時間" not in msg and "（時間「" not in msg
+    assert "API 的負責人" in msg and "在原檔補上" not in msg and "這條線先停住" in msg
+    assert _restart_time(msg) == "2026-10-08T00:06:00+08:00"
+
+
+def test_tls9_api_history_pull_blank_product_keeps_the_table_row_note_and_says_there_is_no_file_to_fix(tmp_path):
+    """T-LS9 (5) WHY：API 抓歷史資料沒有原檔可以補；出路要說縮短時段或問 API 的負責人。原本那句「這裡的第幾列＝抓回後轉成
+    的表格第幾列」仍要在（人才知道列號指的是什麼），也不能存成資料版本。"""
+    from test_ingest_file import LABEL_MAPPING
+    recs = [_rec(i, prod="A") for i in range(20)]
+    recs[3]["prod"] = None
+    with MockSourceApi(recs, token=TOKEN) as api:
+        cat, b, reg, p, spec = _setup(tmp_path, api.url, mapping=LABEL_MAPPING)
+        with pytest.raises(SourceError) as info:
+            cat.pull_history(spec["id"], "2026-10-08T00:00:00+08:00", "2026-10-08T00:19:00+08:00", title="A",
+                             by="王小明", environ=ENV)
+    msg = str(info.value)
+    assert info.value.code == "data_invalid"
+    assert msg.startswith("API 抓回的資料沒有存成資料版本：prod（產品欄）有 1 列空白：第 5 列"), msg
+    assert "抓回後轉成的表格第幾列" in msg and "API 沒有原檔可以補" in msg and "縮短抓取時段" in msg
+    assert DataWorkspace(tmp_path / "ws").snapshots() == []
+
+
+def test_tls9_api_stream_blank_machine_restart_time_is_one_second_after_the_last_blank(tmp_path):
+    """T-LS9 (6) WHY（補-4 理由第 2 點）：機台欄在「只收開始收的時間之後」那道篩選**之前**就檢查，而 API 的請求含開始時間
+    本身——給的時間若等於壞的那一筆，重新開始收之後 API 又回傳它、又擋下，照訊息做也救不回來。所以只有這一種要取最後一筆
+    空白之後的下一整秒；兩筆空白時要用最後一筆（用第一筆，第二筆還會擋）。"""
+    from test_ingest_file import _rebase_like_the_button, _restart_time
+    mapping = {k: v for k, v in MAPPING.items() if k != "machine"}
+    mapping["machine_column"] = "machine"
+    recs = [_rec(i, machine="L1") for i in range(30)]
+    recs[10]["machine"] = None
+    recs[12]["machine"] = ""
+    with MockSourceApi(recs, token=TOKEN) as api:
+        cat, b, reg, p, _ = _setup(tmp_path, api.url, mapping=mapping)
+        r = cat.ingest_once(b["stream_id"], now="2026-10-08T02:00:00+08:00", environ=ENV, registry_path=reg)
+        assert not r.ok and r.error["code"] == "data_invalid", r.error
+        msg = r.error["message"]
+        assert "machine（機台欄）有 2 列空白：第 11 列（資料時間 10/08 00:10（Asia/Taipei））、第 13 列" in msg, msg
+        assert "API 的負責人" in msg and "救不了" not in msg
+        at = _restart_time(msg)
+        assert at == "2026-10-08T00:12:01+08:00", msg
+        nb = _rebase_like_the_button(tmp_path / "ws", reg, p["id"], at)
+        r = cat.ingest_once(nb["stream_id"], now="2026-10-08T02:00:00+08:00", environ=ENV, registry_path=reg)
+    assert r.ok and r.new_rows == 17, r.error
+    fr = cat.stream(nb["stream_id"], FEATURES).frame()
+    assert pd.Timestamp(fr["timestamp"].iloc[0]) == pd.Timestamp("2026-10-08 00:13", tz="Asia/Taipei")

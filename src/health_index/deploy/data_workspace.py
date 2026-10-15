@@ -289,6 +289,75 @@ class TextOnlyColumns(ValueError):
     """API 抓歷史資料時，某參數整欄沒有任何數值、只有沒宣告的文字（P1-M7 收尾：多半是欄位對應錯了）→ 擋下。"""
 
 
+# ---------- 2026-10 A6（GAP-R1.1.3.1 批 1＋動工前補遺）：標籤空白、模式值看不懂時的事實句 ----------
+LABEL_MODES = ('steady', 'transition', 'maintenance')
+_LABEL_ROLE_ZH = {'machine': '機台', 'product': '產品', 'mode': '模式', 'campaign': '生產段'}
+_LABEL_RUNS = 3  # 事實句最多列出幾段連續列（其餘寫「另有 N 處沒有列出」）
+
+
+def _label_place(run):
+    """一段連續的違規列 → 「第 a～b 列（時間「t1」～「t2」）」；單列「第 a 列（時間「t」）」（原檔時間文字，比照 _order_problem）。"""
+    if run['first_row'] == run['last_row']:
+        return f"第 {run['first_row']} 列（時間「{run['first_text']}」）"
+    return f"第 {run['first_row']}～{run['last_row']} 列（時間「{run['first_text']}」～「{run['last_text']}」）"
+
+
+class LabelProblem(ValueError):
+    """機台、產品、模式、生產段欄空白，或模式欄的值不是 steady／transition／maintenance → 擋下（使用者 R1.1.3.1-Q1 (a)：
+    不改成「只標那幾筆、其餘照收」）。是 ValueError：既有的 ``except ValueError`` 路徑不改也照常運作，只是訊息變清楚。
+
+    ``role``＝machine｜product｜mode｜campaign；``kind``＝blank｜mode_value；``count``＝違規列數；``runs``＝最多 3 段連續的
+    原檔列（``{first_row, last_row, rows, first_text, last_text, first_ns, last_ns}``；連續＝原檔列號相差 1）；
+    ``more_runs``＝沒列出的段數；``mode_column``＝這份欄位對應有沒有選模式欄（只影響出路句的「模式填 maintenance」；
+    **沒有預設值**：呼叫端漏傳就 TypeError，不會默默寫錯句子）；``values``＝mode_value 的前 3 名 {文字: 列數}；
+    ``last_ns``＝違規列裡最晚的資料時間（UTC 奈秒；自動監控出路句的「重新開始收」時間由它算）。
+    ``str(exc)``＝事實句（不含出路；出路句由 ``label_problem_advice`` 依來源種類另接）。"""
+
+    def __init__(self, role, column, kind, *, count, runs, mode_column, more_runs=0, values=None, last_ns=None):
+        self.role, self.column, self.kind = role, column, kind
+        self.count, self.runs, self.mode_column = int(count), list(runs), bool(mode_column)
+        self.more_runs, self.values, self.last_ns = int(more_runs), dict(values or {}), last_ns
+        super().__init__(self.describe())
+
+    def describe(self, place=None):
+        """事實句；``place(run) -> str`` 寫每一段的位置（None＝原檔列號與原檔時間文字；API 資料流另傳，寫資料時間）。"""
+        where = '、'.join((place or _label_place)(run) for run in self.runs)
+        more = f'；另有 {self.more_runs} 處沒有列出' if self.more_runs else ''
+        if self.kind == 'blank':
+            return (f'{self.column}（{_LABEL_ROLE_ZH[self.role]}欄）有 {self.count} 列空白：{where}{more}。'
+                    '這一欄不能空白，系統不會猜。')
+        examples = '、'.join(f'「{text}」{n} 列' for text, n in self.values.items())
+        first = next(iter(self.values), '')
+        return (f'{self.column}（模式欄）有 {self.count} 列不是 {"、".join(LABEL_MODES)}（例如{examples}）：{where}{more}。'
+                f'模式欄只接受這三個全小寫的值，系統不會猜「{first}」是哪一種。')
+
+
+def _label_problem(role, column, kind, bad, rows, raw_times, ns, *, mode_column, texts=None):
+    """組 ``LabelProblem``（normalize_frame 與自動監控的機台欄檢查共用：列號合併、時間、最多 3 段的規則只有一份）。
+    ``bad``＝布林遮罩，與 ``rows``（原檔列號）、``raw_times``（原始時間值）、``ns``（int64 UTC 奈秒）逐列對齊；
+    ``texts``＝逐列文字（只有 mode_value 傳）：在違規列裡數每種文字的列數，依列數多到少、同數依先出現，取前 3 名。"""
+    bad = np.asarray(bad, dtype=bool)
+    rows = np.asarray(rows, dtype=np.int64)
+    ns = np.asarray(ns, dtype=np.int64)
+    raw_times = list(raw_times)
+    idx = np.flatnonzero(bad)
+    groups = np.split(idx, np.flatnonzero(np.diff(rows[idx]) != 1) + 1) if idx.size else []
+    runs = [dict(first_row=int(rows[g[0]]), last_row=int(rows[g[-1]]), rows=int(g.size),
+                 first_text=_raw_text(raw_times[g[0]]), last_text=_raw_text(raw_times[g[-1]]),
+                 first_ns=int(ns[g[0]]), last_ns=int(ns[g[-1]])) for g in groups[:_LABEL_RUNS]]
+    values = None
+    if texts is not None:
+        texts = list(texts)
+        counts = {}
+        for i in idx:
+            text = str(texts[i])
+            counts[text] = counts.get(text, 0) + 1
+        values = dict(sorted(counts.items(), key=lambda kv: -kv[1])[:3])  # sorted 是穩定排序：同數維持先出現的順序
+    return LabelProblem(role, column, kind, count=int(idx.size), runs=runs, mode_column=mode_column,
+                        more_runs=max(0, len(groups) - _LABEL_RUNS), values=values,
+                        last_ns=int(ns[idx].max()) if idx.size else None)
+
+
 _CODE_ITEM_SPLIT = re.compile(r'[、,，;；\r\n]+')
 
 
@@ -573,23 +642,31 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
     source_rows = frame.attrs.get('source_rows', np.arange(len(frame)) + int(mapping.get('header_row', 1)) + 1)
     clock = _clock(frame[mapping['timestamp']], mapping.get('timezone'), source_rows)
     out = pd.DataFrame({'timestamp': clock, 'source_row': source_rows})
+    raw_times = frame[mapping['timestamp']].reset_index(drop=True)
+    mode_column = bool(mapping.get('mode_column'))
     for dest, role, fallback in (('machine_id', 'machine_column', 'machine'), ('grade_label', 'product_column', 'product'),
                                   ('mode', 'mode_column', 'mode'), ('campaign_id', 'campaign_column', None)):
         col = mapping.get(role)
         if col:
             vals = frame[col].reset_index(drop=True)
-            if vals.isna().any() or vals.astype(str).str.strip().eq('').any():
-                raise ValueError(f'{col} 的對象／產品／狀態不可空白。')
+            blank = vals.isna() | vals.astype(str).str.strip().eq('')
+            if blank.any():  # A6：事實句寫出列號範圍與原檔時間；行為不變（三種文字處理方式都擋下）
+                raise _label_problem(role.removesuffix('_column'), col, 'blank', blank.to_numpy(), source_rows, raw_times,
+                                     clock.asi8, mode_column=mode_column)
             out[dest] = vals.astype(str).str.strip()
         else:
             val = str(mapping.get(fallback) or '').strip() if fallback else 'not_provided'
             if not val:
                 raise ValueError('請指定機台、產品與操作模式，不能自動假設。')
             out[dest] = val
-    if not out['mode'].isin(['steady', 'transition', 'maintenance']).all():
+    bad_mode = ~out['mode'].isin(LABEL_MODES)
+    if bad_mode.any():
+        if mode_column:  # A6：資料的列寫了看不懂的代碼 → 寫出是哪些字、幾列、在哪裡
+            raise _label_problem('mode', mapping['mode_column'], 'mode_value', bad_mode.to_numpy(), source_rows, raw_times,
+                                 clock.asi8, mode_column=True, texts=out['mode'])
+        # 沒有模式欄時是表單或設定填的固定值錯了，不是資料的列、也沒有欄名可寫（補-2、獨立檢查 F6）：照舊的訊息
         raise ValueError('模式僅接受 steady、transition、maintenance；請先確認原始狀態定義。')
     gaps = 0
-    raw_times = frame[mapping['timestamp']].reset_index(drop=True)
     for machine, group in out.groupby('machine_id', sort=False):
         try:  # 規則仍由 time_index 決定（不另立一套）；失敗時才定位列號、組白話訊息
             times = time_index(group['timestamp'], name='timestamp', ordered=True)
@@ -671,6 +748,77 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
     if undeclared:  # 自動監控路徑才可能有（Q-M3）
         summary['undeclared_text'] = undeclared
     return out, summary
+
+
+# 出路句引用的畫面字面（frontend/data_workspace.py、data_sources._rebase_box）；G5a／G5b 改這些字時要一起改（補-9）
+_STOPPED = '這批不收，這條線先停住（其他產線不受影響）。'  # 沿用 ingest 既有兩句（時間倒退、像換了一份資料）的寫法
+_NOTIFY = '請通知負責這條線資料來源的工程師'
+_NO_FILE = 'API 沒有原檔可以補'
+_CAMPAIGN_OPTIONAL = ('生產段欄是選填；這一欄常有空白時，可以不選它（在「生產段與檢驗欄位（選填）」裡；不選時仍依產品與缺口'
+                      '切段）')
+
+
+def _restart_clause(last_time):
+    return (f'到產線頁「資料來源」按「從某個時間之後重新開始收」，時間填 {last_time} 或更晚（需填姓名與理由，會留紀錄；'
+            '那個時間以前還沒收的資料都不會收）。')
+
+
+def label_problem_advice(exc, where, *, last_time=None):
+    """``LabelProblem`` 的出路句（唯一來源；接在事實句後面，不加空白）。``where``＝upload（手動匯入）｜api_pull（API 抓
+    歷史資料）｜file_stream｜api_stream（自動監控）。``last_time``＝「重新開始收」要填的時間（含時差的完整寫法，可直接
+    貼進那一格；由 ``ingest._FileRound._restart_at`` 算）。``where`` 不認得、或那一句要寫時間卻沒給 → ValueError（程式
+    錯誤，大聲失敗；Rule 12）。只處理「空白」與「模式欄不是三個值」；產品欄寫 RUN／STOP（H8）不在這裡。"""
+    if where not in ('upload', 'api_pull', 'file_stream', 'api_stream'):
+        raise ValueError(f'未知的出路種類：{where!r}')
+    role, mode = exc.role, exc.kind == 'mode_value'
+    first = next(iter(exc.values), '')
+    if where == 'upload':
+        if mode:
+            return ('請在原檔把它改成三個值之一：steady（穩定生產）、transition（轉換期間）、maintenance（停機／維修），'
+                    f'例如用 Excel 的「取代」把「{first}」改成 steady。之後若要讓自動監控收這條線的匯出檔，匯出檔也要寫這三個值'
+                    '（或放進資料夾前先同樣換過），否則每一輪都會被擋下。只有確定整份都是穩定生產時，才可以不選「操作模式欄位」、'
+                    '改在「無模式欄位時，這份資料的模式」選「已確認是穩定生產」；有換線或維修時不要這樣選，那些時段會被當成正常'
+                    '生產評分，可能誤報。')
+        if role == 'product':
+            also = '、模式填 maintenance' if exc.mode_column else ''
+            return (f'請在原檔補上這幾列再重新匯入：停機或維修期間，產品填停機前在做的產品{also}；也可以直接刪掉停機那幾列'
+                    '（停機超過這條線的停機門檻時，系統會自動當成停機、分段）。不要把「停機」「N/A」「---」這類字填進產品欄，'
+                    '系統會把它當成另一種產品。')
+        if role == 'mode':
+            return ('請在原檔補上這幾列再重新匯入：停機或維修期間填 maintenance，換線或開停車過渡填 transition，穩定生產填 '
+                    'steady；也可以直接刪掉停機那幾列。')
+        if role == 'machine':
+            return '請在原檔補上這幾列是哪一台機台，再重新匯入。'
+        return f'{_CAMPAIGN_OPTIONAL}。要選它的話，請在原檔補上這幾列再重新匯入。'
+    if where == 'api_pull':
+        if mode:
+            return ('請 API 的負責人把模式寫成 steady、transition、maintenance（系統目前沒有工廠代碼對照）；或縮短抓取時段'
+                    '避開這段。只有確定這段時間都是穩定生產時，才可以在「從 API 取得」不選「操作模式欄位」、改選「已確認是'
+                    '穩定生產」；之後若用這份設定接自動監控，收進來的每一筆都會當成穩定生產，換線或維修時段會被評分。')
+        ask = f'{_NO_FILE}：請向 API 的負責人確認這段時間為什麼是空白；也可以縮短抓取時段避開這段（那段不會存進系統）。'
+        return f'{_CAMPAIGN_OPTIONAL}，再重新抓。要選它的話，{ask}' if role == 'campaign' else ask
+    if where == 'file_stream' and role == 'machine':  # 只會從讀檔時的機台欄檢查來：整個檔都檢查，重新開始收救不了
+        return (f'{_STOPPED}{_NOTIFY}：修正這個檔，或把它移出資料夾。「從某個時間之後重新開始收」救不了這種情況'
+                '（讀檔時會檢查整個檔的機台欄）。')
+    if not last_time:
+        raise ValueError('自動監控的出路句要寫「重新開始收」的時間，呼叫端沒有給。')
+    restart = _restart_clause(last_time)
+    if where == 'file_stream':
+        if mode:
+            return (f'{_STOPPED}這條線的欄位對應沿用建模用的資料版本，在產線頁不能改；建模那份資料的模式欄就是 steady、'
+                    f'transition、maintenance 這三個值。{_NOTIFY}：請匯出端改寫成這三個值（建模前若是在 Excel 把代碼換掉的，'
+                    f'放進資料夾的檔也要先同樣換過）。只是偶爾一兩筆時，也可以{restart}')
+        if role == 'campaign':
+            return f'{_STOPPED}{_NOTIFY}：請匯出端補上這幾列的生產段，再重新寫出這個檔；或{restart}'
+        also = '、模式填 maintenance' if exc.mode_column else ''
+        return (f'{_STOPPED}{_NOTIFY}：請匯出端補上這幾列（停機時產品照填停機前的產品{also}，或匯出時不要輸出停機那幾列），'
+                f'再重新寫出這個檔；或{restart}')
+    if mode:
+        return (f'{_STOPPED}{_NOTIFY}：請 API 的負責人把模式寫成 steady、transition、maintenance（系統目前沒有工廠代碼對照）。'
+                f'只是偶爾一兩筆時，也可以{restart}')
+    if role == 'machine':
+        return f'{_STOPPED}{_NOTIFY}，向 API 的負責人確認；或{restart}'
+    return f'{_STOPPED}{_NO_FILE}：{_NOTIFY}，向 API 的負責人確認這段時間為什麼是空白；或{restart}'
 
 
 def _order_problem(machine, group, raw_times):

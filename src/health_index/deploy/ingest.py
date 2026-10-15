@@ -64,8 +64,9 @@ import pandas as pd
 
 from . import policy
 from .assets import AssetStore, RegistryUnreadable
-from .data_workspace import (MAX_BYTES, MAX_ROWS, DataWorkspace, RangeConfirmationRequired, TextOnlyColumns, _clock,
-                             _zone, canonical_mapping, normalize_frame, read_table, suspected_columns, zone_display)
+from .data_workspace import (MAX_BYTES, MAX_ROWS, DataWorkspace, LabelProblem, RangeConfirmationRequired, TextOnlyColumns,
+                             _clock, _label_problem, _zone, canonical_mapping, label_problem_advice, normalize_frame,
+                             read_table, suspected_columns, zone_display)
 
 STREAM_DIR = "streams"
 SUPPORTED_SUFFIXES = (".csv", ".xlsx")
@@ -1327,6 +1328,9 @@ class SourceCatalog:
                 raise
             except TextOnlyColumns as exc:
                 raise SourceError("data_invalid", f"API 抓回的資料沒有存成資料版本：{exc}") from None
+            except LabelProblem as exc:  # A6：標籤空白、模式值看不懂 → 事實句後接 API 抓歷史資料的出路句
+                raise SourceError("data_invalid", f"API 抓回的資料沒有存成資料版本：{exc}（這裡的第幾列＝抓回後轉成的表格第幾列，"
+                                                  "第 1 列是欄名）。" + label_problem_advice(exc, "api_pull")) from None
             except ValueError as exc:
                 raise SourceError("data_invalid", f"API 抓回的資料沒有存成資料版本：{exc}（這裡的第幾列＝抓回後轉成的表格第幾列，"
                                                   "第 1 列是欄名）。") from None
@@ -1585,6 +1589,8 @@ class _FileRound:
     """一輪檔案收資料（§4.4）：掃資料夾 → 決定要讀的檔 → 依檔內第一筆時間排序 → 逐檔讀、分類、對帳 → 產生要寫入的
     新列、更正與游標。任何錯誤拋 SourceError（整批不收）。"""
 
+    _LABEL_WHERE = "file_stream"  # 標籤空白、模式值看不懂時出路句的種類（A6；_ApiRound 改成 api_stream）
+
     def __init__(self, spec: dict, binding: dict, cursor: dict, window: list, res: IngestResult, *, max_rows: int,
                  max_files: int):
         self.spec, self.binding, self.res = spec, binding, res
@@ -1627,6 +1633,37 @@ class _FileRound:
         if self.tz is not None:
             return t.tz_convert(self.tz).strftime("%m/%d %H:%M") + f"（{zone_display(self.mapping.get('timezone'))}）"
         return t.strftime("%m/%d %H:%M") + "（UTC）"
+
+    def _restart_at(self, ns: int, *, strict: bool) -> str:
+        """標籤問題的出路句裡「重新開始收」要填的時間（A6 補-4）：含時差的完整寫法（例如 2026-10-20T14:05:00+08:00），
+        可以直接貼進「重新開始收」那一格（沒寫時差會被擋；``_local`` 的「10/20 14:05（…）」貼不進去）。
+
+        - 起點＝max(違規列裡最晚那一列, 已存的水位)。已存的水位用這一輪開始前從游標讀的 ``res.watermark_before``，**不用
+          self.wm**：它會被同一輪前面讀過的檔往前推，但這一輪失敗時那些列不會存，用它會把沒收過的列也跳過。不早於水位：
+          已收過的舊列被改成空白時（整份重寫的檔會再檢查比對範圍內的舊列），給更早的時間會在新資料流重收已收過的時段。
+        - 一般情況就給起點本身：開始收的時間「本身」那一列在分類時就被 ``t > start_after`` 篩掉，產品、模式、生產段只檢查
+          篩過的列；再晚（例如下一整秒）每秒一筆的資料會少收空白後第一筆好資料。
+        - ``strict``（只有 API 的機台空白）：起點之後的下一整秒。機台欄在那道篩選之前就檢查，而 API 的請求含開始時間本身
+          （``_api_window(first=True)``），給壞列本身的時間會再擋一次。每秒一筆或更密時會少收起點到下一整秒之間的列，
+          出路句「那個時間以前還沒收的資料都不會收」已涵蓋。"""
+        stored = _ns(self.res.watermark_before)
+        at = int(ns) if stored is None else max(int(ns), stored)
+        if strict:
+            at = (at // 10**9 + 1) * 10**9
+        t = pd.Timestamp(at, tz="UTC")
+        return (t.tz_convert(self.tz) if self.tz is not None else t).isoformat()
+
+    def _label_fact(self, name: str, exc: LabelProblem) -> str:
+        """標籤問題的事實句：檔案來源＝原檔列號與原檔時間文字（人可以打開原檔找）。"""
+        return f"{name}：{exc}"
+
+    def _label_error(self, name: str, exc: LabelProblem) -> SourceError:
+        """標籤空白、模式值看不懂 → data_invalid（這批不收、這條線停住）：事實句＋依來源種類的出路句（該通知誰、從哪個
+        時間重新開始收）。機台空白只會從 ``_classify`` 來（讀檔時先檢查），所以 ``strict`` 看 role 就夠。"""
+        when = self._restart_at(exc.last_ns, strict=exc.role == "machine")
+        return SourceError("data_invalid", self._label_fact(name, exc) + label_problem_advice(exc, self._LABEL_WHERE,
+                                                                                             last_time=when),
+                           detail={"file": name})
 
     # ---------- 主流程
     def run(self) -> _Plan:
@@ -1836,9 +1873,10 @@ class _FileRound:
         if mcol:
             machines = raw[mcol].reset_index(drop=True)
             blank = machines.isna() | machines.astype(str).str.strip().eq("")
-            if blank.any():
-                i = int(np.flatnonzero(blank.to_numpy())[0])
-                raise SourceError("data_invalid", f"{name} 第 {int(rows[i])} 列的機台欄空白，無法判斷是哪一個機台。")
+            if blank.any():  # A6：事實句與 normalize_frame 同一套（列出全部空白的段與時間），出路依來源種類
+                raise self._label_error(name, _label_problem(
+                    "machine", mcol, "blank", blank.to_numpy(), rows, raw[self.mapping["timestamp"]].reset_index(drop=True),
+                    clock.asi8, mode_column=bool(self.mapping.get("mode_column"))))
             mine = machines.astype(str).str.strip().eq(self.machine).to_numpy()
         else:
             mine = np.ones(len(raw), dtype=bool)
@@ -1943,6 +1981,8 @@ class _FileRound:
         sub.attrs["source_rows"] = [int(r) for r in rows[pos]]
         try:
             return normalize_frame(sub, self.mapping, max_rows=None, undeclared_text="invalid")
+        except LabelProblem as exc:
+            raise self._label_error(name, exc) from None
         except ValueError as exc:
             raise SourceError("data_invalid", f"{name}：{exc}", detail={"file": name}) from None
 
@@ -2093,6 +2133,8 @@ class _ApiRound(_FileRound):
     「上次請求到的時間」（游標 ``api_until``）和水位分開記：某段時間 API 沒有資料（停機）時水位不動，但同一段時間不能
     每輪重抓（否則永遠卡在那一天）。API 不會回頭重抓已請求過的時段——settle 之後才被修正的值看不到（已知限制）。"""
 
+    _LABEL_WHERE = "api_stream"
+
     def __init__(self, spec: dict, binding: dict, cursor: dict, window: list, res: IngestResult, *, max_rows: int,
                  client: _ApiClient, now_ns: int):
         super().__init__(spec, binding, cursor, window, res, max_rows=max_rows, max_files=0)
@@ -2106,6 +2148,16 @@ class _ApiRound(_FileRound):
         """API 沒有原檔：「第幾列」只是那次請求回傳的第幾筆，另外寫出資料時間（與抓歷史資料一致；P1-M7 收尾）。"""
         when = f"（資料時間 {self._local(_ns(f['time']))}）" if f.get("time") else ""
         return f"{name} 第 {f['row']} 列{when}"
+
+    def _label_fact(self, name: str, exc: LabelProblem) -> str:
+        """API 沒有原檔：位置寫「第 r 列（資料時間 …）」（「列」＝那次請求回傳的第幾筆），比照 ``_text_place``；
+        不寫原檔時間文字。"""
+        def place(run: dict) -> str:
+            if run["first_row"] == run["last_row"]:
+                return f"第 {run['first_row']} 列（資料時間 {self._local(run['first_ns'])}）"
+            return (f"第 {run['first_row']}～{run['last_row']} 列（資料時間 {self._local(run['first_ns'])}～"
+                    f"{self._local(run['last_ns'])}）")
+        return f"{name}：" + exc.describe(place=place)
 
     def run(self) -> _Plan:
         end_all = self.now_ns - int(round(self.settle * 1e9))
