@@ -428,11 +428,179 @@ API 抓回的資料版本，塊的第一行加：「這份資料是從 API 設�
 
 ### 批 1　R1.1.3.1-1：擋下時的訊息與出路（小）
 
+- **2026-10-15 動工前補遺**：本批已提前到試用優先 A 第一段第 6 步（交接 README §2.2 A6）。動工前要擇定的選擇、與 `eefe379` 程式的對照，寫在下一小節「批 1 動工前補遺（2026-10-15）」（已經 1 位獨立檢查者核對並修訂）；**與本小節或本檔其他各節不同處，以補遺為準**。
 - **範圍**：§3.3 批 1 第 1～6 點。
 - **改動檔案**：`src/health_index/deploy/data_workspace.py`（`LabelProblem`、`label_problem_advice`、`normalize_frame` 兩句訊息）；`src/health_index/deploy/ingest.py`（`pull_history` 接出路句、`_FileRound._normalize`、`_classify` 機台空白、`_ApiRound` 的位置寫法）；`frontend/data_workspace.py`（`save_snapshot` 的例外分支接出路句）；`docs/guides/restricted_network_trial.md`；`docs/operator_manual.html`。測試：新檔 `tests/test_label_sources.py`（T-LS8）；`tests/test_ingest_file.py`、`tests/test_ingest_api.py` 各加 T-LS9 的案例。
 - **驗收測試**：T-LS8、T-LS9（§6.1）。
 - **依賴**：無程式依賴。用語在 G5b 之後。
 - **建議時機**：P1 內，G5b 之後、UI-W 之前（記為 17e；與 17a～17d 的先後由主代理排）。理由：試點使用者匯入真實資料時最常碰到的是這兩句訊息，而且它不碰畫面版面、不碰存檔格式。**能不能在 11 月試點前完成沒有依據（NOT VERIFIED）**：P1 還有約 13 批；做不到時，試點期間照試用指南 L600 的 Excel「篩選」做法。
+
+### 批 1 動工前補遺（2026-10-15）
+
+- **為什麼有這一節**：批 1 已提前到試用優先 A 第一段第 6 步（交接 README §2.2 A6；`trial_first_plan.md` 第 3 版 §3.3 第 6 步、§3.7、§6 第 14 點、§10），排在 A4b 之後、A7 之前。`codex_readiness.md` 第 8 列列了沒定的事（訊息引用的表單標籤字面、`_ApiRound` 要覆寫的私有方法名、試用指南與手冊只給要點）；交接 README §0.4：「有選擇沒定的批，動工前把決定寫進該批設計」。本節逐條擇定（Rule 7），實作者照本節做。**本節與本檔其他各節不同處，以本節為準**（本節對著 `eefe379` 寫，其他各節對著 `1c55e9a`）；優先順序仍是 `decisions_log.md` ＞ 本節 ＞ 本檔其他各節。
+- **依據**：分支 `fix/p0-2026-10`，HEAD `eac0d05`；程式＝`eefe379`（`git diff eefe379 eac0d05 -- src frontend tests` 沒有差異）。下面的行號一律是 `eefe379` 的；`ingest.py` 從 `1c55e9a` 起沒有改過，本檔 §1.3 的 `ingest.py` 行號照樣適用。撰寫時只讀檔與 `git show`／`git grep`／`git diff`，**沒有跑程式、測試，也沒有開畫面**。工作樹有 A4b 進行中的改動（`frontend/data_workspace.py` 的 `layout`、`evaluate` 與常數，`docs/operator_manual.html` 4 處；`specs/A4b.md` §0），A6 在 A4b commit 之後動工：這兩個檔的行號會位移，**以函式名與下面引的字面重新定位**。
+- **已裁決、不再問**：R1.1.3.1-Q1 (a)（現在不改成「只標那幾筆、其餘照收」）；提前到第一段（2026-10-14 16:41 採用第一段）。H4 的時機不變（Q-D5 有答案後問）。
+- **複審狀態**：**已經 1 位獨立檢查者核對並修訂**（2026-10-15；檢查者沒有參與撰寫。11 條意見逐條對程式查證後的處理，見本節末「獨立檢查處理表」）。修訂動了白話、補-1～補-5、補-9、補-12 與 NOT VERIFIED。其中補-4 的時間規則（改成「最後一列空白本身、不早於已存的水位；只有 API 的機台空白取下一整秒」）是修訂時新擇定的，**沒有再給檢查者看過**；要不要再核一次由主代理決定。
+
+**白話（給使用者）**：產品、模式（或機台、生產段）欄有空白，或模式欄寫了系統看不懂的字（例如 RUN）時，系統照舊擋下，但訊息改成寫出第幾列到第幾列、那幾列的時間、要怎麼補。手動匯入時告訴您在原檔補哪裡，並提醒不要把「停機」填進產品欄；自動收資料停住時，寫出該通知誰，以及「從某個時間之後重新開始收」要填的時間——這個時間直接寫成那一格可以貼上的寫法（例如 `2026-10-20T14:05:00+08:00`）。有問題的只是一段時間時，照填就能從那之後接著收（那個時間以前還沒收的資料不會收）。**有兩種情況照填也救不回來**，訊息會直接說要請匯出端（或 API 的負責人）修：檔案資料夾裡的檔機台欄空白（讀檔時整個檔都會檢查），以及模式欄一直寫看不懂的字（例如整欄都是 RUN，之後收進來的也一樣）。產品欄寫成 RUN／STOP 的情況本批不處理（H8 暫定等問卷）。試用指南照前例在檢查點 2 一次改；操作手冊本批就改。
+
+#### 擇定清單
+
+**補-1 例外類別 `LabelProblem`（`deploy/data_workspace.py`）**
+
+- 位置：`TextOnlyColumns`（L288–289）之後。比照它與 `RangeConfirmationRequired`（L279）是 `ValueError` 子類別，既有的 `except ValueError` 路徑不改也照常運作。
+- 簽名：`LabelProblem(role, column, kind, *, count, runs, mode_column, more_runs=0, values=None, last_ns=None)`；另有方法 `describe(place=None) -> str`。
+  - `role`：`machine`／`product`／`mode`／`campaign`；`kind`：`blank`／`mode_value`；`column`：欄名；`count`：違規列數（int）。
+  - `runs`：最多 3 段，每段 `{first_row, last_row, rows, first_text, last_text, first_ns, last_ns}`；「連續」＝原檔列號相差 1（同一份資料裡夾著別台機台的列時會斷成多段，照實寫）；`more_runs`＝沒列出的段數。
+  - `mode_column`：bool，這份欄位對應有沒有選模式欄（＝`bool(mapping.get('mode_column'))`）。只影響出路句（補-3 第 2、4 點：「模式填 maintenance」只在有模式欄時寫），不影響事實句。關鍵字參數、**沒有預設值**：呼叫端漏傳就 `TypeError`，不會默默寫錯句子（Rule 12）。（獨立檢查 F1）
+  - `values`：只有 `mode_value` 有；`{文字: 列數}`，依列數多到少、同數依先出現的順序，最多 3 個（由組裝函式算好傳入，見下）。
+  - `last_ns`：違規列裡最晚的資料時間（int，UTC 奈秒）。
+  - `str(exc)`＝`describe()`（`__init__` 裡 `super().__init__(self.describe())`）。`describe(place)` 的 `place(run) -> str` 負責寫每一段的位置；`None`＝「第 {a}～{b} 列（時間「{t1}」～「{t2}」）」，單列「第 {a} 列（時間「{t}」）」（原檔時間文字，比照 `_order_problem` L676）。只有 `_ApiRound` 傳自己的 `place`（補-5）。句子其餘照 §3.4「批 1：事實句」；角色字：機台、產品、模式、生產段。
+- 組裝函式（新，模組私有）：`_label_problem(role, column, kind, bad, rows, raw_times, ns, *, mode_column, texts=None) -> LabelProblem`；`bad`＝布林陣列，與 `rows`（原檔列號）、`raw_times`（原始時間值）、`ns`（int64）逐列對齊；時間文字用 `_raw_text`（L146）。`mode_column` 原樣傳給例外（沒有預設值，理由同上）。`texts`＝**逐列文字**（與 `bad` 對齊；只有 `mode_value` 傳），組裝函式自己在違規列裡數每種文字的列數、照上面的規則取前 3 名，成為例外的 `values`。（獨立檢查 F7：原寫 `values=None`，和例外的 `values`〔已算好的前 3 名〕同名不同義）`ingest` 照 `_clock`、`_zone` 的前例 import 這個私有函式。
+- 理由：列號合併、時間、最多 3 段的規則只有一份，`normalize_frame` 與 `_classify` 共用（補-5）。
+
+**補-2 `normalize_frame`（L541）改兩處**
+
+- 空白（L580–582）：`raise _label_problem(<role>, col, 'blank', 空白遮罩, source_rows, raw_times, clock.asi8, mode_column=bool(mapping.get('mode_column')))`。`source_rows`（L573）、`clock`（L574）已經算好；`raw_times` 用 L592 那一行（`frame[mapping['timestamp']].reset_index(drop=True)`），提前到 L576 迴圈之前，後面的時間檢查共用同一個變數。
+- 模式值（L589–590）：**只在有模式欄時**（`mapping.get('mode_column')`）改成 `raise _label_problem('mode', mapping['mode_column'], 'mode_value', bad, source_rows, raw_times, clock.asi8, mode_column=True, texts=out['mode'])`，其中 `bad = ~out['mode'].isin(['steady', 'transition', 'maintenance'])`。沒有模式欄、固定模式值又不是這三個值時，照舊拋 L590 原本那句 `ValueError`（字面不改）：那是表單或設定填的值錯，不是資料的列，也沒有欄名可寫（否則事實句會寫成「None（模式欄）」）。（獨立檢查 F6）
+- 先後不變：機台 → 產品 → 模式 → 生產段的空白，再模式值；一次只報第一個（行為不變）。產品與模式同時空白時只報產品，所以產品空白的出路句在**有模式欄時**寫「模式填 maintenance」（§3.4 原文就有這個條件；靠例外的 `mode_column` 判斷，補-1）。
+- 不改：固定值沒填（L587「請指定機台、產品與操作模式，不能自動假設。」——是表單沒填，不是資料的列）；三種 `undeclared_text` 一樣擋下。
+
+**補-3 `label_problem_advice`（出路句的唯一來源）**
+
+- 簽名：`label_problem_advice(exc: LabelProblem, where: str, *, last_time: str | None = None) -> str`，放在 `normalize_frame` 之後。`where`：`upload`／`api_pull`／`file_stream`／`api_stream`。`where` 不認得、或那一句要寫時間卻沒給 `last_time` → `ValueError`（程式錯誤，大聲失敗）。回傳完整句子，直接接在事實句後面（不加空白）。
+- 字面照 §3.4「批 1：出路句」，只改下面六處（第 4～6 點是獨立檢查後加的）：
+  1. 「這條線先停收」一律改成 **「這條線先停住」**。理由（Rule 11）：同一行「收資料」裡既有的兩句——時間倒退（`ingest.py` L1936）與「像換了一份資料」（L1891）——都寫「這批不收，這條線先停住」；兩詞並存交 G5a（補-9）。
+  2. 自動監控「空白」句的括號「（停機時產品照填停機前的產品、模式填 maintenance，或匯出時不要輸出停機那幾列）」只在 `role` 是 product、mode 時加；其中「、模式填 maintenance」只在 `exc.mode_column` 為真時寫，模式是固定值時括號是「（停機時產品照填停機前的產品，或匯出時不要輸出停機那幾列）」（獨立檢查 F1：模式欄不存在時叫人填模式欄是死路）。生產段空白改寫「請匯出端補上這幾列的生產段，再重新寫出這個檔；或到產線頁…」（後半同空白句）。
+  3. `api_stream` 機台空白的時間改成 `{last_time}`（補-4 的寫法：這一種取下一整秒），全句：「這批不收，這條線先停住（其他產線不受影響）。請通知負責這條線資料來源的工程師，向 API 的負責人確認；或到產線頁「資料來源」按「從某個時間之後重新開始收」，時間填 {last_time} 或更晚（需填姓名與理由，會留紀錄；那個時間以前還沒收的資料都不會收）。」
+  4. `upload` 產品空白：§3.4 原句的「{有模式欄時：、模式填 maintenance}」照 `exc.mode_column` 決定（原設計有這個條件，但例外原本沒有帶這個資訊；獨立檢查 F1）。
+  5. `upload` 生產段空白改成：「生產段欄是選填；這一欄常有空白時，可以不選它（在「生產段與檢驗欄位（選填）」裡；不選時仍依產品與缺口切段）。要選它的話，請在原檔補上這幾列再重新匯入。」理由：§3.4 原句的「第幾次生產」要到批 2 才出現在畫面上，現在寫，使用者在畫面上找不到；括號裡改用表單現有的字（`frontend/data_workspace.py` L495 的選填區標題、L496 生產段欄的提示字「未提供時仍依產品與缺口切段」）。表單標籤「生產段／campaign 欄位」含禁止詞，不引用（§4 UI-G5a 列）。（獨立檢查 F2）
+  6. `api_pull` 生產段空白不用通用的空白句，改成：「生產段欄是選填；這一欄常有空白時，可以不選它（在「生產段與檢驗欄位（選填）」裡；不選時仍依產品與缺口切段），再重新抓。要選它的話，API 沒有原檔可以補：請向 API 的負責人確認這段時間為什麼是空白；也可以縮短抓取時段避開這段（那段不會存進系統）。」理由同第 5 點；「從 API 取得」用的是同一組欄位（`frontend/api_sources.py` L350 讀 `dm-campaign-col` 等 `dm-*` 欄位；讀程式，見 NOT VERIFIED 第 6 點）。（獨立檢查 F10）
+- `file_stream` 機台空白（`_classify`）也從這個函式出，不用時間：「這批不收，這條線先停住（其他產線不受影響）。請通知負責這條線資料來源的工程師：修正這個檔，或把它移出資料夾。「從某個時間之後重新開始收」救不了這種情況（讀檔時會檢查整個檔的機台欄）。」
+- 引用的表單字面照 `eefe379` 原文（`frontend/data_workspace.py` L485–496：「操作模式欄位」「無模式欄位時，這份資料的模式」、選項「已確認是穩定生產」「轉換期間」「停機／維修」、選填區標題「生產段與檢驗欄位（選填）」、生產段欄提示字「未提供時仍依產品與缺口切段」）；G5a 改字時一起改（補-9）。
+
+**補-4 自動監控出路句裡的時間（`_FileRound._restart_at`，新；獨立檢查 F3、F5 後改寫）**
+
+- 擇定：`_FileRound._restart_at(self, ns: int, *, strict: bool) -> str`，`ns`＝`exc.last_ns`（違規列裡最晚那一列的資料時間）：
+  1. 起點＝`max(ns, 已存的水位)`。已存的水位＝`_ns(self.res.watermark_before)`（`ingest_once` L1412 在這一輪開始前從游標讀的；None＝這條資料流還沒收過，起點就是 `ns`）。**不用 `self.wm`**：它在同一輪會被前面讀過的檔往前推（`_take_new` L2052），但這一輪失敗時那些列沒有存（`_clear_progress` L1538），用它會把沒收過的列也跳過。
+  2. `strict=False`：時間就是起點本身。`strict=True`：起點之後的下一整秒（捨去到秒再加 1 秒）。`_label_error` 照 `exc.role == "machine"` 傳 `strict`（機台空白只會從 `_classify` 來；檔案資料夾的機台空白那句不寫時間，傳了也不用）。
+  3. 寫法：`pd.Timestamp(時間, tz="UTC")` 轉成 `self.tz`（L1617–1620 由設定的時區算出）再 `isoformat()`，例如 `2026-10-20T14:05:00+08:00`；沒有設定時區（`self.tz is None`）時寫 `+00:00`；原始時間有小數秒時照 `isoformat()` 寫出小數。傳給 `label_problem_advice` 的 `last_time`。
+- 理由：
+  1. 「重新開始收」那一格只收含時差的完整時間（`frontend/data_sources.py` `_parse_time` L298：沒寫時差就擋；預留字「含時差，例如 2026-10-08T09:00:00+08:00」，`_rebase_box` L171–180）。設計 §3.4 寫的 `_local`（`ingest.py` L1623）是「10/20 14:05（台灣時間）」，沒有年份與時差，照抄進去會被擋。檢查點 2 的通過標準是「照訊息的時間『重新開始收』之後，下一輪收得進來」（`trial_first_plan.md` §3.4）。
+  2. **只有 API 的機台空白要嚴格晚於壞列**：開始收的時間「本身」那一列，在檔案與 API 來源都會被 `_classify` 的 `t > start_after`（L1848）篩掉，產品、模式、生產段的檢查（`_normalize`）只對篩過的列做（`_reconcile` 的呼叫 L1884、`_take_new` L2042），所以給壞列本身的時間就夠。但機台欄檢查在這個篩選之前（L1835–1841），而 API 的請求含開始時間本身（`_api_window(first=True)`：`t >= lo`，L730；重新開始收之後是新資料流，`lo`＝開始收的時間，`_ApiRound.run` L2113）——開始時間剛好等於壞列時，API 會再擋一次。檔案來源的機台空白是整個檔都檢查，給什麼時間都救不了（補-3）。
+  3. **其他情況用壞列本身、不加一秒**（Rule 7：擇此，不擇「一律下一整秒、註明 1 秒以下會少收」）。理由：一律下一整秒時，每秒一筆或更密的資料會少收開始那一秒（`t > start_after` 把剛好等於下一整秒的那一筆丟掉；每秒一筆＝少 1 筆）；用壞列本身，任何取樣間隔都不會少收壞列之後的好資料，也回到 §3.4 原本「時間填 {last_time}」的意思（少偏離已審過的設計，Rule 3）。代價：多一個 `strict` 分支，程式註解要寫明為什麼只有 API 機台空白要加一秒。**留下的代價**：API 的機台空白在每秒一筆或更密時，仍會少收起點到下一整秒之間的列（每秒一筆＝1 筆）；出路句「那個時間以前還沒收的資料都不會收」已涵蓋，不為它寫小數秒的時間（那一格是給人貼上或照著打的，Rule 2）。
+  4. **不早於水位**：違規的列可能是已經收過的列——檔案被整份重寫時，比對範圍內的舊列也會經過 `_normalize` 檢查（`_reconcile` L1949–1954）。給的時間早於水位時，照填會在新資料流重收舊資料流已經有的時段，違反「不重收、不重評已收過的時段」（`data_sources.D7_NOTE` 寫明的原則）；水位以前的列已經收在舊資料流，從水位之後開始收不會少收。（獨立檢查 F5）
+  5. 最後一列、不是第一列：§3.4 的 API 機台空白寫「時間填 {該筆時間}」（第一筆），後面還有空白時照填仍會擋下。**這是設計的錯誤，本節更正**。
+
+**補-5 `ingest.py` 的接法（含 `_ApiRound` 要覆寫的方法名）**
+
+- `_FileRound` 加類別屬性 `_LABEL_WHERE = "file_stream"`，`_ApiRound` 設成 `"api_stream"`。
+- `_FileRound._label_error(self, name, exc) -> SourceError`（新）：`SourceError("data_invalid", self._label_fact(name, exc) + label_problem_advice(exc, self._LABEL_WHERE, last_time=self._restart_at(exc.last_ns, strict=exc.role == "machine")), detail={"file": name})`（`strict` 見補-4）。
+- **`_ApiRound` 覆寫的方法＝`_label_fact(self, name, exc) -> str`**（`codex_readiness.md` 第 8 列沒定的那個）。`_FileRound` 版：`f"{name}：{exc}"`。`_ApiRound` 版：`f"{name}：" + exc.describe(place=…)`，位置寫「第 {a}～{b} 列（資料時間 {self._local(first_ns)}～{self._local(last_ns)}）」、單列「第 {a} 列（資料時間 …）」，比照 `_ApiRound._text_place`（L2105–2108）；這裡的「列」＝回傳的第幾筆（`_api_window` 的 `number`）。理由：和 `_text_place` 同一種覆寫方式（Rule 11）；`LabelProblem` 不分 API 或檔案。
+- `_normalize`（L1941–1947）：在現有 `except ValueError` 之前加 `except LabelProblem as exc: raise self._label_error(name, exc) from None`；其他 `ValueError` 照舊。`_reconcile`（L1949，呼叫在 L1954）、`_take_new`（L2041，呼叫在 L2042）都經過它，不另改。
+- `_classify` 機台空白（L1835–1841）：改成 `raise self._label_error(name, _label_problem("machine", mcol, "blank", blank.to_numpy(), rows, raw[self.mapping["timestamp"]].reset_index(drop=True), clock.asi8, mode_column=bool(self.mapping.get("mode_column"))))`。**事實句因此改成與 `normalize_frame` 同一套**（列出全部空白的段與時間），不再是 §3.4 的「{檔名} 第 {r} 列的機台欄空白，無法判斷是哪一個機台。」。理由：(1) 一套寫法；(2) API 的出路時間要用最後一列（補-4 理由第 5 點），原句只有第一列。
+- `pull_history`（L1326–1332）：在 `except TextOnlyColumns`（L1328）之後、`except ValueError`（L1330）之前加 `except LabelProblem as exc:`，訊息＝原本那句「API 抓回的資料沒有存成資料版本：{exc}（這裡的第幾列＝抓回後轉成的表格第幾列，第 1 列是欄名）。」＋`label_problem_advice(exc, "api_pull")`。
+- 不改：`test_spec`（L1253，試抓是預覽，`problems` 收事實句；§3.3 第 3 點）。import（L67–68）加 `LabelProblem, _label_problem, label_problem_advice`。
+
+**補-6 手動匯入（`frontend/data_workspace.py`）**
+
+- `register`（L834）裡的 `save_snapshot`（L970）：在 `except RangeConfirmationRequired`（L990–991）之後、`except Exception`（L992–993）之前加 `except LabelProblem as exc:`，回傳 `wb.notice('尚未保存', f'{exc}{label_problem_advice(exc, "upload")}', 'warning')` 加 5 個 `no_update`（同 L993 的形狀）。外框標題照舊「尚未保存」。
+- import 加在 L17–20 那一段（`from health_index.deploy.data_workspace import (…)`）。
+- 不改 `save_message`（L241）、`_save_message`（L252）：屬批 2。
+
+**補-7 和 TF-2 (e) 的交界（`090d65e`；目前行號）**
+
+- `deploy/data_workspace.py`：TF-2 (e) 改的是 `read_table` 對 .xlsx 的尺寸檢查（L916–920）；本批改 `normalize_frame` 的 L576–592，並在 L289 之後加類別與組裝函式、在 `normalize_frame` 之後加 `label_problem_advice`。不同區塊。注意：只有 CSV 有 `attrs['source_rows']`（L903）；.xlsx 用「表頭列＋1 起算」（L573），本批沿用，不改。
+- `frontend/data_workspace.py`：TF-2 (e) 改的是 `_save_message` 的 0 命中句（L269）與上傳框說明 `UPLOAD_LIMIT_NOTE`（L437–439，用在 L458）；本批只改 `save_snapshot` 的例外分支與 import。不同區塊。
+- `trial_first_plan.md` §6 第 14 點要求的「照 TF-2 commit 後的程式重找行號」就是本節的行號；A4b 之後再照函式名找一次。
+
+**補-8 和 A5（`eefe379`，monitor 收資料錯誤）的交界：`monitor.py`、`data_sources.py` 都不改**
+
+- 新訊息走的路：`ingest_once` 把 `SourceError` 原文放進 `res.error`（`ingest.py` L1426，不截斷）→ `monitor._collect`（L634）寫成「收資料失敗：需要處理（第 N 次）：{訊息}」（L677–681；`data_invalid` 不是 retryable）→ 產線頁「資料來源」的「收資料」那一行：「上次 … 失敗（已連續 N 次）：{訊息}」（`data_sources.collect_line` L70–91）。
+- A5 的停送事件只看錯誤代碼（`_outage_cause` L717–728：`data_invalid` → `fetch_failed`），不看訊息字面；首頁理由與建議下一步都指向「收資料」那一行（`_OUTAGE_CAUSE_CLAUSE`／`_OUTAGE_CAUSE_NOTICE`／`_OUTAGE_NEXT_STEP`，L868–876）。所以本批的出路句就是 A5 叫使用者去看的那一句，兩邊互補（§4 GAP-R1.1.2.3 列）。
+- 連續失敗 3 次後自動監控照 `_next_try`（L607）退避；退避略過的那幾輪不寫收資料紀錄，「收資料」那一行仍顯示最後一次真的失敗（本批的訊息）。按「重新開始收」會開新的資料流（`ingest.rebase` L990）；A5 的規則是改綁後未結的停送留到新資料流收到資料才關（恢復紀錄寫空檔沒有補），和出路句「那個時間以前還沒收的資料都不會收」一致。網頁「立即檢查這條線」不受退避限制（monitor L409），操作手冊寫「重新開始收之後可以按它確認」（補-11）。
+
+**補-9 新字串交 UI-G5a 盤點**（交接 README §2.2 第 16 列「本批要盤點 A1～A9 新加的字串」）
+
+- 本批 devlog 列出全部新字串：`LabelProblem` 兩種事實句、`label_problem_advice` 的全部出路句（4 種來源）、`_ApiRound` 的位置寫法、操作手冊兩段（補-11）。
+- 出路句**引用了別的畫面字面**，G5a／G5b 改這些字時要一起改（請 G5a 盤點表註明「被出路句引用」）：「操作模式欄位」「無模式欄位時，這份資料的模式」「已確認是穩定生產」（`frontend/data_workspace.py` L489–491）、「生產段與檢驗欄位（選填）」（L495）、「未提供時仍依產品與缺口切段」（L496，生產段欄的提示字；補-3 第 5、6 點）、「從 API 取得」、「資料來源」、「從某個時間之後重新開始收」（`data_sources._rebase_box` L174）、「產線頁」。
+- 用語並存，交 G5a：「停住」與「停收」（補-3 第 1 點；試用指南與本檔其他各節用「停收」）；「模式」「操作模式」「狀態」；「生產段」（§4 已列）。
+- **同一個詞兩種意思，交 G5a**（獨立檢查 F8）：本批的「停住」是**收資料停下來**（「這批不收，這條線先停住」，沿用 `ingest.py` 既有兩句）；A7 施工圖（`specs/A7.md`，撰寫本節時在工作樹、未 commit）的「停住」是**儀表的值停在同一個數**（「本來就常停住的儀表」「所有參數一起停住」）。兩批都會在產線頁出現，請 G5a 盤點時擇一處改字；本批不改（理由同補-3 第 1 點）。
+- commit 不帶 `[verified]`（P3-9-2 還沒做；照 TF-3、A5 的前例，mypy 淨新增 0 才 commit）。
+
+**補-10 H8（產品欄寫成 RUN／STOP）：本批不做**
+
+- 本批只處理「空白」與「模式欄不是三個值」。產品欄寫 RUN、STOP 時照舊不擋（會被當成兩個產品）。理由：`decisions_log.md`「使用者指示（2026-10-15：依建議先繼續、四題晚上確認、插 A4b）」H8 暫定「先不改程式；檢查點 2 指南提醒一句；等 Q-D5，和 H4 一起再看，不排批」（使用者晚上確認）。產品空白出路句裡「不要把「停機」「N/A」「---」這類字填進產品欄」是 §3.4 原文，不算處理 H8。
+- 晚上的答案若改成要擋：另開一批（可以在 `LabelProblem` 多一種 `kind`），本批不預留程式（Rule 2）。
+
+**補-11 試用指南本批不改；操作手冊本批改**
+
+- 試用指南照 TF-1～TF-3、A5（GAP-R1.1.2.3 補-11）、A4b（`specs/A4b.md` §8.2）的前例留到檢查點 2（計畫 §3.4：指南跟著交付節奏；交接 README §2.2 A9「試用指南整體更新一次」）。§3.3 批 1 第 6 點與交接 README §2.2 A6 列的「同步改試用指南」照此改到檢查點 2（Rule 7：擇前例，理由是試用者只看得到交付那一版，中途改會和未交付的程式對不上）。本批在 devlog 與 `progress_log.md` 列「檢查點 2 指南待辦」（以文字搜尋定位，行號是 `eac0d05` 的，§3.3 第 6 點照 `1c55e9a` 寫的行號已全部不對）：
+  1. 1.3 第 20 條（L285–287）「產品或模式欄有空白時，自動收資料會卡住…沒有列號」→ 新訊息的樣子與救法（照訊息的時間重新開始收）。
+  2. 4.1 第 4、5 條（L704–705）：補空白怎麼補、不要把「停機」填進產品欄。
+  3. 4.1 第 5 條 Excel 公式那段（L718–721）：補「建模前在 Excel 換過模式代碼的話，放進資料夾的檔也要先同樣換過，否則每一輪都會被擋下」。
+  4. 匯入訊息說明（L796–797）「只寫欄名、不寫列號…用篩選」→ 新訊息（列號範圍、時間、出路）。
+  5. 檔案資料來源「收資料的規則」（L965）補一句：標籤空白或模式值不認得時那條線停住，訊息寫找誰與怎麼救。
+  6. 「要注意的」（L979）那一條移除或改寫。
+  （產品欄 RUN／STOP 的提醒是 H8 的指南待辦，見 `checkpoints/A4_result.md` §7.3 第 15 列，不在這裡重列。）
+- 操作手冊 `docs/operator_manual.html`（本批 commit 改；A4b 也改這個檔，以文字定位）：
+  1. 「工程工具／資料管理」第 2 步「核對意義，保存資料版本」（L142）段末加一句：機台、產品、模式欄空白或模式值不認得時不會保存，訊息寫出列號範圍、時間與怎麼補；不要把「停機」填進產品欄。
+  2. 「08／卡關時」加一個 `<details>`「自動收資料停住，訊息說產品或模式欄空白、看不懂？」：檔案資料夾與 API 各怎麼處理（通知負責資料來源的工程師；照訊息的時間到產線頁「資料來源」重新開始收；之後按「立即檢查這條線」確認）；以及只寫在手冊的 API 設定改版完整路徑（資料管理「① 加入另一份資料 → 從 API 取得」改版 → 產線頁「改用最新版本」；欄位對應改了會開一條新的資料流）與同一句風險（改成人工指定「已確認是穩定生產」時，之後收進來的每一筆都當成穩定生產，換線或維修時段會被評分）。
+
+**補-12 測試（照 §6.1，改兩處、加三條；T-LS8 多四組斷言）**
+
+- 檔案：`tests/test_label_sources.py`（新，T-LS8）；`tests/test_ingest_file.py`（`_setup` L65、`_csv` L46）、`tests/test_ingest_api.py`（`_setup` L73、`_spec` L69）加 T-LS9。
+- **「照填重新開始收」一律走畫面的路**（獨立檢查 F4）：T-LS9 (1)、(6)、(7) 從訊息取出時間文字後，經 `frontend.data_sources.rebase_action(資料夾, 登錄, 產線 id, {"at": 文字, "actor": …, "reason": …})`（「重新開始收」按鈕實際呼叫的純函式；用法比照 `test_data_sources_ui.py` L105–109；在測試函式裡 import，比照 `test_monitor_collect.py` L142），斷言回 `ok`，不直接呼叫 `cat.rebase`。值班人員貼進那一格的文字就是走這條路。
+- **T-LS9 (4) 改斷言**：§6.1 的「不含『原檔』」改成「不含『在原檔補上』」。§3.4 `api_stream` 空白的出路句本身就有「API 沒有原檔可以補」，原斷言和字面衝突；擇字面（它告訴值班人員沒有檔可以補），斷言改成和 T-LS8 `api_pull` 同一種寫法。另斷言位置寫「資料時間」。
+- **T-LS9 (1) 補兩點**：(a) 訊息裡的時間文字**等於最後一列空白的時間本身**（字串比對 `pd.Timestamp(最後一列空白, tz="Asia/Taipei").isoformat()`；鎖住補-4 理由第 3 點）；(b) 照填（經 `rebase_action`）後下一輪 `ok`、收進空白之後的列，**包括空白後第一筆好資料**（每分鐘一筆）。變異：時間取下一分鐘 → 要紅；一律取下一整秒 → 要紅（(a)）；時間取第一列空白 → 要紅（§6.1 原有）；`_restart_at` 不寫時差 → 要紅。
+- **加 T-LS9 (6)**：API 資料流、有機台欄，最後一筆機台空白、時間剛好在整分 → 訊息的時間文字等於「那一筆 + 1 秒」→ 照填（經 `rebase_action`）→ 下一輪成功。WHY：API 的請求含開始時間本身，而機台欄在篩掉開始時間以前的列之前就檢查，時間不嚴格晚於壞列就救不回來（補-4 理由第 2 點）。變異：時間等於最後一列（不加一秒）→ 要紅；空白兩筆時用第一筆 → 要紅。假 API 可以帶機台欄（讀程式：`MockSourceApi` 只依時間挑記錄、照原樣回傳每筆的 dict，`tools/mock_source_api.py` L146–150、L160；`None` 經 `_cell` 變成空字串，`ingest.py` L635–637），測試要自己組一份有 `machine_column` 的 mapping（`_spec` 的 `**over` 只改連線設定）；沒有實跑（NOT VERIFIED 第 2 點）。
+- **加 T-LS9 (7)**（獨立檢查 F5）：檔案資料流、有產品欄：第一輪收第 0～29 分；把同一個檔整份重寫成第 10 分的產品空白、並多寫第 30～39 分 → `data_invalid`（空白在比對範圍內的舊列，`_reconcile` 擋下），訊息的時間文字**等於水位**（第 29 分），不是第 10 分；照填（經 `rebase_action`）後下一輪 `ok`，新資料流只有第 30～39 分。WHY：已收過的列被改成空白時，照訊息做不能在新資料流重收舊資料流已有的時段（補-4 理由第 4 點）。變異：拿掉 `max(…, 水位)` → 要紅（新資料流收進第 11～29 分）。「用 `self.wm` 代替已存的水位」這個變異，要同一輪先收進別的檔的新列才會出現，本條殺不掉；靠程式註解與審查（補-4 擇定第 1 點）。
+- **T-LS8 加四組斷言**：(a) 固定模式（沒有模式欄）、產品欄空白 → `label_problem_advice(exc, 'upload')` 與 `label_problem_advice(exc, 'file_stream', last_time=…)` 都不含「模式填 maintenance」；有模式欄時兩句都含（F1；變異：一律寫 → 要紅；`mode_column` 給預設值而 `normalize_frame` 沒傳 → 要紅）。(b) `upload` 生產段空白那句含「可以不選它」、不含「第幾次生產」（F2）。(c) 固定模式值寫成 `RUN`、沒有模式欄 → 拋的是 `ValueError` 但不是 `LabelProblem`，訊息不含「None」（F6）。(d) `api_pull` 生產段空白那句含「可以不選它」（F10）。
+- **加 T-LS8 (UI)**：比照 `tests/test_data_workspace_ui.py` L67 的 `calls['save_snapshot'](…)`，用產品欄有空白的檔 → 回傳外框「尚未保存」、含事實句與「不要把「停機」」；資料版本數不變。變異：拿掉 frontend 的 `except LabelProblem` → 要紅（只剩事實句）。
+- 既有測試：`git grep` 確認 `tests/` 沒有比對舊字面（「不可空白」「模式僅接受」「機台欄空白」都 0 筆）。`test_data_workspace.py::test_blank_csv_record_is_not_silently_removed_or_renumbered`（L92–97，`match='時間|空白'`）是 `read_table` 的「CSV 第 N 列空白」先擋（`deploy/data_workspace.py` L896，在 `normalize_frame` 之前；獨立檢查更正，原寫「時間空白先擋」），不受影響。受影響要跑：`test_label_sources`、`test_data_workspace*`、`test_ingest_file`、`test_ingest_api`、`test_api_sources_ui`、`test_ui_next_step_g4`、`test_monitor_stream`、`test_outage_events`；commit 前全套一次。
+
+**補-13 大小、依賴與時程說法**
+
+- 大小：**1 批**（`trial_first_plan.md` §3.7 擇 git log 單位，約 2.9～3.6 小時）。本檔 §0「約半天～1 天」、§5 批 1 標題的「（小）」標待清理，以計畫為準。
+- 依賴放寬：§5 批 1「用語在 G5b 之後」改為「提到 G5a 之前，新字串列進 G5a 盤點」（補-9）。
+- §5 批 1「能不能在 11 月試點前完成沒有依據」已不適用：本批在第一段，由檢查點 2 驗（計畫 §3.4「標籤空白」）。
+
+#### 對照 `eefe379` 時發現的、不在本批（交主代理）
+
+1. 時間倒退的出路句（`_check_order` L1935–1939）也用 `_local`（沒有年份與時差，貼不進「重新開始收」那一格），而且給的是上一列時間捨去到分鐘——秒級資料時照填可能仍擋下。和補-4 同一類，本批不改（Rule 3）；建議檢查點 2 指南先教「照 `+08:00` 的格式自己寫」，之後由小批或 G5a 改成補-4 的寫法。
+2. 本檔 §6.1 T-LS9 (4) 的斷言與 §3.4 字面衝突、§3.4 API 機台空白用第一筆時間：補-12、補-4 已擇，§3.4、§6.1 本文沒有改（以本節為準）。
+3. `codex_readiness.md` 第 8 列「搬 probe_labels.py」：探針不在 repo（`designs/p3/experiments/` 沒有 R1.1.3.1）；本批以 T-LS8、T-LS9 取代，不必搬。
+
+#### NOT VERIFIED
+
+1. 補-8 整段（新訊息經 `monitor._collect` 到「收資料」那一行、退避期間仍顯示最後一次失敗、重新開始收後 A5 停送關閉）是讀程式；T-LS9 只實跑 `ingest` 層，畫面由檢查點 2 驗。
+2. `MockSourceApi` 能不能帶機台欄（補-12）：獨立檢查後讀程式，看起來可以（補-12 T-LS9 (6) 的出處），沒有實跑。
+3. .xlsx 中整列空白時列號對不對得上（`pd.read_excel` 是否略過空白列）沒有查；`_where`、`_order_problem` 是同一個前提，沿用。
+4. 每輪列數上限截斷時，同一個檔後面還沒讀到的空白列，照訊息重新開始收之後下一輪會再擋一次（訊息給新的時間）；讀程式推得，不另處理。
+5. 表單標籤字面以 `eefe379` 為準；A4b 的改動清單（`specs/A4b.md` §0）不含這幾個標籤，動工時再 `grep` 一次。
+6. API 抓歷史資料的表單是否與手動匯入共用「操作模式欄位」等欄位：`frontend/api_sources.py` 沒有自己的模式欄位，讀程式推定共用資料管理 ① 的欄位（L350 的 callback 讀 `dm-mode-col`、`dm-mode-fixed`、`dm-campaign-col` 等，L395–405 組成 mapping；獨立檢查後補的出處），沒有開畫面確認。補-3 第 6 點的「在「生產段與檢驗欄位（選填）」裡」也以此為前提。
+7. 補-4 理由第 2 點「只有 API 的機台空白要嚴格晚於壞列；其他情況給壞列本身就夠」是讀程式推得（`_classify` L1835–1848、`_api_window` L730、`_ApiRound.run` L2113）；T-LS9 (1)、(6)、(7) 實跑後才算驗證。補-4 的修訂沒有再給檢查者看過（見複審狀態）。
+8. 原始時間有小數秒時，`isoformat()` 寫出的小數秒時間（例如 `…T14:05:00.500000+08:00`）貼進「重新開始收」那一格：`_parse_time`（`data_sources.py` L298–305）用 `pd.Timestamp` 讀，讀程式推定讀得懂，沒有實跑；T-LS9 用的是整分資料，不涵蓋。
+
+#### 獨立檢查處理表（2026-10-15，1 位檢查者）
+
+檢查者沒有參與撰寫；每條意見由撰寫者對 `eefe379` 的程式重新查證（只讀程式，沒有跑），再決定處理。行號是 `eefe379` 的。
+
+| 編號 | 意見（摘要） | 查證 | 處理 | 改在哪裡 |
+|---|---|---|---|---|
+| F1 | 手動匯入產品空白句「有模式欄時加『模式填 maintenance』」是條件式，但例外與出路句函式拿不到這個資訊；自動監控空白句的括號在模式固定時也不該寫「模式填 maintenance」 | 成立：補-1 原簽名沒有這個資訊；`normalize_frame` 的模式可以是固定值（`deploy/data_workspace.py` L584–588） | 採用：例外與組裝函式加關鍵字參數 `mode_column`（bool，**沒有預設值**，漏傳就大聲失敗），由 `normalize_frame`、`_classify` 帶入；兩處出路句照它決定 | 補-1、補-2、補-3 第 2、4 點、補-5、補-12 T-LS8 (a) |
+| F2 | 手動匯入生產段空白句提到「第幾次生產」，畫面上要到批 2 才有 | 成立；`frontend/data_workspace.py` L496 生產段欄提示字是「未提供時仍依產品與缺口切段」 | 採用：括號改成「不選時仍依產品與缺口切段」並指出所在的選填區（L495）；表單標籤「生產段／campaign 欄位」含禁止詞，不引用 | 補-3 第 5 點、補-9、補-12 T-LS8 (b) |
+| F3 | 「下一整秒」在取樣 1 秒以下時會少收一筆；只有 API＋機台空白真的需要嚴格晚於壞列 | 成立：`t > start_after`（`ingest.py` L1848）在檔案與 API 都套用，而且在 `_normalize` 之前；只有機台欄檢查（L1835–1841）在它之前，加上 API 的請求含開始時間（L730） | 二擇一，擇「除 API 機台空白外一律給最後一列空白本身的時間」（Rule 7）：任何取樣間隔都不少收、回到 §3.4 原意；代價是一個 `strict` 分支。API 機台空白在 1 秒以下仍少收、已註明 | 補-4（擇定第 2 點、理由第 2、3 點）、補-3 第 3 點、補-5、補-12 T-LS9 (1)(6)、白話的範例時間 |
+| F4 | T-LS9 (1)、(6) 把時間直接傳給 `cat.rebase`（走 `_ns`，比畫面寬鬆），改走 `rebase_action` 或 `_parse_time`，讓「拿掉 +08:00」的變異會紅 | **一半成立**：`_ns`（`ingest.py` L182–188）與 `_parse_time`（`data_sources.py` L298–305）都擋沒有時差的時間，所以這個變異走 `cat.rebase` 也會紅，「比畫面寬鬆」不成立；但 `rebase_action`（`data_sources.py` L395–410）才是按鈕實際呼叫的路（先經 `_parse_time` 再交給 `rebase`，另外檢查設定人與理由） | 採用做法、不採用理由：改走 `rebase_action`，理由寫成「測值班人員貼進那一格走的路」 | 補-12（第 2 點與 T-LS9 (1)(6)(7)） |
+| F5 | 已收過的列出現空白時，建議的時間早於水位，照填會重收；用 `max(last_ns, wm)` 或至少註明 | 成立：`_reconcile`（`ingest.py` L1949–1954）對比對範圍內的舊列也做 `_normalize`；`rebase` 開新資料流時不和水位取大（只有不是 rebase 的換來源才取，L1051–1056）。**另查到一個陷阱**：`self.wm` 在同一輪會被前面的檔推進（L2052），這一輪失敗時那些列沒存 | 採用，並更正用法：取 `max(last_ns, 已存的水位)`，已存的水位＝`self.res.watermark_before`（L1412），**不用 `self.wm`** | 補-4（擇定第 1 點、理由第 4 點）、補-12 T-LS9 (7) |
+| F6 | 固定模式值無效、又沒有模式欄時 `column=None`，事實句會寫成「None（模式欄）」；只在有模式欄時拋 `LabelProblem` | 成立：`deploy/data_workspace.py` L589–590 的檢查不分欄位或固定值；表單只給三個選項，但 `_check_mapping`（`ingest.py` L218–246）不檢查固定模式值（`canonical_mapping` 沒有查） | 採用：沒有模式欄時照舊拋 L590 原句的 `ValueError` | 補-2、補-12 T-LS8 (c) |
+| F7 | 組裝函式的 `values` 參數和例外的 `values` 同名不同義 | 成立 | 採用：組裝函式的參數改名 `texts`（逐列文字），由它自己算前 3 名 | 補-1、補-2 |
+| F8 | 「停住」和 A7 施工圖的「常停住的儀表」意思不同，列進 G5a 盤點 | 成立：`specs/A7.md`（工作樹）用「本來就常停住的儀表」「所有參數一起停住」指儀表的值不變 | 採用：列進補-9；本批不改字 | 補-9 |
+| F9 | 白話的「照填就救得回來」不包括檔案機台空白與整欄模式值都錯的情況 | 成立：補-3 檔案機台空白句寫明救不了；§3.4 模式值句只說「偶爾一兩筆時」可以重新開始收 | 採用：白話收斂，明列兩種救不回來的情況 | 白話 |
+| F10 | （可選）API 抓歷史資料時生產段空白只拿到通用句 | 成立：§3.4 `api_pull` 只有「空白」「模式值」兩句 | 採用（成本是一句字串、一個斷言）：比照手動匯入寫「可以不選它」 | 補-3 第 6 點、補-12 T-LS8 (d)、NOT VERIFIED 第 6 點 |
+| F11 | 更新複審狀態 | — | 採用 | 本節「複審狀態」、§5 批 1 開頭那行 |
+
+**對帳（撰寫者漏的／審錯的）**：漏的——F1（§3.4 本來就有條件，擇定時沒有接上資料）、F2、F5（含 `self.wm` 陷阱）、F6、F7、F8、F10；審錯的——F3（補-4 原理由第 3 點只想到每分鐘一筆，把只有 API 機台空白才需要的「嚴格晚於」套到全部情況）、F9（白話說過頭）。檢查者的前提不成立的——F4 的「`_ns` 比畫面寬鬆」（做法仍採用）。修訂後的補-4 是新擇定，沒有再給檢查者看（複審狀態）。
 
 ### 批 2　R1.1.3.1-2：資料管理——標籤從哪裡來、分成幾次生產（小）
 
