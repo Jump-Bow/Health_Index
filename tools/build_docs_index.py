@@ -1,7 +1,7 @@
 """Build a portable documentation catalog; no network, server, or dependencies.
 
 Run from any directory: python tools/build_docs_index.py [--check]
-Generated files are docs/index.html and the seven docs/**/README.md indexes.
+Generated files are docs/index.html and the eight docs/**/README.md indexes.
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ GROUPS = {
     'research': ('方法與文獻', '指標、資料集、分段與方法調查；引用真偽以文獻主檔為準，候選方法不等於已採用。'),
     'audits': ('審查與驗證', '不同時期的審查、對帳與重現證據；問題數及測試結果只代表紀錄當時。'),
     'devlog': ('開發日誌', '按日期追蹤修改、驗證與限制，較新的紀錄排在前面。'),
+    'changes': ('修改說明', '給原開發者：從原版（2026-09-26）到目前的修改總整理，簡易版與詳細版互相連結；數字與狀態以撰寫當時為準。'),
 }
 # Scope notes describe the documents, not a new certification of implementation.
 NOTES = {
@@ -127,7 +128,7 @@ def collect():
             body = source
         default_state = {'guides': '用途限定，見內文', 'design': '設計規格，見狀態註記',
                          'plans': '階段計畫紀錄', 'research': '研究參考，見採用註記',
-                         'audits': '歷史審查紀錄', 'devlog': '日期紀錄'}[group]
+                         'audits': '歷史審查紀錄', 'devlog': '日期紀錄', 'changes': '修改總整理'}[group]
         date = re.search(r'\d{4}-\d{2}-\d{2}', path.name)
         status, scope, note, priority = NOTES.get(path.name, (
             default_state, date[0] if date else '見文件內文',
@@ -167,6 +168,7 @@ def indexes(records):
             '| 了解批次建模的資料與方法 | [batch-AVM 設計](design/batch_avm_design.md)（設計與落地註記並列） |',
             '| 想用另一批資料、重訓或更換模型 | [資料與模型生命週期](design/data_model_lifecycle.md)（匯入、候選、工程驗證及離線啟用／回退已提供；現場效能待驗收） |',
             '| 查核引用來源 | [文獻主檔](literature_crossref.md) |',
+            '| 原開發者想知道從原版到現在改了什麼、架構怎麼變、後面計畫 | [修改說明（簡易版）](changes/summary.html)，各項可跳到[詳細版](changes/details.html) |',
             '| 接手 P0／P1／P2 修改計畫（剩下的批次、每批做法、使用者裁決、各項定稿設計） | [交接說明](handoff/README.md) |',
             '', '## 分類目錄', '',
             '| 資料夾 | 內容 | 原始文件數 |', '|---|---|---:|']

@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Health_Index 修改說明（簡易版）</title>
+<meta name="description" content="從 a183377（2026-09-26）到 3a89a24（2026-10-16）改了什麼、為什麼改、架構怎麼變、後面的計畫；每項可跳到詳細版。">
+<style>
+:root{
+  --bg:#f7f6f2; --surface:#ffffff; --surface-2:#f0eee8; --fg:#1d1f23; --muted:#5b6068; --faint:#8a8f97;
+  --border:#dcd8cf; --accent:#1f5f99; --accent-soft:#e3edf7; --link:#1a5a96;
+  --new:#1d7a46; --new-soft:#e1f2e7; --mod:#9a5b00; --mod-soft:#fbefd9; --same:#5f6570; --same-soft:#eceef1;
+  --warn:#a23a1f; --warn-soft:#fbe6df; --code:#ece9e1;
+  --shadow:0 1px 2px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#15171b; --surface:#1d2025; --surface-2:#252930; --fg:#e7e7e4; --muted:#a6abb3; --faint:#7d838c;
+    --border:#343841; --accent:#7fb3e6; --accent-soft:#1f3347; --link:#8cc0f2;
+    --new:#6fcf97; --new-soft:#173525; --mod:#f0b45a; --mod-soft:#3a2c14; --same:#aab0b9; --same-soft:#2a2e35;
+    --warn:#f08a6c; --warn-soft:#3d1f17; --code:#2a2e35; --shadow:none;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#15171b; --surface:#1d2025; --surface-2:#252930; --fg:#e7e7e4; --muted:#a6abb3; --faint:#7d838c;
+  --border:#343841; --accent:#7fb3e6; --accent-soft:#1f3347; --link:#8cc0f2;
+  --new:#6fcf97; --new-soft:#173525; --mod:#f0b45a; --mod-soft:#3a2c14; --same:#aab0b9; --same-soft:#2a2e35;
+  --warn:#f08a6c; --warn-soft:#3d1f17; --code:#2a2e35; --shadow:none;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:"Noto Sans TC","Microsoft JhengHei","PingFang TC","Heiti TC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:16px;line-height:1.75;overflow-wrap:anywhere}
+a{color:var(--link)}
+a:hover{text-decoration-thickness:2px}
+code,kbd{font-family:Consolas,"Cascadia Mono","SFMono-Regular",Menlo,monospace;font-size:.88em;background:var(--code);
+  padding:.05em .35em;border-radius:4px;overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+.top{border-bottom:1px solid var(--border);background:var(--surface)}
+.top .wrap{padding-top:22px;padding-bottom:18px}
+.kicker{font-size:.85rem;color:var(--muted);letter-spacing:.04em;margin:0 0 4px}
+h1{font-size:clamp(1.5rem,1.1rem + 1.6vw,2.15rem);line-height:1.3;margin:0 0 8px}
+.lede{color:var(--muted);margin:0 0 10px;max-width:72ch}
+.switch{display:inline-flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.switch a,.btnlink{display:inline-block;padding:4px 12px;border:1px solid var(--border);border-radius:999px;
+  text-decoration:none;background:var(--surface-2);color:var(--fg);font-size:.92rem}
+.switch a.here{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.layout{display:grid;grid-template-columns:1fr;gap:24px;padding-top:20px;padding-bottom:64px}
+@media (min-width:980px){.layout{grid-template-columns:250px minmax(0,1fr)}}
+nav.toc{font-size:.92rem}
+nav.toc details{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 12px}
+nav.toc summary{cursor:pointer;font-weight:600}
+nav.toc ol,nav.toc ul{list-style:none;margin:6px 0 0;padding:0}
+nav.toc li{margin:2px 0}
+nav.toc li li{padding-left:12px}
+nav.toc a{text-decoration:none;color:var(--fg);display:block;padding:2px 6px;border-radius:6px;line-height:1.45}
+nav.toc a:hover{background:var(--surface-2)}
+nav.toc .grp{color:var(--muted);font-size:.82rem;margin-top:8px;padding-left:6px}
+@media (min-width:980px){
+  nav.toc{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto}
+}
+main{min-width:0}
+section{margin:0 0 40px}
+h2{font-size:1.4rem;line-height:1.35;margin:0 0 12px;padding-top:6px;border-top:3px solid var(--accent);display:inline-block}
+h3{font-size:1.12rem;line-height:1.4;margin:26px 0 8px}
+h4{font-size:1rem;margin:16px 0 6px}
+p{margin:0 0 12px}
+ul,ol{padding-left:1.3em;margin:0 0 12px}
+li{margin:2px 0}
+[id]{scroll-margin-top:14px}
+.note{background:var(--surface-2);border-left:4px solid var(--accent);padding:10px 14px;border-radius:0 8px 8px 0;margin:0 0 14px}
+.note.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+.note.ok{border-left-color:var(--new);background:var(--new-soft)}
+.muted{color:var(--muted)}
+.small{font-size:.88rem}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 18px}
+@media (min-width:720px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font-size:1.35rem;line-height:1.2}
+.stat span{color:var(--muted);font-size:.86rem}
+.tablewrap{overflow-x:auto;margin:0 0 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:.94rem}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--border)}
+th{background:var(--surface-2);font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;font-size:.76rem;line-height:1.5;padding:0 7px;border-radius:999px;border:1px solid currentColor;
+  margin-right:4px;white-space:nowrap;vertical-align:1px}
+.tag.new{color:var(--new);background:var(--new-soft)}
+.tag.mod{color:var(--mod);background:var(--mod-soft)}
+.tag.same{color:var(--same);background:var(--same-soft)}
+.tag.warn{color:var(--warn);background:var(--warn-soft)}
+.tag.doc{color:var(--accent);background:var(--accent-soft)}
+.items{display:grid;grid-template-columns:1fr;gap:10px;margin:0 0 10px}
+.item{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow)}
+.item:target{outline:3px solid var(--accent);outline-offset:2px}
+.item h4{margin:0 0 4px;font-size:1.02rem}
+.item .meta{font-size:.82rem;color:var(--muted);margin:0 0 6px}
+.item p{margin:0 0 6px}
+.item .more{font-size:.92rem;font-weight:600;text-decoration:none}
+.item .more:hover{text-decoration:underline}
+.nv{color:var(--warn);font-weight:600;font-size:.86em}
+.figure{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;margin:0 0 16px;overflow-x:auto}
+.figure figcaption{font-size:.86rem;color:var(--muted);margin-top:6px}
+.figure svg{display:block;width:100%;height:auto;min-width:400px;max-width:620px;margin:0 auto}
+@media (max-width:480px){.figure{padding:8px}}
+footer.foot{border-top:1px solid var(--border);color:var(--muted);font-size:.85rem;padding:18px 0 40px}
+@media print{nav.toc{display:none}.layout{display:block}}
+.detail{margin:0 0 14px}
+.detail h3{margin:0 0 4px;font-size:1.08rem}
+.kv{display:grid;grid-template-columns:1fr;gap:0 14px;margin:6px 0 0}
+.kv dt{font-weight:600;color:var(--muted);font-size:.86rem;margin-top:8px}
+.kv dd{margin:0;font-size:.95rem}
+@media (min-width:760px){
+  .kv{grid-template-columns:7.5em minmax(0,1fr)}
+  .kv dt,.kv dd{padding:6px 0;border-top:1px dashed var(--border);margin:0}
+  .kv dt:first-of-type,.kv dd:first-of-type{border-top:0}
+}
+.layers{display:grid;gap:8px;margin:0 0 16px}
+.layer{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.layer.frozen{background:var(--same-soft);border-style:dashed}
+.layer h4{margin:0 0 6px;font-size:.98rem}
+.layer h4 small{font-weight:400;color:var(--muted)}
+.mods{display:flex;flex-wrap:wrap;gap:6px}
+.mod{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;border:1px solid var(--border);border-radius:8px;padding:3px 8px;font-size:.84rem;background:var(--surface-2)}
+.mod code{background:none;padding:0;font-size:.95em;white-space:nowrap}
+.mod.new{border-color:var(--new);background:var(--new-soft)}
+.mod.mod2{border-color:var(--mod);background:var(--mod-soft)}
+.mod.gone{border-color:var(--warn);background:var(--warn-soft);border-style:dashed}
+.mod small{color:var(--muted);font-size:.78rem}
+.steps{counter-reset:s;list-style:none;padding:0}
+.steps li{counter-increment:s;position:relative;padding-left:2.1em;margin:6px 0}
+.steps li::before{content:counter(s);position:absolute;left:0;top:.15em;width:1.5em;height:1.5em;border-radius:50%;
+  background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:.85rem;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<header class="top">
+<div class="wrap">
+<p class="kicker">Health_Index · 2026-09-26（a183377）到 2026-10-16（3a89a24）</p>
+<h1>修改說明（簡易版）</h1>
+<p class="lede">給原本的開發者：一頁看懂這段期間改了什麼、為什麼改、架構怎麼變、接下來要做什麼。每個項目的「詳細 →」會跳到詳細版的同一節（檔名、存檔格式、測試、已知限制）。</p>
+<p class="lede small">代號：P0／P1／P2 是 10/6 審查報告的優先順序（P0 最急）；A1～A9、TF、H7b、S1 是「試用優先」排程裡的批次代號；每項後面的 7 碼是 commit 編號。文中「使用者」指專案負責人（下裁決的人），「試用者」指現場試用的人，「開發端／主代理」指負責實作的 Claude 主代理。</p>
+<div class="switch"><a class="here" href="summary.html" aria-current="page">簡易版</a><a href="details.html">詳細版</a></div>
+</div>
+</header>
+<div class="wrap layout">
+<nav class="toc" aria-label="目錄">
+<details id="tocbox" open>
+<summary>目錄</summary>
+<ol>
+<li><a href="#now">1. 現在能做什麼、跟原本差在哪</a></li>
+<li><a href="#arch">2. 架構圖</a></li>
+<li class="grp">3. 改了哪些項目</li>
+<li><a href="#g-p0">P0 資料與判斷正確性（9）</a></li>
+<li><a href="#g-p1m">P1 自動監控（9）</a></li>
+<li><a href="#g-p1ui">P1 換線回來與畫面（19）</a></li>
+<li><a href="#g-trial">試用優先 A 第一段（15）</a></li>
+<li><a href="#g-docs">文件、設計與交接（3）</a></li>
+<li class="grp">之後</li>
+<li><a href="#known-limits">4. 已知限制（試用前一定要知道）</a></li>
+<li><a href="#plan">5. 後面的計畫</a></li>
+<li><a href="#pending">6. 待決事項</a></li>
+<li><a href="#doc-gaps">　請原開發者確認</a></li>
+<li><a href="#docs-where">7. 文件與交接在哪裡</a></li>
+</ol>
+</details>
+</nav>
+<main>
+
+<section id="now">
+<h2>1. 這個系統現在能做什麼、跟原本差在哪</h2>
+<p>一句話：原本（9 月 codex 版）已經能在畫面上走完「匯入 → 用舊模型檢查 → 建新模型 → 比較 → 啟用或回退」，但 10 月 6 日的審查發現它還不能交給現場——資料可能不見、上線前的驗收不可信、告警要有人開網頁才會成案、8 個日常任務只有 1 個做得完（8 個任務的總走查 UI-W 排在第二段，現在改善了多少還沒量）。這段期間就是把這些補起來，再依使用者的決定先把「建模後看歷史或即時資料哪一段偏、偏在哪個參數」做到可以給現場試用。</p>
+<div class="stats">
+<div class="stat"><b>111</b><span>個 commit（49 個改程式、61 個只動文件〔含設計用的探針、實驗腳本與模擬資料產生程式，不是產品程式〕、1 個合併）</span></div>
+<div class="stat"><b>787 → 1983</b><span>自動測試通過數</span></div>
+<div class="stat"><b>13＋2</b><span>新的後端模組＋新畫面檔</span></div>
+<div class="stat"><b>0 行</b><span>偵測器計算數學的改動</span></div>
+</div>
+<div class="tablewrap"><table>
+<thead><tr><th>面向</th><th>原本（a183377）</th><th>現在（3a89a24）</th></tr></thead>
+<tbody>
+<tr><td>資料與模型存放</td><td>模型預設放在 Windows 會自動清掉的暫存資料夾；搬資料夾或換電腦會悄悄退回舊版</td><td>放在專案自己的資料夾；不見或壞掉時明講路徑、暫停會覆寫的動作；有備份與匯入舊資料的工具</td></tr>
+<tr><td>上線前的考試（驗收）</td><td>照預設建模顯示「誤報 0%、可上線」，但在保留時間順序的測試資料上，正常期一半以上亮紅燈</td><td>改用模型沒看過的正常資料考試，並秀出「證據有多少」；建好一律先存成待啟用，要另外按啟用；證據不夠時啟用會被擋；沒有標準答案的自家資料，可勾選後以「效能未驗證」啟用</td></tr>
+<tr><td>告警</td><td>要有人打開網頁才會成案；首頁、明細、證據三處的判斷可能不同</td><td>「自動監控」定時自己收資料、評分、開待辦；一段異常一件待辦；三處看同一份分數</td></tr>
+<tr><td>資料從哪來</td><td>建模主要靠示範資料</td><td>工廠自己的檔案可以直接建模；可綁共用資料夾或 API 自動收新資料（API 只用本機模擬服務驗過；共用資料夾放在網路磁碟上還沒驗證）</td></tr>
+<tr><td>換線回來</td><td>時間線只看產品代號和標準答案就貼「乾淨回歸」，不檢查有沒有真的換過線（鋼廠資料 584 段誤標 351 段；當時畫面只能選示範資料 TEP，使用者還碰不到）</td><td>先確認真的換過線，再由計算結果判斷有沒有殘留偏移；把握不夠時只說「沒看到持續偏移」</td></tr>
+<tr><td>畫面操作</td><td>按工具分頁，日常任務平均要切 4～5 次畫面</td><td>以產線為中心：首頁依嚴重度排序 → 產線頁（分頁、網址可分享、上一頁可用）→ 點待辦一步看到哪個參數偏高偏低、偏多少</td></tr>
+<tr><td>資料品質</td><td>-9999 這類斷線代碼被當成真的數值；沒有卡值與停送檢查</td><td>評分前先檢查：無效值、標籤空白、資料停送、儀表卡住、補值造成的「一格一格」變化；有問題就指名、不誤報成製程問題</td></tr>
+<tr><td>試用</td><td>—</td><td>有限制網路內試用指南與現場詢問單；交付關卡（檢查點 2）判「有條件通過」——「卡值不誤判」那一條怎麼算，要請使用者確認；已照使用者 10/16 的要求推到私有專案</td></tr>
+</tbody></table></div>
+<div class="note"><b>存檔與升級</b>：新增的存檔都是加欄位或加新檔，舊資料照讀。但<b>不支援降版</b>：同一個資料夾若改回 a183377 的程式，舊程式還列得出新的待辦，但一認領、關案或同一條線再告警就會出錯；登錄檔裡「待啟用」的版本會被當成一般版本（刪除或還原版本時可能被推上現役）；a183377 本來就不讀判斷規則設定 policy.json，新設定會被忽略。相依套件多了 pytz（<code>6e92d8e</code>，時區驗證與換算）。舊位置（系統暫存資料夾、使用者家目錄）的資料不會自動搬，要用 import-legacy 匯入。<a href="details.html#arch-storage">詳細 →</a></div>
+<div class="note ok"><b>沒有改的</b>：判斷鏈的計算數學（L1 資料效度、L2 多變量、L3 軟測量、L4 分佈漂移、L5 軌跡對齊、Health Index 融合）一行都沒動。所有改動都在它的外面：資料進來前怎麼檢查、算出來後怎麼成案、怎麼給人看。</div>
+<p><a class="btnlink" href="details.html#scope">詳細 → 範圍與數字</a></p>
+</section>
+
+<section id="arch">
+<h2>2. 架構圖</h2>
+<figure class="figure">
+<svg viewBox="0 0 440 912" role="img" aria-labelledby="flowTitle flowDesc" xmlns="http://www.w3.org/2000/svg">
+<title id="flowTitle">系統架構：資料進來到畫面</title>
+<desc id="flowDesc">由上而下五層：資料進來、資料檢查、偵測器、自動監控與待辦、畫面；最下面是貫穿全部的存放層。綠色標「新」是這次新加的，橘色標「改」是改過的，灰色標「未改」是沒動的。偵測器的數學沒有改。</desc>
+<style>
+.sb{fill:var(--surface);stroke:var(--border);stroke-width:1.2}
+.sh{font-size:14px;font-weight:700;fill:var(--fg)}
+.sn{font-size:11.5px;fill:var(--muted)}
+.cl{font-size:12.5px;fill:var(--fg)}
+.ct{font-size:11px;font-weight:700}
+.cnew rect{fill:var(--new-soft);stroke:var(--new);stroke-width:1.2}
+.cnew .ct{fill:var(--new)}
+.cmod rect{fill:var(--mod-soft);stroke:var(--mod);stroke-width:1.2}
+.cmod .ct{fill:var(--mod)}
+.csame rect{fill:var(--same-soft);stroke:var(--same);stroke-width:1.2}
+.csame .ct{fill:var(--same)}
+.cold rect{fill:var(--warn-soft);stroke:var(--warn);stroke-width:1.2;stroke-dasharray:5 3}
+.cold .ct{fill:var(--warn)}
+.ar{stroke:var(--muted);stroke-width:2;fill:none}
+.ah{fill:var(--muted)}
+.cn{stroke:var(--same);stroke-width:1.5}
+</style>
+<!-- ① 資料進來 -->
+<rect class="sb" x="8" y="8" width="424" height="112" rx="10"/>
+<text class="sh" x="20" y="30">① 資料進來</text>
+<text class="sn" x="420" y="30" text-anchor="end">建模用的歷史資料、監控用的新資料</text>
+<g class="csame"><rect x="20" y="44" width="194" height="30" rx="6"/><text class="cl" x="30" y="64">示範資料（TEP 等）</text><text class="ct" x="206" y="64" text-anchor="end">原有</text></g>
+<g class="cmod"><rect x="226" y="44" width="194" height="30" rx="6"/><text class="cl" x="236" y="64">匯入 Excel／CSV</text><text class="ct" x="412" y="64" text-anchor="end">改</text></g>
+<g class="cnew"><rect x="20" y="82" width="194" height="30" rx="6"/><text class="cl" x="30" y="102">檔案資料夾自動收檔</text><text class="ct" x="206" y="102" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="82" width="194" height="30" rx="6"/><text class="cl" x="236" y="102">API 資料來源</text><text class="ct" x="412" y="102" text-anchor="end">新</text></g>
+<path class="ar" d="M220 120 V136"/><path class="ah" d="M214 134 L220 142 L226 134 Z"/>
+<!-- ② 資料檢查 -->
+<rect class="sb" x="8" y="142" width="424" height="154" rx="10"/>
+<text class="sh" x="20" y="164">② 資料檢查（評分前）</text>
+<text class="sn" x="420" y="164" text-anchor="end">整層是新加的</text>
+<g class="cnew"><rect x="20" y="178" width="194" height="30" rx="6"/><text class="cl" x="30" y="198">儀表無效值代碼</text><text class="ct" x="206" y="198" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="178" width="194" height="30" rx="6"/><text class="cl" x="236" y="198">標籤空白：寫出路</text><text class="ct" x="412" y="198" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="20" y="216" width="194" height="30" rx="6"/><text class="cl" x="30" y="236">資料停送→無法判斷</text><text class="ct" x="206" y="236" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="216" width="194" height="30" rx="6"/><text class="cl" x="236" y="236">卡值／來源凍結</text><text class="ct" x="412" y="236" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="20" y="254" width="194" height="30" rx="6"/><text class="cl" x="30" y="274">補值階梯不算卡值</text><text class="ct" x="206" y="274" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="254" width="194" height="30" rx="6"/><text class="cl" x="236" y="274">逐支不檢查卡值</text><text class="ct" x="412" y="274" text-anchor="end">新</text></g>
+<path class="ar" d="M220 296 V312"/><path class="ah" d="M214 310 L220 318 L226 310 Z"/>
+<!-- ③ 偵測器 -->
+<rect class="sb" x="8" y="318" width="424" height="190" rx="10"/>
+<text class="sh" x="20" y="340">③ 偵測器（判斷鏈）</text>
+<text class="sn" x="420" y="340" text-anchor="end">計算數學一行都沒改</text>
+<g class="csame"><rect x="20" y="354" width="74" height="30" rx="6"/><text class="cl" x="57" y="374" text-anchor="middle">L1 效度</text></g>
+<g class="csame"><rect x="101.5" y="354" width="74" height="30" rx="6"/><text class="cl" x="138.5" y="374" text-anchor="middle">L2 T²/SPE</text></g>
+<g class="csame"><rect x="183" y="354" width="74" height="30" rx="6"/><text class="cl" x="220" y="374" text-anchor="middle">L3 軟測量</text></g>
+<g class="csame"><rect x="264.5" y="354" width="74" height="30" rx="6"/><text class="cl" x="301.5" y="374" text-anchor="middle">L4 分佈</text></g>
+<g class="csame"><rect x="346" y="354" width="74" height="30" rx="6"/><text class="cl" x="383" y="374" text-anchor="middle">L5 軌跡</text></g>
+<path class="cn" d="M94 369 H101.5 M175.5 369 H183 M257 369 H264.5 M338.5 369 H346"/>
+<g class="csame"><rect x="20" y="392" width="400" height="28" rx="6"/><text class="cl" x="30" y="411">Health Index 0–1（五層結果融合）</text><text class="ct" x="412" y="411" text-anchor="end">未改</text></g>
+<g class="cnew"><rect x="20" y="430" width="194" height="30" rx="6"/><text class="cl" x="30" y="450">判斷規則設定集中</text><text class="ct" x="206" y="450" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="430" width="194" height="30" rx="6"/><text class="cl" x="236" y="450">加強檢查自動開關</text><text class="ct" x="412" y="450" text-anchor="end">新</text></g>
+<g class="cmod"><rect x="20" y="468" width="194" height="30" rx="6"/><text class="cl" x="30" y="488">驗收改在基準段外</text><text class="ct" x="206" y="488" text-anchor="end">改</text></g>
+<g class="cnew"><rect x="226" y="468" width="194" height="30" rx="6"/><text class="cl" x="236" y="488">建模與啟用分開</text><text class="ct" x="412" y="488" text-anchor="end">新</text></g>
+<path class="ar" d="M220 508 V524"/><path class="ah" d="M214 522 L220 530 L226 522 Z"/>
+<!-- ④ 自動監控與待辦 -->
+<rect class="sb" x="8" y="530" width="424" height="114" rx="10"/>
+<text class="sh" x="20" y="552">④ 自動監控與待辦</text>
+<text class="sn" x="420" y="552" text-anchor="end">沒人開網頁也會跑</text>
+<g class="cnew"><rect x="20" y="566" width="194" height="30" rx="6"/><text class="cl" x="30" y="586">自動監控（定時一輪）</text><text class="ct" x="206" y="586" text-anchor="end">新</text></g>
+<g class="cnew"><rect x="226" y="566" width="194" height="30" rx="6"/><text class="cl" x="236" y="586">一段異常＝一件待辦</text><text class="ct" x="412" y="586" text-anchor="end">新</text></g>
+<g class="cmod"><rect x="20" y="604" width="194" height="30" rx="6"/><text class="cl" x="30" y="624">認領／關案／重開</text><text class="ct" x="206" y="624" text-anchor="end">改</text></g>
+<g class="cnew"><rect x="226" y="604" width="194" height="30" rx="6"/><text class="cl" x="236" y="624">換線回來自動判定</text><text class="ct" x="412" y="624" text-anchor="end">新</text></g>
+<path class="ar" d="M220 644 V660"/><path class="ah" d="M214 658 L220 666 L226 658 Z"/>
+<!-- ⑤ 畫面 -->
+<rect class="sb" x="8" y="666" width="424" height="150" rx="10"/>
+<text class="sh" x="20" y="688">⑤ 畫面（:8051）</text>
+<text class="sn" x="420" y="688" text-anchor="end">以產線為中心</text>
+<g class="cmod"><rect x="20" y="702" width="194" height="30" rx="6"/><text class="cl" x="30" y="722">首頁（排序、原因）</text><text class="ct" x="206" y="722" text-anchor="end">改</text></g>
+<g class="cnew"><rect x="226" y="702" width="194" height="30" rx="6"/><text class="cl" x="236" y="722">產線頁（合併、分頁）</text><text class="ct" x="412" y="722" text-anchor="end">新</text></g>
+<g class="cmod"><rect x="20" y="740" width="194" height="30" rx="6"/><text class="cl" x="30" y="760">資料管理</text><text class="ct" x="206" y="760" text-anchor="end">改</text></g>
+<g class="cmod"><rect x="226" y="740" width="194" height="30" rx="6"/><text class="cl" x="236" y="760">建模精靈</text><text class="ct" x="412" y="760" text-anchor="end">改</text></g>
+<g class="cold"><rect x="20" y="778" width="400" height="28" rx="6"/><text class="cl" x="30" y="797">舊畫面 :8050（frontend/app.py）</text><text class="ct" x="412" y="797" text-anchor="end">退場</text></g>
+<!-- 存放層 -->
+<g class="cnew"><rect x="8" y="830" width="424" height="34" rx="10"/><text class="cl" x="20" y="852">存放（貫穿全部）：固定資料夾、搬家不退版、損壞明講</text><text class="ct" x="420" y="852" text-anchor="end">新</text></g>
+<!-- 圖例 -->
+<g class="cnew"><rect x="8" y="880" width="22" height="16" rx="4"/></g><text class="sn" x="36" y="893">新加</text>
+<g class="cmod"><rect x="84" y="880" width="22" height="16" rx="4"/></g><text class="sn" x="112" y="893">改過</text>
+<g class="csame"><rect x="160" y="880" width="22" height="16" rx="4"/></g><text class="sn" x="188" y="893">沒動</text>
+<g class="cold"><rect x="236" y="880" width="22" height="16" rx="4"/></g><text class="sn" x="264" y="893">拿掉</text>
+</svg>
+<figcaption>由上往下是資料走的路。② 是新加在偵測器前面的檢查（不是改 L1 的數學）；④ 讓系統沒人看也會自己跑。手機上圖可以左右滑。<br>新檔：<code>deploy/</code> 的 storage、policy、activation、fwer_rule、filelock、episodes、monitor、workspace_datasets、ingest、reentry、validity、validity_context、instrument_faults；<code>frontend/</code> 的 data_sources、api_sources；<code>tools/mock_source_api.py</code>。刪除：<code>frontend/app.py</code>。<a href="details.html#arch">詳細 → 模組圖與存檔格式</a></figcaption>
+</figure>
+</section>
+
+<section id="g-p0">
+<h2>3-1. P0　資料與判斷正確性</h2>
+<p class="muted small">10/6～10/7，9 個 commit。先修「資料會不見或悄悄退版」和「上線驗收不可信」。<a href="details.html#g-p0">詳細 →</a></p>
+<div class="items">
+<article class="item" id="p0-1-storage"><h4>資料不再無聲遺失或退版（P0-1～4）</h4><p class="meta"><code>f62ee32</code> 10/06</p><p>模型改存在專案自己的資料夾；搬家、換電腦或檔案壞掉時，系統會明講是哪個路徑，不再默默變成空系統或退回舊版。另附備份、匯入舊資料的工具。</p><a class="more" href="details.html#p0-1-storage">詳細 →</a></article>
+<article class="item" id="p0-8-judgement"><h4>換產品或停機後重新計算告警；三處同一套判斷（P0-8／9）</h4><p class="meta"><code>b3c2e18</code> 10/06</p><p>資料斷 30 分鐘以上（≥ 30 分鐘，可調）或換產品時，連續告警次數從頭算，不會把上一段的問題算到這一段。首頁、明細、證據三處的紅燈改用同一套判斷。</p><a class="more" href="details.html#p0-8-judgement">詳細 →</a></article>
+<article class="item" id="p0-5-acceptance"><h4>上線前的考試改用沒看過的資料（P0-5）</h4><p class="meta"><code>f236ca1</code> 10/07</p><p>誤報率改在建模沒用到的正常資料上量，並直接秀出「證據其實很少時，誤報可能高到多少」，避免模型看起來很準、其實沒被真正考過。</p><a class="more" href="details.html#p0-5-acceptance">詳細 →</a></article>
+<article class="item" id="p0-7-fwer"><h4>「加強檢查」要不要開，由資料長度自動決定（P0-7）</h4><p class="meta"><code>8d9bb8c</code> 10/07</p><p>專抓「每支儀表都正常、但儀表之間關係走樣」的加強檢查，改成依正常資料夠不夠長自動開關，畫面寫明原因。自動挑資料段多一個「盡量挑長一點」的選項。</p><a class="more" href="details.html#p0-7-fwer">詳細 →</a></article>
+<article class="item" id="p0-10-workspace"><h4>資料管理驗證不准自己證明自己（P0-10）</h4><p class="meta"><code>f4ea66a</code> 10/07</p><p>驗證新資料時，不能拿建模用過的那批資料來證明沒問題；首頁顯示的資料時間要往回退時，必須有人勾選確認。</p><a class="more" href="details.html#p0-10-workspace">詳細 →</a></article>
+<article class="item" id="p0-6-activation"><h4>建模和上線分開（P0-6）</h4><p class="meta"><code>e5bf2d6</code> 10/07</p><p>建好模型不再自動上線，要另外按「啟用」並填姓名與理由。證據不夠時系統擋下，並說出真正原因（不再一律說「波動太大」）。</p><a class="more" href="details.html#p0-6-activation">詳細 →</a></article>
+<article class="item" id="p0-3e-fullfit"><h4>有多的正常資料時，整段拿來建模（3e）</h4><p class="meta"><code>b01db3a</code> 10/07</p><p>手上有「確認正常、但沒選進建模範圍」的資料時，改用整段建模、再拿那些資料考它。這樣隱性偏移才抓得到，誤報也量得公平。</p><a class="more" href="details.html#p0-3e-fullfit">詳細 →</a></article>
+<article class="item" id="p0-11-import"><h4>匯入時宣告「儀表壞了」的代碼；時區改用選的（P0-11）</h4><p class="meta"><code>6e92d8e</code> 10/07</p><p>由匯入的人告訴系統哪些數字代表儀表斷線（例如 -9999），系統就不會當成真的量測值。時區改成下拉選單，並列出換算後的時間讓人核對。</p><a class="more" href="details.html#p0-11-import">詳細 →</a></article>
+<article class="item" id="p0-final"><h4>P0 最終驗收收尾</h4><p class="meta"><code>3470448</code> 10/07</p><p>請 3 位沒參與的人從頭驗一次，修掉會讓人看錯的地方（例如時間一律標明時區），並在開發日誌誠實更正先前說過頭的地方。</p><a class="more" href="details.html#p0-final">詳細 →</a></article>
+</div>
+</section>
+
+<section id="g-p1m">
+<h2>3-2. P1　自動監控</h2>
+<p class="muted small">10/8～10/10。讓告警不用靠人開網頁。<a href="details.html#g-p1m">詳細 →</a></p>
+<div class="items">
+<article class="item" id="p1-0-stopgap"><h4>每條產線自己的「停機門檻」（P1-0）</h4><p class="meta"><code>bdb375b</code> 10/08</p><p>每條產線取樣快慢不同，現在可以各自設定「資料斷多久才算停機」。每小時一筆的產線不會再被誤判成一直停機。</p><a class="more" href="details.html#p1-0-stopgap">詳細 →</a></article>
+<article class="item" id="p1-m1-events"><h4>待辦可認領、關案、重開，留下歷程（M1）</h4><p class="meta"><code>94430e2</code> 10/08</p><p>每一步都記下誰、什麼時候、做了什麼。兩個人或兩支程式同時改，不會互相蓋掉。</p><a class="more" href="details.html#p1-m1-events">詳細 →</a></article>
+<article class="item" id="p1-m2-episodes"><h4>一段持續異常＝一件待辦（M2）</h4><p class="meta"><code>ffb15c1</code> 10/08</p><p>同一段持續的異常只開一件，換模型重看也不重複開案，避免待辦清單被灌爆。</p><a class="more" href="details.html#p1-m2-episodes">詳細 →</a></article>
+<article class="item" id="p1-m3-monitor"><h4>自動監控程式（M3）</h4><p class="meta"><code>9b62a46</code> 10/09</p><p>新增一支自動監控程式，沒人開網頁也會定時評分、開待辦；它停太久時首頁會出現紅字提醒。試用時是開著監控視窗執行；用 Windows 工作排程器啟動還沒驗證，留到現場部署驗證（P3-8）。</p><a class="more" href="details.html#p1-m3-monitor">詳細 →</a></article>
+<article class="item" id="p1-m4-owndata"><h4>用工廠自己的檔案建第一個模型（M4）</h4><p class="meta"><code>06a74f4</code> 10/09</p><p>建模精靈第一步可以選「資料管理裡匯入的資料」，不必再只靠示範資料。驗證不了的地方畫面照實寫。</p><a class="more" href="details.html#p1-m4-owndata">詳細 →</a></article>
+<article class="item" id="p1-m4b-unverified"><h4>沒有標準答案也能上線，但標「效能未驗證」（M4b）</h4><p class="meta"><code>d4c9d55</code> 10/09</p><p>工廠資料沒有「已知的偏移答案」可以考模型。負責人勾選確認、寫理由後可以啟用，首頁、產線頁、每件待辦都標「效能未驗證」。</p><a class="more" href="details.html#p1-m4b-unverified">詳細 →</a></article>
+<article class="item" id="p1-m5-filesource"><h4>自動到共用資料夾收新檔（M5）</h4><p class="meta"><code>e8b3ee6</code> 10/09</p><p>系統會自己收資料夾裡新出現的匯出檔、持續累積。檔案被改寫、時間倒退或出現怪文字時會講清楚，不會默默吞掉。資料夾放在網路磁碟上的情況還沒驗證。</p><a class="more" href="details.html#p1-m5-filesource">詳細 →</a></article>
+<article class="item" id="p1-m6-streamscore"><h4>新收的資料自動評分；三處看同一份（M6）</h4><p class="meta"><code>468f4ff</code> 10/09</p><p>自動監控用上線中的模型評新資料；首頁、明細、證據看到的是同一份分數。監控停太久時燈號變灰「過期」。</p><a class="more" href="details.html#p1-m6-streamscore">詳細 →</a></article>
+<article class="item" id="p1-m7-api"><h4>也能從 API 拿資料（M7）</h4><p class="meta"><code>f0d2ddf</code> 10/10</p><p>可以從 API 抓一段歷史資料建模，或讓自動監控定期收新資料；密碼金鑰不會出現在任何紀錄或畫面。真正的 API 規格還沒拿到，目前只用模擬服務驗過。</p><a class="more" href="details.html#p1-m7-api">詳細 →</a></article>
+</div>
+</section>
+
+<section id="g-p1ui">
+<h2>3-3. P1　換線回來與畫面</h2>
+<p class="muted small">10/10～10/14。「換線回來是乾淨還是殘留」是這個專案存在的理由之一；畫面改成以產線為中心。<a href="details.html#g-p1ui">詳細 →</a></p>
+<div class="items">
+<article class="item" id="p1-6-a1"><h4>換線回來的第一段：自動找出並判斷（A1）</h4><p class="meta"><code>3ea970c</code> 10/10</p><p>系統自己找出「換線或停機後，回來做同一產品的第一段」，用計算結果判斷有沒有殘留偏移。把握不夠時只說「沒看到持續偏移」，不說「乾淨」。</p><a class="more" href="details.html#p1-6-a1">詳細 →</a></article>
+<article class="item" id="ui-f0"><h4>即時待辦的證據不再張冠李戴（UI-F0）</h4><p class="meta"><code>2991f1c</code> 10/10</p><p>即時資料開的待辦，點開證據時顯示當初存下的內容，不再拿另一份資料重算出錯的數字。</p><a class="more" href="details.html#ui-f0">詳細 →</a></article>
+<article class="item" id="ui-g1"><h4>姓名填一次；危險按鈕寫清楚（UI-G1）</h4><p class="meta"><code>2849882</code> 10/10</p><p>姓名在頁首填一次就自動帶入各處，30 分鐘沒操作會清掉。會改資料的紅色按鈕寫明「以某某的名義做什麼」；計算時不再常常鎖住整頁。</p><a class="more" href="details.html#ui-g1">詳細 →</a></article>
+<article class="item" id="ui-g2"><h4>清掉畫面上的舊說法與死路（UI-G2）</h4><p class="meta"><code>22edeb2</code> 10/10</p><p>紀錄時間改寫台灣時間（圖表仍跟資料的時區，部分畫面仍是 UTC）；切回一模一樣的版本不再多一個版本號；處理中的待辦可以「改由我負責」。</p><a class="more" href="details.html#ui-g2">詳細 →</a></article>
+<article class="item" id="p1-6-a2"><h4>畫面與 CSV 標出換線回來的判斷（A2）</h4><p class="meta"><code>ad840fe</code> 10/10</p><p>時間線上標出回來的那一段與判斷結果，拿掉只看產品代號貼的舊標籤。</p><a class="more" href="details.html#p1-6-a2">詳細 →</a></article>
+<article class="item" id="p1-6-c1"><h4>首頁「換線回來觀察中」（C1）</h4><p class="meta"><code>aa03050</code> 10/11</p><p>剛換線回來時，首頁加一行小字，提醒現在的燈號還是換線前的結果。燈號本身不變。</p><a class="more" href="details.html#p1-6-c1">詳細 →</a></article>
+<article class="item" id="ui-g3"><h4>首頁把最該處理的排最上面（UI-G3）</h4><p class="meta"><code>cb5b211</code> 10/11</p><p>依嚴重度與「幾件沒人接」排序。建模失敗不再留下沒有模型的空殼產線，修好再按一次就行。</p><a class="more" href="details.html#ui-g3">詳細 →</a></article>
+<article class="item" id="p1-6-d"><h4>舊的 :8050 畫面退場（D）</h4><p class="meta"><code>319fb07</code> 10/11</p><p>關掉舊版工程師畫面，功能集中到新版；保留的示範服務標明「只是示範」，不會被誤當正式資料。舊畫面的子分數、單一儀表管制圖、貢獻圖、預測值與化驗值等圖，暫時沒有新畫面承接。</p><a class="more" href="details.html#p1-6-d">詳細 →</a></article>
+<article class="item" id="p1-6-a3"><h4>換線回來表格加「待辦」欄（A3）</h4><p class="meta"><code>39d5cc8</code> 10/11</p><p>直接看得到有沒有開待辦、處理到哪；相關時間統一台灣時間，不再差 8 小時。</p><a class="more" href="details.html#p1-6-a3">詳細 →</a></article>
+<article class="item" id="ui-l1"><h4>一條產線一頁：「產線頁」（UI-L1）</h4><p class="meta"><code>9fb2a81</code> 10/11</p><p>「產線明細」和「異常證據」合成一頁，往下捲就看得到完整趨勢；不再整頁卡住，也不會每分鐘整塊閃一次。</p><a class="more" href="details.html#ui-l1">詳細 →</a></article>
+<article class="item" id="ui-l2"><h4>網址會跟著畫面走（UI-L2）</h4><p class="meta"><code>71f296e</code> 10/14</p><p>可以存書籤、把連結傳給同事；瀏覽器「上一頁」回得到前一個畫面。產線頁上方有「趨勢與異常／待辦／模型與版本」分頁。</p><a class="more" href="details.html#ui-l2">詳細 →</a></article>
+<article class="item" id="ui-l3"><h4>從待辦一步看到是哪個參數（UI-L3）</h4><p class="meta"><code>171156b</code> 10/14</p><p>點開待辦就看得到哪個參數、偏高還是偏低、偏多少（例如「這段平均 152.3，正常約 120.1」），旁邊附那個參數的趨勢圖。</p><a class="more" href="details.html#ui-l3">詳細 →</a></article>
+<article class="item" id="ui-l4"><h4>更新模型照步驟條走（UI-L4）</h4><p class="meta"><code>7cf90bc</code> 10/14</p><p>「模型與版本」分頁照 ①檢查 ②建新模型 ③比較 ④驗證 ⑤啟用或回退 一步步點，不用每步重選產線；所有版本按時間排成一條。</p><a class="more" href="details.html#ui-l4">詳細 →</a></article>
+<article class="item" id="ui-g4"><h4>資料管理少重選、有「下一步」（UI-G4）</h4><p class="meta"><code>2bb828e</code> 10/14</p><p>同一種格式的檔再次匯入時自動帶好欄位設定（要核對後才能保存）；每一步做完都有「下一步」按鈕。</p><a class="more" href="details.html#ui-g4">詳細 →</a></article>
+<article class="item" id="p1-6-b"><h4>即時收資料的產線也判斷換線回來（B）</h4><p class="meta"><code>e6e693b</code> 10/14</p><p>自動監控也會判斷換回原產品後那一段有沒有留下偏移，並在待辦上註明「發生在換線回來的那一段」。</p><a class="more" href="details.html#p1-6-b">詳細 →</a></article>
+<article class="item" id="ui-g4b"><h4>檢查報告點一個時段就看到哪些參數偏了（13a）</h4><p class="meta"><code>3d0e7ea</code> 10/14</p><p>報告原本只看得出哪段時間有問題；現在點那一段，會列出前幾名參數、偏高還是偏低。</p><a class="more" href="details.html#ui-g4b">詳細 →</a></article>
+<article class="item" id="p1-6-c2"><h4>即時產線也有「換線回來觀察中」（C2）</h4><p class="meta"><code>1966c88</code> 10/14</p><p>即時收資料的產線剛換回原產品時，首頁同樣提醒燈號還是換線前的結果。</p><a class="more" href="details.html#p1-6-c2">詳細 →</a></article>
+<article class="item" id="p3-9-1"><h4>小修與舊程式清理（P3-9-1）</h4><p class="meta"><code>afe76b5</code> 10/14</p><p>示範服務從哪個資料夾啟動都找得到示範資料；文件目錄不再蓋掉手寫標題；刪掉沒用到的舊程式。畫面沒有變。</p><a class="more" href="details.html#p3-9-1">詳細 →</a></article>
+<article class="item" id="p1-17a"><h4>建模少選參數不再出錯（17a）</h4><p class="meta"><code>08e58da</code> 10/14</p><p>只選一個參數會正常提示「至少選 2 個」，不再出現錯誤；沒填姓名時都提醒「紀錄會寫成未具名」。這是第一次交給試用者的程式版本。</p><a class="more" href="details.html#p1-17a">詳細 →</a></article>
+</div>
+</section>
+
+<section id="g-trial">
+<h2>3-4. 試用優先 A　第一段</h2>
+<p class="muted small">10/14～10/16。使用者決定先把「建模後判斷歷史或即時資料哪邊偏移」做到可以給現場試用，只做製程參數這一側，化驗值之後再做。中間設兩個檢查關卡，由沒參與實作的人用模擬資料走一遍。第一段已全部做完；交付關卡（檢查點 2）判「有條件通過」，有一條的算法要請使用者確認（見下面「待決事項」）。<a href="details.html#g-trial">詳細 →</a></p>
+<div class="items">
+<article class="item" id="delivery0"><h4>交付 0：先交「匯入與整理資料」的版本</h4><p class="meta"><code>fe99dd3</code>、更正 <code>86d142c</code> 10/14</p><p>先讓現場用試用指南準備資料（還不能建模看結果），推到私有專案。之後發現指南一條 Excel 公式錯了，只改指南再交一次。</p><a class="more" href="details.html#delivery0">詳細 →</a></article>
+<article class="item" id="tf-1"><h4>點到沒問題的時段，不再寫得像有問題（TF-1）</h4><p class="meta"><code>884e788</code> 10/14</p><p>沒觸發的時段只寫一句「沒有觸發」；正常時幾乎不動的參數，不再顯示「約幾億個正常波動」這種嚇人的數字。</p><a class="more" href="details.html#tf-1">詳細 →</a></article>
+<article class="item" id="tf-2"><h4>第一次匯入與建模不撞牆（TF-2）</h4><p class="meta"><code>090d65e</code> 10/14</p><p>自動挑的資料段靠不住時直接講、並指路改用自選；選段時寫出是哪段時間、哪個產品；不動的參數會點名。</p><a class="more" href="details.html#tf-2">詳細 →</a></article>
+<article class="item" id="tf-3"><h4>即時這一側不誤導（TF-3）</h4><p class="meta"><code>324026c</code> 10/14</p><p>綁資料來源前用紅框講清楚「綁了就不能解除」等後果；時間改台灣時間；套用的產線只檢查宣告的產品，不會把別的產品誤報成問題。</p><a class="more" href="details.html#tf-3">詳細 →</a></article>
+<article class="item" id="a4-checkpoint1"><h4>檢查點 1：主要功能走通，但大檔會卡住</h4><p class="meta"><code>d560b8c</code> 10/15</p><p>模擬資料上埋的（幅度很大的）偏移全部抓到、使用者資料沒被動到；但很大的檔照預設建模只出英文記憶體錯誤，照規定判「不通過」，插一批補正（A4b）。</p><a class="more" href="details.html#a4-checkpoint1">詳細 →</a></article>
+<article class="item" id="a5-outage"><h4>資料停送時首頁說「無法判斷」（A5）</h4><p class="meta"><code>eefe379</code> 10/15</p><p>資料來源停了超過約 35 分鐘，首頁改寫「資料停送、目前狀態未知」，不再沿用停送前的綠燈；也會留下停送的起訖紀錄。</p><a class="more" href="details.html#a5-outage">詳細 →</a></article>
+<article class="item" id="a4b-fix"><h4>檢查點 1 補正（A4b）</h4><p class="meta"><code>43c6fad</code> 10/15</p><p>大檔算不出自動建議時改用中文說明並指路改用自選區間；另修 5 個會讓人誤會的小地方（例如計算中沒有提示）。</p><a class="more" href="details.html#a4b-fix">詳細 →</a></article>
+<article class="item" id="a6-labels"><h4>產品或模式欄空白時，告訴人怎麼救（A6）</h4><p class="meta"><code>4e46806</code> 10/15</p><p>除了擋下，還寫出是哪幾列、什麼時間、該找誰補、補完從哪個時間重新開始收。</p><a class="more" href="details.html#a6-labels">詳細 →</a></article>
+<article class="item" id="a7-versions"><h4>版本表看得到參數；可以退回上一版（A7 a2）</h4><p class="meta"><code>3274881</code> 10/15</p><p>每個模型版本看得到用了哪些儀表、每段幾筆；多一顆紅色「退回上一個啟用過的版本」按鈕（要填姓名與理由）。</p><a class="more" href="details.html#a7-versions">詳細 →</a></article>
+<article class="item" id="a7-stuck"><h4>儀表卡住時指名、請儀電看（A7 a）</h4><p class="meta"><code>4114ea3</code> 10/15</p><p>同一個數值停太久（卡值）或整個資料來源凍結時，那段不評分、指名是哪一支儀表、請儀電確認，不再誤報成製程問題。產線頁新增「儀表問題紀錄」與等料說明。</p><a class="more" href="details.html#a7-stuck">詳細 →</a></article>
+<article class="item" id="a8-exempt"><h4>可以標「這支不檢查卡值」（A8）</h4><p class="meta"><code>9cd4b44</code> 10/16</p><p>本來就常停在同一個值的儀表（例如設定值、全開的閥）可以標例外，那條線就不會被它弄成整條變灰；誰標的、為什麼都留紀錄並一直提醒。</p><a class="more" href="details.html#a8-exempt">詳細 →</a></article>
+<article class="item" id="h7b-memory"><h4>大檔先估算記憶體，算不動就直說（H7b）</h4><p class="meta"><code>c11cf36</code> 10/16</p><p>檔案大到電腦算不動時，系統先估算、直接用中文說明，不讓畫面卡住；算得動時結果完全不變。</p><a class="more" href="details.html#h7b-memory">詳細 →</a></article>
+<article class="item" id="predelivery-fix"><h4>交付前小修</h4><p class="meta"><code>c3fa4b5</code> 10/16</p><p>修正畫面上教錯的模式欄填法；大檔的產線頁算完 5 分鐘內點回來，不必再等好幾分鐘重算。</p><a class="more" href="details.html#predelivery-fix">詳細 →</a></article>
+<article class="item" id="s1-staircase"><h4>補值造成的「一格一格」不算卡值（S1）</h4><p class="meta"><code>9c56f88</code> 10/16</p><p>歷史庫補值時產生的慢慢變化不再被當成儀表卡住；畫面說明這是什麼情況、資料該怎麼處理。這是使用者在檢查點 2 之後指定要先修的。</p><a class="more" href="details.html#s1-staircase">詳細 →</a></article>
+<article class="item" id="a9-checkpoint2"><h4>檢查點 2（交付關卡）：有條件通過</h4><p class="meta"><code>a388a01</code> → <code>3a89a24</code> 10/16</p><p>第一次因「補值資料讓 21 支正常儀表被判卡值」判不通過；做完 S1 與小修後重走：自動監控量的那份模擬資料 15→0 支；「用原模型檢查」量的另一份，在確定正常的期間仍剩 2 支（畫面加註「也可能是補值」），埋了小幅偏移的時段另有 1 支 2 筆、畫面不加註。三處用同一個判斷，差別在資料、不在路徑。試用指南也經 2 位獨立審查。原本判「通過」，但推送前沒先請人複核；推送後補請 2 位獨立稽核，都認為不能算無條件通過、也都不建議收回交付，所以改成「有條件通過」——「剩下的列為已知限制」這個算法是開發端自己定的，要請使用者確認。另外幾條有保留：即時線卡值、從上一版直接升級只在舊版實走，這一版沒重走；指南在第 2 位審查後又改了約 167 行沒再審（<code>A9_result.md</code> §13.3）。已照使用者要求推到私有專案（試用者拿到的程式版本 <code>9c56f88</code>）。</p><a class="more" href="details.html#a9-checkpoint2">詳細 →</a></article>
+</div>
+</section>
+
+<section id="g-docs">
+<h2>3-5. 文件、設計與交接</h2>
+<p class="muted small">61 個只動文件的 commit（<code>docs/</code> 與根目錄的 <code>CLAUDE.md</code>、<code>README.md</code>、<code>文件導覽.md</code>；含設計用的探針、實驗腳本與模擬資料產生程式，不是產品程式）。<a href="details.html#g-docs">詳細 →</a></p>
+<div class="items">
+<article class="item" id="docs-handoff"><h4>交接資料夾</h4><p class="meta"><code>92a666c</code>、<code>07f218f</code> 10/10 起</p><p>讓接手的人（Claude 或 Codex）不靠對話紀錄就能接著做：目前停在哪、每批狀態、使用者的每個決定、還在等的事、每批怎麼做。剩下的批多數要先定決策，才能交給 Codex 照做。</p><a class="more" href="details.html#docs-handoff">詳細 →</a></article>
+<article class="item" id="docs-designs"><h4>後面各批的設計與施工圖</h4><p class="meta">10/10～10/14</p><p>P2 已設計（26 批）；P3 多數已設計（已知事件、計算快取、程式衛生、完整驗收與缺口功能）；還沒設計、要等外部資訊的是 P3-2～6、P3-8、P3-11。最容易出錯的 11 批先寫了「照做就一樣」的施工圖。每份都經 2 位沒參與的人審過。</p><a class="more" href="details.html#docs-designs">詳細 →</a></article>
+<article class="item" id="docs-guides"><h4>給現場與使用者的文件</h4><p class="meta">10/14～10/16</p><p>限制網路內試用指南、現場與 IT 詢問單、中文文件導覽，以及「問過使用者的每個選擇、想改時怎麼改」的紀錄。</p><a class="more" href="details.html#docs-guides">詳細 →</a></article>
+</div>
+</section>
+
+<section id="known-limits">
+<h2>4. 已知限制（試用前一定要知道）</h2>
+<p>下面 10 條是最容易讓人漏看偏移、或被畫面誤導的（從推送後稽核列的 15 條優先項裡挑 10 條；開發端還沒逐條重核）：</p>
+<ol>
+<li><b>綠燈不代表沒偏移。</b>模型都標「效能未驗證」；用工廠自己的資料建的模型，抓偏移的能力可能偏弱（只試過一例）。</li>
+<li>這一版<b>不看化驗值</b>；量測範圍內突然跳一下的尖峰不抓；還不能宣告「這支儀表壞了」。</li>
+<li>換到<b>沒建過模的產品</b>時，首頁燈號仍是換線前的（第二段會修）。</li>
+<li>一支儀表卡住時，那段<b>整條線不評分</b>。沒綁資料來源的線，首頁不會變灰，要看產線頁的「儀表問題紀錄」。</li>
+<li>灰色（無法判斷）的那一段會讓「連續 2 段超標」重新數，<b>紅燈和待辦可能晚開或不開</b>（讀程式推得，沒實測；指南還沒寫）。</li>
+<li>建模用的檔和之後的檔，<b>小數位數要一樣</b>；不一樣時幾乎每段都會被判卡值。</li>
+<li>歷史庫補值造成的「一格一格慢慢變」照常評分，但<b>分數會偏向正常</b>，首頁和時間線上看不出來。</li>
+<li>卡值<b>仍會誤判</b>，自動監控、產線頁、「用原模型檢查」三處都會；只留兩位小數、剛好連續同值時畫面不加註。刻度很粗的儀表真的卡住時，也可能<b>漏判</b>。</li>
+<li>建正常基準時，<b>一定要核對畫面上寫的期間和產品</b>：拉桿會重設成前 40%，自動建議也可能挑到別的產品或包進偏移段。</li>
+<li>控制閥開度、控制器輸出這類參數，要在建好模型後、出事之前，先標「不檢查卡值」（這個做法沒實測）。</li>
+</ol>
+<p>完整 22 條見 <code>docs/handoff/checkpoints/A9_result.md</code> §13.6；試用指南第 9 章另有完整清單（其中 3 處還在補）。<a class="btnlink" href="details.html#known-limits">詳細 →</a></p>
+</section>
+
+<section id="plan">
+<h2>5. 後面的計畫</h2>
+<h3 id="plan-pilot">試點（11 月）前要修或定案</h3>
+<p class="small muted">這是推送後稽核的建議；要不要排、排在哪裡，等使用者回答 H10。</p>
+<ol>
+<li>換到沒建過模的產品時，首頁亮假綠燈（已排在第二段）。</li>
+<li>建基準時拉桿重設成前 40%，照單確認會安靜地建錯基準。</li>
+<li>補值段在首頁看不出來：要不要加標示，等現場問卷回答「匯出的是內插值還是紀錄值」再定。</li>
+<li>灰段讓「連續 2 段超標」重新數：要不要改，會動判斷規則，要先設計並審查。</li>
+<li>用試用者的真實匯出資料，量一次卡值的誤判和漏判有多少（目前的數字都來自模擬資料）。</li>
+<li>已排程的：備份還原演練。還沒排進計畫的：補走即時線的卡值、補走「從上一版直接換到這一版」。</li>
+</ol>
+<h3>之後的順序</h3>
+<ol>
+<li><b>第二段（約 10～12 批，估計值 NOT VERIFIED）</b>：11 月試點前<b>一定要做</b>的只有兩件——在跑沒建過模的產品時不亮假綠燈（改琥珀「未監控」）、備份還原演練（H10 若照建議，拉桿重設也會排進第二段、試點前做；上面「試點前要修或定案」另列 6 件）。其餘是讓試用更順（不做也能試）：狀態顏色與符號統一（灰階也讀得出）；試用小修第二批；畫面用語全面改白話、監控對象一律叫「產線」；建模中斷不留半成品；每週預期誤報幾次；「兩段比較」能讀自家資料；拿掉化驗值的重複計算（加速）；8 個日常任務的總走查。</li>
+<li><b>P1 收尾與 P2 之前</b>：「兩段比較」的圖改畫差最多的 3 個參數；清掉舊程式路徑；程式的型別檢查全部過關（之後每次提交才能標「已驗證」）；圖上用形狀區分結果；停送紀錄清單；建模精靈關掉後能接著做；標籤從哪裡來的說明。</li>
+<li><b>P2（26 批：設計的 22 批，加插入的環境身分 2 批與上線標準 2 批）</b>：化驗值（品質）這一側——預測照實寫、超出經驗範圍時收起、化驗值偏移檢查（先用示範資料；工廠自家的化驗資料要等 P3-2）；環境身分（試用／試點／正式）；主管數字；通知信內容（先不寄）；批次製程；成績單。</li>
+<li><b>P2 之後</b>：「已知事件標記」排第一——讓工程師標出過去確認過的偏移，工廠資料的模型才能拿掉「效能未驗證」；接著是可以建模的提醒、「沒有分數的原因清單」（要等上線標準確認才做）、逾期看得到、計算加速、已知故障宣告（試點後、API 有規格時才做）、上線前完整 64 項驗收與最終交付。</li>
+<li><b>等外部資訊才能設計</b>：工廠化驗資料、寄信、Windows 帳號登入、IT 的 API 規格、用真實資料重校所有暫定數值、現場部署驗證。</li>
+</ol>
+<p><a class="btnlink" href="details.html#plan">詳細 → 每一批的內容與排序</a> <a class="btnlink" href="details.html#plan-pilot">詳細 → 試點前要修或定案</a></p>
+</section>
+
+<section id="pending">
+<h2>6. 待決事項</h2>
+<ul>
+<li><b>檢查點 2 的判定（H10，現在就要問）</b>：(1) 剩下的卡值誤判（正常期間 2 支有加註；偏移時段 1 支 2 筆沒加註），接受列為已知限制嗎？建議接受——都在模擬資料上、會變灰看得見，要再修得做跨儀表判斷，等現場問卷回來再說。(2) 試點前要不要多修？建議拉桿重設排進第二段、試點前做；灰段重新計數先設計、審查後再決定；補值段標示等問卷。(3) 要不要補告知試用者（試用指南補 3 處，隨下一次推送）？建議要。</li>
+<li><b>試用小修第二批之前</b>：「自選區間」的預設範圍不跨換線，要怎麼定。</li>
+<li><b>11 月試點的進場條件</b>：哪些檢查項一定要過、已知事件至少要抓到幾件、每天最多幾件持續告警、最多停擺幾次、誰拍板。</li>
+<li><b>兩件小事（由開發端決定，不問使用者）</b>：只留兩位小數、剛好連續同值時的卡值誤判，畫面沒加註，要不要改程式；走查清單有一句和計畫不一致，待清理。</li>
+<li><b>還要請使用者過目的事</b>：用語定稿表、主管數字畫面的效益輸入框、批次用自家資料時的無效值代碼、已知事件匯入範本；以及「照建議做了、但沒逐字問過」的 25 條與「查到但沒排進計畫」的 7 件小事。詳細版列出。</li>
+<li><b>時機到了再問</b>（共 6 題）：例如試點結束時問「一支儀表卡住時，其他儀表要不要照常監看」；寫兩段比較的規格前問「套用的線要不要也能一鍵帶入」。</li>
+<li><b>等外部資訊</b>：IT 的 API 規格、Windows 帳號、真實資料、現場問卷（試點的線會不會綁即時資料、有沒有批次製程、停機時標籤會不會空白）。</li>
+</ul>
+<p>已經問過、使用者已決定的題目（含使用者原話、想改時怎麼改）都在 <code>docs/design/user_choices.md</code>。<a href="details.html#pending">詳細 →</a></p>
+<h3 id="doc-gaps">請原開發者確認</h3>
+<ul>
+<li><b>三件動到資料或環境的事</b>（<code>docs/handoff/owner_confirmations.md</code>，每件有確認欄）：資料管理資料庫檔頭的寫入計數被改（內容沒變，使用者決定維持現狀）；系統暫存的模型資料夾曾被寫入測試用的產線與模型（已隔離；原本有沒有您的檔查不到，隔離區在暫存區、可能被清掉，請盡快確認；同一天另一個子代理也碰過資料管理資料庫，影響範圍沒有完整紀錄）；專案根目錄殘留一個程序編號檔（已隔離，可刪）。</li>
+<li><b>交接文件已同步到這一版</b>：使用者 10/16 要求推送，<code>3a89a24</code> 已推到私有專案的兩個分支；交接說明的狀態表、進度紀錄、<code>checkpoint.md</code> 開頭都已更新。還留著的小落差：<code>checkpoint.md</code> 後半段（「工作樹狀態」以下）仍是較早的內容；檢查點 2 判「通過」的那一節（<code>A9_result.md</code> §12）推送前沒有經過獨立審查；推送後補請 2 位稽核，結果與改判寫在 <code>A9_result.md</code> §13。還要做：試用指南第 9 章補 3 處（要審查）、部署指南要不要補卡值一段（G9）結案、計畫與走查清單的用語清理；試用指南附錄 B 仍寫「最終判定見 §12」，下次推送一併改指 §13。這兩頁和交接文件的同步不在已推的 <code>3a89a24</code> 裡，會放在它之後的下一個 commit，一起推到私有專案。</li>
+<li><b>這兩頁本身</b>：文件索引工具已加「修改說明」分類；重跑索引工具後，這兩頁會出現在文件中心、文件總覽也多一列入口（和這兩頁同一個 commit）。</li>
+</ul>
+<p><a href="details.html#doc-gaps">詳細 →</a></p>
+</section>
+
+<section id="docs-where">
+<h2>7. 文件與交接在哪裡</h2>
+<div class="tablewrap"><table>
+<thead><tr><th>想知道</th><th>看這裡</th></tr></thead>
+<tbody>
+<tr><td>現在停在哪裡、下一步</td><td><a href="../handoff/checkpoint.md"><code>docs/handoff/checkpoint.md</code></a></td></tr>
+<tr><td>交接起點、每批狀態</td><td><a href="../handoff/README.md"><code>docs/handoff/README.md</code></a></td></tr>
+<tr><td>使用者的每個決定（原話）</td><td><a href="../handoff/decisions_log.md"><code>decisions_log.md</code></a>、<a href="../design/user_choices.md"><code>docs/design/user_choices.md</code></a></td></tr>
+<tr><td>還在等決定的事</td><td><a href="../handoff/pending_decisions.md"><code>docs/handoff/pending_decisions.md</code></a></td></tr>
+<tr><td>後面的計畫</td><td><a href="../handoff/trial_first_plan.md"><code>trial_first_plan.md</code></a>、<a href="../handoff/post_p2_plan.md"><code>post_p2_plan.md</code></a></td></tr>
+<tr><td>每批做了什麼、怎麼驗證、限制</td><td><a href="../devlog/README.md"><code>docs/devlog/</code></a>（10/07～10/16）</td></tr>
+<tr><td>兩次檢查點的結果</td><td><a href="../handoff/checkpoints/A4_result.md"><code>A4_result.md</code></a>、<a href="../handoff/checkpoints/A9_result.md"><code>A9_result.md</code></a></td></tr>
+<tr><td>試用指南、詢問單</td><td><a href="../guides/restricted_network_trial.md"><code>restricted_network_trial.md</code></a>、<a href="../guides/site_questionnaire.md"><code>site_questionnaire.md</code></a></td></tr>
+<tr><td>這段期間的起點：審查報告</td><td><a href="../handoff/review_report.txt"><code>docs/handoff/review_report.txt</code></a></td></tr>
+</tbody></table></div>
+<p><a href="details.html#docs-where">詳細 → 完整文件清單</a></p>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">依 HEAD <code>3a89a24</code>（2026-10-16）的 git 紀錄、開發日誌與交接文件整理。<a href="details.html">到詳細版</a></div></footer>
+<script>
+(function(){try{var t=document.getElementById('tocbox');if(t&&window.matchMedia&&window.matchMedia('(max-width: 979px)').matches){t.removeAttribute('open');}}catch(e){}})();
+</script>
+</body>
+</html>

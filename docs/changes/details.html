@@ -1,0 +1,1399 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Health_Index 修改說明（詳細版）</title>
+<meta name="description" content="從 a183377（2026-09-26）到 3a89a24（2026-10-16）每一批的檔案、模組、存檔格式、裁決、測試與已知限制，以及後面的計畫。">
+<style>
+:root{
+  --bg:#f7f6f2; --surface:#ffffff; --surface-2:#f0eee8; --fg:#1d1f23; --muted:#5b6068; --faint:#8a8f97;
+  --border:#dcd8cf; --accent:#1f5f99; --accent-soft:#e3edf7; --link:#1a5a96;
+  --new:#1d7a46; --new-soft:#e1f2e7; --mod:#9a5b00; --mod-soft:#fbefd9; --same:#5f6570; --same-soft:#eceef1;
+  --warn:#a23a1f; --warn-soft:#fbe6df; --code:#ece9e1;
+  --shadow:0 1px 2px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#15171b; --surface:#1d2025; --surface-2:#252930; --fg:#e7e7e4; --muted:#a6abb3; --faint:#7d838c;
+    --border:#343841; --accent:#7fb3e6; --accent-soft:#1f3347; --link:#8cc0f2;
+    --new:#6fcf97; --new-soft:#173525; --mod:#f0b45a; --mod-soft:#3a2c14; --same:#aab0b9; --same-soft:#2a2e35;
+    --warn:#f08a6c; --warn-soft:#3d1f17; --code:#2a2e35; --shadow:none;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#15171b; --surface:#1d2025; --surface-2:#252930; --fg:#e7e7e4; --muted:#a6abb3; --faint:#7d838c;
+  --border:#343841; --accent:#7fb3e6; --accent-soft:#1f3347; --link:#8cc0f2;
+  --new:#6fcf97; --new-soft:#173525; --mod:#f0b45a; --mod-soft:#3a2c14; --same:#aab0b9; --same-soft:#2a2e35;
+  --warn:#f08a6c; --warn-soft:#3d1f17; --code:#2a2e35; --shadow:none;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:"Noto Sans TC","Microsoft JhengHei","PingFang TC","Heiti TC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:16px;line-height:1.75;overflow-wrap:anywhere}
+a{color:var(--link)}
+a:hover{text-decoration-thickness:2px}
+code,kbd{font-family:Consolas,"Cascadia Mono","SFMono-Regular",Menlo,monospace;font-size:.88em;background:var(--code);
+  padding:.05em .35em;border-radius:4px;overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+.top{border-bottom:1px solid var(--border);background:var(--surface)}
+.top .wrap{padding-top:22px;padding-bottom:18px}
+.kicker{font-size:.85rem;color:var(--muted);letter-spacing:.04em;margin:0 0 4px}
+h1{font-size:clamp(1.5rem,1.1rem + 1.6vw,2.15rem);line-height:1.3;margin:0 0 8px}
+.lede{color:var(--muted);margin:0 0 10px;max-width:72ch}
+.switch{display:inline-flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.switch a,.btnlink{display:inline-block;padding:4px 12px;border:1px solid var(--border);border-radius:999px;
+  text-decoration:none;background:var(--surface-2);color:var(--fg);font-size:.92rem}
+.switch a.here{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.layout{display:grid;grid-template-columns:1fr;gap:24px;padding-top:20px;padding-bottom:64px}
+@media (min-width:980px){.layout{grid-template-columns:250px minmax(0,1fr)}}
+nav.toc{font-size:.92rem}
+nav.toc details{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 12px}
+nav.toc summary{cursor:pointer;font-weight:600}
+nav.toc ol,nav.toc ul{list-style:none;margin:6px 0 0;padding:0}
+nav.toc li{margin:2px 0}
+nav.toc li li{padding-left:12px}
+nav.toc a{text-decoration:none;color:var(--fg);display:block;padding:2px 6px;border-radius:6px;line-height:1.45}
+nav.toc a:hover{background:var(--surface-2)}
+nav.toc .grp{color:var(--muted);font-size:.82rem;margin-top:8px;padding-left:6px}
+@media (min-width:980px){
+  nav.toc{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto}
+}
+main{min-width:0}
+section{margin:0 0 40px}
+h2{font-size:1.4rem;line-height:1.35;margin:0 0 12px;padding-top:6px;border-top:3px solid var(--accent);display:inline-block}
+h3{font-size:1.12rem;line-height:1.4;margin:26px 0 8px}
+h4{font-size:1rem;margin:16px 0 6px}
+p{margin:0 0 12px}
+ul,ol{padding-left:1.3em;margin:0 0 12px}
+li{margin:2px 0}
+[id]{scroll-margin-top:14px}
+.note{background:var(--surface-2);border-left:4px solid var(--accent);padding:10px 14px;border-radius:0 8px 8px 0;margin:0 0 14px}
+.note.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+.note.ok{border-left-color:var(--new);background:var(--new-soft)}
+.muted{color:var(--muted)}
+.small{font-size:.88rem}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 18px}
+@media (min-width:720px){.stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font-size:1.35rem;line-height:1.2}
+.stat span{color:var(--muted);font-size:.86rem}
+.tablewrap{overflow-x:auto;margin:0 0 16px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:.94rem}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--border)}
+th{background:var(--surface-2);font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;font-size:.76rem;line-height:1.5;padding:0 7px;border-radius:999px;border:1px solid currentColor;
+  margin-right:4px;white-space:nowrap;vertical-align:1px}
+.tag.new{color:var(--new);background:var(--new-soft)}
+.tag.mod{color:var(--mod);background:var(--mod-soft)}
+.tag.same{color:var(--same);background:var(--same-soft)}
+.tag.warn{color:var(--warn);background:var(--warn-soft)}
+.tag.doc{color:var(--accent);background:var(--accent-soft)}
+.items{display:grid;grid-template-columns:1fr;gap:10px;margin:0 0 10px}
+.item{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;box-shadow:var(--shadow)}
+.item:target{outline:3px solid var(--accent);outline-offset:2px}
+.item h4{margin:0 0 4px;font-size:1.02rem}
+.item .meta{font-size:.82rem;color:var(--muted);margin:0 0 6px}
+.item p{margin:0 0 6px}
+.item .more{font-size:.92rem;font-weight:600;text-decoration:none}
+.item .more:hover{text-decoration:underline}
+.nv{color:var(--warn);font-weight:600;font-size:.86em}
+.figure{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;margin:0 0 16px;overflow-x:auto}
+.figure figcaption{font-size:.86rem;color:var(--muted);margin-top:6px}
+.figure svg{display:block;width:100%;height:auto;min-width:400px;max-width:620px;margin:0 auto}
+@media (max-width:480px){.figure{padding:8px}}
+footer.foot{border-top:1px solid var(--border);color:var(--muted);font-size:.85rem;padding:18px 0 40px}
+@media print{nav.toc{display:none}.layout{display:block}}
+.detail{margin:0 0 14px}
+.detail h3{margin:0 0 4px;font-size:1.08rem}
+.kv{display:grid;grid-template-columns:1fr;gap:0 14px;margin:6px 0 0}
+.kv dt{font-weight:600;color:var(--muted);font-size:.86rem;margin-top:8px}
+.kv dd{margin:0;font-size:.95rem}
+@media (min-width:760px){
+  .kv{grid-template-columns:7.5em minmax(0,1fr)}
+  .kv dt,.kv dd{padding:6px 0;border-top:1px dashed var(--border);margin:0}
+  .kv dt:first-of-type,.kv dd:first-of-type{border-top:0}
+}
+.layers{display:grid;gap:8px;margin:0 0 16px}
+.layer{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.layer.frozen{background:var(--same-soft);border-style:dashed}
+.layer h4{margin:0 0 6px;font-size:.98rem}
+.layer h4 small{font-weight:400;color:var(--muted)}
+.mods{display:flex;flex-wrap:wrap;gap:6px}
+.mod{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;border:1px solid var(--border);border-radius:8px;padding:3px 8px;font-size:.84rem;background:var(--surface-2)}
+.mod code{background:none;padding:0;font-size:.95em;white-space:nowrap}
+.mod.new{border-color:var(--new);background:var(--new-soft)}
+.mod.mod2{border-color:var(--mod);background:var(--mod-soft)}
+.mod.gone{border-color:var(--warn);background:var(--warn-soft);border-style:dashed}
+.mod small{color:var(--muted);font-size:.78rem}
+.steps{counter-reset:s;list-style:none;padding:0}
+.steps li{counter-increment:s;position:relative;padding-left:2.1em;margin:6px 0}
+.steps li::before{content:counter(s);position:absolute;left:0;top:.15em;width:1.5em;height:1.5em;border-radius:50%;
+  background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:.85rem;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<header class="top">
+<div class="wrap">
+<p class="kicker">Health_Index · 分支 fix/p0-2026-10 · a183377（2026-09-26）→ 3a89a24（2026-10-16）</p>
+<h1>修改說明（詳細版）</h1>
+<p class="lede">給原本的開發者：每一批改了哪些檔與模組、存檔格式怎麼變、依據哪個裁決或施工圖、怎麼驗證、還有哪些限制，以及後面的計畫。每一節的「← 回簡易版」跳到簡易版的同一個項目。</p>
+<div class="switch"><a href="summary.html">簡易版</a><a class="here" href="details.html" aria-current="page">詳細版</a></div>
+</div>
+</header>
+<div class="wrap layout">
+<nav class="toc" aria-label="目錄">
+<details id="tocbox" open>
+<summary>目錄</summary>
+<ol>
+<li><a href="#scope">1. 範圍與數字</a></li>
+<li><a href="#arch">2. 整體架構</a>
+<ul><li><a href="#arch-modules">模組圖</a></li><li><a href="#arch-new">新模組一覽</a></li><li><a href="#arch-storage">存檔與格式總覽</a></li></ul></li>
+<li><a href="#workflow">3. 工作流程</a></li>
+<li class="grp">修改項目</li>
+<li><a href="#g-p0">P0 資料與判斷正確性</a>
+<ul>
+<li><a href="#p0-1-storage">P0-1～4 存放</a></li>
+<li><a href="#p0-8-judgement">P0-8／9 告警一致</a></li>
+<li><a href="#p0-5-acceptance">P0-5 段外驗收</a></li>
+<li><a href="#p0-7-fwer">P0-7 加強檢查</a></li>
+<li><a href="#p0-10-workspace">P0-10 資料管理驗證</a></li>
+<li><a href="#p0-6-activation">P0-6 建模與啟用分開</a></li>
+<li><a href="#p0-3e-fullfit">3e 整段建模</a></li>
+<li><a href="#p0-11-import">P0-11 無效值與時區</a></li>
+<li><a href="#p0-final">P0 收尾</a></li>
+</ul></li>
+<li><a href="#g-p1m">P1 自動監控</a>
+<ul>
+<li><a href="#p1-0-stopgap">P1-0 每線停機門檻</a></li>
+<li><a href="#p1-m1-events">M1 待辦歷程與檔案鎖</a></li>
+<li><a href="#p1-m2-episodes">M2 一段異常一件待辦</a></li>
+<li><a href="#p1-m3-monitor">M3 自動監控入口</a></li>
+<li><a href="#p1-m4-owndata">M4 自家資料建模</a></li>
+<li><a href="#p1-m4b-unverified">M4b 效能未驗證啟用</a></li>
+<li><a href="#p1-m5-filesource">M5 檔案資料流</a></li>
+<li><a href="#p1-m6-streamscore">M6 資料流評分</a></li>
+<li><a href="#p1-m7-api">M7 API 資料來源</a></li>
+</ul></li>
+<li><a href="#g-p1ui">P1 換線回來與畫面</a>
+<ul>
+<li><a href="#p1-6-a1">P1-6 A1 判定核心</a></li>
+<li><a href="#ui-f0">UI-F0 證據不重算</a></li>
+<li><a href="#ui-g1">UI-G1 共用元件</a></li>
+<li><a href="#ui-g2">UI-G2 畫面殘留</a></li>
+<li><a href="#p1-6-a2">P1-6 A2 畫面與 CSV</a></li>
+<li><a href="#p1-6-c1">P1-6 C1 首頁觀察中</a></li>
+<li><a href="#ui-g3">UI-G3 首頁排序</a></li>
+<li><a href="#p1-6-d">P1-6 D 舊畫面退場</a></li>
+<li><a href="#p1-6-a3">P1-6 A3 待辦欄</a></li>
+<li><a href="#ui-l1">UI-L1 產線頁合併</a></li>
+<li><a href="#ui-l2">UI-L2 網址與分頁</a></li>
+<li><a href="#ui-l3">UI-L3 待辦到參數</a></li>
+<li><a href="#ui-l4">UI-L4 版本時間軸</a></li>
+<li><a href="#ui-g4">UI-G4 重選與下一步</a></li>
+<li><a href="#p1-6-b">P1-6 B 資料流換線回來</a></li>
+<li><a href="#ui-g4b">13a 報告看參數排行</a></li>
+<li><a href="#p1-6-c2">P1-6 C2 資料流觀察中</a></li>
+<li><a href="#p3-9-1">P3-9-1 小修與清理</a></li>
+<li><a href="#p1-17a">17a 補測試與小修</a></li>
+</ul></li>
+<li><a href="#g-trial">試用優先 A 第一段</a>
+<ul>
+<li><a href="#delivery0">交付 0</a></li>
+<li><a href="#tf-1">A1 TF-1</a></li>
+<li><a href="#tf-2">A2 TF-2</a></li>
+<li><a href="#tf-3">A3 TF-3</a></li>
+<li><a href="#a4-checkpoint1">A4 檢查點 1</a></li>
+<li><a href="#a5-outage">A5 資料停送</a></li>
+<li><a href="#a4b-fix">A4b 檢查點 1 補正</a></li>
+<li><a href="#a6-labels">A6 標籤空白</a></li>
+<li><a href="#a7-versions">A7 a2 版本表與退回</a></li>
+<li><a href="#a7-stuck">A7 a 卡值檢查</a></li>
+<li><a href="#a8-exempt">A8 不檢查卡值例外</a></li>
+<li><a href="#h7b-memory">H7b 記憶體估算</a></li>
+<li><a href="#predelivery-fix">交付前小修</a></li>
+<li><a href="#s1-staircase">S1 階梯不算卡值</a></li>
+<li><a href="#a9-checkpoint2">A9 檢查點 2（有條件通過）</a></li>
+</ul></li>
+<li><a href="#g-docs">文件、設計與交接</a>
+<ul>
+<li><a href="#docs-handoff">交接資料</a></li>
+<li><a href="#docs-designs">設計與施工圖</a></li>
+<li><a href="#docs-guides">現場與使用者文件</a></li>
+</ul></li>
+<li class="grp">之後</li>
+<li><a href="#known-limits">已知限制（試用前一定要知道）</a></li>
+<li><a href="#plan">後面的計畫（詳細）</a>
+<ul><li><a href="#plan-pilot">試點前要修或定案</a></li><li><a href="#plan-p1">P1 剩餘</a></li><li><a href="#plan-mid">P1 與 P2 之間</a></li><li><a href="#plan-p2">P2</a></li><li><a href="#plan-p3">P2 之後（P3）</a></li><li><a href="#plan-undesigned">還沒設計</a></li></ul></li>
+<li><a href="#pending">待使用者決定的事</a></li>
+<li><a href="#doc-gaps">交接文件現況與請原開發者確認</a></li>
+<li><a href="#docs-where">文件與交接在哪裡</a></li>
+</ol>
+</details>
+</nav>
+<main>
+
+<section id="scope">
+<h2>1. 範圍與數字</h2>
+<p>起點 <code>a183377</code>（2026-09-26，codex 推到 Jump-Bow/Health_Index 的版本；本機 <code>main</code> 仍在 <code>a183377</code>，私有專案 <code>jumpbow/main</code> 已推到 <code>3a89a24</code>）；終點 <code>3a89a24</code>（2026-10-16，分支 <code>fix/p0-2026-10</code>）。工作清單出自 2026-10-06 的審查報告（<code>docs/handoff/review_report.txt</code> §6：P0 11 項、P1 9 項、P2 7 項），之後依使用者裁決擴充。<a href="summary.html#now">← 回簡易版</a></p>
+<div class="stats">
+<div class="stat"><b>111</b><span>commit（32 feat、17 fix、61 docs〔只動文件〕、1 merge）</span></div>
+<div class="stat"><b>787 → 1983</b><span>全套 pytest 通過數（S1 <code>9c56f88</code> 時）</span></div>
+<div class="stat"><b>62 新／22 改／1 刪</b><span>測試檔（刪 <code>test_frontend.py</code>）</span></div>
+<div class="stat"><b>0 行</b><span><code>detectors/</code>、<code>health.py</code>、<code>interface.py</code> 的差異</span></div>
+</div>
+<ul>
+<li>程式：<code>src/</code>、<code>frontend/</code> 共 43 個檔、+24,711／−1,757 行；新增 13 個後端模組、2 個前端檔、1 個工具（<code>tools/mock_source_api.py</code>）；刪除 <code>frontend/app.py</code>（舊 :8050 畫面）。</li>
+<li>型別檢查（mypy）基線本身不是綠的：起點 117 個既有錯誤，P1-0 起 116 個；每批規定「淨新增 0」，所以沒有任何 commit 帶 <code>[verified]</code>（P3-9-2 會把基線轉綠）。</li>
+<li>「改了什麼」的原始紀錄：每批 commit 訊息、<code>docs/devlog/2026-10-07.md</code>～<code>2026-10-16.md</code>、<code>docs/handoff/progress_log.md</code>。本頁每一節註明出處；查不到的標 <span class="nv">NOT VERIFIED</span>。</li>
+<li>各批新增測試條數：P0 期間 devlog 只寫各 commit 之後的全套通過數，條數標「推算」的是前後相減。</li>
+</ul>
+</section>
+
+<section id="arch">
+<h2>2. 整體架構</h2>
+<p>五層判斷鏈（<code>interface.py</code> 資料契約 → L1 DQI_x → L2 T²/SPE/GSI → L3 軟測量 Ŷ＋conformal → L4 Wasserstein/KL → L5 DTW → Health Index）<b>完全沒動</b>。這段期間的改動都在「部署層」<code>src/health_index/deploy/</code> 與畫面 <code>frontend/</code>：存放、判斷規則、驗收與啟用、評分前的資料檢查、自動監控與待辦、換線回來判定、以產線為中心的畫面。<a href="summary.html#arch">← 回簡易版的架構圖</a></p>
+
+<h3 id="arch-modules">模組圖（由上往下＝畫面 → 底層；綠＝新、橘＝改、灰＝沒動、紅虛線＝刪；數字是 a183377 以來的增刪行數）</h3>
+<div class="layers">
+<div class="layer"><h4>畫面 <small>frontend/ · 一個 Dash 程式，埠 :8051（<code>HEALTH_INDEX_PORT</code> 可改）</small></h4>
+<div class="mods">
+<span class="mod mod2"><code>demo_app.py</code><small>+3070/−415 路由、首頁、精靈、產線頁組裝</small></span>
+<span class="mod mod2"><code>fleet.py</code><small>+1079/−88 產線頁上半、儀表問題紀錄</small></span>
+<span class="mod mod2"><code>workbench.py</code><small>+2556/−41 共用元件、狀態字、網址</small></span>
+<span class="mod mod2"><code>data_workspace.py</code><small>+882/−69 資料管理</small></span>
+<span class="mod new"><code>data_sources.py</code><small>+462 資料來源卡</small></span>
+<span class="mod new"><code>api_sources.py</code><small>+469 API 來源</small></span>
+<span class="mod mod2"><code>replay_workspace.py</code><small>+317/−52 驗證與使用版本</small></span>
+<span class="mod mod2"><code>candidate_workspace.py</code><small>+178/−29 候選與比較</small></span>
+<span class="mod"><code>batch_*.py</code><small>幾乎沒動</small></span>
+<span class="mod gone"><code>app.py</code><small>−578 舊 :8050 畫面，P1-6 D 刪除</small></span>
+</div></div>
+<div class="layer"><h4>自動監控、待辦、換線回來 <small>deploy/ · <code>python -m health_index.deploy.monitor run-once｜loop｜status</code></small></h4>
+<div class="mods">
+<span class="mod new"><code>monitor.py</code><small>+2713 每輪收資料、評分、同步待辦、停送事件</small></span>
+<span class="mod new"><code>ingest.py</code><small>+2281 檔案與 API 資料來源、資料流 SQLite</small></span>
+<span class="mod new"><code>episodes.py</code><small>+377 分數 → 持續異常期間（純函式）</small></span>
+<span class="mod mod2"><code>events.py</code><small>+635/−51 待辦檔、認領、關案、重開、歷程</small></span>
+<span class="mod new"><code>filelock.py</code><small>+122 可重入檔案鎖</small></span>
+<span class="mod new"><code>reentry.py</code><small>+1303 換線回來找段與判定</small></span>
+</div></div>
+<div class="layer"><h4>建模、驗收、啟用、判斷規則 <small>deploy/</small></h4>
+<div class="mods">
+<span class="mod new"><code>policy.py</code><small>+515 可調數值集中＋稽核（policy.json）</small></span>
+<span class="mod new"><code>activation.py</code><small>+382 啟用關卡唯一出處</small></span>
+<span class="mod new"><code>fwer_rule.py</code><small>+130 加強檢查 D1 規則</small></span>
+<span class="mod mod2"><code>acceptance.py</code><small>+617/−44 段外驗收、整段建模</small></span>
+<span class="mod mod2"><code>demo.py</code><small>+1247/−144 評分時間線、首頁資料</small></span>
+<span class="mod mod2"><code>assets.py</code><small>+245/−20 登錄、啟用、退回</small></span>
+<span class="mod mod2"><code>replay_workspace.py</code><small>+581/−57 套用與驗證</small></span>
+<span class="mod mod2"><code>candidate_workspace.py</code><small>+154/−31</small></span>
+<span class="mod mod2"><code>runner.py</code><small>+48/−8 分段計數</small></span>
+<span class="mod mod2"><code>bundle.py</code>、<code>catalog.py</code>、<code>alarms.py</code><small>小改</small></span>
+</div></div>
+<div class="layer"><h4>資料進來與評分前的資料檢查 <small>deploy/、adapters/</small></h4>
+<div class="mods">
+<span class="mod mod2"><code>data_workspace.py</code><small>+1070/−113 匯入、無效值、時區、標籤</small></span>
+<span class="mod new"><code>workspace_datasets.py</code><small>+725 資料版本／資料流當資料集、記憶體估算</small></span>
+<span class="mod mod2"><code>sources.py</code><small>+153 分段、停機門檻</small></span>
+<span class="mod new"><code>validity.py</code><small>+902 卡值、凍結、階梯（純函式）</small></span>
+<span class="mod new"><code>validity_context.py</code><small>+39 讀設定與例外</small></span>
+<span class="mod new"><code>instrument_faults.py</code><small>+187 不檢查卡值的例外</small></span>
+<span class="mod mod2"><code>adapters/dataframe.py</code>、<code>registry.py</code><small>長度優先選段、exists</small></span>
+</div></div>
+<div class="layer"><h4>存放 <small>deploy/</small></h4>
+<div class="mods"><span class="mod new"><code>storage.py</code><small>+1129 固定位置、不見／損壞判定、verify／backup／import-legacy／acknowledge</small></span></div></div>
+<div class="layer frozen"><h4>偵測器（判斷鏈）<small>沒動：<code>git diff a183377..HEAD -- src/health_index/detectors src/health_index/health.py src/health_index/interface.py</code> 為空</small></h4>
+<div class="mods">
+<span class="mod"><code>detectors/dqi_x.py</code><small>L1</small></span>
+<span class="mod"><code>detectors/mspc.py</code><small>L2</small></span>
+<span class="mod"><code>detectors/highdim.py</code></span>
+<span class="mod"><code>detectors/soft_sensor.py</code>、<code>conformal_cv.py</code><small>L3</small></span>
+<span class="mod"><code>detectors/drift.py</code><small>L4</small></span>
+<span class="mod"><code>detectors/batch_dtw.py</code><small>L5</small></span>
+<span class="mod"><code>health.py</code><small>Health Index 融合</small></span>
+<span class="mod"><code>interface.py</code><small>資料契約</small></span>
+</div></div>
+<div class="layer"><h4>其他 <small>示範 API 與工具</small></h4>
+<div class="mods">
+<span class="mod mod2"><code>api/server.py</code>、<code>schemas.py</code><small>:8000 示範服務，標明「只是示範」</small></span>
+<span class="mod new"><code>tools/mock_source_api.py</code><small>+190 本機模擬 API（:8765，只聽 127.0.0.1）</small></span>
+<span class="mod mod2"><code>tools/build_docs_index.py</code><small>跳過 docs/handoff、讀手寫 devlog 標題</small></span>
+<span class="mod mod2"><code>notify.py</code>、<code>batch_avm/lifecycle.py</code><small>只加「保留，不是死碼」註明</small></span>
+</div></div>
+</div>
+<p>資料檢查放在偵測器<b>之前</b>：評分前由呼叫端算好 <code>validity=</code>，<code>ValiditySource</code> 只在送去評分的複本裡把被標的格子換成 NaN，交給既有的 <code>runner.poll_once</code> 照原規則判「這段無法判讀」，原始資料與模型檔都不動（使用者 2026-10-14 R1.1.1.2-Q1 (a)「不動偵測器」）。</p>
+
+<h3 id="arch-new">新模組一覽（依加入順序）</h3>
+<div class="tablewrap"><table>
+<thead><tr><th>模組</th><th>加入</th><th>做什麼</th></tr></thead>
+<tbody>
+<tr><td><code>deploy/storage.py</code></td><td><code>f62ee32</code> P0-1～4</td><td>預設 <code>data/models</code>、<code>data/workspace</code>；manifest 記上次看過的身分，少了＝不見、讀不出＝損壞，兩種都明講路徑並暫停會覆寫的動作；CLI 四個子指令</td></tr>
+<tr><td><code>deploy/policy.py</code></td><td><code>b3c2e18</code> P0-8</td><td>人員可改的判斷規則集中在 <code>DATA_DIR/policy.json</code>，含修改人、時間、理由；作用範圍 live／model／decision；P1-0 起可每條線設停機門檻</td></tr>
+<tr><td><code>deploy/activation.py</code></td><td><code>f236ca1</code> P0-5</td><td>啟用關卡與誤報判準的唯一出處；只吃驗收紀錄，不 import 偵測器</td></tr>
+<tr><td><code>deploy/fwer_rule.py</code></td><td><code>8d9bb8c</code> P0-7</td><td>加強檢查開不開的 D1 規則（m ≥ 8；iid 路徑每段 2 秒上限）</td></tr>
+<tr><td><code>deploy/filelock.py</code></td><td><code>94430e2</code> M1</td><td>可重入檔案鎖（Windows msvcrt／POSIX fcntl），包住待辦檔讀改寫</td></tr>
+<tr><td><code>deploy/episodes.py</code></td><td><code>ffb15c1</code> M2</td><td>每段分數 → 持續異常期間；偏高偏低；純函式</td></tr>
+<tr><td><code>deploy/monitor.py</code></td><td><code>9b62a46</code> M3</td><td>自動監控：單一實例鎖 → 讀登錄與規則 → 逐線收資料、評分、同步待辦 → 寫線狀態；結束碼 0／1／2／3</td></tr>
+<tr><td><code>deploy/workspace_datasets.py</code></td><td><code>06a74f4</code> M4</td><td>資料版本 <code>ws-&lt;id&gt;-m&lt;k&gt;</code>、資料流 <code>st-&lt;id&gt;</code> 唯讀解析成資料集；自動選段；H7b 記憶體估算</td></tr>
+<tr><td><code>deploy/ingest.py</code>、<code>frontend/data_sources.py</code></td><td><code>e8b3ee6</code> M5</td><td>資料來源設定與綁定、每條資料流一個 SQLite、檔案收資料與對帳；資料來源卡</td></tr>
+<tr><td><code>frontend/api_sources.py</code>、<code>tools/mock_source_api.py</code></td><td><code>f0d2ddf</code> M7</td><td>API 試抓、抓歷史資料存成資料版本、精靈抓取；本機模擬 API</td></tr>
+<tr><td><code>deploy/reentry.py</code></td><td><code>3ea970c</code> P1-6 A1</td><td>找換線回來的段、判定 clean／residual／drift_later／insufficient、措辭保守化；B、C2 加資料流累加器</td></tr>
+<tr><td><code>deploy/validity.py</code>、<code>validity_context.py</code></td><td><code>4114ea3</code> A7</td><td>評分前卡值（stuck）、資料來源凍結（frozen_row）；S1 起認得補值「階梯」（stair）</td></tr>
+<tr><td><code>deploy/instrument_faults.py</code></td><td><code>9cd4b44</code> A8</td><td><code>DATA_DIR/instrument_faults.json</code>：不檢查卡值的例外，只能新增與解除</td></tr>
+</tbody></table></div>
+
+<h3 id="arch-storage">存檔與格式總覽</h3>
+<div class="tablewrap"><table>
+<thead><tr><th>位置</th><th>內容與來源批次</th><th>舊資料怎麼辦</th></tr></thead>
+<tbody>
+<tr><td><code>MODELS_DIR</code>（預設 <code>data/models</code>）</td><td><code>registry.json</code>（P0-6 加 <code>pending_activation</code> 等；M4 <code>provenance</code>；M4b <code>activation_mode</code>；TF-2 <code>provenance.baseline_span</code>；A7 <code>x_columns</code>、<code>window</code>）、模型檔、<code>incidents.json</code>＋<code>.lock</code>（M1 起多 <code>status_rev</code>、<code>history</code> 等；P1-6 B 加 <code>reentry</code>；L3 <code>direction</code> 多 5 個選填鍵）、<code>storage_manifest.json</code></td><td>舊位置不自動搬，用 <code>import-legacy</code>；新欄位都有預設值、舊紀錄照讀不回填；<b>不支援降版</b>：a183377 的 <code>events.py</code> 用 <code>list()</code>／<code>stats()</code> 還讀得出新的 <code>incidents.json</code>，但第 139、145、165 行 <code>Incident(**it)</code> 遇到新欄位會 <code>TypeError</code>，認領、關案、同一條線再開案都會失敗（devlog 2026-10-08 第 83 行）；a183377 的 <code>assets.py</code> <code>_load</code> 只做 <code>setdefault</code>，不認得「待啟用」版本，可能把它列為可用原模型，刪除或還原版本時可能把它推上現役（<code>designs/p0/step3_acceptance_activation.md</code> 第 806 行、devlog 2026-10-07 第 94 行、部署指南 §2.4d）</td></tr>
+<tr><td><code>DATA_DIR/catalog.sqlite3</code></td><td>資料管理（原有）＋監控表 <code>monitor_lines／epochs／state／scores／runs</code>（M3）、<code>source_records</code>、<code>line_sources</code>（M5）、<code>monitor_outages</code>（A5）；資料版本加 <code>header</code>（G4）</td><td><code>CREATE TABLE IF NOT EXISTS</code>，<code>user_version</code> 仍是 1；舊庫沒有停送表時寫「還沒開始記」</td></tr>
+<tr><td><code>DATA_DIR/policy.json</code></td><td>P0-8 建立；3a 加 4 項；P1-0 升 v2 加 <code>lines</code>；M3 <code>monitor_interval_minutes</code>；A7 <code>stuck_multiplier</code></td><td>v1 照讀；P1-0 之前的程式（P0-8～3e）讀 v2 會停下並明講；a183377 不讀此檔</td></tr>
+<tr><td><code>DATA_DIR/streams/&lt;id&gt;.sqlite3</code></td><td>每條資料流一檔（meta／rows／cursor／corrections／runs／raw），M5</td><td>新檔</td></tr>
+<tr><td><code>DATA_DIR/instrument_faults.json</code></td><td>A8；<code>schema_version</code> 1，只增與解除</td><td>不存在＝沒有紀錄；讀不懂＝損壞，本輪不評分</td></tr>
+<tr><td><code>DATA_DIR/monitor.lock</code>、<code>logs/monitor.log</code></td><td>自動監控單一實例鎖、紀錄檔（5 MB×3），M3</td><td>新檔</td></tr>
+</tbody></table></div>
+<p>被程式比對或已寫進存檔、<b>不得改字</b>的規則版本字串：<code>stop_gap_v1</code>（分段）、<code>D1-2026-10</code>（加強檢查）、<code>3e-2026-10</code>（建模方式）、<code>declared_product_v1</code>（套用線只評宣告產品，TF-3）、<code>stuck_v1</code>→<code>stuck_v2</code>（卡值，S1 改版並換評分區段 epoch）、<code>reentry.ACC_VERSION</code>。</p>
+</section>
+
+<section id="workflow">
+<h2>3. 工作流程</h2>
+<p>每一批都照 <code>docs/handoff/batch_protocol.md</code>（P0／P1 實際用過、證明有效的流程），每批獨立 commit。</p>
+<ol class="steps">
+<li>先讀 <code>decisions_log.md</code>（使用者裁決，優先於任何設計文件）與該批設計章節；設計沒涵蓋的取捨停下問使用者（白話、附選項與建議）。</li>
+<li><b>先寫測試</b>：docstring 寫 WHY（壞掉時使用者會看到什麼），在未改的程式上確認是紅的；不寫與既有測試重複的測試（使用者 2026-10-14）。</li>
+<li>實作：最小改動、沿用既有寫法；<b>不碰偵測器數學</b>；任何會載入 <code>frontend.demo_app</code> 的腳本先把 <code>HEALTH_INDEX_DATA_DIR</code>／<code>MODELS_DIR</code> 指到暫存區並 assert。</li>
+<li>只跑受影響的測試；型別比對淨新增 0（<code>docs/handoff/tools/mypy_compare.py</code>，基線 116）。</li>
+<li>變異測試：在程式複本把修正拿掉或改錯，相關測試必須失敗（注意 pythonpath 反斜線與中文路徑陷阱）。</li>
+<li><b>兩位獨立驗證者</b>（沒參與實作）：程式審查（對照設計、自己做變異）＋行為重現（在自己的暫存資料夾與 port 實際操作畫面或命令列）；必修問題修完再複驗。</li>
+<li>commit 前跑一次全套（約 28 分鐘）當回歸關卡；確認使用者資料 <code>catalog.sqlite3</code> 的 sha256 沒變、<code>data/models</code> 不存在。</li>
+<li>寫 devlog（做了什麼／驗證／已知限制，照實寫）、更新交接狀態表、<code>progress_log.md</code>、<code>checkpoint.md</code>，再 commit（中文、<code>feat|fix(範圍): 白話摘要（批次編號）</code>，最後一行寫未 [verified] 的原因）。</li>
+</ol>
+<ul>
+<li><b>設計</b>：先做現況盤點 → 設計 → ≥2 視角獨立紅隊（「重推、不信任既有結論」）→ 處理表與修訂 → 需要的才問使用者。存在 <code>docs/handoff/designs/p0～p3/</code>。</li>
+<li><b>施工圖</b>（<code>docs/handoff/specs/</code>，11 份）：最大、最容易出錯的批先寫「照做就一樣」的實作規格（要改的檔與函式、元件 id、畫面原文、資料格式、每條測試與變異目標），經 2 位獨立審查；接手者照規格做，做不下去就停下問。</li>
+<li><b>交接</b>：Claude 與 Codex 輪流接手時都只更新 <code>docs/handoff/</code> 同一套檔；本週用量達 90% 時停止開新批、改寫施工圖並把 <code>checkpoint.md</code> 寫成當下狀態。</li>
+<li><b>檢查點</b>：試用優先 A 第一段設兩個關卡（A4、A9），由沒參與實作的檢查者用模擬資料（<code>docs/handoff/tools/trial_sim/</code>）走查並量速度。</li>
+<li><b>上傳</b>：階段性不推，使用者指示才推；只推私有專案 <code>jumpbow</code>（Jump-Bow/Health_Index）的 <code>main</code> 與 <code>fix/p0-2026-10</code>，公開的 <code>origin</code> 不推。推過的紀錄（<code>git reflog refs/remotes/jumpbow/main</code>、<code>refs/remotes/jumpbow/fix/p0-2026-10</code>；交接 README §5）：2026-10-14 上午使用者要求「將現有可以使用的功能完整上上去」，當時規則是每批 commit 後補推，兩個分支都推了 <code>0102a2f</code>、<code>c634464</code>、<code>1c55e9a</code>、<code>406a257</code>、<code>b7f0283</code>、<code>7b46f9c</code> 共 6 次；14:58 <code>6a87d68</code> 起依使用者「回復初始說明，階段性都不要推」改回不推（<code>decisions_log.md</code>「使用者指示（2026-10-14，上傳）」與「…稍後，上傳改回初始做法」）。之後只在使用者指示時推：<code>fe99dd3</code>（交付 0，兩個分支）、<code>86d142c</code>（更正，只推 main），以及 <code>3a89a24</code>：使用者 2026-10-16 「請幫我推到私有專案，並且從最開始下載到現在做的所有更新，請使用兩種方式撰寫說明…」，照這句推到 <code>jumpbow/main</code>（<code>86d142c</code>→<code>3a89a24</code>）與 <code>jumpbow/fix/p0-2026-10</code>（<code>fe99dd3</code>→<code>3a89a24</code>），只往前接；這句也回答了計畫 §7.2 第 6 題「推送前再問一句」（<code>decisions_log.md</code>「使用者指示（2026-10-16 晚間，推送與給原開發者的修改說明）」）。</li>
+</ul>
+<p><a href="summary.html#docs-where">← 回簡易版（文件與交接在哪裡）</a></p>
+</section>
+
+<section id="g-p0">
+<h2>4. P0　資料與判斷正確性</h2>
+<p><a href="summary.html#g-p0">← 回簡易版這一組</a></p>
+<p>依 2026-10-06 審查報告（<code>docs/handoff/review_report.txt</code> §6）的 11 項 P0，加上使用者裁決 Q1 (e) 追加的 3e，共 9 個 commit（<code>f62ee32</code>～<code>3470448</code>）。測試 787 → <b>1129 passed</b>。P0 做完後由 3 位獨立人員做最終驗收（修改前後對照、從空系統走查、完整性批判），結論 PASS_WITH_GAPS；<code>docs/devlog/2026-10-07.md</code>「更正（Rule 12）」一節把先前 commit 訊息說過頭的地方改正（例如 storage 工具只有 verify／backup／import-legacy／acknowledge 四個子指令，沒有 status、rebind）。各批新增測試條數 devlog 沒有逐一寫，下面標「推算」的是用前後全套通過數相減。</p>
+
+<article class="item detail" id="p0-1-storage">
+<h3>P0-1～P0-4　資料與模型不再無聲遺失或悄悄退版</h3>
+<p class="meta"><code>f62ee32</code> 2026-10-06 · 設計 <code>designs/p0/step1_storage.md</code> §0–§7、§10 · <a href="summary.html#p0-1-storage">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>模型預設放系統暫存資料夾，被清掉就整個不見；「使用版本」用資料夾完整路徑當鍵，搬資料夾就退回舊版；檔案不見或損壞時被當成空系統、還可能被覆寫；沒有搬移與備份工具；純中文名稱的新產線會拿到舊產線代號。</dd>
+<dt>依據</dt><dd>審查報告 P0-1～P0-4（<code>decisions_log.md</code> 開頭「報告 P0 清單」）。設計 §10 Q1–Q4 寫「implementer 先照建議做」，使用者是否逐題確認 <span class="nv">NOT VERIFIED</span>。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/storage.py</code>：<code>resolve_dirs</code>、<code>inspect</code>→<code>StorageState</code>、<code>require_writable</code>、<code>reserved_ids</code>、<code>verify</code>／<code>backup</code>／<code>import_legacy</code>／<code>acknowledge</code>、CLI <code>python -m health_index.deploy.storage</code>、<code>StorageBlocked</code>。<br><span class="tag mod">改</span><code>replay_workspace.resolve_head</code>（<code>HeadForked</code>）、<code>assets.RegistryUnreadable</code>、<code>events.IncidentsUnreadable</code>、<code>frontend/workbench.storage_notices</code>／<code>storage_blocked</code>、<code>demo_app.py</code>、<code>fleet.py</code>。</dd>
+<dt>資料／存檔</dt><dd>模型預設位置改為 <code>&lt;專案&gt;/data/models</code>（資料 <code>data/workspace</code>，環境變數 <code>HEALTH_INDEX_MODELS_DIR</code>／<code>HEALTH_INDEX_DATA_DIR</code> 照舊可覆寫）。新增 <code>storage_manifest.json</code>（上次看過的身分，只增不減）、<code>IMPORTED_FROM.json</code>、備份 zip 內的 <code>backup_manifest.json</code>。產線身分改「製程代號＋建立時間」；<code>replay_heads</code> schema 不改、不需遷移。舊位置（<code>%TEMP%</code>、<code>~/.health_index</code>）<b>不會自動搬</b>，用 <code>import-legacy</code>（部署指南 §2.5a）。</dd>
+<dt>畫面</dt><dd>頁首提醒（例如「在舊的預設位置找到模型資料，系統已暫停新增產線」「找不到原本的模型資料…」）；不見或損壞時暫停新增、建模、開事件。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>tests/conftest.py</code>（把資料夾指到暫存區）、<code>test_storage_safety.py</code>、<code>test_storage_tool.py</code>、<code>test_storage_ui.py</code>；commit 訊息寫新增 72 條，全套 859 passed。設計經兩視角紅隊；實作兩位獨立驗證者（變異、存放失效矩陣重跑、瀏覽器）；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>「一條線出錯不拖垮首頁」有自動測試（T13，<code>tests/test_storage_safety.py::test_one_broken_line_does_not_hide_the_others</code>），畫面沒實測；搬到新路徑後從備份還原、純中文名稱的完整畫面流程都 <span class="nv">NOT VERIFIED</span>；舊位置提醒只用複本模擬過。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-8-judgement">
+<h3>P0-8／P0-9　換產品與停機重算告警、全站同一套告警定義</h3>
+<p class="meta"><code>b3c2e18</code> 2026-10-06 · 設計 <code>designs/p0/step2_judgement.md</code> §1–§4 · <a href="summary.html#p0-8-judgement">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>換產品或停機後連續告警次數沒歸零，回到 A 的第一段沿用 B 的計數；首頁、明細、證據三處的告警定義與每段筆數不同（<code>fleet.py</code> 寫死 60）。</dd>
+<dt>依據</dt><dd>使用者裁決（2026-10-06 第二步）：「資料時間缺口 ≥ 30 分鐘（預設，人員可手動修改）才算停機」；首頁連續 2 段超標才亮紅燈，只超 1 段顯示「待確認」；所有可調數值集中一個設定檔並有稽核。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/policy.py</code>：<code>Setting</code>、<code>SETTINGS</code>、<code>read</code>、<code>value</code>、<code>update</code>、<code>PolicyUnreadable</code>。<br><span class="tag mod">改</span><code>sources.segment_starts</code>／<code>segment_ids</code>／<code>stop_gap_conflict</code>；<code>demo._timeline_segments</code>、<code>timeline_disclosures</code>、<code>_current_window</code>；<code>runner.py</code>、<code>data_workspace.py</code>、<code>candidate_workspace.py</code>、<code>fleet.py</code>、<code>workbench.py</code>。</dd>
+<dt>資料／存檔</dt><dd>新檔 <code>DATA_DIR/policy.json</code>（schema 1，values＋audit）。時間線結果記 <code>segment_rule: "stop_gap_v1"</code> 與 <code>stop_gap_minutes</code>；CSV 加 <code>stop_gap_minutes</code> 欄；已封存報告不重算。</dd>
+<dt>畫面</dt><dd>監控設定加「判斷規則設定」（停機門檻；改值要修改人與理由）；首頁燈號改看最後一段是否持續告警，只超一段標「待確認」並附資料時間；其他產品與跨段的時段不評分並分原因揭露。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_policy.py</code>、<code>test_segments.py</code>，另增補 <code>test_demo.py</code> 等；全套 920 passed（新增約 61 條，推算）。兩位獨立驗證者、兩輪修正後複驗（A→B→A／停機情境、瀏覽器）；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>首頁第一次亮紅燈約晚一段；告警線首頁刷新成本約為原本 2–3 倍；排程 <code>runner.poll_once</code> 沒傳 <code>segments</code> 時仍是舊計數（自動監控 M3 起有傳）；<code>GAP_WARN_FRAC=0.2</code> 為暫定值。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-5-acceptance">
+<h3>P0-5（3a）　驗收改量基準段外＋四項判斷規則設定</h3>
+<p class="meta"><code>f236ca1</code> 2026-10-07 · 設計 <code>designs/p0/step3_acceptance_activation.md</code> §2、§3、§8.3 · <a href="summary.html#p0-5-acceptance">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>上線前驗收只在基準段後半量誤報，沒用基準段外的正常資料，也沒有最少時段數；資料不足時顯示 0%。</dd>
+<dt>依據</dt><dd>使用者裁決 D2「預設不設下限，但一律顯示誤報率的統計上限」；誤報口徑預設持續告警；Q1 (c)「只有 95% 下限 &gt; 5% 才擋啟用」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/activation.py</code>（啟用關卡與誤報判準的唯一出處）：<code>activation_blockers</code>、<code>fpr_upper95</code>／<code>fpr_lower95</code>、<code>describe</code>、<code>TARGET_FPR=0.05</code>、<code>FPR_GATE_RULE="lower"</code>。<br><span class="tag mod">改</span><code>acceptance.py</code>：<code>_acceptance_report_v2</code>、<code>_group_stats</code>、<code>_score_group</code>、<code>OUTSIDE_MAX_WINDOWS=100</code>；<code>policy.py</code> 加 4 項設定與 <code>snapshot</code>；<code>workbench.py</code>、<code>demo_app.py</code>。</dd>
+<dt>資料／存檔</dt><dd>驗收紀錄升 schema 2：基準段內、段外、已知偏移三組，存計數、上下限、設定快照。<code>policy.json</code> 新鍵 <code>fwer_min_cal_windows</code>(8)、<code>fwer_max_seconds_per_window</code>(2)、<code>acceptance_min_windows</code>(0)、<code>acceptance_alarm_count</code>(持續)。舊驗收紀錄照常顯示，標「舊版驗收」。</dd>
+<dt>畫面</dt><dd>驗收卡醒目顯示 95% 上限與口徑；未達最少時段數標「誤報未驗證」；擋下時寫真正原因；判斷規則設定多四項。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_acceptance_outside.py</code>；全套 942 passed、1 failed（高負載下 taskkill 的程序強制結束測試，單獨重跑 18/18 通過）。兩位獨立驗證者，變異 12 個全抓到，含瀏覽器；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>偵測力用「單次超標」、誤報用「持續告警」，口徑不同（devlog 更正）；<code>tep_tp</code>／<code>tep</code> 段外只有 4 段，95% 上限 53%，誤報率未證明低於 5%。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-7-fwer">
+<h3>P0-7（3b）　加強檢查依基準長度自動決定＋「長度優先」自動選段</h3>
+<p class="meta"><code>8d9bb8c</code> 2026-10-07 · 設計 <code>step3_acceptance_activation.md</code> §4、§5 · <a href="summary.html#p0-7-fwer">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>加強檢查（FWER 腿）沒有規則：短基準開了會亂報，整段基準不開會漏抓隱性偏移（實驗 0/5 對 5/5）；畫面建的模型一律關閉。</dd>
+<dt>依據</dt><dd>使用者裁決 D1：依正常基準段長度自動決定；m = floor((n_fit − floor(2·n_fit/3)) / W) ≥ 8 才開，iid 路徑預估每段超過 2 秒就不開；候選依自己的長度；自動選段新增「長度優先」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/fwer_rule.py</code>：<code>decide</code>、<code>need_fit</code>、<code>forecast</code>、<code>settings_from_policy</code>、<code>RULE_VERSION="D1-2026-10"</code>。<br><span class="tag mod">改</span><code>adapters/dataframe.py</code>（<code>prefer="long"</code>、<code>_longest_clean_run</code>）、<code>demo.fwer_preview</code>、<code>candidate_workspace.settings_diff</code>、<code>workbench.py</code>、<code>demo_app.py</code>。偵測器內部的 FWER 計算本身不改，只決定開或不開。</dd>
+<dt>資料／存檔</dt><dd>模型 bundle 新增 <code>fwer_rule</code>、<code>policy_snapshot</code>；舊 bundle 讀出 None、不入指紋；改設定不回溯舊模型。</dd>
+<dt>畫面</dt><dd>建模第②關可選「穩定優先／長度優先」並可試算；所選段太短時提示加強檢查不會開；版本紀錄、明細、候選、比較報告都寫開／未開與原因；因計算上限被調低而關閉時用橘字。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_fwer_rule.py</code>；全套 965 passed（新增約 22 條，推算）。兩位獨立驗證者、一輪修正後複驗；mypy 淨新增 0。<code>test_fwer_rule.py::test_bundle_is_single_source_and_caches_match</code> 以計時判斷，機器忙時偶發失敗（<code>batch_protocol.md</code> §3）。</dd>
+<dt>已知限制</dt><dd>開加強檢查的線評分變慢；門檻 8 段與 2 秒是模擬資料暫定值（P3-6 重校）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-10-workspace">
+<h3>P0-10（3d）　資料管理驗證不再放行自我驗證、時間倒退須確認</h3>
+<p class="meta"><code>f4ea66a</code> 2026-10-07 · 設計 <code>step3_acceptance_activation.md</code> §7、§8.8 · <a href="summary.html#p0-10-workspace">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>資料管理的驗證可以拿建模資料驗證自己、沒有最短長度、預設範圍可能漏掉偏移段；首頁資料時間會無聲倒退。</dd>
+<dt>依據</dt><dd>Q2：真實產線維持經「套用」上首頁，標「離線回播・效能未驗證」；第四步 Q2（無法判讀時段另計、不進分母）、Q3（持續告警被打斷時醒目揭露）。「時間倒退須確認」只見於 P0 清單，專屬裁決原文 <span class="nv">NOT FOUND</span>。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/replay_workspace.py</code>：<code>validation_checks</code>、<code>check</code>、<code>time_regression</code>、<code>first_after_training</code>、<code>interrupted_alarms</code>、<code>_recheck</code>、<code>OFFLINE_UNVERIFIED</code>；<code>frontend/replay_workspace.py</code>：<code>default_range</code>、<code>checks_view</code>、<code>preview_view</code>。</dd>
+<dt>資料／存檔</dt><dd>驗證報告新增可擴充的 <code>checks</code> 清單；套用前依目前設定重查舊報告，沒有 <code>checks</code> 的舊報告不能繞過新規則。</dd>
+<dt>畫面</dt><dd>驗證範圍與訓練段重疊或同批重匯時擋下並建議開始時間；預設範圍改成訓練段之後到最後一筆；資料時間倒退時紅框、要勾確認；無法判讀時段橘色列出；套用後標「工作區 rN・離線回播・效能未驗證」。</dd>
+<dt>測試與驗證</dt><dd>增補 <code>test_replay_workspace.py</code>、<code>test_replay_workspace_ui.py</code>；小修前全套 984 passed，小修後只跑相關 89 條。兩位獨立驗證者＋一輪小修複驗；變異 7/8 抓到（存活的是冗餘過濾條件）；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>「時間倒退須確認」原本只在兩邊都有時區時生效（回退到 r0 倒退一個月沒攔下），由 <code>3470448</code> 修正；使用中的版本若本身就是 r0，仍可再回退到 r0。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-6-activation">
+<h3>P0-6（3c）　建模與啟用分開</h3>
+<p class="meta"><code>e5bf2d6</code> 2026-10-07 · 設計 <code>step3_acceptance_activation.md</code> §6、§8.5 · <a href="summary.html#p0-6-activation">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>舊建模精靈建好就直接設為現役，偵測力 0% 也照樣上線；擋下時一律說「波動太大」並建議改用自動選段。</dd>
+<dt>依據</dt><dd>D2「證據不足…可存成候選，但不能設為現役」；Q1 (c)；Q3（計算上限被調低時不擋，橘色標示）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>assets.AssetStore.activate_model</code>、<code>ActivationBlocked</code>、<code>record_build(activate=False)</code>；<code>demo.activate_model_for_process</code>、<code>_pending_version</code>；<code>activation.py</code>（<code>DATA_LIMITED_NOTE</code>、<code>selection_contamination_text</code>）；<code>data_workspace._superseded_by</code>；<code>workbench.py</code>、<code>fleet.py</code>、<code>demo_app.py</code>。</dd>
+<dt>資料／存檔</dt><dd>登錄（registry）模型紀錄新增 <code>pending_activation</code>、<code>activated_at</code>、<code>activated_by</code>；稽核動作 <code>build_pending</code>、<code>activate_model</code>；資料管理目錄加 <code>superseded_by</code>。沒有 <code>pending_activation</code> 的舊登錄一律視為已啟用。不變式寫進 <code>docs/design/model_registry_design.md</code> §3。</dd>
+<dt>畫面</dt><dd>第④關改「存成待啟用版本」，下方啟用區要填啟用人與理由；版本紀錄加狀態欄與啟用按鈕；只有待啟用版本的線在首頁顯示「○ 待啟用（vN）」；回播待啟用版本不開事件。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_activation.py</code>，大幅增補 <code>test_workbench_ui.py</code>、<code>test_assets*.py</code>；全套 1012 passed。兩位獨立驗證者、兩輪修正後複驗（含瀏覽器）；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>沒有刪除待啟用版本的按鈕；新版登錄檔用舊程式開會出問題（降版風險，部署指南 §2.4d）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-3e-fullfit">
+<h3>3e　有段外正常資料時整段建模、只用段外驗收</h3>
+<p class="meta"><code>b01db3a</code> 2026-10-07 · 設計 <code>designs/p0/step3e_full_fit.md</code> §2–§4 · <a href="summary.html#p0-3e-fullfit">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>「前後各半」只用基準段前半訓練、後半驗收，隱性偏移抓不到，<code>tep_tp</code> 無法啟用。</dd>
+<dt>依據</dt><dd>Q1 (e)：有已確認正常的基準段外資料時改用整段基準擬合、只用段外驗收；Q-3e-1（加強檢查仍未開時不自動改回前後各半）、Q-3e-2（品質 Y 側誤報改在段外量，量不到寫「未量測」）、Q-3e-3（接受每段約 1.4 秒，計算快取列後續）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>acceptance.py</code>：<code>plan_fit</code>、<code>decidable_windows</code>、<code>_PersistGrid</code>、<code>fit_plan_preview</code>、<code>FIT_PLAN_VERSION="3e-2026-10"</code>；<code>activation.choose_primary</code>、<code>fit_mode</code>、<code>MIN_BLOCKABLE_WINDOWS=2</code>；<code>demo.fit_plan_preview</code>；<code>workbench.py</code>、<code>demo_app.py</code>。</dd>
+<dt>資料／存檔</dt><dd>驗收紀錄新增 <code>fit_plan</code>（版本、做法、原因碼）、<code>spc_ref_group</code>、<code>y_fpr_group</code>、<code>has_y_health</code>、<code>selection_contamination.products</code>。沒有 <code>fit_plan</code> 的舊紀錄視為前後各半，不重算。</dd>
+<dt>畫面</dt><dd>第②關預告這次用哪種做法、為什麼、代價；第④關驗收卡加「建模方式」區塊；段數 &lt; 16 時提示「無法分辨 2% 和 20%」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_fit_plan.py</code>；全套 1033 passed（新增約 21 條，推算）。兩位獨立驗證者含瀏覽器、一輪小修複驗；變異除 2 個（等價／只動資訊句）外全抓到；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>整段建模沒有「基準段前後半一致」的檢查；tep 整段建模每段約 1.2 秒，慢機可能超過 2 秒上限而不開；<code>tep_tp</code> [1000,2500) 的穩健性 <span class="nv">NOT VERIFIED</span>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-11-import">
+<h3>P0-11　儀表無效值由匯入者宣告、時區改下拉並可核對</h3>
+<p class="meta"><code>6e92d8e</code> 2026-10-07 · 設計 <code>designs/p0/step4_import.md</code> §2–§5 · <a href="summary.html#p0-11-import">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>-9999 這類斷線代碼被當成真實數值；時區要手打，打錯了也看不出來。</dd>
+<dt>依據</dt><dd>第四步裁決：Q1 無效值代碼每參數一組，預帶 -9999、-99999、99999；Q4 PI／DCS 文字狀態維持擋下；Q5 逐步越過量測極限時提醒＋必須勾選；Q6 加固定時差選項（顯示 UTC+08:00 寫法）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/data_workspace.py</code>：<code>DEFAULT_INVALID_CODES</code>、<code>EXCURSION_STEPS=10</code>、<code>canonical_mapping</code>、<code>excursion_warning</code>、<code>RangeConfirmationRequired</code>、<code>clock_preview</code>、<code>zone_trap</code>、<code>fixed_zone_text</code>；<code>candidate_workspace._invalid_training_message</code>；<code>replay_workspace.invalid_inputs_check</code>；<code>frontend/data_workspace.py</code>。</dd>
+<dt>資料／存檔</dt><dd>快照 mapping 新增 <code>invalid_codes</code>、<code>valid_ranges</code>（只在非空時寫入，沒宣告的既有快照身分與資料逐位元組不變）；陷阱時區名（<code>Etc/GMT±N</code>）只拒新保存，舊快照照讀；相依套件加 <code>pytz</code>。</dd>
+<dt>畫面</dt><dd>每個參數一欄無效值代碼與「儀表量測極限」；逐步越界時要勾「我確認這是儀表量程，不是規格界限」；時區可搜尋下拉＋固定 UTC+08:00；時間換算核對表；時間錯誤白話並附原檔列號。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>p011_fixtures.py</code>、<code>test_data_workspace_invalid.py</code>、<code>test_data_workspace_time.py</code>、<code>test_data_workspace_ui_p011.py</code>、<code>test_candidate_workspace_p011.py</code>、<code>test_replay_workspace_p011.py</code>；全套 1109 passed（新增約 76 條，推算）。兩位獨立驗證者含瀏覽器、一輪修正後複驗；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>越界倍數 10 為暫定值；文字狀態（I/O Timeout）仍擋下；後端計算提示仍有英文原文（G5a 處理）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p0-final">
+<h3>P0 最終驗收收尾</h3>
+<p class="meta"><code>3470448</code> 2026-10-07 · 依據 <code>docs/devlog/2026-10-07.md</code>「收尾批」與「更正」 · <a href="summary.html#p0-final">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>最終驗收找到會誤導使用者的地方：同一精靈重建會多開同名產線、預告與實際建模不一致、時間沒標時區、回退到沒有時區的快照沒被攔下；以及 commit 訊息說過頭之處。</dd>
+<dt>依據</dt><dd>3 位獨立人員的最終驗收（PASS_WITH_GAPS）；沒有獨立設計檔。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workbench.shown_time</code>、<code>hi3</code>、<code>pending_reason</code>、<code>policy_panel</code>；<code>candidate_workspace.axis_time_title</code>、<code>time_readout</code>；<code>replay_workspace.ack_options</code>、<code>BASELINE_REPLAY</code>；<code>demo_app._wiz_bind</code>、<code>_build</code>、<code>_nav_disabled</code>；<code>policy.py</code>。</dd>
+<dt>資料／存檔</dt><dd>無新檔；精靈新增狀態 <code>wiz-created</code>（同一次精靈的重建改成在同一條製程新增版本）；<code>commit_change</code> 無法比較時間時要求勾選確認。</dd>
+<dt>畫面</dt><dd>時間一律標「（台灣時間）」或「（資料未標時區）」；不能回退到使用中的版本；健康度一律 3 位小數；部署指南新增 §2.5a（import-legacy）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_p0_closeout.py</code> 20 條（18 條先確認全紅）；既有 4 條改期望值並寫 WHY；全套 <b>1129 passed</b>。兩位獨立驗證者含瀏覽器、一輪修正後複驗；mypy 淨新增 0。</dd>
+<dt>已知限制</dt><dd>回退與時間確認只有單元測試，沒在瀏覽器點過（<span class="nv">NOT VERIFIED</span>）；告警待辦事件卡仍印原始時間字串（之後 UI-G2 處理）。</dd>
+</dl>
+</article>
+</section>
+
+<section id="g-p1m">
+<h2>5. P1　自動監控</h2>
+<p><a href="summary.html#g-p1m">← 回簡易版這一組</a></p>
+<p>審查報告 P1-1～P1-4、P1-7（告警閉環、自家資料建模）。使用者 2026-10-08 裁決 D3「無人值守監控＋正式告警：現在就做，三件一起做」、D4「建模的資料來源可選檔案或 API」、D6「套用的線開正式待辦、不重複開案」。設計 <code>docs/handoff/designs/p1/monitor_design_final.md</code>（以下簡稱 MDF）§13 的 7 個批次＋4b。測試 1129 → <b>1512 passed</b>。</p>
+<div class="note"><b>一輪自動監控做什麼</b>（<code>monitor.py</code> 檔頭；MDF §6）：① 非阻塞拿 <code>DATA_DIR/monitor.lock</code>，拿不到就結束碼 3；② 讀登錄、判斷規則、<code>storage.inspect</code>，任一讀不到就整輪不評、結束碼 2（不改用預設值）；③ 逐條線決定模式——static（有現役模型、沒綁來源）、workspace（資料管理套用的版本）、stream（綁了來源且有模型）、只收資料（綁了來源、沒有模型）；④ 綁了來源的線先 <code>SourceCatalog.ingest_once</code> 收資料（同一來源連不上時共用的線略過，連續失敗退避、上限 60 分鐘）；⑤ 依設定指紋決定評分區段（epoch）並評分，分數存 <code>catalog.sqlite3</code> 的 <code>monitor_*</code> 表；⑥ <code>episodes.incident_episodes</code> 推出異常期間，在事件檔鎖內 <code>IncidentStore.upsert_episode</code>（冪等；鎖的順序固定先 SQLite 再事件檔）；⑦ 每輪時間預算是監控間隔的一半。由 Windows 工作排程器定時呼叫（部署指南 §2.3a；現場排程步驟 <span class="nv">NOT VERIFIED</span>）。</div>
+
+<article class="item detail" id="p1-0-stopgap">
+<h3>P1-0　停機門檻每條線可分開設定</h3>
+<p class="meta"><code>bdb375b</code> 2026-10-08 · 設計 <code>designs/p1/stopgap_design_final.md</code>＋<code>stopgap_addendum.md</code> · <a href="summary.html#p1-0-stopgap">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>每小時一筆的產線在全系統 30 分鐘門檻下，每一筆都被當成停機、整條線評不了分；要修只能改全系統的值。</dd>
+<dt>依據</dt><dd>使用者 2026-10-08「每條產線可以另外設定自己的停機門檻；沒設就用全系統預設」；降版時停下明講；建模精靈遇到衝突時同一頁直接填；建議值＝取樣間隔 4 倍，只建議不自動套用。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>policy.py</code>：<code>resolve</code>、<code>effective</code>、<code>line_ref</code>、<code>update_line</code>、<code>line_overview</code>、<code>LINE_SCHEMA_VERSION=2</code>；<code>sources.StopGapConflict</code>、<code>suggest_stop_gap_minutes</code>；<code>demo.line_stop_gap</code>、<code>set_line_policy</code>、<code>stop_gap_precheck</code>；<code>storage.reserved_ids</code> 也避開帶殘留設定的代號；<code>workbench.py</code>、<code>demo_app.py</code>；另改 <code>candidate_workspace.py</code>、<code>data_workspace.py</code>、<code>replay_workspace.py</code>（前後端）、<code>fleet.py</code>、<code>tools/verify_workspace_load.py</code>。</dd>
+<dt>資料／存檔</dt><dd><code>policy.json</code> 第一次寫分線設定時升 v2、加頂層 <code>lines</code>（線身分＝代號＋建立時間）；CSV 每列加 <code>stop_gap_source</code>；建模快照記實際值、來源與線。v1 照讀；舊程式讀 v2 會停下明講（不支援降版）。</dd>
+<dt>畫面</dt><dd>判斷規則設定加「各產線的停機門檻」（目前值、來源、紀錄、改回預設、殘留清單）；門檻衝突時五處都有「設定這條線的停機門檻」按鈕；精靈第①關可直接填。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_line_stop_gap.py</code>（46 個測試函式）；變異 24 個全抓到；全套 1182 passed。設計經兩視角紅隊＋1 位獨立複核，實作兩輪獨立驗證；mypy 117→116。</dd>
+<dt>已知限制</dt><dd>4 倍建議值是暫定；同一瞬間兩個儲存可能互蓋；捲動只做靜態檢查（<span class="nv">NOT VERIFIED</span>）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m1-events">
+<h3>P1-M1　待辦可認領、關案、重開並保留歷程；多人多程式同時寫不互蓋</h3>
+<p class="meta"><code>94430e2</code> 2026-10-08 · MDF §7.5、§7.6、§8.1、§8.2、§13 批次 1 · <a href="summary.html#p1-m1-events">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>兩個程式或執行緒同時寫待辦檔會遺失或崩潰（<code>os.replace</code> 衝突、PermissionError 13）；舊版關案把關案人寫成負責人。</dd>
+<dt>依據</dt><dd>D3；審查報告 P1-3。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/filelock.py</code>：<code>file_lock(path, timeout_s=15)</code>、<code>LockBusy</code>（可重入，鎖 <code>path + ".lock"</code>）。<span class="tag mod">改</span><code>events.IncidentStore.ack／close／reopen／snapshot</code>、<code>IncidentChanged</code>、<code>history_lines</code>；<code>workbench.act_on_incident</code>、<code>demo_app._event_action</code>；<code>storage.py</code>、<code>assets.py</code>、<code>demo.py</code>。</dd>
+<dt>資料／存檔</dt><dd><code>incidents.json</code>（在 MODELS_DIR）加 <code>status_rev</code>、<code>closed_by</code>、<code>reopen_count</code>、<code>history</code>、<code>closed_last_seen_ts</code> 等（都有預設值），並預留之後批次用的欄位；旁邊建 <code>incidents.json.lock</code>（備份與匯入跳過）。舊檔照讀不遷移；舊程式讀新檔會 <code>TypeError</code>（不支援降版）。</dd>
+<dt>畫面</dt><dd>待辦可認領、關案、填理由重開，顯示關案人與歷程；被別人搶先時黃框寫明誰、何時、做了什麼；CSV 加關案人、重開次數、歷程並加 BOM（Excel 不亂碼）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_incident_lifecycle.py</code> 25 條（兩程式各寫 34 件、四執行緒各寫 17 件，68 件都在）；全套 1207 passed。2 位驗證者 PASS_WITH_MINOR，主代理修 4 項並以變異確認。</dd>
+<dt>已知限制</dt><dd>「處理中」沒有換人認領按鈕（UI-G2 補）；網路磁碟上的鎖 <span class="nv">NOT VERIFIED</span>（P3-8）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m2-episodes">
+<h3>P1-M2　一段持續異常一件待辦；換模型或重看同一段不重開</h3>
+<p class="meta"><code>ffb15c1</code> 2026-10-08 · MDF §7.1–§7.3、§13 批次 2 · <a href="summary.html#p1-m2-episodes">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>7 段分開的持續異常只開 1 件；換模型重看已關案的同一段又開一件。</dd>
+<dt>依據</dt><dd>D6「同一段資料重播或換模型重看，不得重複開案」；主代理裁定「已關案紅框基準」（只算關案之後才讀到的資料）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/episodes.py</code>（純函式）：<code>incident_episodes</code>、<code>to_utc</code>、<code>data_until</code>、<code>direction_of</code>、<code>direction_text</code>。<span class="tag mod">改</span><code>events.IncidentStore.upsert_episode</code>（回傳 created／merged／unchanged／line_deleted）；<code>demo.incident_detail</code>、<code>timeline_incident_plans</code>；<code>runner.py</code> 小改；<code>workbench.episode_notes</code>。</dd>
+<dt>資料／存檔</dt><dd>開始寫入 M1 預留的 <code>line</code>、<code>episode</code>、<code>evidence</code>、<code>after_close</code>、<code>direction</code>；歷程加系統動作 <code>system_open</code>／<code>severity_up</code>／<code>system_merge</code>；內容沒變不寫檔。舊案只跟包含其偵測時間的期間併案，升級後待辦數可能跳升（7 段＝7 件是預期）。</dd>
+<dt>畫面</dt><dd>待辦卡片顯示異常期間（資料時間）；偏高偏低白話；數值本身不偏時寫「異常在於它和其他參數的關係改變」；已關案紅框。本批開案仍由異常證據頁觸發（M3 改由監控）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_incident_episodes.py</code>（devlog 寫 41 條）；全套 1248 passed；實作者 10 個變異全抓到；2 位驗證者兩輪修正後 PASS_WITH_MINOR。</dd>
+<dt>已知限制</dt><dd>併入新證據後卡片的資料時間與下鑽窗仍是舊的（M3 修）；期間很多時第一次下鑽的耗時 <span class="nv">NOT VERIFIED</span>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m3-monitor">
+<h3>P1-M3　自動監控入口：沒人開網頁也會評分並開待辦</h3>
+<p class="meta"><code>9b62a46</code> 2026-10-09 · MDF §6.1–§6.8、§9.1、§10、§13 批次 3 · <a href="summary.html#p1-m3-monitor">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>只有人打開異常證據頁時才會評分、開待辦；沒人看就沒有告警（審查報告 P1-1）。</dd>
+<dt>依據</dt><dd>D3、D6、Q-M2「第一次接手時補評的舊資料：照開待辦，每件標『補評歷史資料』」；主代理裁定「已判過」只算真的評過分的窗、停擺從最後一次完成的一輪量起。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/monitor.py</code>：<code>main</code>、<code>run_once</code>、<code>status</code>、<code>line_view</code>、<code>resolve_epoch</code>、<code>sync_incidents</code>、<code>MonitorBusy</code>、<code>RunReport</code>。<span class="tag mod">改</span><code>policy.py</code> 加 <code>monitor_interval_minutes</code>（預設 5，1–1440）；<code>storage.monitor_idle</code>（備份、匯入與監控互斥）；<code>replay_workspace.head_write_guard</code>；<code>demo.py</code> 移除 <code>ingest_incidents</code>；<code>workbench.monitor_row</code>、<code>demo_app._monitor_check_now</code>。</dd>
+<dt>資料／存檔</dt><dd><code>catalog.sqlite3</code> 新增 <code>monitor_lines</code>／<code>monitor_epochs</code>／<code>monitor_state</code>／<code>monitor_scores</code>／<code>monitor_runs</code>；<code>DATA_DIR/monitor.lock</code>；<code>DATA_DIR/logs/monitor.log</code>（5 MB×3）；執行紀錄最多 4032 輪（暫定）；epoch 指紋含 <code>stop_gap_v1</code>；每筆證據帶 <code>data_until</code>。</dd>
+<dt>畫面</dt><dd>首頁「自動監控」列（最後完成時間、新評段數、新開件數；超過 3 倍間隔沒完成一輪就紅字「可能已經停了」並附紀錄檔路徑）；證據頁不再開案，改成「立即檢查這條線」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_monitor_static.py</code> 57 條；全套 1305 passed。2 位驗證者兩輪修正，主代理再修停擺判定並補 2 條、放回舊判斷確認會失敗。手動驗收：真實 ccpp 模型門檻 30→240 新開 19 件都標補評。（前一輪有變異腳本用反斜線、實際載入 repo 程式，那批「存活」結論已作廢。）</dd>
+<dt>已知限制</dt><dd>本批不收新資料；static 線首頁燈號仍即時計算（M6 改）；改一次門檻 ccpp 單線重評約 4 分鐘；工作排程器與網路磁碟鎖 <span class="nv">NOT VERIFIED</span>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m4-owndata">
+<h3>P1-M4　用資料管理匯入的自家檔案資料建第一個模型</h3>
+<p class="meta"><code>06a74f4</code> 2026-10-09 · MDF §3.3、§5、§13 批次 4；<code>docs/design/data_model_lifecycle.md</code> §10.5 · <a href="summary.html#p1-m4-owndata">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>建模精靈只能用示範資料（審查報告 P1-7）。</dd>
+<dt>依據</dt><dd>D4（使用者：「希望用 API，但實際只能用文件檔案，希望這兩個功能可以供選擇」）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/workspace_datasets.py</code>：<code>dataset_name</code>、<code>parse_name</code>、<code>build</code>、<code>check</code>、<code>options</code>、<code>applicable_mask</code>、<code>clean_runs</code>、<code>auto_golden</code>、<code>WorkspaceDataUnavailable</code>。<span class="tag mod">改</span><code>adapters/registry.exists</code>；<code>candidate_workspace.training_problems</code>；<code>demo.own_data_block</code>、<code>resolve_golden_runs</code>、<code>sample_seconds</code>；<code>assets.py</code>、<code>bundle.py</code>、<code>catalog.py</code>、<code>acceptance.py</code>；<code>demo_app.py</code>、<code>frontend/data_workspace.py</code>。</dd>
+<dt>資料／存檔</dt><dd>資料集名稱 <code>ws-&lt;32 位資料版本代號&gt;-m&lt;機台序號&gt;</code>（只含 <code>[a-z0-9-]</code>，依環境變數自己找資料夾）；模型紀錄加 <code>provenance</code>；bundle 加 <code>applicable_products</code>、<code>provenance</code>（不進指紋）；示範資料的紀錄不變。</dd>
+<dt>畫面</dt><dd>精靈第①關「資料從哪裡來？」；資料管理「用這份資料建第一個基準」；第②關人工確認必填；第③關每段筆數旁換算時間；第④關照實寫「偵測力未驗證」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_workspace_datasets.py</code>（40 條）；全套 1345 passed；15 個變異全抓到；2 位驗證者 PASS_WITH_MINOR；手動走查（每小時一筆、480 筆）。</dd>
+<dt>已知限制</dt><dd>本批自家資料模型還不能啟用（4b 放行）；大小與修改時間都沒變的竄改查不出；第②關只有列號拉桿（TF-2 補時間讀數）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m4b-unverified">
+<h3>P1-M4b　沒有標準答案的模型可「啟用為現役（效能未驗證）」</h3>
+<p class="meta"><code>d4c9d55</code> 2026-10-09 · MDF §13 批次 4b、§15 Q-M1；lifecycle §10.5.1 · <a href="summary.html#p1-m4b-unverified">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>自家資料沒有偏移真值，「偵測力未驗證」永遠擋住啟用，自動監控也就不會評這些線。</dd>
+<dt>依據</dt><dd>Q-M1 採 (b)：「只豁免『偵測力未驗證』這一條，其他關卡照擋」，啟用要勾「我了解」並填姓名、理由；主代理裁定畫面不用「試用」字樣。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>activation.py</code>：<code>truth_none</code>、<code>is_unverified</code>、<code>hard_blockers</code>、<code>waived_blockers</code>、<code>WAIVABLE_FOR_NO_TRUTH=("drift_unmeasured",)</code>；<code>assets.activate_model(acknowledge_unverified=)</code>、<code>UnverifiedNotAcknowledged</code>；<code>replay_workspace.evidence_label</code>；<code>demo_app._ack_gate</code>、<code>_activate</code>。</dd>
+<dt>資料／存檔</dt><dd>模型紀錄加 <code>activation_mode="performance_unverified"</code> 與 <code>unverified</code>；稽核動作 <code>activate_unverified</code>；待辦證據旗標 <code>performance_unverified</code>。沒有這欄＝一般啟用，舊紀錄照讀。</dd>
+<dt>畫面</dt><dd>勾「我了解…」之前啟用鈕停用；首頁、產線頁、證據、版本表、設定清單、第④⑤關、每件待辦都橘字標「效能未驗證」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_unverified_activation.py</code> 20 條；全套 1365 passed；變異 16＋25 個（1 個補強後抓到）；瀏覽器走查。</dd>
+<dt>已知限制</dt><dd>示範資料 ccpp、steel、uci_gas_drift 也適用；規則日後改變時已啟用的模型不會被撤下；拿掉「效能未驗證」要等 P3-1 已知事件標記。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m5-filesource">
+<h3>P1-M5　檔案資料來源與資料流：自動監控會自己收新資料</h3>
+<p class="meta"><code>e8b3ee6</code> 2026-10-09 · MDF §4.1–§4.4、§4.7、§13 批次 5 · <a href="summary.html#p1-m5-filesource">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>自動監控只能重看固定的那份資料，不會收新資料；一格壞文字可能讓監控停住（審查報告 P1-4）。</dd>
+<dt>依據</dt><dd>Q-M3「自動監控／API 遇到沒宣告的文字…當無效值；手動匯入檔案維持擋下」；主代理裁定：整份改寫的檔延後 2 輪後照讀、時間不晚於已收資料時醒目提醒。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/ingest.py</code>：<code>SourceCatalog</code>（<code>save_spec</code>、<code>bind_line</code>、<code>rebase</code>、<code>ingest_once</code>、<code>stream</code>、<code>corrections</code>）、<code>StreamSource</code>、<code>IngestResult</code>、<code>SourceError</code>；<span class="tag new">新</span><code>frontend/data_sources.py</code>：<code>source_card</code>、<code>bind_action</code>、<code>rebase_action</code>。<span class="tag mod">改</span><code>data_workspace.normalize_frame(undeclared_text=)</code>；<code>workspace_datasets</code> 解析 <code>st-</code>；<code>monitor._collect</code>；<code>storage._sqlite_copy</code>。</dd>
+<dt>資料／存檔</dt><dd><code>catalog.sqlite3</code> 加 <code>source_records</code>、<code>line_sources</code>；每條資料流一個 <code>DATA_DIR/streams/&lt;stream_id&gt;.sqlite3</code>（列號只增不改，可當游標）；暫定常數：比對 2,000 列、疑似換檔 5%、每輪 50 檔、10 萬列；備份用 SQLite backup API。</dd>
+<dt>畫面</dt><dd>資料來源卡（產線頁、精靈第⑤關）把「收資料」與「評分」分兩行，可綁定、改綁、重新開始收；首頁「資料來源」入口；沒有現役模型的線灰燈「只收資料」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ingest_file.py</code>、<code>test_text_invalid_codes.py</code>、<code>test_monitor_collect.py</code>、<code>test_data_sources_ui.py</code>：實際 65 條（63 個測試函式，<code>test_text_invalid_codes.py</code> 有 1 個 parametrize 跑 3 組），全套 1365→1430 正好 +65（devlog 寫 59、commit 寫 61，記載與實際不一致）；全套 1430 passed；2 位驗證者兩輪修正，主代理補時鐘重設的同類缺口。</dd>
+<dt>已知限制</dt><dd>評分在 M6；欄位內含換行的 CSV 不支援只讀新增（<span class="nv">NOT VERIFIED</span>）；各門檻為暫定值。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m6-streamscore">
+<h3>P1-M6　自動監控用現役模型評新收的資料；首頁、明細、證據三處一致</h3>
+<p class="meta"><code>468f4ff</code> 2026-10-09 · MDF §6.3、§6.5、§9.3、§13 批次 6 · <a href="summary.html#p1-m6-streamscore">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>新收的資料只收不評；首頁燈號即時算，可能和監控存的分數不一致。</dd>
+<dt>依據</dt><dd>Q-M1 子項 D2b（套用的線綁了即時來源也用它評新資料）；主代理裁定：門檻或模型改變時從游標往前 k−1 窗重算計數、重算的窗不開案；證據必須帶 <code>data_until</code>。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>monitor.py</code>：<code>tail_segments</code>、<code>_stream_line</code>、<code>_stream_plan</code>、<code>stream_asset</code>、<code>line_view(points=)</code>、<code>BACKOFF_AFTER=3</code>、<code>BACKOFF_CAP_MINUTES=60</code>；<code>ingest.contract_problems</code>；<code>events.has_ended_episodes</code>；<code>demo.model_grades_of</code>、<code>_live_asset</code>；<code>fleet.live_realtime</code>、<code>demo_app._live_view</code>、<code>_detail</code>。</dd>
+<dt>資料／存檔</dt><dd>epoch 加 <code>chain_id</code>、<code>carry_from</code>；承接值加 <code>data_until_ts</code>／<code>data_until_row</code>；線狀態新增 <code>status="stale"</code>（過期）。</dd>
+<dt>畫面</dt><dd>三處讀同一份已存分數；證據頁點某段只讀那段下鑽，換設定處畫線並標每段的模型與門檻；超過 3 倍間隔沒更新時燈號灰「過期」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_monitor_stream.py</code> 40 條；全套 1470 passed；2 位驗證者兩輪修正，第 3 輪剩的 2 點主代理修正並以複本確認。</dd>
+<dt>已知限制</dt><dd>改綁來源時舊資料流還沒評到的列不再評；資料流變短時要人工處理；大量產線時的首頁耗時當時沒量；A9 檢查點 2 實測 10 條大線首頁 F5 約 25.3 秒（門檻 30 秒）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-m7-api">
+<h3>P1-M7　API 資料來源：抓歷史資料建模、自動監控經 API 收新資料</h3>
+<p class="meta"><code>f0d2ddf</code> 2026-10-10 · MDF §4.5、§4.6、§5.2、§5.3、§13 批次 7；部署指南 §2.3c · <a href="summary.html#p1-m7-api">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>資料只能靠檔案進來；使用者之後很可能要「走 API 要資訊」。</dd>
+<dt>依據</dt><dd>D3 補充、D4；Q-M4「第一版只支援寬表＋Basic／Bearer」（真實規格待 IT 回覆）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>ingest.py</code>：<code>http_fetch</code>（urllib、不跟隨轉址）、<code>_ApiClient</code>、<code>_ApiRound</code>、<code>SourceCatalog.test_spec</code>、<code>pull_history</code>、<code>check_api_connection</code>、金鑰遮蔽；<code>data_workspace.TextOnlyColumns</code>；<code>monitor.MONITOR_TIMEOUT_S=30</code>。<span class="tag new">新</span><code>frontend/api_sources.py</code>、<code>tools/mock_source_api.py</code>（只聽 127.0.0.1）。</dd>
+<dt>資料／存檔</dt><dd><code>source_records</code> 的設定可為 <code>kind:"api"</code>，新增 <code>pull</code> 紀錄；金鑰只存環境變數名稱，寫入任何地方前遮成 <code>***</code>；暫定常數：每段請求最多 24 小時、每輪最多 12 次、timeout 30 秒；抓回的歷史走同一條匯入路徑存成資料版本。</dd>
+<dt>畫面</dt><dd>資料管理「從 API 取得」與「資料來源設定」清單；精靈第①關「從 API 抓一段歷史資料」；資料來源卡可綁 API。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ingest_api.py</code>、<code>test_api_sources_ui.py</code>；全套 1512 passed（commit 與 <code>progress_log</code>，主代理重跑）；devlog 2026-10-10 第 47 行寫收尾後 1511 passed，兩處記載不一致；第 1 輪程式審查 FAIL（3 個 blocking）→ 修正後 2 位 PASS_WITH_MINOR；收尾 18 個變異全抓到；行為重現者掃描所有存檔與畫面，金鑰 0 命中。</dd>
+<dt>已知限制</dt><dd>只用本機模擬服務驗過；長表、品質旗標、分頁、Kerberos、POST 不支援（P3-5）；不跟隨轉址、每輪 12 次上限沒有測試。</dd>
+</dl>
+</article>
+</section>
+
+<section id="g-p1ui">
+<h2>6. P1　換線回來與畫面</h2>
+<p><a href="summary.html#g-p1ui">← 回簡易版這一組</a></p>
+<p>審查報告 P1-5、P1-6、P1-8、P1-9：本專案存在的理由之一（換線回來是乾淨還是殘留，DoD 第 3 條）與「以產線為中心」的操作流程。使用者 2026-10-08 裁決 D7（舊 :8050 退場、判定要先確認真的換過線）、Q-R1／Q-R2／Q-R4／Q-R6／Q-R7；2026-10-10 畫面流程裁決 Q1（姓名頁首填一次）、Q2（做到不用重選、沒有死路）、Q3（監控對象統一叫「產線」）。設計 <code>designs/p1/reentry_design_final3.md</code>、<code>designs/p1/uiflow_design_final.md</code>。測試 1512 → <b>1876 passed</b>。2026-10-11 本週用量到 94% 時停止實作、改寫施工圖，10/14 重置後恢復。</p>
+
+<article class="item detail" id="p1-6-a1">
+<h3>P1-6 A1　換線回來的第一段 A：自動找出並由計算結果判定（判定核心）</h3>
+<p class="meta"><code>3ea970c</code> 2026-10-10 · <code>reentry_design_final3.md</code> §2、§4.1、§9、§10 A1＋<code>reentry_addendum.md</code> · <a href="summary.html#p1-6-a1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>新版時間線與 CSV 用的 <code>deploy/demo.py</code> 每窗 <code>region</code> 標籤，照產品代號與標準答案貼「乾淨回歸」，不檢查有沒有真的換過線：在沒換過線的資料上，鋼廠 584 段誤標 351 段（審查報告第 275 行；當時畫面只能選 TEP，使用者還碰不到）。舊 :8050 畫面另有一套只看產品代號的回歸段（<code>is_reentry</code>），在 D 批退場。</dd>
+<dt>依據</dt><dd>D7；Q-R1「乾淨回來了」最少 2 段、少於 5 段加橘字；Q-R2 停機後回來也算；Q-R7 措辭保守——只有偵測率單側 95% 下限代入後「同強度殘留看起來乾淨的機率 ≤ 5%」才寫「乾淨回來了」，否則寫「沒看到持續偏移」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/reentry.py</code>（純函式）：<code>reentries</code>、<code>judge</code>、<code>boundary_causes</code>、<code>grade</code>、<code>verdict_text</code>、<code>min_windows_for_clean</code>、<code>annotate_points</code>、<code>watch</code>。<span class="tag mod">改</span><code>demo.score_timeline</code> 加 <code>acceptance</code>、<code>activation_mode</code>；<code>replay_workspace</code> 封存時剔除 <code>reentry*</code>。本批不動畫面。</dd>
+<dt>資料／存檔</dt><dd>沒有新檔；<code>score_timeline</code> 多回傳 <code>reentries</code>、<code>reentry_evidence</code>，每點加 <code>reentry</code>、<code>reentry_zh</code> 等；判定碼 clean／residual／drift_later／insufficient。舊驗收紀錄與自家資料一律「能力未驗證」。</dd>
+<dt>畫面</dt><dd>無（A2 才接畫面）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry.py</code> 85 條（tep_tp 乾淨／殘留、拿掉真值遮罩判定不變、沒換線的資料不誤標）；全套 1597 passed；設計三輪紅隊，實作 2 位驗證者。</dd>
+<dt>已知限制</dt><dd>漏看估計的三個假設（各時段獨立、殘留強度與驗收偏移相當、偵測率只用 N 個時段量得）<span class="nv">NOT VERIFIED</span>；示範資料每段 5 窗時多半只顯示「沒看到持續偏移」（預期）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-f0">
+<h3>P1-UI-F0　資料流待辦的「查看異常證據」不再用別的資料重算</h3>
+<p class="meta"><code>2991f1c</code> 2026-10-10 · <code>uiflow_design_final.md</code> §9 F0、§8.1 · <a href="summary.html#ui-f0">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>即時資料流開的待辦按「查看異常證據」時，拿建模時登錄的資料集、照資料流列號重算；欄位對不上就「無法載入」，欄位相同時可能默默顯示別段資料的數字（讀碼推得，沒有重現）。</dd>
+<dt>依據</dt><dd>無使用者裁決；設計 F0。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>demo_app.py</code>：<code>_stream_evidence_view</code>、<code>_stream_provenance</code>、<code>_stream_row_at</code>。</dd>
+<dt>資料／存檔</dt><dd>無（只讀開案時已存的證據）。</dd>
+<dt>畫面</dt><dd>面板只顯示開案時保存的主因、偏高偏低、一起偏的參數、資料來源、模型、資料時間，標題寫「顯示開案時保存的證據，不重算」；出處核對不了寫「無法確定」。</dd>
+<dt>測試與驗證</dt><dd><code>test_monitor_stream.py</code> 加 3 條；5 個變異全抓到；全套 1600 passed；2 位驗證者第 1 輪抓到換模型後出處標錯，修正後 PASS_WITH_MINOR。</dd>
+<dt>已知限制</dt><dd>資料流檔損壞時整塊退回「無法載入」；兩邊時區設定不同時會誤寫「讀不到這條資料流」。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-g1">
+<h3>P1-UI-G1　全站共用元件：目前使用者、計算中、危險動作、自動捲動</h3>
+<p class="meta"><code>2849882</code> 2026-10-10 · <code>uiflow_design_final.md</code> §1.1–§1.4、§9 G1 · <a href="summary.html#ui-g1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>各處要分別打姓名；計算中常整頁鎖住；危險按鈕看不出以誰的名義做什麼；結果出現在畫面外看不到。</dd>
+<dt>依據</dt><dd>使用者 Q1：「頁首填一次、自動帶入各處；只存在這個瀏覽器分頁；30 分鐘沒有操作就…清除」；11 月後改 Windows AD（姓名來源集中一處）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workbench.py</code>：<code>current_user_box</code>、<code>prefill_value</code>、<code>danger_button</code>／<code>danger_action</code>、<code>autoscroll_js</code>、<code>CURRENT_USER</code>、<code>USER_IDLE_MINUTES=30</code>、<code>AUTOSCROLL_TARGETS</code>；<code>demo_app.py</code> 閒置清空 <code>_IDLE_JS</code>；<code>data_sources</code>、<code>replay_workspace</code>、<code>fleet</code>、<code>api_sources</code>、<code>data_workspace</code>、<code>workbench.css</code>。</dd>
+<dt>資料／存檔</dt><dd>伺服器端無變更；姓名只存在瀏覽器分頁（Dash <code>persistence="session"</code>）；稽核記錄表單上那一格的名字。</dd>
+<dt>畫面</dt><dd>頁首「目前使用者」自動帶入但不蓋掉手改過的名字；只有真正會寫入的按鈕是紅色並寫「以 某某 的名義…」；只有使用者按的動作鎖整頁；結果在畫面外時自動捲過去。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ui_common_g1.py</code> 28 條，7 條既有測試改期望值；全套 1628 passed；2 位驗證者第 1 輪抓到 3 點、修正後 PASS_WITH_MINOR；隔離瀏覽器實測（真的等 30 分鐘沒測，<span class="nv">NOT VERIFIED</span>）。</dd>
+<dt>已知限制</dt><dd>手改過的姓名閒置時不會被清掉；F5 後閒置計時從頭算。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-g2">
+<h3>P1-UI-G2　P0／P1 畫面殘留：相同內容不增版本、時間白話、可接手處理中的待辦</h3>
+<p class="meta"><code>22edeb2</code> 2026-10-10 · <code>uiflow_design_final.md</code> §5（V1–V3、V6–V11、V16）、§9 G2 · <a href="summary.html#ui-g2">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>回退或啟用到內容相同的版本會多一個版本號；很多地方印原始 ISO 時間；精靈沿用上一次資料造成「未知資料集 'None'」等死路與誤導說法。</dd>
+<dt>依據</dt><dd>無使用者裁決；設計 §5。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/replay_workspace.py</code>：<code>_same_evidence</code>、<code>prepare_change</code> 擋相同內容；<code>frontend/replay_workspace.history_options</code>；<code>workbench._record_time</code>；<code>api_sources.range_reset</code>；<code>demo_app._events_body</code> 拿掉沒有作用的效益參數；<code>docs/operator_manual.html</code>。</dd>
+<dt>資料／存檔</dt><dd>無（相同內容直接擋下，不寫新版本）。</dd>
+<dt>畫面</dt><dd>紀錄時間改台灣時間（圖表時間仍跟資料時區，部分畫面仍是 UTC）；處理中的待辦加「改由我負責」；新增產線時第①關清空；量測極限勾選隨設定改變而清除；改掉三句舊說法。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ui_residue_g2.py</code> 18 條＋既有檔各 1 條；26 個變異全抓到；commit 記全套「1647 passed、1 failed」（<code>test_fwer_rule</code> 改期望值後只重跑相關 3 檔 61 passed）；<code>progress_log</code> 記的 1648 是總條數：1628＋20＝1648，即 1647 passed＋1 failed。改完後有沒有重跑全套 <span class="nv">NOT VERIFIED</span>。</dd>
+<dt>已知限制</dt><dd>換人的歷程只寫「某某 認領」，沒寫從誰換成誰；建好一條線後再按新增產線，名稱欄仍帶舊名。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-a2">
+<h3>P1-6 A2　換線回來在畫面與 CSV 標示判定，移除只看產品代號的舊標籤</h3>
+<p class="meta"><code>ad840fe</code> 2026-10-10 · <code>reentry_design_final3.md</code> §4.2–§4.5、§6、§8、§10 A2 · <a href="summary.html#p1-6-a2">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>舊 <code>region</code> 規則只看產品代號貼標籤，點的顏色也依標準答案上色。</dd>
+<dt>依據</dt><dd>D7、Q-R1、Q-R2、Q-R7。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workbench.reentry_block</code>、<code>reentry_model_flags</code>、<code>reentry_marks</code>、<code>point_colors</code>；<code>fleet._reentry_flags</code>；<code>demo_app</code> 時間線與 CSV；<code>deploy/demo.py</code> 刪 <code>region</code>；<code>reentry.start_text</code>。<span class="tag new">新</span><code>tests/truth.py</code>（只給測試用的 <code>truth_label</code>）。</dd>
+<dt>資料／存檔</dt><dd>匯出 CSV 的 <code>region</code> 欄換成 <code>segment</code>、<code>reentry</code>、<code>reentry_zh</code>；存檔格式不變。</dd>
+<dt>畫面</dt><dd>時間線上回來後第一段畫直線並寫「由 B 換回 A」、灰底；點的顏色只依告警結果；下方「換線回來」表寫判定、根據幾個時段、少於 5 段的橘字與三個未驗證假設。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry_ui.py</code> 14 條（先紅）；5 個測試檔改用 <code>truth_label</code>；全套 1662 passed；2 位驗證者第 1 輪即 PASS_WITH_MINOR。</dd>
+<dt>已知限制</dt><dd><code>reentry_model_flags</code> 沒有測試（列入 <code>post_p2_plan.md</code> 待補）；兩次換線只隔 5 段時起點標籤會重疊；時間未換時區（A3 修）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-c1">
+<h3>P1-6 C1　首頁「換線回來觀察中」提示（固定資料的線），燈號不變</h3>
+<p class="meta"><code>aa03050</code> 2026-10-11 · <code>reentry_design_final3.md</code> §5.2、§10 C1 · <a href="summary.html#p1-6-c1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>剛換線回來、完整時段還不夠時，首頁燈號其實是換線前的結果，畫面沒有說明。</dd>
+<dt>依據</dt><dd>Q-R2；燈號＝最後一個可評分窗、不改。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/demo._reentry_watch_safe</code>（在 <code>_score_current</code> 算完燈號後才呼叫）；<code>reentry.watch_text</code>；<code>workbench.reentry_watch_note</code>。</dd>
+<dt>資料／存檔</dt><dd>首頁資料多 <code>reentry_watch</code>／<code>reentry_watch_error</code>（只在記憶體）。</dd>
+<dt>畫面</dt><dd>首頁燈號下方灰色小字「換線回來觀察中：由 B 換回 A…燈號仍是換線前的結果」；算不出來寫「暫時無法計算」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry_home.py</code> 4 條（每條都和「拿掉本功能」逐位比對燈號）；8 個變異全抓到；全套 1666 passed；第 1 輪抓到顯示 UTC 差 8 小時，修正後通過。</dd>
+<dt>已知限制</dt><dd>有無法判讀時段時提示會消失；資料流線在 C2。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-g3">
+<h3>P1-UI-G3　首頁依嚴重度與未結待辦排序；建模失敗不留空殼產線</h3>
+<p class="meta"><code>cb5b211</code> 2026-10-11 · <code>uiflow_design_final.md</code> §4、§9 G3 · <a href="summary.html#ui-g3">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>首頁順序不是「最該先處理」；建模失敗留下沒有模型的空殼產線，失敗訊息還叫人去已收回的線。</dd>
+<dt>依據</dt><dd>Q2（不用重選、沒有死路）、Q3。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workbench.line_priority</code>、<code>incident_notes</code>；<code>deploy/demo.discard_new_process</code>、<code>discarded_reasons</code>；<code>demo_app._discard_new_line</code>、<code>_wiz_bind(triggered)</code>；<code>fleet.py</code>。</dd>
+<dt>資料／存檔</dt><dd>首頁資料多 <code>active_open</code>、<code>active_severity</code>（事件檔讀不到時是 None、不當 0）；收回的線做軟刪除、寫 2 筆稽核附理由。</dd>
+<dt>畫面</dt><dd>首頁依「需要確認 → 無法判斷／過期 → 待確認 → 綠燈但有未結待辦 → 待建模」排序，每列寫最高嚴重度與「N 件沒人接」；建模失敗寫「這次沒有留下產線…再按一次」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ui_priority_shell_g3.py</code> 18 條、3 條既有測試改期望值；全套 1684 passed；2 位驗證者第 1 輪皆 FAIL（收回後清掉精靈的選擇），補測試後第 2 輪通過。</dd>
+<dt>已知限制</dt><dd>「只看需要注意」篩選仍把讀不到的件數當 0；收回時沒有鎖登錄檔；發現既有的 <code>_build</code> 少選參數回傳值少一個（17a 修）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-d">
+<h3>P1-6 D　舊 :8050 畫面退場，示範 API 標明舊規則</h3>
+<p class="meta"><code>319fb07</code> 2026-10-11 · <code>reentry_design_final3.md</code> §4.8、§7、§10 D · <a href="summary.html#p1-6-d">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>舊工程師畫面 <code>frontend/app.py</code>（:8050）還在，用只看產品代號的舊換線規則，和新版並存。</dd>
+<dt>依據</dt><dd>D7；Q-R4「:8000 示範服務保留，讀不到產線、模型、工作區，只是示範用」；Q-R6 舊欄位 <code>is_reentry</code>／<code>reentry_campaigns</code> 保留並標「舊規則、僅示範」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag warn">刪</span><code>frontend/app.py</code>、<code>tests/test_frontend.py</code>（22 條，commit 訊息逐條列去向）；<span class="tag mod">改</span><code>frontend/__init__.py</code>（說明）、<code>api/schemas.py</code>、<code>api/server.py</code>（/docs 頁首說明）、<code>tools/build_docs_index.py</code>（跳過 <code>docs/handoff</code>）；<code>startup_manual</code> 改轉址頁、部署指南 §2.7。</dd>
+<dt>資料／存檔</dt><dd>無（API 端點與回傳不變）。</dd>
+<dt>畫面</dt><dd>:8050 不再存在；:8000 /docs 頁首寫「只是示範用」；操作手冊換線回來段落改寫。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_timeline_layers.py</code> 3 條、<code>test_api.py</code> 加 2 條；全套 1667 passed（＝1684 − 22 ＋ 5）；2 位驗證者第 1 輪即通過，實際啟動過示範 API 與主畫面。</dd>
+<dt>已知限制</dt><dd>舊畫面的子分數圖、單一儀表 SPC 圖、貢獻圖、Ŷ／Y 子圖、FWER 圖暫無承接。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-a3">
+<h3>P1-6 A3　換線回來表格加「待辦」欄；時間一律台灣時間</h3>
+<p class="meta"><code>39d5cc8</code> 2026-10-11 · <code>reentry_design_final3.md</code> §5.1、§10 A3 · <a href="summary.html#p1-6-a3">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>換線回來表格看不出有沒有對應的待辦；A2 的時間沒換時區，自家資料線差 8 小時。</dd>
+<dt>依據</dt><dd>無使用者裁決；設計 A3、<code>post_p2_plan.md</code> 待補項。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>events.episode_overlaps</code>、<code>first_overlapping</code>；<code>reentry.first_episode</code>、<code>todo_case</code>、<code>todo_text</code>；<code>workbench.reentry_block(line=)</code>；<code>fleet</code>／<code>demo_app</code> 的 <code>_chart_time</code>、<code>_chart_axis_title</code>。</dd>
+<dt>資料／存檔</dt><dd>無。</dd>
+<dt>畫面</dt><dd>表格多「待辦」欄（「待辦 #INC-…（狀態）」或「尚未開待辦」附原因）；換線回來的時間與證據圖橫軸標「台灣時間」或「資料未標時區」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry_todo.py</code> 16 例；變異 19＋9 個全抓到；全套 1683 passed；驗證三輪（圖的橫軸仍是 UTC、軟測量圖差 8 小時）才通過。</dd>
+<dt>已知限制</dt><dd>只在固定資料的線（資料流線在 B）；「已結案」與待辦卡上的「已關案」用詞不一致。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-l1">
+<h3>P1-UI-L1　產線明細與異常證據合併成一頁「產線頁」</h3>
+<p class="meta"><code>9fb2a81</code> 2026-10-11 · <code>uiflow_design_final.md</code> §2.1–§2.5、§2.8、§9 L1 · <a href="summary.html#ui-l1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>同一條線分「產線明細」「異常證據」兩頁要來回切；完整趨勢鎖整頁；每 60 秒整塊重畫；從證據按返回會掉回首頁（審查報告：新版新增的死路）。</dd>
+<dt>依據</dt><dd>2026-10-10 Q1–Q3。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>fleet.line_bundle</code>、<code>line_signature</code>、<code>next_attention_line</code>、<code>_fleet_tick</code>；<code>demo_app._run_view</code>、刪 <code>_open_model</code>、<code>_RUN_FRESH_SECONDS=300</code>；<code>workbench.run_key</code>、<code>LINE_SCREENS</code>；<code>deploy/demo.assets_overview(only=)</code>。</dd>
+<dt>資料／存檔</dt><dd>無存檔變更；瀏覽器端 Store <code>run-key</code>、<code>fleet-detail-sig</code>。</dd>
+<dt>畫面</dt><dd>「異常證據」頁移除，內容併到產線頁下方「完整趨勢與逐段證據」；上方摘要讀首頁同一份資料；5 分鐘內回到同一條線不重算；每分鐘只檢查簽名、有變才重畫；「下一條需要確認的產線」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_line_page_l1.py</code> 18 條；變異 20＋5 個全抓到；全套 1701 passed；驗證第 1、2 輪退回，第 3 輪通過；瀏覽器實測沒有整頁鎖、不重畫。</dd>
+<dt>已知限制</dt><dd>只記最後一條線（A→B→A 會重算 A）；「5 分鐘」原本從開始算的時刻起算，大檔第一次就超過 5 分鐘會一畫出來即過期——交付前小修 <code>c3fa4b5</code> 改成從算完起算。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-l2">
+<h3>P1-UI-L2　網址與分頁：上一頁、可分享連結、產線頁分頁列</h3>
+<p class="meta"><code>71f296e</code> 2026-10-14 · <code>uiflow_design_final.md</code> §2.6；施工圖 <code>specs/P1-UI-L2.md</code>（已審，處理 20 點） · <a href="summary.html#ui-l2">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>網址不跟著畫面變，瀏覽器上一頁回不到前一個畫面、不能分享連結；產線頁沒有到這條線待辦的入口。</dd>
+<dt>依據</dt><dd>Q1、Q3；2026-10-14 測試原則「不寫重複的測試」（依新原則刪 2 處重複，其中 1 處守新分支、主代理補回）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>demo_app.py</code>：<code>dcc.Location(id="url")</code>、<code>_sync_url</code>（唯一寫網址的地方）、<code>_url_target</code>、<code>_line_tabs</code>、<code>_events_scope</code>；<code>workbench.page_state</code>、<code>url_search</code>、<code>parse_search</code>、<code>URL_PAGES</code>。</dd>
+<dt>資料／存檔</dt><dd>網址只用三個鍵：<code>/?line=&lt;代號&gt;[&amp;tab=events|versions]</code>、<code>/?page=events|settings|data|analysis|wizard|segview|batchquick|batchwiz</code>（部署指南「網址格式」）；改名會讓書籤失效。</dd>
+<dt>畫面</dt><dd>產線頁上方分頁列「趨勢與異常／待辦（n）／模型與版本」；上一頁／下一頁依序回到前一畫面；壞網址回首頁或開版本頁並說明原因。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_line_page_l2.py</code> 54 例；規格列的 41 個變異全抓到；全套 1754 passed；行為驗證用真的點擊走完規格 §7 的 17 步。</dd>
+<dt>已知限制</dt><dd>分頁列要等摘要算完才出現（約 3 秒）；待辦檔很大時的速度 <span class="nv">NOT VERIFIED</span>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-l3">
+<h3>P1-UI-L3　從待辦一步到參數：主因卡、參數趨勢、偏高偏低與偏多少</h3>
+<p class="meta"><code>171156b</code> 2026-10-14 · <code>uiflow_design_final.md</code> §3、§5 V4／V5、§9 L3（沒有施工圖） · <a href="summary.html#ui-l3">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>看待辦只知道哪個參數有關，不知道偏高還是偏低、偏多少，也沒有該參數自己的趨勢（審查報告 P1-8）。</dd>
+<dt>依據</dt><dd>無使用者裁決；設計 §3。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>episodes.direction_of</code>（加 <code>column_name</code>／<code>data_column</code>）、<code>number_text</code>；<code>demo.variable_trend</code>；<code>ingest.SourceCatalog.stream_units</code>；<code>workspace_datasets.declared_unit</code>；<code>demo_app._line_evidence</code>、<code>_evidence_trend</code>；<code>fleet.variable_trend_figure</code>；<code>workbench.instrument_card</code>、<code>contributor_shares</code>。</dd>
+<dt>資料／存檔</dt><dd>待辦 <code>direction</code> 多 5 個選填鍵：<code>column</code>、<code>data_column</code>、<code>value</code>、<code>normal_mean</code>、<code>normal_sd</code>（原單位，加法）；舊待辦照讀不回填；單位不存，顯示時查。</dd>
+<dt>畫面</dt><dd>證據面板由上而下：主因卡（例：「偏高：這段平均 152.3 kg/h，正常約 120.1，高了 32.2」）、參數趨勢（範圍帶註明「不是規格界限」）、一起偏的參數占比、到待辦的按鈕；隱性偏移寫「關係改變」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_line_page_l3.py</code> 21 條、2 處既有測試改期望值；全套 1775 passed；2 位驗證者第 1 輪皆 FAIL，第 2 輪通過；另補 10 個變異。</dd>
+<dt>已知限制</dt><dd>完全不變動的參數會寫「約 10 億個正常波動」（TF-1 修）；套用的線不畫趨勢。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-l4">
+<h3>P1-UI-L4　「模型與版本」分頁：步驟條與版本時間軸</h3>
+<p class="meta"><code>7cf90bc</code> 2026-10-14 · <code>uiflow_design_final.md</code> §2.7、§9 L4（沒有施工圖） · <a href="summary.html#ui-l4">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>更新模型的步驟散在各頁、每一步都要重選這條線；模型版本 v 與工作區版本 r 分兩處，看不出先後（審查報告 P1-5）。</dd>
+<dt>依據</dt><dd>無使用者裁決；設計 §2.7。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workbench.lifecycle_steps</code>、<code>lifecycle_bar</code>、<code>version_timeline</code>、<code>version_timeline_view</code>；<code>demo_app._open_step</code>、<code>_build_entry</code>；<code>replay_workspace.process_options</code>；Store <code>hist-step-scroll</code>。</dd>
+<dt>資料／存檔</dt><dd>無（只讀既有紀錄與稽核）。</dd>
+<dt>畫面</dt><dd>步驟條 ①檢查 ②建新模型 ③和現役比較 ④驗證 ⑤啟用或回退，每顆都帶這條線過去；v 與 rN 依實際時間排成一條，只標「← 目前使用」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_line_page_l4.py</code> 10 條；第 1 輪程式審查 FAIL（Dash 4 下拉要把選項和值一起送），第 2 輪通過；11 個變異全抓到；全套 1788 passed。</dd>
+<dt>已知限制</dt><dd>②③ 不預選資料版本或候選；<code>catalog.sqlite3</code> 損壞時整個畫面打不開（既有問題，排在 TF-4）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-g4">
+<h3>P1-UI-G4　資料管理的重選與下一步</h3>
+<p class="meta"><code>2bb828e</code> 2026-10-14 · <code>uiflow_design_final.md</code> §6、§9 G4；施工圖 <code>specs/P1-UI-G4.md</code>（處理 29 點） · <a href="summary.html#ui-g4">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>重讀欄位會清空已選設定；同格式的檔每次都要重設；做完一步要自己切模式、重選資料。</dd>
+<dt>依據</dt><dd>Q2；使用者 2026-10-14 G4-1 選 B（原設計「逐段看是哪個參數」按鈕不做，另開 13a 先補設計）、G4-2 選 A（升級前的資料版本不補帶入）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>frontend/data_workspace.column_choices</code>、<code>prefill_source</code>、callback <code>next_step</code>；<code>candidate_workspace.auto_reference</code>；<code>replay_workspace.auto_source</code>、<code>panel_state</code>；<code>workbench.next_buttons</code>；<code>deploy/data_workspace.create_snapshot</code> 寫 <code>header</code>。</dd>
+<dt>資料／存檔</dt><dd>資料版本紀錄新增 <code>header</code>（原檔欄名，不進身分）；舊紀錄不回填；瀏覽器端 Store <code>dm-prefill</code>、<code>dm-last-report</code>、<code>dm-last-candidate</code>。</dd>
+<dt>畫面</dt><dd>重讀時保留新檔還有的欄位選擇；表頭完全相同時帶入上次設定（橘字，要勾「我已逐欄核對」才能保存）；自動選上剛完成的報告或候選；結果訊息放「下一步」按鈕。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_ui_next_step_g4.py</code> 16 條；規格 36＋4 個變異全抓到；全套 1804 passed；行為驗證走過 T4、T5（自動捲動沒實測，<span class="nv">NOT VERIFIED</span>）。</dd>
+<dt>已知限制</dt><dd>升級前的資料版本不會被帶入（照 G4-2）；「接續上一步」提示不會自動清除。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-b">
+<h3>P1-6 B　資料流線也判定換線回來；監控寫入回歸段原因、開案加註</h3>
+<p class="meta"><code>e6e693b</code> 2026-10-14 · 施工圖 <code>specs/P1-6-B.md</code>（處理 31 點）；<code>reentry_design_final3.md</code> §4.6、§5.3、§5.4、§10 B · <a href="summary.html#p1-6-b">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>綁了資料來源的線，產線頁只寫「這份時間線沒有換線回來的判定資料。」；待辦看不出是不是換線回來後才出的事。</dd>
+<dt>依據</dt><dd>Q-R7；主代理裁定 (A)(B)（<code>decisions_log.md</code> 2026-10-14「P1-6 B 收尾」）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>reentry.new_acc</code>、<code>fold</code>、<code>fold_window</code>、<code>stamp_segments</code>、<code>reentries_from_scores</code>、<code>episode_note</code>、<code>BOUNDARY_KEY="segment_reentry"</code>、<code>ACC_VERSION</code>；<code>monitor._reentry_fold</code>、<code>_reentry_stamp_static</code>、<code>line_view(registry_path=)</code>；<code>events.Incident.reentry</code>；<code>workbench</code>、<code>fleet.live_realtime</code>。</dd>
+<dt>資料／存檔</dt><dd><code>monitor_scores.body</code> 新鍵 <code>segment_reentry</code>（None＝不是回來段、dict＝原因、沒有鍵＝不知道）；承接值 <code>reentry_acc</code>（v1）；<code>incidents.json</code> 每件新鍵 <code>reentry</code>（只存代碼）。舊資料不判定、不回填；舊程式讀新 <code>incidents.json</code> 會失敗。</dd>
+<dt>畫面</dt><dd>即時線產線頁有換線回來表格（含待辦欄、跨幾個模型版本、當時與目前門檻）；待辦卡片加註「發生在換線回來的那一段」；一段由多個模型評分時措辭取最保守。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry_monitor.py</code> 41 條（36 紅 1 綠）；規格 30 個＋收尾 16 個變異（1 個等價）；全套 1845 passed；第 1 輪退回、第 2 輪通過。</dd>
+<dt>已知限制</dt><dd>評到一半的資料流第一次啟用時，進行中那一段不判定；收尾時發生事故：子代理在 pytest 外 import 測試檔，改到使用者 <code>catalog.sqlite3</code> 檔頭寫入計數（639→640，內容沒變；見 <a href="#doc-gaps">請原開發者確認</a>）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="ui-g4b">
+<h3>13a UI-G4b　檢查報告可以點一個時段，看是哪些參數偏了</h3>
+<p class="meta"><code>3d0e7ea</code> 2026-10-14 · 設計 <code>designs/p1/uiflow_G4b_design.md</code>（2 位獨立紅隊，無待決題；沒有另寫施工圖） · <a href="summary.html#ui-g4b">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>「已保存的檢查報告」只看得到哪個時段有問題，看不到是哪個參數（T4 死路）。</dd>
+<dt>依據</dt><dd>G4-1 選 B。設計擇定用報告存的分數重建、不重新評分。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/data_workspace.DataWorkspace.report_window</code>、<code>match_rows</code>；<code>frontend/data_workspace.report_window_view</code>、callback <code>window_choices</code>／<code>pick_window</code>／<code>show_window</code>；<code>fleet.variable_trend_figure(picked=)</code>；<code>workbench.instrument_card(tag_hint=)</code>。</dd>
+<dt>資料／存檔</dt><dd>無；用原檔列號對資料並核對報告封存模型的 sha256。</dd>
+<dt>畫面</dt><dd>點報告圖上的紅點或從下拉選時段：台灣時間與原檔列、主因卡、前後各 10 段趨勢、前 5 名參數與占比；沒觸發的時段不排行。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_report_window_g4b.py</code> 6 條；變異 16＋15＋3 個全抓到；全套 1851 passed；瀏覽器走過 T4。</dd>
+<dt>已知限制</dt><dd>報告圖 hover 狀態字仍是英文（G5a）；5,000 個選項的下拉效能沒在瀏覽器驗證。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-6-c2">
+<h3>P1-6 C2　資料流線剛換線回來時，首頁也顯示「換線回來觀察中」</h3>
+<p class="meta"><code>1966c88</code> 2026-10-14 · <code>reentry_design_final3.md</code> §5.2、§10 C2（沒有施工圖） · <a href="summary.html#p1-6-c2">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>C1 只涵蓋沒綁資料來源的線。</dd>
+<dt>依據</dt><dd>燈號＝最後一個可評分窗、不改；監控定稿 M22。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>reentry.stream_watch</code>；<code>monitor._reentry_watch_stream</code>、<code>_watch_fields</code>、<code>stream_asset</code>。畫面沿用 C1。</dd>
+<dt>資料／存檔</dt><dd>累加器多記 <code>since_ts</code>、<code>product</code>、<code>n_windows</code>（C2 之前存的沒有 <code>n_windows</code> 就不提示）；線狀態多 <code>reentry_watch</code>。</dd>
+<dt>畫面</dt><dd>首頁多一行「…還沒有完整時段；燈號仍是換線前（時間）的結果。」或「已有 1 個完整時段，至少 m 段才能判定」；燈號逐位不變。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_reentry_home_stream.py</code> 3 條；變異 18 個全抓到；全套 1854 passed；第一輪即通過。</dd>
+<dt>已知限制</dt><dd>升級前就開始的段、資料有積壓時不提示；兩輪監控之間首頁不更新。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p3-9-1">
+<h3>15a P3-9-1　小修與舊程式清理（提前到 P1）</h3>
+<p class="meta"><code>afe76b5</code> 2026-10-14 · 設計 <code>designs/p3/P3-9_code_hygiene.md</code> §3.5–§3.7 · <a href="summary.html#p3-9-1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>從別的資料夾啟動示範 API 時 TEP 回 500、訊息誤導人去下載；文件索引工具每次重產都蓋掉手寫的開發日誌標題、寫成 CRLF；<code>demo_app</code> 有從沒掛上畫面的舊程式。</dd>
+<dt>依據</dt><dd>使用者「P3的16題都先照建議做」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>api/server._tep_data_dir</code>；<code>tools/build_docs_index.devlog_titles</code>（產出一律 LF、<code>--check</code> 逐位元組）；<code>pyproject.toml</code> <code>testpaths=["tests"]</code>；刪 <code>demo_app</code> 舊頁首、<code>_STATUS</code>、<code>_mini_btn</code>、<code>_asset_card</code>、<code>_tile</code>（−65 行）與 CSS 兩段；<code>notify.py</code>、<code>batch_avm/lifecycle.py</code> 加「保留，不是死碼」。</dd>
+<dt>資料／存檔</dt><dd>無。</dd>
+<dt>畫面</dt><dd>無（刪除前後 7 頁的元素 id 與文字相同）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_docs_index_tool.py</code> 3 條、<code>test_api.py</code> 加 T9-10；全套 1859 passed；從別的資料夾啟動示範 API 時 tep、tep_tp 都是 200（舊版 500）。</dd>
+<dt>已知限制</dt><dd>主畫面從其他資料夾啟動的問題留給 P3-8；非 editable 安裝照舊用相對路徑。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="p1-17a">
+<h3>17a　補測試與小修</h3>
+<p class="meta"><code>08e58da</code> 2026-10-14 · 施工圖 <code>specs/P1-17a.md</code>（處理 22 點）；清單 <code>post_p2_plan.md</code>「P1 留下、尚未排批的小問題」 · <a href="summary.html#p1-17a">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>只勾 1 個參數按「建立模型」時，<code>_build</code> 提早返回少一個回傳值（callback 有 5 個輸出），伺服器 500、看不到提示；沒填姓名時三個建模失敗出口只有一個提示「未具名」。</dd>
+<dt>依據</dt><dd>試用優先 A 之後先開工（修建模精靈主要功能路徑）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>demo_app._build</code> 提早返回補 <code>no_update</code>；新增 <code>_anon_failure_note</code>；操作手冊一句。</dd>
+<dt>資料／存檔</dt><dd>無。</dd>
+<dt>畫面</dt><dd>只勾 1 個參數時顯示「❌ 監控參數至少需選 2 個」；三個失敗出口都提醒「未具名」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_p1_fixups_17a.py</code> 17 條（修正前 4 紅 13 綠）；變異 M1–M30＋審查者 21 個全抓到；全套 1876 passed；瀏覽器（port 8293）實測。<b>這是「現在交付」（交付 0）的程式版本。</b></dd>
+<dt>已知限制</dt><dd>「新增製程」與「還原產線」沒有「未具名」提示；<code>_build_outputs</code> 只在 Dash 4.4.1 驗證過。</dd>
+</dl>
+</article>
+</section>
+
+<section id="g-trial">
+<h2>7. 試用優先 A　第一段</h2>
+<p><a href="summary.html#g-trial">← 回簡易版這一組</a></p>
+<div class="note"><b>為什麼改排程</b>：2026-10-14 15:30 使用者希望「建模後去判斷即時數據或是歷史數據哪邊偏移」這個主要功能先做完給現場試用；15:43 選 A——只做連續製程的製程參數（X）偏移，化驗值（Y）照 P2；16:41 採用 <code>docs/handoff/trial_first_plan.md</code> <b>第 2 版</b>的第一段；之後的第 3 版（批與先後不變，只改各批範圍、檢查點內容、交付做法與時間估計）經 2 位獨立複核，在 <code>4dae940</code> 定案（<code>decisions_log.md</code> 2026-10-14 稍後與排程落地兩節）。<code>CLAUDE.md</code>「當前最優先」因此由「9 步 batch-AVM 精靈」改成試用優先 A（<code>63e27e0</code>）。<br>
+<b>第一段</b>：前半「照預設操作不撞牆」A1～A3（TF-1～TF-3）→ A4 檢查點 1（內部關卡）→ 後半「真實資料上不叫錯人」A5 停送、A6 標籤、A7 卡值＋版本表與退回、A8 逐支例外 → A9 檢查點 2（交付關卡）。途中依檢查點結果與使用者裁決插入 A4b、H7b、交付前小修、S1。測試 1876 → <b>1983 passed</b>。交付節奏「現在＋檢查點 2」：現在先交只能匯入與整理資料的版本（交付 0），檢查點 2 再交可以看結果的版本。<b>現況：第一段（A1～A9）完成；檢查點 2 有條件通過，待使用者確認第 3 條（卡值不誤判）的判讀</b>（<code>A9_result.md</code> §13；<code>pending_decisions.md</code> H10）。</div>
+
+<article class="item detail" id="delivery0">
+<h3>交付 0　「現在交付」與指南更正（只改文件）</h3>
+<p class="meta"><code>fe99dd3</code> 2026-10-14 18:21 · 更正 <code>86d142c</code> 20:22（本機分支 <code>delivery0</code>） · <code>trial_first_plan.md</code> §3.1 · <a href="summary.html#delivery0">← 回簡易版</a></p>
+<dl class="kv">
+<dt>交付了什麼</dt><dd>程式版本 <code>08e58da</code>（17a）；試用指南 <code>docs/guides/restricted_network_trial.md</code>「現在交付」版：只做安裝、匯入、整理資料（C01～C06），建模、啟用、綁資料來源先不要做，附已知陷阱與避開方法；另含 <code>trial_first_plan.md</code> 第 3 版、<code>specs/TF-1.md</code>、模擬資料產生程式 <code>docs/handoff/tools/trial_sim/</code>。</dd>
+<dt>依據</dt><dd>使用者交付節奏「現在＋檢查點 2（建議）」、16:45「推到私有專案」；晚間「再推一次更正（建議）」。</dd>
+<dt>推到哪裡</dt><dd>私有專案 <code>jumpbow</code>：<code>fe99dd3</code> 推到 <code>main</code> 與 <code>fix/p0-2026-10</code>；<code>86d142c</code> 只推 <code>main</code>（只改指南 4.1 第 5 條 Excel 模式欄公式——舊公式在第一次停機前的列算出 <code>#VALUE!</code>，改成巢狀 IF——與 <code>docs/index.html</code>）。2026-10-16 <code>4bd936a</code> 把 <code>jumpbow/main</code> 合併回開發分支。公開的 <code>origin</code> 不推。</dd>
+<dt>驗證</dt><dd>沒有程式改動；指南經 1 位獨立查證者對照；新公式用開發機 Excel 實測。</dd>
+<dt>限制</dt><dd>這一版不能建模看結果。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="tf-1">
+<h3>A1 TF-1　下鑽說法照實</h3>
+<p class="meta"><code>884e788</code> 2026-10-14 · 施工圖 <code>specs/TF-1.md</code>（2 位審查，處理 22 點） · <a href="summary.html#tf-1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>點到「沒觸發」的時段，畫面仍寫「優先核對的製程參數」、偏高偏低與主因趨勢，看起來像有問題（13a 探針：60 段裡 53 段沒觸發）；正常期間完全不動的參數寫成「約 3 億／10 億個正常波動」。</dd>
+<dt>依據</dt><dd>16:41 第一段照提案；<code>trial_first_plan.md</code> §3.2。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>episodes.near_constant()</code>、<code>NEAR_CONSTANT_TEXT</code>、<code>_NEAR_CONSTANT_RATIO=1e-8</code>；<code>workbench.WINDOW_NOT_TRIGGERED</code>、<code>direction_detail</code>；<code>demo_app._detail</code> 加「沒觸發」分支；操作手冊兩句。</dd>
+<dt>資料／存檔</dt><dd>無格式改動；新開待辦存新句子，舊待辦照顯示存的句子。偵測器的 z 與 <code>mspc.py</code> 的 +1e-9 都不動。</dd>
+<dt>畫面</dt><dd>沒觸發的段只寫一句「這一段的製程參數沒有觸發，不列參數排行…」；不動的參數寫「正常期間幾乎不變動，無法換算成幾個正常波動」；觸發段說法一字不動。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_tf1_drilldown_wording.py</code> 2 條；變異 M1–M15＋審查者 2 個抓到（1 個等價）；全套 1878 passed；瀏覽器逐一點過 50 個時段。</dd>
+<dt>已知限制</dt><dd>點觸發段時趨勢圖仍標「最嚴重的一段」（交 UI-W）；「幾乎不變動」門檻在真實資料上 <span class="nv">NOT VERIFIED</span>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="tf-2">
+<h3>A2 TF-2　第一次匯入與建模不撞牆</h3>
+<p class="meta"><code>090d65e</code> 2026-10-14 · 施工圖 <code>specs/TF-2.md</code>（處理 17 點） · <a href="summary.html#tf-2">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>自動建議在變點密的資料上只挑最前面幾小時、建出的模型啟用不了卻不說；選段只看得到列號；沒有示範資料時仍預設選示範資料；沒有尺寸資訊的 .xlsx 出英文 <code>TypeError</code>；「沒有變異」不說是哪個參數。</dd>
+<dt>依據</dt><dd>16:41 第一段照提案；晚間「自動選段先不改，檢查點 1 實測後再定（建議）」——本批只講清楚、不改算法。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>demo_app._untrusted_message</code>、<code>_period_line</code>、<code>_golden_time_axis</code>、<code>_auto_golden</code> 依勾選的參數；<code>workbench.AUTO_UNTRUSTED_*</code>、<code>baseline_period_text</code>；<code>frontend/data_workspace.UPLOAD_LIMIT_NOTE</code>；<code>deploy/demo.demo_data_ready</code>、<code>_baseline_span</code>；<code>workspace_datasets._flat_hint</code>、<code>selection_span</code>；<code>deploy/data_workspace.read_table</code>；<code>activation.py</code>、<code>deploy/candidate_workspace.py</code>（只動字句：補救句、「沒有變異」點名參數）。</dd>
+<dt>資料／存檔</dt><dd>模型紀錄 <code>provenance</code> 加 <code>baseline_span</code>（rows、start、end、products）；舊紀錄沒有就照舊顯示、不猜。</dd>
+<dt>畫面</dt><dd>第②關黃框「自動建議的結果不可信」並指路「自選連續區間」；讀數下方「期間：…（台灣時間），列 [a:b]，產品 X」；預覽圖刻度台灣時間（拉桿仍是列號）；上傳框固定寫 10 MB 說明；「沒有變異」點名參數。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_tf2_first_import_and_build.py</code> 7 條，改 3 條既有期望值；變異 M1–M35 全抓到；全套 1885 passed；瀏覽器走完施工圖 §7 第 1～11 步。</dd>
+<dt>已知限制</dt><dd>照預設的自動建議仍建不出可啟用的模型（使用者 10/16 定案 H7：先不改，指南教照日期自選）；版本表 golden 欄是訓練用的前半段（A7 a2 改寫）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="tf-3">
+<h3>A3 TF-3　即時這一側不誤導</h3>
+<p class="meta"><code>324026c</code> 2026-10-14 · 施工圖 <code>specs/TF-3.md</code>（處理 16 點） · <a href="summary.html#tf-3">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>第一次綁資料來源只是一般按鈕，沒警告「不能解除、看不到建模資料的歷史、不補評」；「立即檢查」後 5 分鐘內不重算卻沒提示；預設時間與報告圖是 UTC；資料管理「套用」的線綁了來源後，其他產品的時段也被評分（會叫錯人）。</dd>
+<dt>依據</dt><dd>16:41 第一段照提案；R2.1.1-e 甲案把「套用的線評錯產品」併進 (d)，主代理照建議採用。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>data_sources.BIND_WARNING</code>、<code>_start_value</code>；<code>demo_app.F5_HINT</code>；<code>frontend/data_workspace</code> 報告圖橫軸改用 <code>fleet._trend_x</code>；<code>monitor.APPLIED_GRADES_RULE="declared_product_v1"</code>、<code>_workspace_scorer</code>、<code>_scorer_grades</code>、<code>_changes</code>。</dd>
+<dt>資料／存檔</dt><dd>套用線的 epoch settings 多 <code>grades_rule</code>；升級前就綁好的套用線，升級後第一輪自動換評分區段、從上次位置接著評，舊分數與待辦不動；<code>start_after</code> 仍以 UTC 存。</dd>
+<dt>畫面</dt><dd>第一次綁定改紅框兩步（先展開看後果，再按「以 〔姓名〕 的名義綁定資料來源」）；立即檢查後提示按 F5；預設時間以 +08:00 顯示；首頁寫「…起只評資料管理宣告的產品 A」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_tf3_live_side.py</code> 8 條，改 4 條既有期望值、2 條加斷言；變異 M1–M24 全抓到；全套 1893 passed；用舊版 <code>891f4f8</code> 跑過「升級前已綁定」。</dd>
+<dt>已知限制</dt><dd>同一分頁不會自動更新（TF-4 或 P3-7）；套用的線跑別的產品時首頁燈號沿用換線前（R2.1.1-e）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a4-checkpoint1">
+<h3>A4　檢查點 1（內部關卡，不交付）</h3>
+<p class="meta"><code>d560b8c</code> 2026-10-15 · 走查清單 <code>checkpoints/A4_checkpoint1.md</code>（2 位審查）、結果 <code>checkpoints/A4_result.md</code> · <a href="summary.html#a4-checkpoint1">← 回簡易版</a></p>
+<dl class="kv">
+<dt>做法</dt><dd>程式 <code>324026c</code>；3 組沒參與 TF-1～TF-3 實作的檢查者（乾淨主流程、髒資料、即時與速度）同時走查計畫 §3.4 的 11 步並量速度；髒資料由 <code>tools/trial_sim/gen_dirty.py</code> 產生；結果經 1 位獨立稽核。</dd>
+<dt>結果</dt><dd>第 1 條「埋的大偏移逐段吻合」通過（5 處 7 段）；第 3 條「每道牆有畫面或指南可繞」通過；第 4 條「使用者資料檔 sha256 不變」通過；<b>第 2 條「照預設操作沒有一步卡住」不符</b>：7.5 萬、10 萬列的大檔照預設按自動建議只出英文記憶體錯誤（N1）。主要功能（偏移抓得到、下鑽、即時、套用的線、待辦）都走通。</dd>
+<dt>判定與處理</dt><dd>照計畫字面判「不通過」；主代理擇定 N1 歸新問題、插 A4b，N5 歸外觀併入；H7（自動選段）、H8（產品欄 RUN／STOP）等四題當時暫定照建議，2026-10-16 定案。</dd>
+<dt>速度</dt><dd>產線頁第一次打開完整趨勢 114～218 秒（門檻 60 秒）；首頁 10～14 秒、「用原模型檢查」最多 3.6 分鐘在門檻內。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a5-outage">
+<h3>A5　資料停送記成事件（R1.1.2.3-a）</h3>
+<p class="meta"><code>eefe379</code> 2026-10-15 · 設計 <code>designs/p3/gap/GAP-R1.1.2.3_outage_events.md</code> §3、§5 a＋動工前補遺 · <a href="summary.html#a5-outage">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>資料來源停了以後，首頁燈號照樣停在停送前的結果（例如綠燈）；恢復後也沒有「停過」的紀錄。</dd>
+<dt>依據</dt><dd>E 節照建議：停送時限＝停機門檻＋一輪監控間隔（預設 35 分鐘）、不開待辦；16:41 提前到第一段。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>monitor.py</code>：<code>_track_outage</code>、<code>_close_outage</code>、<code>_outage_summary</code>、<code>_outage_cause</code>、<code>outages()</code>、<code>outage_text()</code>；<code>stream_asset</code> 判斷順序固定為過期 → 本輪評分失敗 → 停送 → 其他；<code>fleet.py</code>、<code>demo_app.py</code>、<code>workbench.py</code>。<code>ingest.py</code> 沒改。</dd>
+<dt>資料／存檔</dt><dd><code>catalog.sqlite3</code> 新表 <code>monitor_outages(id, line_key, opened_at, closed_at, body)</code>＋部分唯一索引（一條線同時最多一件停送中）；線狀態多 <code>source.outage</code>。舊庫沒有表時回 <code>tracked=False</code>（寫「還沒開始記」，不說成沒有停送）。</dd>
+<dt>畫面</dt><dd>停送中的線首頁「無法判斷」（灰），理由以「資料停送：」開頭，寫最後一筆時間與停送前最後一段結果、依原因給下一步；產線頁上方寫「資料停送，目前狀態未知」；舊黃字改成延遲說明；停送或過期的線首頁不放共用 id 的次要鈕（按了沒反應）。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_outage_events.py</code> 15 條（T-OUT-1～11、13～15），M20 改名改期望值；變異 31 個全抓到（第一次因反斜線假性存活，改正斜線重跑）；全套 1908 passed；第 1 輪行為驗證發現按鈕問題，修正後通過。</dd>
+<dt>已知限制</dt><dd>產線頁「停送紀錄」清單（批 b）沒做；整批匯出、間隔比門檻長的來源會反覆開關；API 來源的停送沒單獨實測（<span class="nv">NOT VERIFIED</span>）；產線卡仍寫「○ 資料源不可得」。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a4b-fix">
+<h3>A4b　檢查點 1 補正</h3>
+<p class="meta"><code>43c6fad</code> 2026-10-15 · 施工圖 <code>specs/A4b.md</code>（處理 17 點）；<code>A4_result.md</code> §5 · <a href="summary.html#a4b-fix">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>N1：大檔按自動建議只出英文記憶體錯誤（成因：選段的 rbf 變點偵測兩兩配對，記憶體隨最早一段乾淨資料列數平方增加）；N5 第①關開頭閃出 TEP 紅字；N6 用原模型檢查大檔算 2～3.6 分鐘沒有計算中提示；N7 驗收卡顯示英文套件警告；N8 擋下時同畫面另有矛盾綠字；N15 勾選被清掉時沒說是勾選。</dd>
+<dt>依據</dt><dd>使用者 10/15「依照建議先繼續」；主代理擇定插 A4b、不改選段算法。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workspace_datasets.AutoSuggestFailed</code>、<code>_auto_failed</code>；<code>workbench</code>／<code>demo_app</code> 的 <code>_has_cjk</code>、<code>_initial_dataset</code>、<code>AUTO_FAILED_TITLE</code>、<code>EVAL_BUSY_TEXT</code>；<code>frontend/data_workspace.confirm_missing_text</code>。</dd>
+<dt>資料／存檔</dt><dd>不改（沒勾核對時不再留下失敗的工作紀錄）。</dd>
+<dt>畫面</dt><dd>黃框「自動建議算不出來」，白話寫哪一段、多少筆、為什麼，指路「進階：自選連續區間」，英文原文縮小；沒有示範資料不預選；用原模型檢查有計算中提示且不鎖整頁；英文警告收進「技術細節」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_a4b_checkpoint1_fixes.py</code> 6 條、改 T-K4；變異 22 個全抓到；全套 1914 passed。<b>行為驗證發現</b>：31 GB 開發機上選大檔不會立刻報錯，而是配置 23～39 GB 準備換頁、畫面停住——中文說明不會出現 → 待決 H7b。</dd>
+<dt>已知限制</dt><dd>只在真的報錯時攔截（H7b 補）；「重新自動挑選」失敗時算兩次；不鎖整頁後，檢查算到一半去保存新資料版本會對不上。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a6-labels">
+<h3>A6　標籤空白或看不懂時的訊息與出路（R1.1.3.1-1）</h3>
+<p class="meta"><code>4e46806</code> 2026-10-15 · 設計 <code>designs/p3/gap/GAP-R1.1.3.1_label_source.md</code> §5 批 1＋動工前補遺 · <a href="summary.html#a6-labels">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>產品、模式欄空白時只回「…不可空白」，沒有列號、沒說怎麼救；自動收資料被擋下後不知道從哪個時間重新開始收。</dd>
+<dt>依據</dt><dd>R1.1.3.1-Q1 (a)：維持擋下（不改成只標那幾筆），先把擋下時的訊息講清楚；之後問卷或真實產線接即時資料前再問（H4）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/data_workspace.py</code>：<code>LabelProblem</code>、<code>label_problem_advice</code>（出路句的唯一來源）、<code>_restart_clause</code>、<code>normalize_frame</code>；<code>ingest._FileRound._restart_at</code>／<code>_label_fact</code>、<code>_ApiRound._label_fact</code>、<code>pull_history</code>；<code>frontend/data_workspace.save_snapshot</code>。<code>monitor.py</code> 沒改。</dd>
+<dt>資料／存檔</dt><dd>不改。</dd>
+<dt>畫面</dt><dd>訊息寫欄名、幾列、最多 3 段列號範圍、原檔時間，模式值另列是哪些字；出路依手動匯入／API 抓歷史／檔案資料流／API 資料流分開寫；「重新開始收」的時間寫成可直接貼上的含時差寫法。</dd>
+<dt>測試與驗證</dt><dd>13 條（<code>test_label_sources.py</code> 新檔 5 條、<code>test_ingest_file.py</code>、<code>test_ingest_api.py</code>）；變異 9 個全抓到；全套 1927 passed；行為驗證照訊息時間按「重新開始收」確實救回。</dd>
+<dt>已知限制</dt><dd>「時間倒退」的出路句時間格式仍貼不進那一格；模式欄寫 RUN／STOP 時的出路句教錯（教把 RUN 換成 steady）→ 交付前小修 M1 改。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a7-versions">
+<h3>A7 a2　版本表顯示監控參數與每段筆數；「退回上一個啟用過的版本」</h3>
+<p class="meta"><code>3274881</code> 2026-10-15 · 施工圖 <code>specs/A7.md</code> §3.1～§3.7、§11（處理 25 點） · <a href="summary.html#a7-versions">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>畫面沒有切回舊版本的按鈕，只能重建；重建時看不到原版本用了哪些參數、每段幾筆；golden 格印的是訓練用的前半段，照填會建錯。</dd>
+<dt>依據</dt><dd>使用者 2026-10-14 16:26 R1.1.1.2-Q3 選「(a)＋補兩個小功能（建議）」（一支儀表卡住時整條線變灰，加這兩個功能當補救）。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>assets.rollback_target</code>、<code>AssetStore.rollback_current</code>、<code>RollbackStale</code>、<code>record_build(x_columns, window)</code>；<code>demo.rollback_current_model</code>；<code>workbench.rollback_panel</code>、<code>version_params_cell</code>、<code>version_window_cell</code>、<code>version_golden_cell</code>；<code>monitor._changes</code> 加 <code>rollback</code>。</dd>
+<dt>資料／存檔</dt><dd>登錄模型紀錄加 <code>x_columns</code>、<code>window</code>；稽核動作 <code>rollback_model</code>（from／to／reason）；舊紀錄讀模型檔補，讀不到寫「讀不到」；退回會開新 epoch，說明「改回較舊的 v1 評分（原 v2）」（不寫「已刪除」）。不支援降版。</dd>
+<dt>畫面</dt><dd>版本表加「監控參數」（超過 6 個收合）、「每窗資料筆數」；golden 格改「選段 [s:e]（訓練用 [a, b]）」；版本表上方兩步紅框「以 某某 的名義退回 vN」，姓名與理由必填並寫後果。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_a7_versions_rollback.py</code> 10 條；變異 21 個＋程式審查另找到 15 個存活、補測試後全抓到；全套 1937 passed。</dd>
+<dt>已知限制</dt><dd>退回沒有檔案鎖（兩人同時操作後寫的贏）；套用工作區版本的線不出現退回按鈕。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a7-stuck">
+<h3>A7 a　評分前的卡值檢查與「儀表問題紀錄」（R1.1.1.2-a）</h3>
+<p class="meta"><code>4114ea3</code> 2026-10-15 · 施工圖 <code>specs/A7.md</code> §3.8～§3.18；設計 <code>designs/p3/gap/GAP-R1.1.1.2_stuck_spike.md</code> · <a href="summary.html#a7-stuck">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>評分前沒有卡值檢查：卡住的儀表照樣進計算，會被報成「製程偏移」，現場去找製程而不是找儀電。</dd>
+<dt>依據</dt><dd>使用者「R1.1.1.2-Q3：用建議 A，並且下放說明的等料問題補充在網頁上」；同批照建議：Q1 (a) 不動偵測器、Q2 卡值＝同一個值連續出現的筆數<b>達到</b>門檻 k＝max(5, ⌈卡值倍數 2 × 建模正常資料裡最長停過的筆數⌉)（程式 <code>run &gt;= k</code>；裁決原文寫「超過」）、所有參數同時停住算資料來源凍結、Q4 (a) 量程內尖峰不做。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/validity.py</code>（純函式）：<code>thresholds</code>、<code>flags</code>、<code>Flags</code>、<code>ValiditySource</code>、<code>quality_summary</code>、<code>quality_text</code>、<code>episodes</code>；<span class="tag new">新</span><code>deploy/validity_context.py</code>：<code>context()</code>。接到所有評分路徑：<code>demo.py</code>、<code>monitor.py</code>、<code>data_workspace.py</code>、<code>acceptance.py</code>、<code>replay_workspace.py</code>；<code>policy.py</code> 加 <code>stuck_multiplier</code>；<code>alarms.py</code> L1 提示字；<code>deploy/candidate_workspace.py</code>；<code>fleet.quality_section</code>，另改 <code>frontend/data_workspace.py</code>、<code>demo_app.py</code>、<code>workbench.py</code>。</dd>
+<dt>資料／存檔</dt><dd>規則版本 <code>RULE = "stuck_v1"</code>；<code>policy.json</code> 新鍵 <code>stuck_multiplier</code>（2～20，預設 2，只能調大）；epoch settings 加 <code>validity_rule</code>、<code>stuck_multiplier</code>；承接值 <code>validity_runs</code>；線狀態 <code>quality</code>；CSV 最後一欄 <code>invalid_inputs</code>。升級後第一輪每條固定資料線與資料流線各開新 epoch（「系統更新：開始檢查儀表卡值」），套用的線不換；舊報告要重新檢查才套用。</dd>
+<dt>畫面</dt><dd>首頁原因句「…PI310 卡值（同一個值 …，從 … 起）」，下一步「請儀電確認」；產線頁新增「儀表問題紀錄」與等料說明、誤判怎麼辦、卡值怎麼判斷三個收合區；判斷規則加「卡值倍數」；卡值時段超過 20% 時報告上方琥珀框。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_validity.py</code>、<code>test_validity_lines.py</code>、<code>test_validity_ui.py</code>（T-DQ1～T-DQ18），改 3 條既有期望值；變異 30 個全抓到；第 1 輪 3 個必修、修正後通過；全套 1961 passed。</dd>
+<dt>已知限制</dt><dd>一支儀表卡住整條線就變灰（Q3 (a) 的代價）；控制閥被推到全開並停住也會被判卡值（H9：照建議不改規則，指南教先標例外）；建模資料與之後的資料小數位數不同會大量誤判（畫面有提醒）。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a8-exempt">
+<h3>A8　逐支儀表「不檢查卡值」的例外（R1.1.1.2-b1）</h3>
+<p class="meta"><code>9cd4b44</code> 2026-10-16（devlog 寫在 2026-10-15.md） · 設計 GAP-R1.1.1.2 §5 b1；畫面互動照 <code>specs/A7.md</code> 附錄 A · <a href="summary.html#a8-exempt">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>本來就會長時間停在同一個值的儀表（設定值、全開的閥）會被誤判卡值、讓整條線變灰，沒辦法標例外。</dd>
+<dt>依據</dt><dd>R1.1.1.2-Q5 (a)「卡值檢查與逐支例外插進 P1」；2026-10-16「請繼續」。</dd>
+<dt>檔案與模組</dt><dd><span class="tag new">新</span><code>deploy/instrument_faults.py</code>：<code>read</code>、<code>add</code>、<code>resolve</code>、<code>active_exempt</code>、<code>for_line</code>、<code>FaultsUnreadable</code>；<code>validity_context</code> 帶入例外；<code>monitor._exempt_note</code>、<code>exempt_notice</code>；<code>deploy/demo.py</code>；<code>fleet.py</code>、<code>workbench.py</code>、<code>demo_app.py</code>。</dd>
+<dt>資料／存檔</dt><dd>新檔 <code>DATA_DIR/instrument_faults.json</code>：<code>{"schema_version": 1, "records": [...]}</code>，每筆 <code>id</code>、<code>kind="stuck_exempt"</code>、<code>line</code>、<code>column</code>、<code>from_ts</code>、<code>declared_by</code>、<code>reason</code>、<code>until_ts</code>、<code>resolved_by</code>…；只能新增與解除。不存在＝沒有紀錄；讀不懂＝損壞（本輪不評分、結束碼 2）。標記或解除會換 epoch。</dd>
+<dt>畫面</dt><dd>產線頁「儀表問題紀錄」下方表單與解除（姓名與理由必填）；首頁琥珀提醒「{儀表} 標了不檢查卡值（{人} {日期} 起）」；紀錄損壞時寫「請從備份還原」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_instrument_faults.py</code> 6 條；變異 15 個全抓到；第 1 輪 2 個必修；全套 1967 passed；瀏覽器實走標記、解除與檔案損壞。</dd>
+<dt>已知限制</dt><dd>套用、沒綁資料來源的線要等重新檢查才生效；按鈕後捲到回饋區距離 1,100～2,900 px；理由空白時按鈕仍可按；「已宣告故障」（b2）等 API 規格再做。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="h7b-memory">
+<h3>H7b　大檔自動建議先依記憶體估算</h3>
+<p class="meta"><code>c11cf36</code> 2026-10-16 · 施工圖 <code>specs/H7b.md</code>（處理 16 點） · <a href="summary.html#h7b-memory">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>A4b 只在真的報錯時攔截；記憶體大的電腦不報錯而是開始換頁，畫面停在第①關。</dd>
+<dt>依據</dt><dd>使用者「H7b 依照這邊說明建議，先估算」；60% 由「其它照建議」確認維持。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>workspace_datasets.py</code>：<code>MEMORY_PERCENT = 60</code>、<code>FALLBACK_PHYSICAL_BYTES</code>（8 GiB）、<code>_physical_memory_bytes</code>（Windows <code>GlobalMemoryStatusEx</code>）、<code>_memory_too_small</code>、<code>_auto_refused</code>。<code>frontend/</code> 沒改。</dd>
+<dt>資料／存檔</dt><dd>不改；算得動時結果逐位相同（H7「自動選段先不改」仍成立）。</dd>
+<dt>畫面</dt><dd>估算峰值（約 20×筆數² 位元組）超過實體記憶體總量 60% 時不開始計算，直接黃框寫筆數、估計多少 GB、這台電腦多少 GB，並指路自選連續區間。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_h7b_memory_estimate.py</code> 5 條、改 T-A4b-1；變異 18 個全抓到；全套 1972 passed；實測 75,581 筆約 2 秒出黃框、記憶體只多約 74 MB。</dd>
+<dt>已知限制</dt><dd>20×n² 在幾萬筆規模沒實測；估算在 60% 以下但當下記憶體不夠時畫面可能停住、沒有計算中提示（A9 S60 的情況）；非 Windows 讀法沒跑過。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="predelivery-fix">
+<h3>交付前小修　模式欄出路句（M1）、產線頁「5 分鐘內不重算」從算完起算（H2）</h3>
+<p class="meta"><code>c3fa4b5</code> 2026-10-16 · <code>checkpoints/A9_result.md</code> §4 M1、H2（沒有施工圖） · <a href="summary.html#predelivery-fix">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>M1：模式欄寫 RUN／STOP 時，畫面教「用 Excel 的『取代』把 RUN 改成 steady」，和指南 4.1 第 5 條相反，照做會把升溫段當穩態評分。H2：「5 分鐘內不重算」從開始算的時刻起算，第一次算超過 5 分鐘的大線從首頁點回一定整頁重算（A9 實測 426 秒）。</dd>
+<dt>依據</dt><dd>主代理擇定 M1 歸「A6 範圍沒做到」、交付前改句；使用者題 2「照建議」＝點回重算先查原因、小毛病就修。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>deploy/data_workspace.label_problem_advice</code>；<code>demo_app._run_view</code>（run-key 的 <code>at</code> 改記算完的時間）。</dd>
+<dt>資料／存檔</dt><dd>不改。</dd>
+<dt>畫面</dt><dd>出路句改成逐列標（停機 maintenance、開機後還沒穩定的幾小時 transition、其餘 steady），指到指南 4.1 第 5 條；只是大小寫不同時教改全小寫；「這份結果算於 HH:MM」改寫算完時間。</dd>
+<dt>測試與驗證</dt><dd>T-LS8 改期望值（用正規式鎖意圖）；新增 T-U17b（假時鐘）；獨立驗證 PASS_WITH_FIXES、5 點已處理；全套 <b>1973 passed</b>（主代理 commit 前實跑「1973 passed, 580 warnings in 1899.65s」並看過 <code>catalog.sqlite3</code> 的 sha256 不變——出處是對話紀錄，不在 repo；commit 訊息寫「pytest 全套見下」但後面沒有數字；repo 內有記的是 <code>progress_log.md</code> 的 1973）。</dd>
+<dt>已知限制</dt><dd>看過別條線再回來、或按 F5 仍會重算（分頁只記最後一條線）；第一次載入變慢 1.5～2 倍的原因沒查。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="s1-staircase">
+<h3>S1　補值「階梯」不再判成卡值，畫面說明是什麼情況、資料怎麼處理</h3>
+<p class="meta"><code>9c56f88</code> 2026-10-16 · 施工圖 <code>specs/S1.md</code>（處理 17 點） · <a href="summary.html#s1-staircase">← 回簡易版</a></p>
+<dl class="kv">
+<dt>原本的問題</dt><dd>檢查點 2：歷史庫把一段資料直線補值、只留兩位小數，同一個數字連續出現幾十到上百筆；自動監控把 15 支正常儀表判成卡值、「用原模型檢查」另 6 支，合計 21 支（建議值 0 支）。</dd>
+<dt>依據</dt><dd>使用者「1.卡值問題使用B，但是頁面上要有顯示說明當下判斷到這種情況，這人員才知道什麼問題，以及如何用資料往下做」（選非建議的 (b) 先修再交付）；主代理擇定 D8：剩下單看一支分不出的照舊判卡值並加註。</dd>
+<dt>檔案與模組</dt><dd><span class="tag mod">改</span><code>validity.py</code>：<code>quantum</code>（最小單位從建模資料估）、<code>_StairRuns</code>、<code>_unit_step</code>、<code>stair_context</code>、<code>stuck_beside_stair</code>、<code>RULE_NOTES</code>；<code>monitor.py</code> 說明句；<code>data_workspace.py</code>、<code>demo.py</code> 帶 <code>stair_inputs</code>；<code>workbench.stair_howto</code>、<code>stair_report</code>、<code>rule_hint</code>；<code>fleet.py</code>、<code>frontend/data_workspace.py</code>、<code>frontend/replay_workspace.py</code> 接上畫面。</dd>
+<dt>資料／存檔</dt><dd>規則版本 <code>stuck_v1</code> → <code>stuck_v2</code>：固定資料線與資料流換 epoch，說明「卡值檢查規則改版（直線補值加四捨五入造成的「階梯」不再算卡值…）」；只加鍵：門檻 <code>quantum</code>、<code>stair_inputs</code>、<code>quality.more_stair</code>、承接值 <code>stair_in</code> 等；新紀錄種類 <code>stair</code>。舊門檻沒有 <code>quantum</code> 就不判階梯；舊規則算的報告提醒重新檢查。</dd>
+<dt>畫面</dt><dd>產線頁「一格一格的慢慢變化（不算卡值）」列與預設打開的說明（是什麼、兩種成因、怎麼用原始紀錄確認、接下來怎麼做、這段分數只供參考）；檢查報告與驗證報告提醒框；下鑽那段最上面一句；落在別支補值時段裡的平卡值加註「也可能是補值」。</dd>
+<dt>測試與驗證</dt><dd>新檔 <code>test_validity_stair.py</code>（T-ST1～6、8、9），<code>test_validity_ui.py</code> T-ST7、<code>test_validity_lines.py</code> T-DQ5；T-DQ1 改 2 處期望值；變異 53 個除 1 個等價外全抓到；第 1 輪 1 個必修、2 位複驗通過；全套 <b>1983 passed</b>。A9 重走：自動監控誤判 15 → 0 支，用原模型檢查剩 2 支並加註。</dd>
+<dt>已知限制</dt><dd>粗刻度儀表真的卡住、恢復時只變一格可能被當成階梯而漏判（模擬約 3～5 成）；參數很少又同段補值的線可能被判資料來源凍結（<span class="nv">NOT VERIFIED</span>）；逐格計算約 1.3～1.4 倍耗時。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="a9-checkpoint2">
+<h3>A9　檢查點 2（交付關卡）：有條件通過</h3>
+<p class="meta">第一次 <code>a388a01</code>（程式 <code>c11cf36</code>）→ 重走 <code>3a89a24</code>（程式 <code>9c56f88</code>）2026-10-16 · 清單 <code>checkpoints/A9_checkpoint2.md</code>、結果 <code>checkpoints/A9_result.md</code>（§13 為準）、指南更新清單 <code>A9_guide_updates.md</code> · <a href="summary.html#a9-checkpoint2">← 回簡易版</a></p>
+<p><b>目前判定：有條件通過，待使用者確認第 3 條（卡值不誤判）的判讀</b>（<code>A9_result.md</code> 開頭與 §13.1；<code>pending_decisions.md</code> H10；<code>decisions_log.md</code>「主代理擇定（2026-10-16 晚間，檢查點 2 判定改為『有條件通過』…）」）。</p>
+<dl class="kv">
+<dt>做法</dt><dd>6 組沒參與第一段實作的檢查者分頭走（乾淨主流程、髒資料、卡值與例外、停送與標籤、從上一版升級、大檔與 10 條線）；通過標準 11 條＋例外一條，任何一項不符就不交付。</dd>
+<dt>第一次</dt><dd>判「不通過」：第 3 條「卡值不誤判」不符（直線補值讓 21 支正常儀表被判卡值）；第 11 條（指南經 2 位獨立審查）還沒做；第 6 條（人工放檔）畫面上沒有那句話、要等指南審查。其餘 8 條符合（第 1 條待指南審查）。檢查點 1 不通過的那一步（大檔自動建議）這次出中文黃框、通過。</dd>
+<dt>使用者裁決</dt><dd>卡值選 (b) 先修＋畫面說明 → S1；10 條大線速度照建議寫已知限制、試點先上 1～3 條線、點回重算查原因 → 交付前小修；H9、H7b 60%、H7、H8、§7.3 第 1 題照建議定案。</dd>
+<dt>重走（§12）</dt><dd>1 位沒參與實作的重走者：自動監控（L2 第 1 份資料）0/127 段、被判卡值的活儀表 0 支；真卡值照判；產線頁說明區符合使用者要的「畫面說明」；W3 新出路句；大檔點回 4～5 秒不重算。指南經 2 位獨立審查（第 2 位 14 條全部採用）。收尾者在 §12.4 判「通過」。</dd>
+<dt>推送與補做的稽核（§13）</dt><dd>§12 開頭寫明「推送前建議先派獨立審查」，實際沒做就推了（<code>3a89a24</code>）。推送後補派 2 位沒參與走查與判定的稽核：第 1 位看證據與流程，第 2 位看現場落地與告知完整性。兩位都判 §12.4 的無條件「通過」站不住（NOT_CONFIRMED），也都不建議撤回交付。</dd>
+<dt>改判理由（§13.1）</dt><dd>主代理擇定（Rule 7）「有條件通過」。不維持「通過」：靠的是一個沒經使用者同意的改判讀，而且 §12 推送前沒經獨立審查。不改「不通過」：第 3 條在計畫是建議值，超過時的處置是先問使用者（<code>trial_first_plan.md</code> §3.4、§7.3 第 3 題）；推送前主代理已告訴使用者「用原模型檢查還剩 2 支、畫面有加註」，使用者之後才要求推送；交付已經發生，撤回會讓試用者留在更差的 <code>08e58da</code>（沒有卡值檢查、沒有停送事件，停送時亮假綠燈）。</dd>
+<dt>第 3 條的實況（§13.2）</dt><dd><b>按資料分</b>：L2 第 1 份（自動監控量的那份）0 支；第 2 份（「用原模型檢查」）在確定正常的期間有 2 支（AI1506.PV、PI2011.PV，畫面加註「也可能是補值」）；埋了小幅隱性偏移的 S08 另有 PI1407.PV 2 筆，畫面不加註。<b>差別在資料、不在路徑</b>：自動監控、產線頁、「用原模型檢查」都呼叫同一個 <code>validity.flags()</code>，「自動監控 0 支」是第 1 份資料剛好沒有這幾種情況，不是那條路比較準。<b>判讀怎麼改的</b>：改成「自動監控 0 支、其餘列已知限制」，是主代理在 S1 施工圖預測到「18→2」之後擇定的（<code>cd7da11</code>），不是使用者的指示；使用者第一次選的是 (b)「先修」，沒選 (a)「列已知限制」。<b>告知範圍不完整</b>：只說了「用原模型檢查還剩 2 支」，沒說判準改了、S08 那 2 筆不加註、§12 沒經審查。§12.3 也自相矛盾：用「確定正常的期間」排除 S08，卻沒用同一句把第 2 份 S14 的 2 支算成不符。</dd>
+<dt>其他條的保留（§13.3）</dt><dd><b>第 2 條（即時線卡值）、第 9 條（升級）</b>：只有 <code>c11cf36</code> 實走加程式差異推論，在 <code>9c56f88</code> 上 <span class="nv">NOT VERIFIED</span>；試用者實際的升級路徑 <code>08e58da</code>→<code>9c56f88</code> 沒實測；重走範圍比使用者裁決的小（裁決要重走 §4 含 4.3、§5、8(c)），縮小沒經使用者同意。<b>第 11 條（指南審查）</b>：第 2 位指南審查之後，收尾者又改了約 167 行（新增 98、刪 69）沒再審（第 2 位稽核抽查第 9 章，都落實了審查意見、沒看到新的錯誤說法）；第 1 位指南審查對照的是 <code>c11cf36</code> 那一版；指南稽核 G9 還沒結案。<b>第 10 條（點回重算）</b>：「原因已查清並修」說得太滿，實際只修了起算點；分頁只記最後一條線、F5 整頁重算仍是限制，第一次載入變慢的原因沒查。</dd>
+<dt>速度</dt><dd>首頁 F5 8～25 秒（10 條大線 25.3 秒）；產線頁第一次 L1 27 秒、L2 105 秒、10 條大線 259～428 秒（門檻 60 秒）；自動監控 10 條線每輪只輪到 1 條、10 輪才輪完。</dd>
+<dt>推送</dt><dd>使用者 2026-10-16 「請幫我推到私有專案，並且從最開始下載到現在做的所有更新，請使用兩種方式撰寫說明…」 → <code>3a89a24</code> 推到私有專案 <code>jumpbow</code> 的 <code>main</code>（<code>86d142c</code>→）與 <code>fix/p0-2026-10</code>（<code>fe99dd3</code>→），只往前接；交付給試用者的程式版本是 <code>9c56f88</code>。這句也是計畫 §7.2 第 6 題「推送前再問一句」的回答。</dd>
+<dt>已知限制</dt><dd>見 <a href="#known-limits">已知限制</a> 一節（§13.6 的 22 條與 §13.4 的 3 個新發現）；試點前建議要修或定案的 6 件見 <a href="#plan-pilot">試點前要修或定案</a>；要問使用者的見 <a href="#pending">待使用者決定的事</a> H10。</dd>
+</dl>
+</article>
+</section>
+
+<section id="g-docs">
+<h2>8. 文件、設計與交接（只改文件的 commit）</h2>
+<p><a href="summary.html#g-docs">← 回簡易版這一組</a></p>
+<p>61 個 <code>docs</code> commit 只動文件：<code>docs/</code> 與根目錄的 <code>CLAUDE.md</code>、<code>README.md</code>、<code>文件導覽.md</code>（<code>docs/</code> 裡含設計用的探針、實驗腳本與試用模擬資料產生程式，不是產品程式）。大多是每批完成後的交接同步（狀態表、進度紀錄、checkpoint、裁決）。以下三項是會留下來、原開發者需要知道的文件。</p>
+
+<article class="item detail" id="docs-handoff">
+<h3>交接資料夾 <code>docs/handoff/</code></h3>
+<p class="meta">第一版 <code>92a666c</code>、第二版 <code>07f218f</code>（2026-10-10），之後每批同步 · <a href="summary.html#docs-handoff">← 回簡易版</a></p>
+<dl class="kv">
+<dt>目的</dt><dd>讓接手者（Claude 或 Codex）不靠先前的對話就能照計畫繼續改程式與測試；兩邊輪流接手時只更新同一套檔。</dd>
+<dt>內容</dt><dd><code>README.md</code>（起點、§2 批次狀態表、資料安全、使用者偏好）、<code>checkpoint.md</code>（目前停在哪裡）、<code>progress_log.md</code>（每批一列）、<code>decisions_log.md</code>（使用者裁決原文，優先於設計）、<code>pending_decisions.md</code>、<code>post_p2_plan.md</code>、<code>trial_first_plan.md</code>、<code>batch_protocol.md</code>、<code>next_batches.md</code>、<code>codex_readiness.md</code>（<code>63e27e0</code>；2026-10-14 依 <code>afe76b5</code> 的評等，68 列裡 47 批還要先定決策才能交給 Codex 照計畫做；之後 17a、A1～A9 等已做，數字已過時）、<code>owner_confirmations.md</code>（待專案初始人確認）、<code>review_report.txt</code>（2026-10-06 審查報告）、<code>checkpoints/</code>、<code>tools/</code>（mypy 基線與比對、變異範例、試用模擬資料產生程式）。</dd>
+<dt>注意</dt><dd><code>tools/build_docs_index.py</code> 刻意跳過 <code>docs/handoff/</code>（不是產品文件，不進搜尋頁）。2026-10-16 晚間已同步到 <code>3a89a24</code>（README §0、§2.2、§5，<code>progress_log.md</code>，<code>checkpoint.md</code> 開頭與 6 個欄位）；仍有的落差見 <a href="#doc-gaps">交接文件現況</a>。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="docs-designs">
+<h3>設計與施工圖</h3>
+<p class="meta">P2 定稿 <code>07f218f</code>；P1 施工圖 <code>b3db177</code>；P3 第一波 <code>2aaa2a5</code>；缺口功能第一波 <code>408c26f</code>；13a <code>94a5a23</code>；第三波 <code>4a664cb</code>、<code>ef86c27</code>（皆 2026-10-10～14） · <a href="summary.html#docs-designs">← 回簡易版</a></p>
+<dl class="kv">
+<dt>設計</dt><dd><code>designs/p0/</code> 5 份、<code>designs/p1/</code>（停機門檻、監控、換線回來、畫面流程、G4b、T7）、<code>designs/p2/design_final.md</code>（第二版定稿，22 批，加插入的 4 批共 26 批，附實驗腳本 <code>experiments/</code>）、<code>designs/p3/</code>（P3-1 已知事件、P3-1-f 資料流期間事件、P3-7 計算快取、P3-9 程式衛生、P3-10 完整 64 項驗收）、<code>designs/p3/gap/</code> 缺口功能 9 份（狀態表、資料停送、未監控提醒、精靈接著做、每週預期誤報、標籤來源、環境身分、逾期可見、卡值與尖峰）。每份經 2 位以上獨立紅隊、附處理表。</dd>
+<dt>施工圖</dt><dd><code>specs/</code> 11 份：P1-UI-L2、P1-UI-G4、P1-6-B、P1-17a、TF-1、TF-2、TF-3、A4b、A7（附 A8 畫面）、H7b、S1；每份經 2 位獨立審查。固定章節：依據、目標與不做的事、現況、修改步驟、資料格式、測試計畫、既有測試要改的期望值、行為驗證、文件、風險、不確定處。</dd>
+<dt>裁決</dt><dd>P2 的 13 題（2026-10-14「P2都先照建議做」）、P3 第一波 16 題、缺口功能 E 節 12 題、第三波 G 節 15 題（Q-f0 選 (c)、R1.1.1.2-Q3 選 (a)＋等料說明放網頁，其餘照建議）都已裁決；原文留在 <code>pending_decisions.md</code> 供改選時對照。</dd>
+</dl>
+</article>
+
+<article class="item detail" id="docs-guides">
+<h3>給現場與使用者的文件</h3>
+<p class="meta"><code>0102a2f</code>、<code>c634464</code>、<code>43d4c8f</code>、<code>fe99dd3</code>、<code>a388a01</code>、<code>3a89a24</code> · <a href="summary.html#docs-guides">← 回簡易版</a></p>
+<dl class="kv">
+<dt>試用指南</dt><dd><code>docs/guides/restricted_network_trial.md</code>：限制網路內試用（離線安裝、匯入真實資料、建模、自動監控、檢查清單 C01～C19（19 項）、回報不外流資料、備份與更新）。交付 0 版只試匯入；檢查點 2 整份更新（程式版本 <code>9c56f88</code>）並經 2 位獨立審查（第 2 位審查之後收尾者又改了約 167 行沒再審；第 9 章還要補 3 處，見 <a href="#a9-checkpoint2">A9 一節</a>與 <a href="#known-limits">已知限制</a>）。</dd>
+<dt>詢問單與導覽</dt><dd><code>docs/guides/site_questionnaire.md</code>（現場與 IT 需求詢問單，含 API 格式、停機時標籤會不會空白 Q-D5(4)、批次製程 Q-D12、試點進場條件 E 章）；根目錄 <code>文件導覽.md</code>（中文入口）；<code>README.md</code> 加中文入口。</dd>
+<dt>選擇紀錄</dt><dd><code>docs/design/user_choices.md</code>：問過使用者的每個選擇（A～M 組）、原話、在哪裡生效、想改時怎麼做、難易度；附錄 A 是 Claude 自行判斷的項目、附錄 B 是只用模擬資料定過的暫定數值。</dd>
+<dt>其他</dt><dd>操作手冊 <code>docs/operator_manual.html</code>、部署指南 <code>docs/guides/deploy_guide.md</code>（§2.3a 自動監控、§2.3c API、§2.5a import-legacy、網址格式）隨各批同步修改。</dd>
+</dl>
+</article>
+</section>
+
+<section id="known-limits">
+<h2>9. 已知限制（試用前一定要知道）</h2>
+<p><a href="summary.html#known-limits">← 回簡易版</a></p>
+<p>出處：<code>docs/handoff/checkpoints/A9_result.md</code> §13.6「給試用者的最小告知清單」（推送後補派的第 2 位獨立稽核整理；主代理沒有逐條重核，<span class="nv">NOT VERIFIED</span>）與 §13.4 稽核新發現。試用指南第 9 章另有完整清單；下面標「指南缺」的 3 處，指南第 9 章還沒寫，要補上並經審查後隨下一次推送（§13.7）。這一節取代原本 A9 一節裡「交付時告知的已知限制」（§12.5），不另留一份。</p>
+
+<h3 id="known-limits-top">會讓人漏看偏移或被誤導（第 1～15 條，優先講）</h3>
+<ol>
+<li>綠燈不代表沒偏移。模型都標「效能未驗證」，自家資料建的模型抓偏移的能力可能偏弱：只試過一例，前後各半建的抓到 0/5，整段建的抓到 5/5。</li>
+<li>這一版不評化驗值；量程內突然跳一下的尖峰不抓；還不能宣告儀表故障。</li>
+<li>換到沒建過模的產品時，首頁燈號仍是換線前的（第二段 R2.1.1-e 修）。</li>
+<li>一支儀表卡住時，那段整條線不評分。沒綁資料來源的線，首頁不會變灰，時間線上是空缺，要看「儀表問題紀錄」。</li>
+<li>灰段（無法判讀）會讓「連續 2 段超標」重新數，紅燈與待辦可能晚開或不開。<b>（指南缺）</b></li>
+<li>控制閥開度、控制器輸出，要在建好模型後、出事之前先標「不檢查卡值」。這個做法沒實測。</li>
+<li>建模用的檔和之後的檔，小數位數必須一樣；不一樣時幾乎每段都判卡值。</li>
+<li>補值造成的「一格一格慢慢變」照常評分，但分數偏向正常、只供參考；首頁與時間線上看不出來。<b>（後半句指南缺）</b></li>
+<li>卡值仍會誤判，自動監控、產線頁、「用原模型檢查」三處都會。只留兩位小數、剛好連續同值時，畫面不加註；模擬時出現在埋了偏移的時段。<b>（後半句指南缺）</b></li>
+<li>刻度很粗的儀表真的卡住時，可能被當成慢慢變而漏判（模擬約 3～5 成）。</li>
+<li>建基準時一定要核對畫面上寫的期間與產品。拉桿會重設成前 40%；自動建議可能挑到別的產品，或包進偏移段。</li>
+<li>沒有模式欄時，停機段也會被評分；產品欄寫 RUN／STOP 會被當成產品。</li>
+<li>「補評歷史資料」的標記可能不見，舊事件看起來像剛發生。</li>
+<li>照訊息「重新開始收」之後，那個時間以前沒收的資料不會再收。</li>
+<li>按過「套用」的線，儀表卡住時沒有頂替的辦法，只能等修好。</li>
+</ol>
+<h3>操作上要知道（第 16～22 條）</h3>
+<ol start="16">
+<li>照預設的自動建議，多半建不出能啟用的模型，要照現場日期自選。大檔估算在 60% 以下時，畫面仍可能停住、沒有訊息。</li>
+<li>綁資料來源後不能解除，所以每條線最後才綁。按「立即檢查這條線」後要按 F5。</li>
+<li>人工放檔時，放完約 35 分鐘首頁變灰「資料停送」是正常的。監控視窗關掉或電腦睡眠時，監控會停。</li>
+<li>產線頁第一次打開很慢；試點先上 1～3 條線。</li>
+<li>部分畫面時間仍是 UTC；拉桿是列號；同一分頁匯入下一份檔前要按 F5；兩段比較、批次分析打不開。</li>
+<li>資料庫或例外紀錄檔壞掉時，畫面打不開或整輪不評分，只能從備份還原；還原沒演練過。</li>
+<li>沒在真的限制網路電腦、用真實資料跑過；從上一版直接換到這一版、即時線卡值變灰，這次都沒重走。</li>
+</ol>
+
+<h3 id="known-limits-new">稽核新發現（§13.4）</h3>
+<dl class="kv">
+<dt>灰段讓連續計數歸零</dt><dd>無法判讀（灰）的段會把「連續 2 段超標」的計數歸零：<code>src/health_index/deploy/runner.py</code> 在 <code>status="unavailable"</code> 時設 <code>cons = 0</code>（第 158～163 行）。這是稽核讀程式推得的，行為沒有實測（<span class="nv">NOT VERIFIED</span>）。後果：偏移剛開始時中間若夾一段誤判卡值，紅燈與待辦可能晚一段才開或不開；已開的待辦不受影響。S08 那次 02:00 剛好恢復正常，沒有實際漏掉。指南沒寫。</dd>
+<dt>補值段看起來正常</dt><dd>補值段照常評分，分數偏向正常：重走時補值的三段是 0.908～0.917，前後兩段是 0.893／0.886。首頁與時間線上看不出來——S1 施工圖 D5 刻意不加標示。指南只寫「只供參考」，沒寫「看不出來」。</dd>
+<dt>拉桿重設成前 40%（M2）</dt><dd>重建基準或同一分頁再新增時，拉桿重設成前 40%，照單確認會安靜地建出包了偏移的基準。原本歸「只寫指南」，第 2 位稽核建議升為試點前修（見 <a href="#plan-pilot">試點前要修或定案</a>）。</dd>
+</dl>
+</section>
+
+<section id="plan">
+<h2>10. 後面的計畫（詳細）</h2>
+<p>依 <code>docs/handoff/README.md</code> §2.2～§2.4、<code>trial_first_plan.md</code> §3.5～§3.6、<code>post_p2_plan.md</code>。順序由使用者裁決與主代理擇定，使用者可以改。<a href="summary.html#plan">← 回簡易版</a></p>
+
+<h3 id="plan-pilot">試點（11 月）前要修或定案（建議；排程等使用者回答 H10）</h3>
+<p>出處：<code>A9_result.md</code> §13.5（推送後補做的 2 位獨立稽核）。這是建議，要不要排、排在哪裡等使用者回答 <code>pending_decisions.md</code> H10。</p>
+<ol>
+<li>換到沒建過模的產品時首頁亮假綠燈——已排在第二段 15c R2.1.1-e。</li>
+<li>M2 拉桿重設成前 40%（重建基準或同一分頁再新增時，照單確認會安靜地建錯基準）——稽核建議升為試點前修（H10 建議排進第二段）。</li>
+<li>補值段的標示——等現場問卷回答「匯出是內插值還是紀錄值」再定。</li>
+<li>灰段讓連續計數歸零要不要改——會動判斷規則，要先設計並經審查。</li>
+<li>用試用者的真實匯出資料量一次卡值的誤判與漏判率——現在的 15→0、18→2、粗刻度漏判 3～5 成都來自模擬資料。</li>
+<li>已排程：備份還原演練（C18）。還沒排進計畫：補走即時線卡值、補走 <code>08e58da</code>→<code>9c56f88</code> 升級（§13.5 於 2026-10-17 最終審查更正：原寫「已排程」沒有依據）。</li>
+</ol>
+<h3 id="plan-p1">P1 剩餘（試用優先 A 第二段＋P1 收尾，13 批）</h3>
+<p>第二段（<code>trial_first_plan.md</code> §3.5，約 10～12 批，<span class="nv">NOT VERIFIED</span>：G5a、G5b、UI-W 沒估大小）：11 月試點前<b>必做</b>的只有 15c R2.1.1-e（換產品不亮假綠燈）與備份還原演練（試用清單 C18）（H10 若照建議，M2 拉桿重設也會排進第二段、試點前做；<a href="#plan-pilot">試點前要修或定案</a>另列 6 件）；其餘是讓試用更順，不做也能試。T7-b2、清理屬第三段的 P1 收尾。</p>
+<div class="tablewrap"><table>
+<thead><tr><th>批</th><th>內容</th><th>設計／備註</th></tr></thead>
+<tbody>
+<tr><td>15b R0.4.1-a</td><td>狀態表與色碼集中（色調、形狀、灰階可讀）</td><td><code>gap/GAP-R0.4.1_status_table.md</code> a 批</td></tr>
+<tr><td>15c R2.1.1-e</td><td>換產品不亮假綠燈：在監控 A 的線改跑沒建過模的 D 時，琥珀「↹ 未監控（在跑其他產品）」——11 月試點前要做</td><td>例外批，先寫施工圖並經 2 位審查</td></tr>
+<tr><td>15d TF-4</td><td>試用小修第二批：剛綁完寫「等第一輪收資料」、自選區間預設不跨換線、拉桿刻度台灣時間、同分頁第二份檔不沿用設定、<code>catalog.sqlite3</code> 損壞時照常打開並寫明、用原模型檢查自動帶入取樣間隔與單位</td><td>沒有設計；「預設範圍不跨換線」寫規格前要問使用者；同分頁自動更新與清殘留放 TF-4 或 P3-7，由主代理定</td></tr>
+<tr><td>16 UI-G5a</td><td>用語：英文與研究用語換白話（先盤點被程式比對、已存檔的字串；含 A1～A9 新字串）</td><td><code>uiflow_design_final.md</code> §1.5</td></tr>
+<tr><td>17 UI-G5b</td><td>監控對象一律叫「產線」</td><td>使用者 Q3</td></tr>
+<tr><td>17b P3-7-a</td><td>拿掉化驗值的重複計算（鋼廠完整趨勢約 83→48 秒、結果逐位相同）</td><td><code>P3-7_compute_cache.md</code></td></tr>
+<tr><td>17c R2.2.4-a</td><td>建模中斷不留孤兒（建模紀錄與檔案鎖、啟動時收拾）</td><td><code>gap/GAP-R2.2.4_wizard_resume.md</code> 批 1</td></tr>
+<tr><td>17d R2.3.1</td><td>每週預期誤報次數（只顯示、不擋啟用）</td><td><code>gap/GAP-R2.3.1_weekly_false_alarms.md</code></td></tr>
+<tr><td>17h T7-a</td><td>兩段比較後端讀自家資料（<code>compare_target</code>、10 步把關）</td><td><code>uiflow_T7_design.md</code></td></tr>
+<tr><td>17i T7-b1</td><td>兩段比較畫面核心：產線頁「比較兩段時間」</td><td>寫規格前先問 H3</td></tr>
+<tr><td>18 UI-W</td><td>8 個操作任務瀏覽器聯合走查，逐任務重算重選與死路</td><td><code>uiflow_design_final.md</code> §8.10；試點前另做備份還原演練（C18）</td></tr>
+<tr><td>18a T7-b2</td><td>兩段比較的圖改畫差最多的 3 個參數</td><td>UI-W 之後</td></tr>
+<tr><td>19 清理</td><td>移除舊路徑（<code>with_timeline=True</code>、<code>realtime_figure</code>、<code>"results"</code> 舊名等）</td><td>uiflow §9</td></tr>
+</tbody></table></div>
+
+<h3 id="plan-mid">P1 與 P2 之間</h3>
+<ul>
+<li><b>0 P3-9-2</b> 型別關卡轉綠：116 個型別錯誤歸零（偵測器核心 5 檔只加行尾註解）、定義 health check；之後 commit 才能帶 <code>[verified]</code>。</li>
+<li><b>0a R0.4.1-b</b> 時段結果一致＋圖上形狀（● 未超標、◇ 單次超標、× 持續告警、□ 無法判讀）。</li>
+<li><b>0b R1.1.2.3-b</b> 產線頁「停送紀錄」（A5 是 -a）。</li>
+<li><b>0c R2.2.4-b、-c</b> 建模精靈換關保存、未完成的建模清單、接著做；接回已建好的版本。</li>
+<li><b>0d R1.1.3.1-2</b> 資料管理：標籤從哪裡來、分成幾次生產。<b>0e R1.1.3.1-3</b> 產線頁資料來源的標籤來源說明。</li>
+</ul>
+
+<h3 id="plan-p2">P2（設計 <code>designs/p2/design_final.md</code> 第二版定稿；13 題已裁決「全部照建議」）</h3>
+<p>批數：§2.3 第 1～22 列，加上插入的 4a、4b（環境身分）與 21a、21b（上線標準），共 <b>26 批</b>（<code>codex_readiness.md</code> §4.1 也算 26）。化驗值這一側先用示範資料；工廠自家的化驗資料要等 P3-2（U8 選 (a)）。</p>
+<div class="tablewrap"><table>
+<thead><tr><th>批</th><th>內容</th></tr></thead>
+<tbody>
+<tr><td>1～4 P2-Q1～Q4</td><td>品質（化驗值）路徑：預測帶圖例照實寫覆蓋率；越域與其他產品收起預測並列出超出的參數；預測力、覆蓋率、為什麼沒有預測；稀疏化驗值累積比對</td></tr>
+<tr><td>4a、4b N3-a1／a2</td><td>環境身分（試用／試點／正式）：只能在執行本系統的電腦上用指令宣告、每頁標示、待辦記開立時的身分</td></tr>
+<tr><td>5、6 P2-K1／K2</td><td>主管數字（平均處理時間、誤報件數、效益卡；N3-b 併入 K1）</td></tr>
+<tr><td>7、8 P2-N1／N2</td><td>通知內容與預覽（不寄信）；品質待辦偏高偏低</td></tr>
+<tr><td>9～12 P2-G1～G4</td><td>化驗值偏移檢查（G1）：門檻模擬校準、接到連續製程、待辦與重新累計、誤報設定進判斷規則</td></tr>
+<tr><td>13～17 P2-B1～B5</td><td>批次製程：三個計算修正、IndPenSim＋依批號切批、報告指名參數、用自家資料、結果進首頁</td></tr>
+<tr><td>18～22 P2-S1～S5</td><td>成績單：沒用過的正常資料、連續製程成績卡、G1 與 IndPenSim 卡、批次 AVM 卡、第一次完整成績單（S4 之後插 21a P3-10-a 上線標準入庫、21b P3-10-b 證據帳工具）</td></tr>
+</tbody></table></div>
+<p class="small muted">P2 會動到判斷數學的項目（G1 門檻、批次三個計算修正）照設計列為裁決項，已於 2026-10-14 照建議裁決；「試點產線其實是批次製程」時 P2-B 要重排（問卷 Q-D12）。</p>
+
+<h3 id="plan-p3">P2 之後（P3；多數已設計）</h3>
+<ol>
+<li><b>P3-1 已知事件標記</b> a → b1 → b2 → e → f1 → f2：讓工程師標出過去確認的偏移時段，自家資料的模型才能量偵測力、拿掉「效能未驗證」（P2 之後第一優先；試用者整理出 5 件以上有單號的事件時可以提前）。登錄檔（registry）的檔案鎖在 <code>afe76b5</code> 改由 P3-1 承接，寫 P3-1-a 規格時擇一：併入第一批，或另開前置小批（這段多一批）。</li>
+<li><b>R2.1.1</b> a → b1 → b2：累積進度、「可建模」提醒、「不用監控／由哪條產線監控」標記、去建模。</li>
+<li><b>R0.4.1-c</b>「沒有分數的原因清單」（P3-10-a 確認放在 R0.4.1 才做）。</li>
+<li><b>N11-a → N11-b</b> 逾期看得到、主管數字。</li>
+<li><b>P3-7-b → c</b> 計算快取（燈號沿用、完整趨勢與 CSV 沿用；可依試點速度提前）。</li>
+<li><b>R1.1.1.2-b2</b> 已知故障宣告：試點後、API 有規格時才做；到 P3-10-c 還沒有規格就不做。</li>
+<li><b>P3-10</b> -c 第一次完整盤點兼補測試、-d 正式驗收與簽核（與 P3-11 同一輪）。</li>
+</ol>
+<p>不排程、之後再問：P3-1-g（套用的線用已知事件驗證）、T7 套用的線從產線頁帶入、P3-1-f 用新版本重評、R1.1.1.2-c 其他儀表照常監看、R1.1.3.1-4 標籤空白只標那幾筆、R2.1.1-d（確定有滾動資料夾才做）、P3-1 選做的 c（換線回來寫「乾淨回來了」）、d2（從待辦帶入事件、新舊版本比較）、h（讀維修／化驗系統的原始匯出檔）。</p>
+
+<h3 id="plan-undesigned">還沒設計（等外部資訊）</h3>
+<div class="tablewrap"><table>
+<thead><tr><th>項目</th><th>等什麼</th></tr></thead>
+<tbody>
+<tr><td>P3-2 自家資料的化驗值路徑</td><td>化驗資料的實際格式（LIMS 匯出或 API）；P2 U8 選 (a) 已確定留到這裡</td></tr>
+<tr><td>P3-3 通知信實際寄送（SMTP）</td><td>郵件伺服器、寄件帳號、收件名單與規則</td></tr>
+<tr><td>P3-4 Windows AD 讀取使用者</td><td>AD 網域資訊、IT 協助（11 月試點後；姓名來源已集中在一處）</td></tr>
+<tr><td>P3-5 API 擴充</td><td>IT 回覆 API 規格：寬表／長表、認證、品質旗標、時間格式、分頁限流</td></tr>
+<tr><td>P3-6 用工廠真實資料重校暫定值</td><td>真實產線資料（停機門檻 30 分、建議值 4 倍、加強檢查 8 段與 2 秒、誤報 5%、卡值倍數 2 與 5 筆、記憶體 60% 等；見 <code>user_choices.md</code> 附錄 B）</td></tr>
+<tr><td>P3-8 現場部署驗證</td><td>現場電腦與共用資料夾（工作排程器、網路磁碟上的檔案鎖、紀錄檔輪替）</td></tr>
+<tr><td>P3-11 最終驗收與交付</td><td>全部完成後</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="pending">
+<h2>11. 待使用者決定的事</h2>
+<p>完整選項、代價與建議在 <code>docs/handoff/pending_decisions.md</code>；已裁決的題目與「想改時怎麼做」在 <code>docs/design/user_choices.md</code>。<a href="summary.html#pending">← 回簡易版</a></p>
+<h3>近期</h3>
+<ul>
+<li><b>H10　檢查點 2「有條件通過」：卡值不誤判的判讀要不要接受？試點前要不要多修幾項？</b>（2026-10-16 晚間新增）背景：S1 之後，自動監控那份資料 0 支，「用原模型檢查」那份在確定正常的期間還剩 2 支（畫面加註），S08 另有 1 支 2 筆（畫面不加註）；三處用同一個判斷，差別在資料；判準改成「自動監控 0 支、其餘列已知限制」是主代理擇定、不是使用者的指示，推送前只告訴使用者「用原模型檢查還剩 2 支」。
+<ul>
+<li>(1) 接受這個判讀、剩下的列已知限制，還是再修？<b>建議接受</b>：剩下的都在模擬資料上、會變灰看得見；要再修得做跨儀表判斷，風險看現場怎麼匯出，等問卷回來再說。</li>
+<li>(2) 試點前要不要多修 M2 拉桿重設、灰段重新計數、補值段標示？<b>建議</b>：M2 排進第二段、試點前做（小改，但會安靜地建錯基準）；灰段計數先設計、經審查再決定；補值段標示等問卷。</li>
+<li>(3) 要不要補告知試用者（指南第 9 章補 3 處），隨下一次推送？<b>建議補告知</b>，經審查後隨下一次推送。</li>
+</ul></li>
+<li><b>TF-4 寫規格前</b>：「自選連續區間」的預設範圍不跨換線，預設怎麼定（<code>trial_first_plan.md</code> §7.2 第 3 題）。</li>
+<li><b>交主代理的小事（由開發端決定，不問使用者）</b>（A9 重走後）：PI1407.PV 這種「只留兩位小數、剛好連續同值達到門檻」的誤判畫面不加註，要不要改程式；走查清單 §5 第 4 點「L2 任何時段」與計畫「確定正常的期間」不一致，待清理。</li>
+<li><b>11 月試點的進場條件</b>（F 節）：F1 哪些檢查項一定要過（指南建議 C01、C02、C03、C04、C07、C08、C09、C13、C15、C18）、F2 已知事件至少抓到幾件、F3 確定正常期間每天持續告警最多幾件、F4 停擺最多幾次、F5 誰判定可以進試點。</li>
+</ul>
+<h3>還要請使用者決定或過目的其他事</h3>
+<ul>
+<li><code>codex_readiness.md</code> 第 26～33 行（2026-10-14 列）：G5a／G5b 全站用語逐詞定稿表（Claude 起草、使用者過目）；P2-K2 主管數字畫面要不要放回已拿掉的「效益輸入框」；P2-B4 批次用自家資料時，舊資料版本沒宣告無效值代碼，要「用預設代碼」還是照 P0-11「後端不猜」（建議照不猜，仍請確認）；P3-1-e 已知事件匯入範本 CSV 三欄的合法值（對外格式，現場整理過就不能改）。同一表的 H2、H3、H6 已列在下面 H 節。</li>
+<li><code>docs/design/user_choices.md</code>「還沒回答、或需要再跟您確認的事」第 2 節（25 條：有紀錄、但沒有正式逐字問過使用者，或說法和回答有落差，例如第一段時主代理照提案建議採用、使用者沒逐條表示意見的題）與第 3 節（7 件：查到、但還沒排進計畫的小事，例如偵測力定義偏寬、操作手冊沒寫判斷規則設定與停機門檻、部分暫定值沒被 P3-6 點名）。</li>
+</ul>
+<h3>時機到了再問（H 節）</h3>
+<div class="tablewrap"><table>
+<thead><tr><th>題</th><th>問什麼</th><th>什麼時候問</th></tr></thead>
+<tbody>
+<tr><td>H1</td><td>P3-1-g：資料管理「套用」的線要不要也用已知事件驗證、標示怎麼寫</td><td>P3-1-f2 做完後</td></tr>
+<tr><td>H2</td><td>一支儀表卡住時，要不要改成「其他儀表照常監看」</td><td>試點結束時</td></tr>
+<tr><td>H3</td><td>套用的線要不要也能從產線頁一鍵帶入兩段比較</td><td>寫 17i T7-b1 規格之前</td></tr>
+<tr><td>H4</td><td>標籤空白或看不懂時，要不要改成只標那幾筆、其餘照收</td><td>問卷 Q-D4／Q-D5 回來，或真實產線接即時資料之前</td></tr>
+<tr><td>H5</td><td>資料流期間的事件要不要用新版本重評</td><td>P3-1-f2 上線後，有條件</td></tr>
+<tr><td>H6</td><td>P2-S2 成績卡要不要對卡值檢查開例外</td><td>寫 P2-S2 規格時，需要才問</td></tr>
+</tbody></table></div>
+<h3>等外部資訊（B 節）</h3>
+<ul>
+<li>IT 的 API 實際規格與取數方式（定時拉取或其他）；Windows AD；工廠真實資料。</li>
+<li>現場問卷：Q-C12 試點的線會不會綁持續更新的資料來源（只用人工放檔時首頁大部分時間會顯示停送）、Q-D12 試點產線有沒有批次製程、Q-D5 第 (4) 小題停機時產品與模式欄會不會空白。</li>
+</ul>
+</section>
+
+<section id="doc-gaps">
+<h2>12. 交接文件現況與請原開發者確認</h2>
+<p><a href="summary.html#doc-gaps">← 回簡易版</a></p>
+<h3>交接文件現況（依 HEAD <code>3a89a24</code> 與 2026-10-16 晚間主代理的同步，尚未 commit，會和這兩頁同一個 commit）</h3>
+<p>這兩頁與交接同步都不在已推的 <code>3a89a24</code> 裡，會放在 <code>3a89a24</code> 之後的下一個 commit，一起推到私有專案（<code>decisions_log.md</code> 最後一節：「經獨立審查後 commit 並推送」）。</p>
+<p>已同步：<code>docs/handoff/README.md</code> §0 加「2026-10-16 晚間」一段、§2.2 的 S1 列 ✅ <code>9c56f88</code>（1983）、交付前小修列 ✅ <code>c3fa4b5</code>（1973）、A9 列寫「重走後收尾者判通過；推送後 2 位獨立稽核改判有條件通過（H10）；已推送 <code>3a89a24</code>」、§5 已推版本加 <code>3a89a24</code>；<code>progress_log.md</code> 加 6 列（H7b、A9 第一次走查、交付前小修、S1、A9 重走、推送）；<code>checkpoint.md</code> 開頭與 6 個欄位（更新時間、狀態、用量、分支、最新程式 commit、全套基線）。<code>decisions_log.md</code> 記下推送與這份修改說明的使用者原話，最後一節記下判定改為「有條件通過」；<code>A9_result.md</code> 開頭與 §13、<code>pending_decisions.md</code> H10、<code>progress_log.md</code> 的 A9 重走列、<code>docs/design/user_choices.md</code>「還沒回答」表的新列都已寫入。</p>
+<p>仍有的落差：</p>
+<ul>
+<li><code>checkpoint.md</code>「工作樹狀態」以下仍是較早的內容（例如「等使用者的事」仍寫 A9 推送前要再問一次、「Codex 從哪裡開始」第 3 點仍寫 A5 實作中）；最新狀態以檔頭「2026-10-16 晚間」一段與上面 6 個欄位為準。</li>
+<li><code>checkpoints/A9_result.md</code> §12（重走與判定）推送前沒有經過獨立審查；推送後補派 2 位獨立稽核，結果與判定修正寫在 §13（見 <a href="#a9-checkpoint2">A9 一節</a>）。</li>
+<li>§13.7 的待辦：使用者確認 H10；試用指南第 9 章補上「指南缺」的 3 處（灰段重新數、補值段看不出來、只留兩位小數的誤判不加註），經審查後隨下一次推送；指南稽核 G9（部署指南要不要補卡值與例外一段）結案；計畫第 296 行、走查清單第 226 行的用語清理；試用指南附錄 B 仍寫「最終判定與理由見 §12」，下次推送一併改指 §13。</li>
+</ul>
+<h3>文件索引工具</h3>
+<p><code>tools/build_docs_index.py</code> 已加「修改說明」分類（<code>GROUPS</code> 多了 <code>changes</code>），文件總覽「依你要做的事開始」多一列指到 <code>changes/summary.html</code>；重跑工具後 <code>docs/changes/</code> 才會出現在文件中心，並自動產生 <code>docs/changes/README.md</code>（和這兩頁同一個 commit）。主代理擇定加分類、不採「像 <code>handoff/</code> 一樣跳過」：這兩頁是給原開發者讀的產品文件，應該從文件中心找得到，改動只在工具加一個分類與一列入口（<code>decisions_log.md</code>「使用者指示（2026-10-16 晚間，推送與給原開發者的修改說明）」）。</p>
+<h3>請原開發者（專案初始人）確認的事</h3>
+<p>開發過程中動到使用者資料或環境的事件，記在 <code>docs/handoff/owner_confirmations.md</code>，每件有「初始人確認」欄（姓名、日期、結論）：</p>
+<ol>
+<li><b>資料管理資料庫的檔頭計數被改</b>（2026-10-14，P1-6 B 收尾）：<code>data/workspace/catalog.sqlite3</code> 檔頭寫入計數 639→640，資料表與內容沒變；使用者決定維持現狀，之後的檢查基準改用新 sha256 <code>db4e8043…7967</code>；檔內附還原步驟。</li>
+<li><b>系統暫存的模型資料夾被寫入假的產線與模型</b>（2026-10-06）：<code>%TEMP%\health_index_demo_models</code> 被審查子代理寫入 <code>registry.json</code> 與一個模型檔，已移到對話暫存區隔離。原本有沒有您的檔查不到（<span class="nv">NOT VERIFIED</span>）；隔離區在暫存區、可能被清掉，請盡快確認是否少了東西、隔離的檔要刪、放回或保留。另外同一天另一個子代理也碰過 <code>data/workspace/catalog.sqlite3</code>，當時的影響範圍沒有完整紀錄（<code>owner_confirmations.md</code> 第 33 行；第 1 件的「原本 sha256」是在那之後記下的基準）。</li>
+<li><b>專案根目錄殘留的 <code>probe.pid</code></b>（2026-10-10）：已移到隔離區，可以直接刪除。</li>
+</ol>
+</section>
+
+<section id="docs-where">
+<h2>13. 文件與交接在哪裡</h2>
+<p><a href="summary.html#docs-where">← 回簡易版</a></p>
+<div class="tablewrap"><table>
+<thead><tr><th>想知道</th><th>看這裡</th></tr></thead>
+<tbody>
+<tr><td>交接起點、批次狀態表</td><td><a href="../handoff/README.md"><code>docs/handoff/README.md</code></a></td></tr>
+<tr><td>目前停在哪裡</td><td><a href="../handoff/checkpoint.md"><code>docs/handoff/checkpoint.md</code></a></td></tr>
+<tr><td>每批一列的進度</td><td><a href="../handoff/progress_log.md"><code>docs/handoff/progress_log.md</code></a></td></tr>
+<tr><td>使用者裁決原文</td><td><a href="../handoff/decisions_log.md"><code>docs/handoff/decisions_log.md</code></a></td></tr>
+<tr><td>問過的選擇、可不可以改</td><td><a href="../design/user_choices.md"><code>docs/design/user_choices.md</code></a></td></tr>
+<tr><td>還在等決定的事</td><td><a href="../handoff/pending_decisions.md"><code>docs/handoff/pending_decisions.md</code></a></td></tr>
+<tr><td>試用優先排程與檢查點</td><td><a href="../handoff/trial_first_plan.md"><code>docs/handoff/trial_first_plan.md</code></a></td></tr>
+<tr><td>P2 之後的路線圖</td><td><a href="../handoff/post_p2_plan.md"><code>docs/handoff/post_p2_plan.md</code></a></td></tr>
+<tr><td>每批的標準流程</td><td><a href="../handoff/batch_protocol.md"><code>docs/handoff/batch_protocol.md</code></a></td></tr>
+<tr><td>施工圖（實作規格）</td><td><a href="../handoff/specs/README.md"><code>docs/handoff/specs/</code></a></td></tr>
+<tr><td>定稿設計</td><td><code>docs/handoff/designs/p0～p3/</code></td></tr>
+<tr><td>檢查點結果</td><td><a href="../handoff/checkpoints/A4_result.md"><code>checkpoints/A4_result.md</code></a>、<a href="../handoff/checkpoints/A9_result.md"><code>checkpoints/A9_result.md</code></a></td></tr>
+<tr><td>每批做了什麼、驗證、已知限制</td><td><a href="../devlog/README.md"><code>docs/devlog/</code></a>（2026-10-07～2026-10-16；P0 的 10-06 commit 寫在 10-07）</td></tr>
+<tr><td>2026-10-06 審查報告（P0～P2 編號出處）</td><td><a href="../handoff/review_report.txt"><code>docs/handoff/review_report.txt</code></a></td></tr>
+<tr><td>Codex 接手準備度</td><td><a href="../handoff/codex_readiness.md"><code>docs/handoff/codex_readiness.md</code></a></td></tr>
+<tr><td>待初始人確認</td><td><a href="../handoff/owner_confirmations.md"><code>docs/handoff/owner_confirmations.md</code></a></td></tr>
+<tr><td>試用指南、詢問單、部署指南</td><td><a href="../guides/restricted_network_trial.md"><code>restricted_network_trial.md</code></a>、<a href="../guides/site_questionnaire.md"><code>site_questionnaire.md</code></a>、<a href="../guides/deploy_guide.md"><code>deploy_guide.md</code></a></td></tr>
+<tr><td>操作手冊</td><td><a href="../operator_manual.html"><code>docs/operator_manual.html</code></a></td></tr>
+<tr><td>試用模擬資料產生程式</td><td><code>docs/handoff/tools/trial_sim/</code></td></tr>
+</tbody></table></div>
+<p class="small muted">連到 .md 檔時，瀏覽器會直接顯示原文。完整清單也可以用 <code>git log --reverse --format='%h %ad %s' --date=short a183377..HEAD</code> 查。</p>
+</section>
+</main>
+</div>
+<footer class="foot"><div class="wrap">依 HEAD <code>3a89a24</code>（2026-10-16）的 git 紀錄、devlog 與交接文件整理；未查證的標 NOT VERIFIED。<a href="summary.html">回簡易版</a></div></footer>
+<script>
+(function(){try{var t=document.getElementById('tocbox');if(t&&window.matchMedia&&window.matchMedia('(max-width: 979px)').matches){t.removeAttribute('open');}}catch(e){}})();
+</script>
+</body>
+</html>
