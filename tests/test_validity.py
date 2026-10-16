@@ -84,7 +84,9 @@ def test_tdq1_stuck_rule_matches_frozen_semantics_and_adapts_to_normal_data():
     # (i) 訓練列雜訊（最長 1）→ 門檻 5；同值 4 筆不標、5 筆第 5 筆起標
     m1 = _model(_pair(_noise(300), 98), PAIR)
     th = validity.thresholds(m1, 2)
-    assert th["columns"]["x"] == {"k": 5, "longest": 1, "not_applicable": False}
+    # 期望值改變（S1，規格 §6）：門檻多存最小單位 quantum（階梯判斷用）；前三鍵不變
+    assert {k: v for k, v in th["columns"]["x"].items() if k != "quantum"} == {"k": 5, "longest": 1, "not_applicable": False}
+    assert isinstance(th["columns"]["x"]["quantum"], float) and th["columns"]["x"]["quantum"] > 0
     X = _noise(40, seed=1)
     X[10:14] = X[10]
     assert _kinds(_flags(_pair(X), PAIR, th), 0, range(40)).count("stuck") == 0
@@ -106,14 +108,16 @@ def test_tdq1_stuck_rule_matches_frozen_semantics_and_adapts_to_normal_data():
         assert got[10 + k - 2] is None and got[10 + k - 1] == "stuck"
     # (iii) 訓練列整欄不變 → 不檢查；之後 1,000 筆同值不標
     th = validity.thresholds(_model(_pair(np.full(200, 7.0), 96), PAIR), 2)
-    assert th["columns"]["x"] == {"k": None, "longest": 200, "not_applicable": True}
+    # 期望值改變（S1）：整欄沒變過 → 沒有最小單位（quantum None：這欄不判階梯）
+    assert th["columns"]["x"] == {"k": None, "longest": 200, "not_applicable": True, "quantum": None}
     assert set(_kinds(_flags(_pair(np.full(1000, 7.0)), PAIR, th), 0, range(1000))) == {None}
     # (iv) 3 筆同值、NaN、3 筆同值（同一個值）→ NaN 斷開，不是卡值；NaN 那格是無效值
     th = validity.thresholds(m1, 2)
     X = np.r_[_noise(5, seed=4), [2.0] * 3, [np.nan], [2.0] * 3, _noise(5, seed=5)]
     got = _kinds(_flags(_pair(X), PAIR, th), 0, range(len(X)))
     assert "stuck" not in got and got[8] == "invalid"
-    # (v) 與 sanity_check 的凍結語意逐列相同（含 NaN）
+    # (v) 與 sanity_check 的凍結語意逐列相同（含 NaN）。_th_one 沒有 quantum → 不判階梯，所以仍與 sanity_check 相同；
+    #     有 quantum 時，階梯刻意不算卡值（S1，使用者 2026-10-16 (b)；T-ST4 守「只會少標」）
     rng = np.random.default_rng(6)
     for _ in range(200):
         x = rng.integers(0, 3, size=60).astype(float)

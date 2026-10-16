@@ -914,6 +914,16 @@ def _quality_rows(q: dict, alarms: list) -> html.Table:
             if it.get("end_reason") != "not_monitored" and it.get("since_exact") and lo is not None and hi is not None:
                 period += f"（{validity.duration_text((hi - lo).total_seconds())}）"
         notes = []
+        if it.get("kind") == "stair":  # S1：取代卡值的三句（說明欄不出現「卡住」）
+            notes.append(validity.stair_note(it))
+            if it.get("end_reason") == "not_monitored":
+                notes.append(validity.stair_not_monitored_note(it.get("replaced_by")))
+            started = _overlapping_alarm(it, alarms)
+            if started is not None:
+                notes.append(validity.stair_alarm_note(t(started)))
+            rows.append(html.Tr([html.Td(it.get("column") or "（全部參數）"), html.Td(validity.KIND_ZH["stair"]),
+                                 html.Td(period), html.Td("；".join(notes))]))
+            continue
         if it.get("kind") == "stuck" and it.get("value") is not None:
             notes.append(f"同一個值 {validity.num(it['value'])}")
         if it.get("end_reason") == "not_monitored":
@@ -922,6 +932,12 @@ def _quality_rows(q: dict, alarms: list) -> html.Table:
         if started is not None:
             notes.append(f"同期間還有沒解除的持續告警（{t(started)} 起），可能是這支儀表卡住前後的值造成的，請先確認儀表再處理"
                          "那件待辦。")
+        n_stair, then = validity.stair_context(it, q["items"], thresholds=q.get("thresholds"),
+                                               sample_seconds=q.get("sample_seconds"))
+        if n_stair > 0:  # S1 D8：卡值完全落在別支儀表的階梯時段裡
+            notes.append(validity.stuck_near_stair_note(n_stair))
+        if then:
+            notes.append(validity.stuck_then_stair_note())
         rows.append(html.Tr([html.Td(it.get("column") or "（全部參數）"), html.Td(validity.KIND_ZH.get(it.get("kind"),
                                                                                                    str(it.get("kind")))),
                              html.Td(period), html.Td("；".join(notes))]))
@@ -985,6 +1001,7 @@ def _threshold_text(q: dict | None) -> list:
                   "從那一筆起不用來評分。建模精靈把正常基準段切成前後兩半時，『建模用的正常資料』只有前半。所有參數同時停住，算資料"
                   "來源凍結。建模用的資料和之後收的資料，小數位數要一樣：建模用全精度、之後收的檔只留 1～2 位小數時，變化慢的儀表會常常"
                   "連續好幾筆相同，被誤判成卡值。各參數目前的門檻：")
+    stair_rule = html.P(validity.STAIR_RULE_TEXT)  # S1
     if not th:
         items = [html.Li("門檻要等自動監控下一次評分才看得到。")]
     else:
@@ -995,17 +1012,22 @@ def _threshold_text(q: dict | None) -> list:
                 items.append(html.Li(f"{col}：建模用的正常資料裡完全沒有變過，無法分辨卡住或本來就不動，不檢查卡值"))
                 continue
             dur = validity.duration_text(float(t["k"]) * float(every)) if every else None
+            unit = ""  # S1：最小單位（舊門檻沒有這個鍵 → 不寫）
+            if "quantum" in t:
+                unit = (f"；最小單位 {validity.num(t['quantum'])}" if t["quantum"] is not None else
+                        f"；{validity.STAIR_NO_QUANTUM}")
             items.append(html.Li(f"{col}：{t['k']} 筆（" + (f"{dur}；" if dur else "")
-                                 + f"建模用的正常資料裡最長停過 {t.get('longest')} 筆）"))
+                                 + f"建模用的正常資料裡最長停過 {t.get('longest')} 筆{unit}）"))
     tail = html.P(f"5 筆與 {m:g} 倍都是暫定值；倍數可在「監控設定 → 判斷規則設定」調大。只看完全相同的數字，所以變化很小但每筆"
                   "不同的值不算卡值。")
-    return [head, html.Ul(items), tail]
+    return [head, stair_rule, html.Ul(items), tail]
 
 
 def quality_section(detail: dict, *, actor=None) -> html.Div:
     """產線頁「儀表問題紀錄」（GAP-R1.1.1.2-a）：讀自動監控寫在線狀態的 quality 摘要（資料流＝最近 30 天的已存分數、
     靜態線＝整份時間線），不在頁面重算；另有等料說明與門檻清單。A8（b1）：最後一個子節「不檢查卡值的例外」（紀錄表、
     新增與解除表單；``detail["exempt"]`` 由 ``line_detail_data`` 讀好，沒有＝不畫）；actor＝目前使用者（UI-G1 帶入）。"""
+    from frontend import workbench as wb  # S1：階梯說明的收合區（三個畫面共用）
     asset = detail.get("asset") or {}
     body = asset.get("monitor_line") or {}
     q = body.get("quality")
@@ -1013,8 +1035,8 @@ def quality_section(detail: dict, *, actor=None) -> html.Div:
     applied = "workspace_view" in detail
     parts: list = []
     if applied and not live:
-        parts.append(html.P("這條線用資料管理套用的版本：因為儀表的值不能用而無法判讀的時段，寫在那份檢查報告裡（資料管理 →"
-                            "「驗證與使用版本」）。", className="pg-help"))
+        parts.append(html.P("這條線用資料管理套用的版本：因為儀表的值不能用而無法判讀的時段、與一格一格的慢慢變化（不算卡值），"
+                            "寫在那份驗證報告裡（資料管理 →「驗證與使用版本」）。", className="pg-help"))
     elif q is None:
         parts.append(html.P("自動監控還沒有評過這條線，儀表問題紀錄要等自動監控評過才有（可以按下方「立即檢查這條線」，或等下"
                             "一輪）。", className="pg-help"))
@@ -1024,9 +1046,15 @@ def quality_section(detail: dict, *, actor=None) -> html.Div:
                             "這份資料沒有因為儀表的值不能用而無法判讀的時段（只檢查目前版本監看的參數）。", className="pg-help"))
     else:
         parts.append(_quality_rows(q, detail.get("alarms") or []))
-        if q.get("more"):
+        if q.get("more_stair"):  # S1：被截掉的紀錄裡有階梯
+            parts.append(html.P(f"另有 {q['more']} 筆紀錄沒有列出（其中 {q['more_stair']} 筆是一格一格的慢慢變化）。",
+                                className="pg-help"))
+        elif q.get("more"):
             parts.append(html.P(f"另有 {q['more']} 筆較早的紀錄沒有列出。", className="pg-help"))
-        parts.append(html.P(_QUALITY_GRAY, className="pg-help"))
+        if any(it.get("kind") != "stair" for it in q["items"]):  # S1：只有階梯紀錄時沒有無法判讀的時段
+            parts.append(html.P(_QUALITY_GRAY, className="pg-help"))
+        if any(it.get("kind") == "stair" for it in q["items"]):
+            parts.append(wb.stair_howto())
     stuck_now = any(it.get("ongoing") and it.get("kind") == "stuck" for it in ((q or {}).get("items") or []))
     parts.append(html.Details([html.Summary("儀表其實正常、被誤判成卡值時怎麼辦"), html.Ol([
         # A8（b1，設計 §3.5-C 第 1 點）：最前面插例外這條出路（原 1、2 往後移）

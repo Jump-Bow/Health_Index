@@ -345,8 +345,15 @@ def report_view(report, role=None):
                       wb.fwer_note(state.get('fwer_rule'), half=False, legacy_enabled=state.get('enabled'),
                                    policy_snapshot=state.get('policy'))])
             for k, state in calibration.items() if state and (role is None or k == role)]
+    # S1：一格一格的階梯（套用的線沒有儀表問題紀錄，在這裡看）；以原模型為主，候選多出的欄補上
+    ref = results.get('reference') or next(iter(results.values()), {})
+    stair = dict(ref.get('stair_inputs') or {})
+    for r in results.values():
+        for col, item in (r.get('stair_inputs') or {}).items():
+            stair.setdefault(col, item)
+    merged = {'stair_inputs': stair, 'points': ref.get('points') or []}
     return html.Div([html.H3(report['title']), diff, html.P(f"報告 {report['id']} · 保存 {wb.shown_time(report['created_at'], seconds=True)} · 固定離線結果", className='pg-help'),
-        *status, *checks_view(report), *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
+        *status, *checks_view(report), *wb.stair_report(merged), *wb.rule_hint(ref, kind='replay'), *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
         table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
             alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
               [('model', '模型'), ('windows', '完整評分窗'), ('alarm', '持續告警窗'), ('excluded', '排除列（不足窗／其他產品等）')]),

@@ -679,6 +679,9 @@ def score_timeline(
                                              + (str(ts_col.iloc[s.start]) if ts_col is not None else "")).encode()
                                             + np.ascontiguousarray(Xw).tobytes()).hexdigest(),
         }
+        st = vsrc.stair_detail(s.start, s.end)  # S1：一格一格的階梯（不算卡值）也記下來；兩種點都寫，有內容才寫
+        if st:
+            pt["stair_inputs"] = st
         if s.status == "unavailable":
             pt.update(spe_mean=None, t2_mean=None, gsi_mean=None, confidence=None,
                       y_observed=False, y_actual_mean=None, y_map_health=None, y_flagged=None,
@@ -973,21 +976,24 @@ def window_detail(
         raise ValueError("invalid window bounds")
     src = FrameSource(frame.iloc[:e0], cols)
     vsrc = None
-    if not stream:  # A7：靜態資料在這一窗之前的資料上做卡值檢查（連續筆數只看之前的列，算到 e0 與整份算的結果相同）
+    if not stream:
+        # A7／S1：靜態資料對整份做卡值檢查。卡值只看之前的列；階梯要看出去那一步，所以用整份，下鑽與時間線同一段判得
+        # 一樣（D6）
         ctx = validity or _validity.default_context()
         th = _validity.thresholds(bundle, ctx["multiplier"])
-        head = frame.iloc[:e0]
-        ts = [str(t) for t in head[TIMESTAMP]] if TIMESTAMP in head.columns else None
-        vf = _validity.flags(head[cols].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx, timestamps=ts)
+        ts = [str(t) for t in frame[TIMESTAMP]] if TIMESTAMP in frame.columns else None
+        vf = _validity.flags(frame[cols].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx, timestamps=ts)
         vsrc = _validity.ValiditySource(src, vf)
     scores, _ = poll_once(bundle, vsrc if vsrc is not None else src, RunnerState(cursor=s0),
                           window=e0 - s0, compute_fwer=compute_fwer)
     score = _replace(scores[0], start=int(start), end=int(end))
+    stair = vsrc.stair_detail(s0, e0) if vsrc is not None else {}  # S1：有內容才放
     if score.status == "unavailable":
         if vsrc is None:
             return _unavailable_detail("資料缺漏或非有限值")
         d = vsrc.detail(s0, e0)
-        return {**_unavailable_detail(_validity.drill_text(d, n_columns=len(cols))), "invalid_inputs": d}
+        return {**_unavailable_detail(_validity.drill_text(d, n_columns=len(cols))), "invalid_inputs": d,
+                **({"stair_inputs": stair} if stair else {})}
     hi = bundle.health
     m = hi.mspc_
     t2, spe, gsi = m.t2(X), m.spe(X), m.gsi(X)
@@ -1068,6 +1074,8 @@ def window_detail(
     detail["as_of_cursor"] = as_of_cursor if as_of_cursor is not None else int(end)
     detail["as_of_time"] = str(as_of_time) if as_of_time is not None else None
     detail["reassessment"] = as_of_time is not None or (as_of_cursor is not None and as_of_cursor > int(end))
+    if stair:
+        detail["stair_inputs"] = stair
     return detail
 
 
@@ -1775,9 +1783,9 @@ def _current_window_detail(b, frame, w: int, stop_gap_minutes: float,
     ctx = validity or _validity.default_context()
     th = _validity.thresholds(b, ctx["multiplier"])
     cols = list(b.x_columns)
-    ts = [str(t) for t in frame[TIMESTAMP].iloc[:end]] if TIMESTAMP in frame.columns else None
-    vf = _validity.flags(frame[cols].iloc[:end].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx,
-                         timestamps=ts)
+    # S1：與時間線、下鑽同樣對整份算（階梯要看出去那一步；D6）
+    ts = [str(t) for t in frame[TIMESTAMP]] if TIMESTAMP in frame.columns else None
+    vf = _validity.flags(frame[cols].to_numpy(dtype=float), columns=cols, thresholds=th, ctx=ctx, timestamps=ts)
     src = _validity.ValiditySource(FrameSource(frame.iloc[:end], b.x_columns), vf)
 
     def run(first):

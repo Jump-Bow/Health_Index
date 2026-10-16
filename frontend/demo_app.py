@@ -27,7 +27,7 @@ from dash import ALL, MATCH, Dash, Input, Output, State, ctx, dcc, html, no_upda
 from dash.exceptions import MissingCallbackContextException
 from flask import send_file
 
-from health_index.deploy import catalog, demo, policy, storage
+from health_index.deploy import catalog, demo, policy, storage, validity
 from health_index.deploy import workspace_datasets as _wsd
 from health_index.deploy.assets import AssetStore, RollbackStale, rollback_target
 from health_index.deploy.episodes import has_values
@@ -2848,8 +2848,12 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
         return wb.notice(wb.FAULTS_TITLE, wb.faults_text(exc), "warning")
     except Exception as e:
         return html.Span(f"❌ 詳細指標載入失敗：{e}", style={"color": _BAD})
+    # S1：這一段有一格一格慢慢變的儀表（不算卡值）→ 最前面寫一句（無法判讀時加在「無法判斷」後面）
+    stair = (html.P(validity.stair_drill_text(d["stair_inputs"]), className="pg-help")
+             if d.get("stair_inputs") else None)
     if d.get("status") == "unavailable":
-        return html.Span("無法判斷：" + d["verdict"]["reason"], style={"color": "#777"})
+        out = html.Span("無法判斷：" + d["verdict"]["reason"], style={"color": "#777"})
+        return html.Div([out, stair]) if stair is not None else out
     mspc, pv = d["mspc"], (d["fwer_pvalues"] or {})
     rows = [html.Tr([html.Td(d["layers"][k]["name"]), html.Td(k),
                      html.Td("⚠" if d["layers"][k]["unhealthy"] else "✅"), html.Td(str(pv.get(k, "—"))),
@@ -2885,6 +2889,7 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
         unit = wb.declared_unit(data_name, direction.get("data_column"))
         dline = wb.direction_line(direction, unit)
         return _card([
+            stair,
             html.H5(f"{bundle.get('display_name') or name} · {span or '點選的'}這一段", style={"margin": "0 0 8px"}),
             wb.notice(label, sop, tone),
             html.Div(f"製程參數：{'已觸發' if d['alarm'] else '未觸發'}；適用域可信度 {d['confidence']}（低值須先確認外推風險）"),
@@ -2898,6 +2903,7 @@ def _detail(click, role, bundle, name, window, pts=None, run=_UNCHECKED):
                      style={"color": "#888", "fontSize": "12px", "marginTop": "6px"}),
         ])
     return _card([
+        stair,
         html.H5(identity + " · " + label, style={"margin": "0 0 8px"}),
         wb.notice(label, sop, tone),
         html.Div([html.Span("製程 X 判讀：" + v.get("label", ""), style={"fontWeight": 500}), html.Span("　" + v.get("reason", "")),

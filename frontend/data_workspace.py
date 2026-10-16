@@ -676,7 +676,8 @@ def report_view(report):
             ('可評時間窗', result['valid_windows']), ('X 觸發窗', result['raw_alarm_windows']),
             ('持續觸發窗', result['persisted_alarm_windows']), ('未納入列數', result['excluded_rows']))], className='pg-metrics'),
         wb.notice('品質未判定', '這份報告只檢查 X；Y、Ŷ、G1／G2／G3 尚未評估。零觸發不代表產品合格。', 'unknown'),
-        *invalid_view(result, zone), interrupted_notice(result),
+        *invalid_view(result, zone), *wb.stair_report(result), *wb.rule_hint(result, kind='snapshot'),
+        interrupted_notice(result),
         wb.segment_rule_note(result, line_name=model.get('display_name')),
         # 13a UI-G4b（§3.1）：有觸發才加指路句；圖加 pattern id（點圖帶入 dm-window）
         html.P(WINDOW_GUIDE.format(n=result['raw_alarm_windows'], m=result['persisted_alarm_windows']), className='pg-help')

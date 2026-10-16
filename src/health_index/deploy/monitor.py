@@ -323,7 +323,10 @@ def _epoch_note(reason: str, changes: list[dict], at: str, *, opening: bool = Fa
                 tail = ("。之前已評過的段不重算" if live else
                         "，已重新評分；之前已判過的時段維持原待辦，不回溯開新案")
             elif ch.get("from_rule") != ch.get("to_rule"):
-                head = f"系統更新：卡值檢查規則改版（{ch.get('from_rule')}→{ch.get('to_rule')}，卡值倍數 {to:g}）"
+                note = validity.RULE_NOTES.get(str(ch.get("to_rule")))  # S1：白話寫改了什麼（沒有說明的版本照原字）
+                head = (f"系統更新：卡值檢查規則改版（{note}；{ch.get('from_rule')}→{ch.get('to_rule')}，卡值倍數 {to:g}）"
+                        if note else
+                        f"系統更新：卡值檢查規則改版（{ch.get('from_rule')}→{ch.get('to_rule')}，卡值倍數 {to:g}）")
                 tail = ("。之前已評過的段不重算" if live else
                         "，已重新評分；之前評過分的時段維持原待辦；之前無法判讀、這次評得到的時段若持續異常，會補開待辦")
             else:
@@ -1468,6 +1471,9 @@ def _window_body(bundle: Any, s: Any, tail: TailSeg, columns: list[str], *, stre
                 data_product=str(part["grade_label"].iloc[0]) if len(part) else None)
     if s.status == "not_applicable":
         return body
+    st = vsrc.stair_detail(s.start, s.end) if vsrc is not None else {}  # S1：階梯（不算卡值）；兩種段都寫，有內容才寫
+    if st:
+        body["stair_inputs"] = st
     X = part[columns].to_numpy(dtype=float)
     if s.status == "unavailable":
         if "nonfinite_input" in (s.reasons or []):

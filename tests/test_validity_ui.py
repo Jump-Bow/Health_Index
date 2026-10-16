@@ -289,3 +289,156 @@ def test_tdq18_old_static_case_on_a_stuck_window_still_shows_what_was_saved(line
     top = [str(c) for c, _s in (it.get("top_contributors") or [])][:1]
     assert top and top[0] in text  # 一起偏的參數用待辦存的那一份（這次的排行是空的）
     assert "無法載入" not in text
+
+
+# ---------------------------------------------------------------- S1 T-ST7（一格一格的慢慢變化：畫面說明）
+
+def _stair_item(col="TI205", **kw):
+    it = {"column": col, "kind": "stair", "since_ts": SINCE, "since_exact": True, "since_row": 359,
+          "end_ts": "2026-09-11T13:00:00+00:00", "ongoing": False, "value": None, "rows": 30, "end_reason": None,
+          "replaced_by": None, "quantum": 0.01}
+    it.update(kw)
+    return it
+
+
+def _row_cells(sec, col):
+    rows = [c for c in _walk(sec) if type(c).__name__ == "Tr" and c.children and _text(c.children[0]) == col]
+    return [[_text(td) for td in r.children] for r in rows]
+
+
+def _stair_snapshot(rule=None):
+    """真的跑 score_snapshot：FEED、TEMP 在第 100～219 列直線補值（兩端差 0.03、兩位小數 → 樓梯），PRES 同一段兩端四捨五入
+    後相同（平的，照判卡值）；LEVEL 是沒補值的真實資料（三支同時不動會被整列規則判成資料來源凍結，S1 不改那條規則）。
+    建模資料也只留兩位小數（最小單位才是 0.01）。"""
+    import pandas as pd
+
+    from p011_fixtures import UNITS, fx3_clean
+    cols = [*FX3, "LEVEL"]
+    rng = np.random.default_rng(12)
+    x = np.c_[np.round(fx3_clean(), 2), np.round(70 + rng.normal(size=300), 2)]
+    b = build_bundle("A", HealthIndex().fit(x[:200]), cols, golden=x[:200], created_at="t", window=20, compute_fwer=False)
+    v = np.c_[np.round(fx3_clean()[::-1], 2), np.round(70 + rng.normal(size=300), 2)]
+    for j, (lo, hi) in enumerate(((9.97, 10.0), (49.97, 50.0))):
+        v[99, j], v[220, j] = lo, hi
+        v[100:220, j] = np.round(np.interp(np.arange(100, 220), [99, 220], [lo, hi]), 2)
+    v[99:221, 2] = 3.0
+    v[98, 2], v[221, 2] = 2.5, 3.5
+    frame = pd.DataFrame({"時間": pd.date_range("2026-09-01 08:00", periods=len(v), freq="min").strftime("%Y-%m-%d %H:%M:%S"),
+                          **{c: v[:, j] for j, c in enumerate(cols)}, "產品": "A", "機台": "R-101"})
+    units = {**UNITS, "LEVEL": "%"}
+    mapping = fx3_spec(features=cols, units=units)
+    data, _ = normalize_frame(frame, mapping)
+    res = score_snapshot(b, data, mapping, fx3_declaration(feature_map={c: c for c in cols}, model_units=units),
+                         stop_gap_minutes=30)
+    if rule is not None:
+        res["settings"]["validity"]["rule"] = rule
+    return res
+
+
+def _snapshot_report(result):
+    return dict(id="r", created_at="2026-10-16T10:00:00+08:00", title="T", limitations="X only",
+                snapshot=dict(id="s1", mapping=dict(timezone="Asia/Taipei"),
+                              summary=dict(start="2026-09-01T00:00:00+00:00", end="2026-09-01T05:00:00+00:00")),
+                model=dict(id="m", version=1, display_name="L", sha256="h"),
+                declaration=dict(machine="R-101", product="A", actor="e", note="n"), result=result)
+
+
+def test_tst7_screens_say_what_the_staircase_is_and_what_to_do(line, monkeypatch):
+    """T-ST7 WHY（使用者 2026-10-16：「頁面上要有顯示說明當下判斷到這種情況，這人員才知道什麼問題，以及如何用資料往下
+    做」）：判斷到階梯時，產線頁、檢查報告、驗證報告、下鑽都要寫出是什麼問題、為什麼不算卡值、資料接下來怎麼做；套用的
+    線沒有儀表問題紀錄，要在驗證報告看到。字句被刪、接線漏掉、或把階梯說成卡住時要紅（Rule 9）。"""
+    import time
+
+    from dash import html as _html
+
+    from frontend import replay_workspace as frw
+    alarm = {"kind": "process", "status": "open", "episode": {"start_ts": "2026-09-11T12:00:00+00:00",
+                                                             "last_seen_ts": "2026-09-11T20:00:00+00:00",
+                                                             "cleared_ts": None}}
+    # (a) 只有階梯紀錄：問題欄、說明欄（取代卡值的句子，不出現「卡住」「卡著」）、收合區預設打開、沒有「無法判讀」那句
+    for kw, alarms, extra in (({}, [], None), ({}, [alarm], "alarm"),
+                              ({"end_reason": "not_monitored", "replaced_by": "v2"}, [], "nm")):
+        it = _stair_item(**kw)
+        sec = _section(_quality([it]), alarms=alarms)
+        [cells] = _row_cells(sec, "TI205")
+        assert cells[1] == validity.KIND_ZH["stair"] and cells[3].startswith(validity.stair_note(it))
+        assert "卡住" not in cells[3] and "卡著" not in cells[3]
+        if extra == "alarm":
+            assert validity.stair_alarm_note(wb.shown_time(alarm["episode"]["start_ts"])) in cells[3]
+        if extra == "nm":
+            assert validity.stair_not_monitored_note("v2") in cells[3]
+        [how] = _details(sec, validity.STAIR_HOWTO_TITLE)
+        assert how.open is True and validity.STAIR_WHAT in _all_text(how)
+        [ol] = [c for c in _walk(how) if type(c).__name__ == "Ol"]
+        assert [_text(li) for li in ol.children] == list(validity.STAIR_STEPS) and len(ol.children) == 5
+        assert fleet._QUALITY_GRAY not in _all_text(sec)
+    # (b) 卡值完全落在兩筆別支階梯的時段裡 → 加註（n 不含自己）；長卡值只和一小段階梯部分重疊 → 不加；同一支卡值後緊接
+    #     著自己的階梯 → 加「緊接著」那句
+    stuck = _item(column="PI310", ongoing=False, since_ts="2026-09-11T11:10:00+00:00", end_ts="2026-09-11T12:50:00+00:00")
+    stairs = [_stair_item("TI205", since_ts="2026-09-11T11:00:00+00:00", end_ts="2026-09-11T13:00:00+00:00"),
+              _stair_item("FI503", since_ts="2026-09-11T11:05:00+00:00", end_ts="2026-09-11T12:55:00+00:00")]
+    sec = _section(_quality([stuck, *stairs]))
+    [cells] = _row_cells(sec, "PI310")
+    assert validity.stuck_near_stair_note(2) in cells[3] and fleet._QUALITY_GRAY in _all_text(sec)
+    long_stuck = _item(column="PI310", ongoing=False, since_ts="2026-09-09T00:00:00+00:00",
+                       end_ts="2026-09-12T00:00:00+00:00")
+    [cells] = _row_cells(_section(_quality([long_stuck, stairs[0]])), "PI310")
+    assert "也可能是補值" not in cells[3]
+    own = _stair_item("PI310", since_ts="2026-09-11T12:51:00+00:00", end_ts="2026-09-11T14:00:00+00:00")
+    rows = _row_cells(_section(_quality([stuck, own])), "PI310")
+    assert any(validity.stuck_then_stair_note() in r[3] for r in rows)
+    # 自己那支的階梯紀錄不算「別支」（只有自己時不加「也可能是補值」）
+    overlap = _stair_item("PI310", since_ts="2026-09-11T12:40:00+00:00", end_ts="2026-09-11T14:00:00+00:00")
+    rows = _row_cells(_section(_quality([stuck, overlap])), "PI310")
+    assert rows and not any("也可能是補值" in r[3] for r in rows)
+    assert not any(validity.stuck_then_stair_note() in r[3] for r in _row_cells(_section(_quality([stuck])), "PI310"))
+    # (c) 卡值怎麼判斷：有規則說明；有最小單位寫出來；舊門檻沒有這個鍵 → 不寫、不出錯
+    q = _quality([_item()])
+    q["thresholds"]["columns"]["PI310"]["quantum"] = 0.010000000000005116
+    text = _all_text(_html.Div(fleet._threshold_text(q)))
+    assert validity.STAIR_RULE_TEXT in text and "最長停過 92 筆；最小單位 0.01）" in text
+    assert "最小單位" not in _all_text(_html.Div(fleet._threshold_text(_quality([_item()])))).replace(
+        validity.STAIR_RULE_TEXT, "")
+    # (d) 檢查報告（經 report_view 畫出來）：提醒框、兩支欄名、收合區；平的那支卡值完全落在補值時段裡 → 點名；舊規則提醒
+    res = _stair_snapshot()
+    assert set(res["stair_inputs"]) == {"FEED", "TEMP"}
+    assert validity.stuck_beside_stair(res["points"]) == {"PRES": 2}
+    text = _all_text(fdw.report_view(_snapshot_report(res)))
+    assert "有儀表一格一格慢慢變（這幾支不算卡值，照常用來評分）" in text and "FEED（首次" in text and "TEMP（首次" in text
+    assert validity.STAIR_HOWTO_TITLE in text and validity.stuck_near_stair_note(2, columns=["PRES"]) in text
+    assert "這份報告用舊版卡值規則算的" not in text
+    old = _all_text(fdw.report_view(_snapshot_report(_stair_snapshot(rule="stuck_v1"))))
+    assert "這份報告用舊版卡值規則算的" in old and "「用原模型檢查」" in old
+    # (e) 驗證報告（套用的線看這裡）：同一份結果當原模型
+    report = dict(id="v", title="驗證", created_at="2026-10-16T10:00:00+08:00", results={"reference": res},
+                  artifacts={"reference": {"id": "m", "sha256": "h"}}, independence={})
+    text = _all_text(frw.report_view(report))
+    assert "有儀表一格一格慢慢變（這幾支不算卡值，照常用來評分）" in text and validity.STAIR_HOWTO_TITLE in text
+    text = _all_text(frw.report_view({**report, "results": {"reference": _stair_snapshot(rule="stuck_v1")}}))
+    assert "這份報告用舊版卡值規則算的" in text and "「驗證與使用版本」重新驗證" in text
+    # (f) 意圖斷言：兩種成因、不講死、教人用資料確認、不把它叫成卡住
+    note = validity.stair_note({"quantum": 0.5})
+    assert "不當成卡值" in note and "補" in note and "製程" in note and "（每格 0.5）" in note
+    assert not validity.STAIR_WHAT.startswith("這不是") and "分不出來" in validity.STAIR_WHAT
+    steps = "".join(validity.STAIR_STEPS)
+    assert all(s in steps for s in ("原始紀錄", "留空白", "重建基準", "儀電")) and "整條線為什麼變灰" not in steps
+    assert "卡住" not in validity.KIND_ZH["stair"]
+    # (g) 下鑽：有 stair_inputs 的段，最上面寫一句（無法判讀時加在「無法判斷」後面）；沒有就不寫
+    _point_ui(monkeypatch, line.reg, line.md, line.inc, line.ws)
+    bundle = fleet.line_bundle(line.reg, line.md, line.ws, line.pid)
+    s, e = line.it["window"]
+    pts = [{"start": s, "end": e, "ts": "2026-01-01 21:00:00", "evaluated_at": "2026-01-01 21:59:00"}]
+    click = {"points": [{"x": "2026-01-01 21:00:00", "customdata": [None, None, None, None, s, e - s]}]}
+    run = {"key": wb.run_key(bundle), "at": time.time()}
+    st = {"TI101": {"rows": 30, "quantum": 0.01}}
+    real = demo.window_detail
+    want = validity.stair_drill_text(st)
+    monkeypatch.setattr(demo, "window_detail", lambda *a, **k: {**real(*a, **k), "stair_inputs": st})
+    for role in ("operator", "engineer"):
+        assert _text(ui._detail(click, role, bundle, "synthetic", 60, pts, run)).startswith(want), role
+    monkeypatch.setattr(demo, "window_detail", lambda *a, **k: {"status": "unavailable", "stair_inputs": st,
+                                                                 "verdict": {"reason": "PRES 卡值 30 筆"}})
+    out = _text(ui._detail(click, "operator", bundle, "synthetic", 60, pts, run))
+    assert out.startswith("無法判斷：PRES 卡值 30 筆") and want in out
+    monkeypatch.setattr(demo, "window_detail", real)
+    assert want not in _text(ui._detail(click, "operator", bundle, "synthetic", 60, pts, run))

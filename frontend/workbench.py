@@ -428,6 +428,45 @@ def shown_time(value, *, seconds=False):
     return t.tz_convert("Asia/Taipei").strftime(fmt) + "（台灣時間）"
 
 
+# ---------- S1：一格一格的慢慢變化（階梯，不算卡值）——產線頁、檢查報告、驗證報告共用（字句全在 validity）----------
+
+def stair_howto():
+    """「是什麼問題、資料要怎麼處理」收合區（預設打開：有這種紀錄時人員要先看到怎麼確認）。"""
+    return html.Details([html.Summary(validity.STAIR_HOWTO_TITLE), html.P(validity.STAIR_WHAT, className="pg-help"),
+                         html.Ol([html.Li(t) for t in validity.STAIR_STEPS])], open=True, className="pg-optional-tools")
+
+
+def stair_report(result):
+    """檢查報告／驗證報告的提醒框＋收合區；``result['stair_inputs']`` 沒有 → ``[]``（舊報告、乾淨資料不變）。"""
+    st = (result or {}).get("stair_inputs")
+    if not st:
+        return []
+    names = list(st)
+    shown = "、".join(f"{c}（首次 {shown_time(st[c].get('first_ts'))}、最後到 {shown_time(st[c].get('last_ts'))}，"
+                     f"共 {st[c].get('windows')} 個時段）" for c in names[:5]) + (f" 等 {len(names)} 支" if len(names) > 5 else "")
+    text = [html.P(shown + "：同一個值重複後只往同一個方向一格一格變，多半是匯出時把缺資料的時段用直線補起來又四捨五入，也可能是"
+                   "製程很慢地往同一個方向變。這幾支的值照常用來評分（同一時段若有別支儀表卡值，那個時段仍無法判讀）。")]
+    m = validity.stuck_beside_stair((result or {}).get("points") or [])
+    if m:  # D8：卡值完全落在補值時段裡的那幾支也點名
+        text.append(html.P(validity.stuck_near_stair_note(max(m.values()), columns=sorted(m))))
+    return [notice("有儀表一格一格慢慢變（這幾支不算卡值，照常用來評分）", text, "info"), stair_howto()]
+
+
+def rule_hint(result, *, kind):
+    """已存的報告是用舊版卡值規則算的 → 提醒重新檢查／驗證（報告不重算；S1 D7）。"""
+    old = (((result or {}).get("settings") or {}).get("validity") or {}).get("rule")
+    if not old or old == validity.RULE:
+        return []
+    now = f"{validity.RULE}（{validity.RULE_NOTES.get(validity.RULE, '')}）"
+    if kind == "snapshot":
+        text = (f"這份報告是用卡值規則 {old} 算的；目前是 {now}。要用新規則，請用「用原模型檢查」重新檢查這份資料"
+                "（舊報告保留不變）。")
+    else:
+        text = (f"這份驗證報告是用卡值規則 {old} 算的；目前是 {now}。按過「套用」的線會一直沿用這份報告的判斷；要用新規則，"
+                "請到資料管理「驗證與使用版本」重新驗證（舊報告保留不變）。")
+    return [notice("這份報告用舊版卡值規則算的", text, "warning")]
+
+
 def incident_time(item, value, *, seconds=False):
     """待辦上的資料時間（P1-M3，批次 2 留下的 (b)）：期間是沒有時差的資料（``naive_time``）時，存檔的 UTC 換回原本
     的寫法、標「資料未標時區」——與首頁一致，不得標成台灣時間（P0 收尾 shown_time 規則：不猜）。"""

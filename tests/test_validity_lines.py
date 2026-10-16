@@ -29,6 +29,7 @@ from health_index.deploy import demo, monitor, policy, replay_workspace as rw_mo
 from health_index.deploy import workspace_datasets as wsd
 from health_index.deploy.bundle import build_bundle
 from health_index.deploy.data_workspace import normalize_frame, score_snapshot
+from health_index.deploy.episodes import timeline_points
 from health_index.deploy.ingest import SourceCatalog
 from health_index.deploy.runner import run_replay
 from health_index.deploy.sources import FrameSource, segment_ids
@@ -344,6 +345,109 @@ def test_tdq5_monitor_timeline_and_data_workspace_flag_the_same_windows(tmp_path
     assert first["status"] == "unavailable" and _kinds(first["invalid_inputs"]) == {"PI201": "stuck"}
     assert (same["status"], _kinds(same.get("invalid_inputs"))) == (first["status"], _kinds(first["invalid_inputs"]))
     assert alone["points"][0]["timestamp"] == first["timestamp"] and alone["points"][0]["status"] != "unavailable"
+
+
+def _csv2(minutes, pi=None) -> str:
+    """兩位小數的資料流（S1）：``pi``＝{分鐘: PI201 的值}（直線補值的列）。"""
+    pi = pi or {}
+    lines = ["time,TI101,PI201"]
+    for i in minutes:
+        ti, p = _BASE[i]
+        t = (T0 + pd.Timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M")
+        lines.append(f"{t},{ti:.2f},{pi.get(i, p):.2f}")
+    return "\n".join(lines) + "\n"
+
+
+def test_tdq5_s1_staircase_is_scored_alike_everywhere(tmp_path, monkeypatch):
+    """T-DQ5 補（S1 D6）WHY：同一段資料各處要判得一樣——直線補值的樓梯在自動監控、一次回播、資料管理三處都照常評分、
+    指名同一支；下鑽不能和時間線矛盾（下鑽截在窗尾就看不到「出去那一步」，時間線有分數、下鑽卻說卡值）；首頁目前段也
+    一樣；儀表問題紀錄要真的出現。建模資料與評分資料都只留兩位小數（最小單位才會是 0.01）。"""
+    from types import SimpleNamespace
+
+    env = _env(tmp_path, monkeypatch)
+    line = _line(env, "A 線", model=None)
+    G = np.round(_BASE[3000:3300], 2)
+    b = build_bundle("A", HealthIndex().fit(G), FEATURES, golden=G, created_at="s1", window=W, compute_fwer=False)
+    path = str(Path(env.models) / "s1.joblib")
+    bundle_mod.save(b, path)
+    AssetStore(env.reg).record_build(line.p["id"], path="s1.joblib", dataset="synthetic", golden_range=(3000, 3300),
+                                     fingerprint_hi=b.fingerprint_hi, at="2026-01-01T00:00:00+08:00")
+    assert validity.thresholds(b, 2)["columns"]["PI201"]["quantum"] is not None
+    a = round(float(_BASE[99, 1]), 2)
+    stair = {i: v for i, v in zip(range(100, 220), np.round(np.interp(np.arange(100, 220), [99, 220], [a, a + 0.03]), 2))}
+    stair[99], stair[220] = a, a + 0.03
+    minutes = list(range(0, 300))
+    text = _csv2(minutes, stair)
+    _write(line.folder, text)  # 一輪收齊（含樓梯之後的列）
+    assert _run(env).exit_code == 0
+    stored = _stored(env, line)
+    in_stair = [s for s in stored if s["start"] < 220 and s["end"] > 100]
+    assert in_stair and all(s["status"] != "unavailable" for s in in_stair)
+    assert any(set(s.get("stair_inputs") or {}) == {"PI201"} for s in in_stair)
+    # 一次回播（同一個 flags 整份算）：每段的狀態與 stair_inputs 的欄相同
+    frame = SourceCatalog(env.data).stream(line.binding["stream_id"], FEATURES).frame()
+    segs = segment_ids(frame, stop_gap_minutes=30, sample_seconds=60, applicable=applicable_mask(frame, None))
+    vf = validity.flags(frame[FEATURES].to_numpy(dtype=float), columns=FEATURES, thresholds=validity.thresholds(b, 2),
+                        ctx=validity.default_context())
+    vsrc = validity.ValiditySource(FrameSource(frame, FEATURES), vf)
+    once = run_replay(b, vsrc, window=W, segments=segs)
+    assert [(s["start"], s["status"], sorted(s.get("stair_inputs") or {})) for s in stored] == \
+           [(s.start, s.status, sorted(vsrc.stair_detail(s.start, s.end))) for s in once]
+    # 線狀態的儀表問題紀錄有一筆階梯
+    items = _line_body(env, line)["quality"]["items"]
+    assert [(i["column"], i["kind"]) for i in items] == [("PI201", "stair")]
+    # 資料管理整份評：同一段同狀態、同一支
+    res = score_snapshot(b, _ws_data(text), _WS_MAPPING, _decl(), stop_gap_minutes=30)
+    by_ts = {s["start_ts"]: s for s in stored}
+    for p in res["points"]:
+        s = by_ts[pd.Timestamp(p["timestamp"]).tz_convert("UTC").isoformat()]
+        assert (p["status"], sorted(p.get("stair_inputs") or {})) == (s["status"], sorted(s.get("stair_inputs") or {}))
+    assert set(res["stair_inputs"]) == {"PI201"}
+    # 靜態下鑽：樓梯所在的每一段都評得到分、狀態與時間線那段相同、有 stair_inputs
+    monkeypatch.setattr(demo.registry, "build", lambda name, **kw: (SimpleNamespace(frame=frame), None))
+    # 時間線（demo.score_timeline：靜態線自動監控與產線頁用的那一支）——驗證者 V1 變異：拿掉 score_timeline 寫
+    # stair_inputs 的那一段，原本所有測試仍綠（上面的「一次回播」是測試自己組的 run_replay，沒經過 score_timeline）。
+    # 沒接的話靜態線的產線頁就不會出現「一格一格的慢慢變化」那一列（使用者 2026-10-16：判斷到就要在頁面說明）。
+    tl = demo.score_timeline(path, "fixture", stop_gap_minutes=30, validity=validity.default_context())
+    tl_pts = {p["start"]: p for p in tl["points"]}
+    assert set(tl_pts) == {s["start"] for s in stored if s["status"] != "not_applicable"}
+    for s in stored:
+        if s["status"] == "not_applicable":
+            continue
+        p = tl_pts[s["start"]]
+        assert (p["status"], sorted(p.get("stair_inputs") or {})) == (s["status"], sorted(s.get("stair_inputs") or {}))
+    assert any(set(p.get("stair_inputs") or {}) == {"PI201"} for p in tl["points"])
+    assert [(i["column"], i["kind"]) for i in validity.episodes(timeline_points(tl))["items"]] == [("PI201", "stair")]
+    # 靜態線（沒綁資料來源、有現役模型）走自動監控：產線頁的儀表問題紀錄也有這一筆階梯
+    ps = demo.create_process(env.reg, display_name="B 線", dataset="synthetic", at="2026-01-01T00:00:00+08:00")
+    AssetStore(env.reg).record_build(ps["id"], path="s1.joblib", dataset="synthetic", golden_range=(3000, 3300),
+                                     fingerprint_hi=b.fingerprint_hi, at="2026-01-01T00:00:00+08:00")
+    assert _run(env).exit_code == 0
+    static = _line_body(env, SimpleNamespace(key=monitor.line_key(policy.line_ref(ps))))
+    assert static["mode"] == "static"
+    assert [(i["column"], i["kind"]) for i in static["quality"]["items"]] == [("PI201", "stair")]
+    for s in in_stair:
+        d = demo.window_detail(path, "fixture", s["start"], s["end"], validity=validity.default_context())
+        # 下鑽只評這一段（沒有前段的連續計數）：比單段是否超標，不比含持續計數的狀態字
+        assert d["status"] != "unavailable" and d["alarm"] == s["raw_alarm"], s["start"]
+        assert sorted(d.get("stair_inputs") or {}) == sorted(s.get("stair_inputs") or {}), s["start"]
+    # 首頁目前段：最後一個完整窗停在樓梯中間（下一階的第一列只在湊不滿一窗的尾端）——與同一份資料的時間線判得一樣
+    pi = frame["PI201"].to_numpy()
+    # 第二階的出去那一步（第二階前面那階是從真實資料進來的，不是夾在中間：只看得到窗尾時第二階會被判卡值）
+    nxt = next(i for i in range(130, 220) if pi[i] != pi[i - 1])
+    part = frame.iloc[:nxt + 1].reset_index(drop=True)
+    end = (len(part) // W) * W
+    vf_p = validity.flags(part[FEATURES].to_numpy(dtype=float), columns=FEATURES, thresholds=validity.thresholds(b, 2),
+                          ctx=validity.default_context())
+    assert vf_p.stair_detail(end - W, end)  # 這一窗真的有階梯格子（截在窗尾算時就會是卡值）
+    head = validity.flags(part[FEATURES].to_numpy(dtype=float)[:end], columns=FEATURES,
+                          thresholds=validity.thresholds(b, 2), ctx=validity.default_context())
+    assert head.detail(end - W, end).get("PI201", {}).get("kind") == "stuck"
+    cur, det = demo._current_window_detail(b, part, W, 30.0)
+    segs_p = segment_ids(part, stop_gap_minutes=30, sample_seconds=60, applicable=applicable_mask(part, None))
+    tl = {s.start: s for s in run_replay(b, validity.ValiditySource(FrameSource(part, FEATURES), vf_p), window=W,
+                                         segments=segs_p)}
+    assert cur.start == end - W and cur.status == tl[end - W].status != "unavailable" and det == {}
 
 
 

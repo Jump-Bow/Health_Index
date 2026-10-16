@@ -1014,6 +1014,11 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
                                                                           'since_row', 'value')})
                 if found:
                     point['invalid_inputs'] = found
+            wrows = rows[score.start:score.end]  # S1：一格一格的階梯（不算卡值）；與明細同條件（列連續），兩種時段都寫
+            if len(wrows) and int(wrows[-1]) - int(wrows[0]) + 1 == len(wrows):
+                st = vf.stair_detail(int(wrows[0]), int(wrows[-1]) + 1)
+                if st:
+                    point['stair_inputs'] = st
             points.append(point)
     valid = [p for p in points if p['raw_alarm'] is not None]
     raw = sum(bool(p['raw_alarm']) for p in valid)
@@ -1037,6 +1042,15 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
                 agg['kinds'][kind] = agg['kinds'].get(kind, 0) + int(n)
     if invalid:
         result['invalid_inputs'] = invalid
+    stair = {}  # S1：依參數彙總一格一格的階梯（只在有內容時加；舊報告、乾淨資料不變）
+    for p in points:
+        for column, item in (p.get('stair_inputs') or {}).items():
+            agg = stair.setdefault(column, dict(windows=0, rows=0, first_ts=p['timestamp'], last_ts=p['end_timestamp']))
+            agg['windows'] += 1
+            agg['rows'] += item['rows']
+            agg['last_ts'] = p['end_timestamp']
+    if stair:
+        result['stair_inputs'] = stair
     n_quality = sum(1 for p in points if any((item or {}).get('kind') in validity_mod.QUALITY_KINDS
                                              for item in (p.get('invalid_inputs') or {}).values()))
     if n_quality:  # A7：卡值而無法判讀的時段比例（只在有時加；舊報告與乾淨資料的結果不變）
