@@ -2750,15 +2750,16 @@ def _run_view(screen, bundle, name, window, last=None):
     if screen not in wb.LINE_SCREENS:
         return (no_update,) * 5
     key = wb.run_key(bundle)
-    now = _dt.datetime.now()
     if isinstance(last, dict) and last.get("key") == key and \
-            now.timestamp() - float(last.get("at") or 0) < _RUN_FRESH_SECONDS:
+            _dt.datetime.now().timestamp() - float(last.get("at") or 0) < _RUN_FRESH_SECONDS:
         return (no_update,) * 5
     status, fig, ymap, pts = _run(screen, bundle, name, window)
+    # A9 H2：5 分鐘從**算完**起算（原本從開始算起算：第一次算超過 5 分鐘時，畫出來就已過期，點回一定整頁重算）
+    done = _dt.datetime.now()
     head = [_run_version_title(bundle) if bundle else None,
-            html.Div(f"這份結果算於 {now.strftime('%H:%M')}（5 分鐘內回到這條線不重算）", className="pg-help")]
+            html.Div(f"這份結果算於 {done.strftime('%H:%M')}（5 分鐘內回到這條線不重算）", className="pg-help")]
     return (html.Div([*[h for h in head if h is not None], status]), fig, ymap, pts,
-            {"key": key, "at": now.timestamp()})
+            {"key": key, "at": done.timestamp()})
 
 
 @app.callback(Output("timeline", "figure", allow_duplicate=True), Output("thr-readout", "children"),

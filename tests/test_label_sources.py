@@ -9,6 +9,8 @@ R1.1.3.1-Q1 (a)：現在不改成「只標那幾筆、其餘照收」），但�
 
 自動監控的出路（T-LS9）在 ``test_ingest_file.py``、``test_ingest_api.py``。
 """
+import re
+
 import pandas as pd
 import pytest
 
@@ -102,8 +104,24 @@ def test_tls8_advice_points_the_importer_to_the_right_fix_and_warns_off_the_like
 
     mode = _problem(_frame(6, mode={1: "RUN"}), {**BASE, "mode_column": "mode"})
     adv = label_problem_advice(mode, "upload")
-    assert "改成三個值之一" in adv and "取代" in adv and "把「RUN」改成 steady" in adv
+    # 期望值改變（A9 M1，2026-10-16）：原本教「用 Excel 的『取代』把 RUN 改成 steady」，照做會讓開機後還沒穩定的那幾小時
+    # 也變成 steady、被拿去評分而誤報（和試用指南 4.1 第 5 條相反）。改成逐列標（停機 maintenance、開機後幾小時
+    # transition、其餘 steady）並指到指南那一節；「取代」整個不出現（連「不要用取代」也不寫，免得被當成步驟照做）。
+    # 指南用章節名指（畫面字串不得出現「試用」，test_closeout_1；4.1 這個章節名只有試用指南有）。
+    assert "改成三個值之一" in adv and "取代" not in adv and "改成 steady" not in adv, adv
+    # 鎖住對應本身（不是只鎖字有出現：第一句「三個值之一」本來就含 maintenance、transition，舊句也會過）：
+    # 開機後那幾小時→transition、停機→maintenance；改成「開機後也寫 steady」時必須失敗（A9 驗證者 minor）
+    assert re.search(r"開機後[^；。]*transition", adv) and re.search(r"停機[^；。]*maintenance", adv), adv
+    assert "指南 4.1「從 PI／DCS 匯出：建議格式」第 5 條" in adv, adv
     assert "自動監控" in adv and "有換線或維修時不要這樣選" in adv
+    # 只是大小寫錯（Steady、STEADY）：正確又最簡單的修法就是改成全小寫——不能把它稱為「運轉狀態」、叫人不要整欄換成
+    # steady（和事實句「只接受全小寫」方向相反；A9 驗證者 should）。混著 RUN 時，運轉狀態的例子要舉 RUN，不是 STEADY。
+    case = label_problem_advice(_problem(_frame(6, mode={i: "Steady" for i in range(6)}), {**BASE, "mode_column": "mode"}),
+                                "upload")
+    assert "運轉狀態" not in case and "大小寫" in case and "「Steady」改成 steady" in case, case
+    mixed = label_problem_advice(_problem(_frame(6, mode={0: "STEADY", 1: "STEADY", 2: "RUN"}),
+                                          {**BASE, "mode_column": "mode"}), "upload")
+    assert "「STEADY」改成 steady" in mixed and "運轉狀態（例如「RUN」）" in mixed and "例如「STEADY」" not in mixed, mixed
 
     camp = _problem(_frame(6, campaign={4: ""}), {**BASE, "campaign_column": "wo"})
     assert camp.role == "campaign" and "wo（生產段欄）有 1 列空白" in str(camp)

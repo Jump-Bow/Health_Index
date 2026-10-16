@@ -773,11 +773,20 @@ def label_problem_advice(exc, where, *, last_time=None):
     if where not in ('upload', 'api_pull', 'file_stream', 'api_stream'):
         raise ValueError(f'未知的出路種類：{where!r}')
     role, mode = exc.role, exc.kind == 'mode_value'
-    first = next(iter(exc.values), '')
     if where == 'upload':
         if mode:
-            return ('請在原檔把它改成三個值之一：steady（穩定生產）、transition（轉換期間）、maintenance（停機／維修），'
-                    f'例如用 Excel 的「取代」把「{first}」改成 steady。之後若要讓自動監控收這條線的匯出檔，匯出檔也要寫這三個值'
+            # A9 M1：不教「用取代把 RUN 整欄換成 steady」——開機後還沒穩定的那幾小時會被當成穩態評分而誤報（指南 4.1 第 5 條）。
+            # 只是大小寫錯（Steady、STEADY）就照實說改全小寫；運轉狀態的例子只舉不是大小寫問題的值（A9 驗證者）
+            case = [v for v in exc.values if str(v).lower() in LABEL_MODES]
+            status = [v for v in exc.values if str(v).lower() not in LABEL_MODES]
+            fix_case = ('只是大小寫不同的，改成全小寫即可：' + '、'.join(f'「{v}」改成 {str(v).lower()}' for v in case) + '。'
+                        if case else '')
+            fix_status = (f'模式欄寫的若是運轉狀態（例如「{status[0]}」），不要整欄一律換成 steady：停機的列寫 maintenance；'
+                          '開機後還沒穩定的那幾小時（升溫、升壓）寫 transition，要標幾小時請問現場；其餘才寫 steady。開機那段寫成 '
+                          'steady 會被當成穩定生產評分而誤報。逐列標的 Excel 做法見指南 4.1「從 PI／DCS 匯出：建議格式」第 5 條'
+                          '（模式欄）。' if status else '')
+            return ('請在原檔把它改成三個值之一：steady（穩定生產）、transition（轉換期間）、maintenance（停機／維修）。'
+                    f'{fix_case}{fix_status}之後若要讓自動監控收這條線的匯出檔，匯出檔也要寫這三個值'
                     '（或放進資料夾前先同樣換過），否則每一輪都會被擋下。只有確定整份都是穩定生產時，才可以不選「操作模式欄位」、'
                     '改在「無模式欄位時，這份資料的模式」選「已確認是穩定生產」；有換線或維修時不要這樣選，那些時段會被當成正常'
                     '生產評分，可能誤報。')

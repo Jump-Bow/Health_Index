@@ -18,6 +18,7 @@ WHY：原本一條產線的資料被拆成「產線明細」與「異常證據�
 設計：scratchpad p1/uiflow/design_final.md §2.1–§2.5、§2.8、§8.5、§8.11（docs/handoff/designs/p1/uiflow_design_final.md）。
 """
 import ast
+import datetime as _dt
 import json
 import os
 import time
@@ -460,6 +461,35 @@ def test_tu17_evidence_area_never_locks_the_page_and_is_not_recomputed_on_return
     # 第二個參數變成分頁按鈕的點擊數；意圖不變——回到同一條線不重寫 bundle-store、換線才寫。
     assert ui._open_line([1], None, bundle) == ("fleet", line.pid, no_update)
     assert ui._open_line([1], None, None)[2] == bundle
+
+
+def test_tu17b_five_minute_reuse_counts_from_when_the_result_was_ready(monkeypatch):
+    """A9 H2 WHY：「5 分鐘內回到這條線不重算」原本從**開始算**的那一刻起算。10 條大線時第一次算要 4～7 分鐘（檢查點 2：
+    259～428 秒，其中 4 條超過 5 分鐘）；超過的那幾條畫出來時就已過了 5 分鐘，之後從首頁點回同一條線一定整頁重算
+    （檢查點 2 實測 426 秒；同樣大的檔在第一次只算 3 分鐘時，點回只要 3 秒）。要從**算完**的那一刻起算：算了 7 分鐘的結果，算完 1 分鐘後點回不重算；畫面上的「算於」也寫算完的時間，和
+    「5 分鐘內回到這條線不重算」對得上；算完超過 5 分鐘照舊重算（不是永遠不重算）。run-key 的時間改回從開始算時，
+    這個測試必須失敗。用假時鐘，不真的等 5 分鐘。"""
+    clock = {"now": _dt.datetime(2026, 10, 16, 10, 0)}
+
+    class _Clock(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    def _slow_run(*_a):
+        clock["now"] += _dt.timedelta(minutes=7)  # 第一次算超過 5 分鐘（S22a 實測 428 秒）
+        return "第一次", None, None, []
+
+    monkeypatch.setattr(ui, "_dt", SimpleNamespace(datetime=_Clock))
+    monkeypatch.setattr(ui, "_run", _slow_run)
+    out = ui._run_view("fleet", None, None, 60, None)
+    assert "算於 10:07" in _text(out[0]), _text(out[0])
+    clock["now"] += _dt.timedelta(minutes=1)  # 算完 1 分鐘後從首頁點回同一條線
+    monkeypatch.setattr(ui, "_run", _boom)
+    assert ui._run_view("fleet", None, None, 60, out[4]) == (no_update,) * 5
+    clock["now"] += _dt.timedelta(minutes=5)  # 算完已超過 5 分鐘
+    monkeypatch.setattr(ui, "_run", lambda *a: ("重算了", None, None, []))
+    assert ui._run_view("fleet", None, None, 60, out[4])[0] is not no_update
 
 
 # ---------------------------------------------------------------- T-U18：換線回來在正式畫面恰好一次
