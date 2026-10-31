@@ -11,9 +11,17 @@
   - 對齊：輸出固定間隔 step 秒的格點 g。來源本來就是同間隔（整理版 10 分鐘計算值）→ 每筆對到最近的格點；
     來源比格點密（原始版 10 秒壓縮值）→ 預設（--agg mean）g 的值＝ g ≤ t < g+step 內所有樣本的平均（與 PI「計算值－平均」以
     區間起點標時間的語意相同；實測與整理版同點位比對，中位差 0.002）；--agg interp＝格點當時的內插值（PI「取樣值」語意）。
+    來源比格點稀疏（例如化驗值，一天一筆）→ 照原值放進所在的格：取樣時間 t 放在 g ≤ t < g+step 那一列（04:03、04:07 都放
+    04:00；不四捨五入到最近一列，免得那一列之前的製程資料含取樣之後的幾分鐘），不平均、不補值，其餘列空白；同一格多筆只放
+    最早一筆（PI 文字不算一筆）。寬表的時間範圍只看密集點位（製程資料），再套 --start／--end；範圍外的稀疏樣本不放進寬表。
+    沒有任何密集點位（例如 --step 設得比資料間隔小）時停下；稀疏點位不能當 --mode-tag。化驗值也照 --digits 位數輸出；撞格與
+    範圍外的原值（時間、數值）在 conversion_report.json，並計筆數。哪幾欄是化驗值，匯入時在資料管理選。既有限制：相鄰間隔的
+    中位數比格點密的點位，照 --agg 平均或內插；中位數在格點 ±2% 內的點位對到最近格點（化驗若常在 5 分鐘內複驗會被平均，
+    現場不會碰到）。
   - 文字（PI 的錯誤字串，例如「[-11059] No Good Data For Calculation」）→ 空白（無法判讀），逐點位計數。
   - 「Tag not found」整欄 → 這組不輸出，列入報告；「Resize to show all values」→ 該點位資料被截斷，列入報告。
-  - 同一點位在不同檔重複 → 不合併、報錯（請使用者決定留哪一份）。
+  - 同一點位在不同檔重複 → 不合併、報錯（請使用者決定留哪一份）。既有限制：同一點位分在兩份不重疊期間的檔時，也照這條規則
+    整欄不輸出（要合併多期請等之後的資料夾匯入）。
   - 依 --max-mb／--max-rows 依「整天」切檔，每份都符合 Health_Index 匯入上限（預設 9.5 MB、100,000 列）。
 
 用法：
@@ -47,6 +55,7 @@ PI_FUNC = re.compile(r"PI\w*Dat\w*\(|PIArcVal\(|PIExpVal\(|PITimeDat\(|PIAdvCalc
 REF_RE = re.compile(r"^(?:(?:'[^']+'|[^!(),]+)!)?\$?([A-Z]{1,3})\$?(\d+)$")
 NOT_FOUND = "tag not found"
 RESIZE = "resize to show all values"
+SPARSE = "比格點稀疏（例如化驗值）：照原值放進所在的格 [g, g+step)，不平均、不補值"  # to_grid 稀疏那一支的對齊方式
 
 
 def col_index(col: str) -> int:
@@ -309,8 +318,10 @@ def median_step(t: array) -> float:
     return d[len(d) // 2]
 
 
-def to_grid(s: Series, step: float, agg: str = "mean") -> tuple[dict[int, float], dict]:
-    """→ {格點序號: 值}、統計。格點序號 k 代表時間 k*step（自 Excel 紀元起算的秒數）。"""
+def to_grid(s: Series, step: float, agg: str = "mean",
+            span: tuple[int, int] | None = None) -> tuple[dict[int, float], dict]:
+    """→ {格點序號: 值}、統計。格點序號 k 代表時間 k*step（自 Excel 紀元起算的秒數）。span＝寬表的格點範圍 (k0, k1)，只用在
+    稀疏點位：範圍外的樣本不放進格點，逐筆（時間、數值）列在 outside_samples。"""
     src = median_step(s.t)
     out: dict[int, float] = {}
     info = dict(source_step_s=round(src, 3) if src == src else None)
@@ -346,7 +357,28 @@ def to_grid(s: Series, step: float, agg: str = "mean") -> tuple[dict[int, float]
         out = {k: sums[k] / cnts[k] for k in cnts}
         info.update(method="區間平均 [g, g+step)", samples_per_slot_median=sorted(cnts.values())[len(cnts) // 2] if cnts else 0)
     else:
-        info.update(method="來源比格點稀疏（例如化驗值），不輸出到寬表", skipped=True)
+        # 來源比格點稀疏（例如化驗值，一天一筆）：照原值放進所在的格——取樣時間 t 放在 g ≤ t < g+step 那一列（區間起點，與上面
+        # 的區間平均同一種格）。不四捨五入到最近一列：04:07 放到 04:10，那一列之前的製程資料就含取樣之後的 3 分鐘。不平均、
+        # 不補值；PI 文字（無法判讀）不算一筆、不占格，只有文字的格＝空白（計入無法判讀格數）。時間欄由小到大（looks_time 已
+        # 檢查），同一格先到的就是最早一筆；其餘不放進寬表，時間與數值照實列進報告。span 外（寬表的時間範圍外）的樣本
+        # 一筆都不放、不算撞格，逐筆列進報告。
+        later, outside = [], []
+        for t, v in zip(s.t, s.v):
+            t = round(t, 3)  # Excel 序號換成秒有不到 1 微秒的誤差（整點 04:00 會讀成 03:59:59.999999），先去掉再分格
+            k = int(t // step)
+            if span is not None and not span[0] <= k <= span[1]:
+                if v == v:
+                    outside.append(dict(time=(EPOCH + timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M:%S"), value=v))
+            elif v != v:
+                out.setdefault(k, v)
+            elif k not in out or out[k] != out[k]:
+                out[k] = v
+            else:
+                later.append(dict(slot=(EPOCH + timedelta(seconds=k * step)).strftime("%Y-%m-%d %H:%M:%S"),
+                                  time=(EPOCH + timedelta(seconds=t)).strftime("%Y-%m-%d %H:%M:%S"), value=v))
+        info.update(method=SPARSE, collisions=len(later), collision_samples=later)
+        if span is not None:
+            info.update(outside_range=len(outside), outside_samples=outside)
     return out, info
 
 
@@ -417,7 +449,7 @@ def main(argv=None):
                     if g[i] == g[i] and gs[0][i] == gs[0][i]), default=math.inf)
         scale = max((abs(gs[0][i]) for i in common if gs[0][i] == gs[0][i]), default=1.0) or 1.0
         dup_same[k] = diff <= 0.01 * scale  # 數值幾乎相同＝同一點位被放了兩次：留第一份
-    grids, infos, order = {}, {}, []
+    grids, infos, order, sources = {}, {}, [], {}
     for s in all_series:
         rec = dict(tag=s.tag, desc=s.desc, file=s.src, time_col=s.tcol, value_col=s.vcol, how=s.how, n=len(s.t),
                    text_values=dict(s.errors), notes=list(s.notes))
@@ -437,10 +469,6 @@ def main(argv=None):
             continue
         g, info = to_grid(s, a.step, a.agg)
         rec.update(info)
-        if info.get("skipped"):
-            rec["output"] = False
-            log["series"].append(rec)
-            continue
         if len(s.t):
             rec["first"] = (EPOCH + timedelta(seconds=s.t[0])).strftime("%Y-%m-%d %H:%M:%S")
             rec["last"] = (EPOCH + timedelta(seconds=s.t[-1])).strftime("%Y-%m-%d %H:%M:%S")
@@ -448,13 +476,26 @@ def main(argv=None):
         rec["blank_slots"] = sum(1 for x in g.values() if x != x)
         rec["constant"] = len(set(vals)) <= 1
         rec["output"] = True
-        grids[s.tag], infos[s.tag] = g, rec
+        grids[s.tag], infos[s.tag], sources[s.tag] = g, rec, s
         order.append(s.tag)
         log["series"].append(rec)
     if not order:
         raise SystemExit("沒有可輸出的點位。")
-    k0 = min(min(g) for g in grids.values() if g)
-    k1 = max(max(g) for g in grids.values() if g)
+    # 寬表的時間範圍只看密集點位（製程資料）的格（主代理擇定）：化驗匯出的期間比製程長時，範圍外的化驗沒有製程時窗、組不成批，
+    # 放進來只會多出好幾個月製程欄全空白的列。沒有任何密集點位時停下（例如 10 分鐘資料配 --step 300，每個點位都比格點稀疏：
+    # 舊版會停，不能默默轉出錯位的表；只有化驗值的寬表在資料管理也配不到製程資料）。
+    basis = [g for tag, g in grids.items() if infos[tag]["method"] != SPARSE]
+    if not basis:
+        hidden = [r["tag"] for r in log["series"] if not r.get("output")]
+        text = f"這次輸出的 {len(order)} 個點位都比 --step（{a.step:g} 秒）稀疏，沒有製程點位可以決定寬表的時間範圍"
+        if hidden:  # 製程點位可能是被 --include／--exclude 拿掉或重複沒輸出：--step 不一定設錯，不給改 --step 的建議
+            text += (f"；另有 {len(hidden)} 個點位沒有輸出（同一點位重複，或 --include／--exclude）：{hidden}。"
+                     "要轉出寬表，至少要輸出一個製程點位。")
+        else:
+            text += "：10 分鐘資料請用 --step 600 或更大；若只匯出了化驗值，請和製程資料的檔一起轉（同一個指令放多個檔）。"
+        raise SystemExit(text)
+    k0 = min(min(g) for g in basis if g)
+    k1 = max(max(g) for g in basis if g)
 
     def k_of(text):
         dt = datetime.strptime(text.strip(), "%Y-%m-%d %H:%M" if len(text.strip()) <= 16 else "%Y-%m-%d %H:%M:%S")
@@ -463,11 +504,34 @@ def main(argv=None):
         k0 = max(k0, k_of(a.start))
     if a.end:
         k1 = min(k1, k_of(a.end) - 1)
+    # 稀疏點位依寬表實際的範圍（已套 --start／--end）重新放格：範圍外的不放進寬表、逐筆列進報告；撞格、無法判讀格數、整段
+    # 固定值只算寬表裡的格。第一筆、最後一筆時間用毫秒捨入後的時間（密集點位照舊）。
+    for tag in order:
+        rec, s = infos[tag], sources[tag]
+        if rec["method"] != SPARSE:
+            continue
+        grids[tag], info = to_grid(s, a.step, a.agg, (k0, k1))
+        rec.update(info)
+        rec["first"] = (EPOCH + timedelta(seconds=round(s.t[0], 3))).strftime("%Y-%m-%d %H:%M:%S")
+        rec["last"] = (EPOCH + timedelta(seconds=round(s.t[-1], 3))).strftime("%Y-%m-%d %H:%M:%S")
+        rec["blank_slots"] = sum(1 for x in grids[tag].values() if x != x)
+        rec["constant"] = len({x for x in grids[tag].values() if x == x}) <= 1
+        rec["notes"].append("照稀疏規則放：兩筆之間是空白，不是缺資料；若這是製程點位（不是化驗值），--step 可能設得太小，"
+                            "或匯入時不要選它當製程參數")
+        if info["collisions"]:
+            rec["notes"].append(f"同一格有多筆：每格只放最早一筆，另外 {info['collisions']} 筆沒放進寬表"
+                                "（時間、數值見 conversion_report.json）")
+        if info["outside_range"]:
+            rec["notes"].append(f"另有 {info['outside_range']} 筆在寬表的時間範圍之外，沒放進寬表"
+                                "（時間、數值見 conversion_report.json）")
     # ---- 模式欄（選用；使用者明確宣告的規則）----
     mode = None
     if a.mode_tag:
         if a.mode_tag not in grids or a.mode_below is None:
             raise SystemExit("--mode-tag 要是輸出的點位，並同時給 --mode-below。")
+        if infos[a.mode_tag]["method"] == SPARSE:
+            raise SystemExit(f"--mode-tag 的點位 {a.mode_tag} 比格點稀疏（例如化驗值），不能用來判斷停機；"
+                             "請用製程點位（例如主要進料流量）。")
         mode, last_stop, trans = {}, None, a.transition_hours * 3600 / a.step
         for k in range(k0, k1 + 1):
             x = grids[a.mode_tag].get(k, math.nan)
@@ -541,6 +605,18 @@ def main(argv=None):
         print(f"略過 {len(log['skipped'])} 組（Tag not found 等），明細見 conversion_report.json")
     if dups:
         print(f"重複點位 {len(dups)} 個（明細見 tag_list.csv 備註）：{list(dups)}")
+    sparse = [tag for tag in order if infos[tag]["method"] == SPARSE]
+    if sparse:
+        print(f"照稀疏規則放的點位 {len(sparse)} 個（比 --step 稀疏，例如化驗值）：{sparse}。兩筆之間是空白，不是缺資料；"
+              "若它們是製程點位（不是化驗值），--step 可能設得太小，或匯入時不要選它們當製程參數。")
+    crowded = [r for r in log["series"] if r.get("collisions")]
+    if crowded:
+        print(f"同一格有多筆的稀疏點位 {len(crowded)} 個（每格只放最早一筆，另外 {sum(r['collisions'] for r in crowded)} 筆"
+              f"沒放進寬表，明細見 conversion_report.json）：{[r['tag'] for r in crowded]}")
+    beyond = [r for r in log["series"] if r.get("outside_range")]
+    if beyond:
+        print(f"有樣本在寬表時間範圍之外的稀疏點位 {len(beyond)} 個（共 {sum(r['outside_range'] for r in beyond)} 筆"
+              f"沒放進寬表，明細見 conversion_report.json）：{[r['tag'] for r in beyond]}")
 
 
 if __name__ == "__main__":
