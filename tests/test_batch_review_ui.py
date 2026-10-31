@@ -110,6 +110,36 @@ def test_navigation_uses_current_candidates_not_old_confirmation(review_cut, mon
     assert step == 6 and msg
 
 
+@pytest.mark.parametrize('n_golden,expect,forbidden', [
+    (60, ('誠實最壞覆蓋 ≥67%',), ('覆蓋約', '≥68%', '≥80%', '近似值')),   # 60 能被 5 整除：Theorem 4 原式
+    (47, ('誠實最壞覆蓋約 ≥65%', '這是近似值，批數少時真正的底線可能更低'), ('≥80%', '偏高')),   # 47：近似值
+])
+def test_fit_callback_shows_computed_cvplus_floor_not_fixed_80(n_golden, expect, forbidden):
+    # WHY（AF1；使用者 2026-10-31 第 5 題「可以改」，只改顯示、不改計算）：舊精靈第⑦關原本寫死
+    # 「誠實最壞覆蓋 ≥80%」，但 K 折 CV+ 的理論底線依建模批數 n 與折數 K 而變（Barber 等 Theorem 4；
+    # 60 批、5 折約 67.69%）——寫 80% 是把保證講大了。畫面要顯示算出的值，而且無條件捨去到整數百分比：
+    # 67.69% 要寫 67%，四捨五入成 68% 也是把底線講大。批數不能被折數整除時（47 批：各折 9 或 10 批）
+    # 定理沒直接涵蓋、算出的是近似，畫面要寫「約」；只寫「約」會被讀成只差一點點，但統計驗證者推得
+    # K=5、n=22～48 時最多可能高約 9 個百分點（NOT VERIFIED），所以要明講「批數少時真正的底線可能更低」
+    # （寫「可能偏高」會被讀成覆蓋更高的好消息，意思正好相反）。
+    # 兩種情況都要寫前提：理論值只在批與批可交換時成立，化驗值前後批相關（工廠常態）或製程有變化時
+    # 實際可能更低。
+    tok = bw.do_cut('tep_fleet', 'A', None, None, 20)
+    params = bw._CUT[tok]['x_columns']
+    job = next(bw._token)
+    bw._JOBS[job] = dict(bw.convert_cells(tok, params, ['mean', 'std'], 5), done=True, error=None)
+    golden = list(range(n_golden))
+    model, message = callback('_bw_fit')(1, job, tok, golden, golden, golden, 'Synthetic fixture review')
+    m = bw._MODELS[model][0]
+    assert m.cv_.available and m.cv_.n_folds_effective_ == 5 and m.n_golden_ == n_golden
+    text = str(message)
+    for need in expect:
+        assert need in text
+    assert '（批與批可交換時的理論值；前後批相關或製程有變化時，實際可能更低）' in text
+    for bad in forbidden:
+        assert bad not in text
+
+
 def test_two_batch_fit_callback_enables_testing_and_reports_failed_rebuild():
     tok = bw.do_cut('tep_fleet', 'A', None, None, 60)
     params = bw._CUT[tok]['x_columns']

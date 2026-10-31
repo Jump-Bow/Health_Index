@@ -782,7 +782,16 @@ def register(app) -> None:
             m, feat_cols, _gx, _gy = _MODELS[mtok]
             info = [html.Div(f"✓ 模型建立完成：{('PLS（高維共線）' if m.mapping_kind == 'pls' else 'GPR（小維度非線性）')}"
                              f"，特徵 {len(feat_cols)} 欄、golden {m.n_golden_} 批", style={"color": _OK}),
-                    html.Div(("✓ 可信帶：CV+（誠實最壞覆蓋 ≥80%）" if m.cv_.available
+                    # 最壞覆蓋依建模批數與折數算（AF1，Theorem 4）；無條件捨去，底線不往上進位；
+                    # 批數不能被折數整除時是近似 → 寫「約」並明講真正的底線可能更低（統計驗證者推得 K=5、
+                    # n<49 時最多高估約 9 個百分點，NOT VERIFIED；不寫「偏高」，免得被讀成覆蓋更高）；
+                    # 理論值的前提（可交換）一併寫出
+                    html.Div((f"✓ 可信帶：CV+（誠實最壞覆蓋{'約' if m.cv_.coverage_floor_is_approx else ''} "
+                              f"≥{int(np.floor(m.cv_.coverage_floor * 100 + 1e-9))}%，依建模批數與折數計算"
+                              + ("；批數不能被折數整除，這是近似值，批數少時真正的底線可能更低"
+                                 if m.cv_.coverage_floor_is_approx else "")
+                              + "）（批與批可交換時的理論值；前後批相關或製程有變化時，實際可能更低）"
+                              if m.cv_.available
                               else "⚠ golden 批的有效 Y 不足 CV+ 門檻——Ŷ 無可信帶，僅點預測"),
                              style={"color": "#0f172a" if m.cv_.available else "#b45309"})]
             if m.reduced_:

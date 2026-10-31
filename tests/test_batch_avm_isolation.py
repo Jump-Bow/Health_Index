@@ -65,7 +65,7 @@ def test_batch_features_is_pure_of_skeleton():
 
 
 def test_conformal_cv_does_not_touch_live_detectors():
-    """conformal_cv 只吃 make_estimator 工廠：不得 import HealthIndex/MSPC/DQIx（僅允許 config）。"""
+    """conformal_cv 只吃 make_estimator 工廠：不得 import HealthIndex/MSPC/DQIx（僅允許 config 與 validation.time_folds）。"""
     for m in _imported_modules(conformal_cv_mod):
         assert not any(b in m for b in ("health", "mspc", "dqi_x", "drift", "deploy")), \
             f"conformal_cv import 了骨架模組：{m}"

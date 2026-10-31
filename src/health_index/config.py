@@ -65,7 +65,9 @@ class Config:
     soft_sensor_pls_min_features: int = 30   # X 維 > 此 → 選 PLS（共線/高維，GPR RBF 退化、O(n³) 貴）
     soft_sensor_pls_min_samples: int = 1000  # 觀測 > 此 → 選 PLS（GPR O(n³) 不可擴展）；否則 GPR（小資料非線性友善）
     # CV+/jackknife+：golden 單 campaign n<cp_min_calibration=200 時 split-CP 退回 GSI，改用 CV+
-    # （每點 both fit both 校準）。覆蓋為 worst-case ≥1−2α（非 split-CP 的 ≥1−α），誠實標（紅隊 A11）。
+    # （每點 both fit both 校準）。理論最壞覆蓋底線依建模筆數 n 與折數 K（Theorem 4，`conformal_cv.coverage_floor`；
+    # K 折比 1−2α 低，例：K=5、n=40 約 0.654；只有 K=n 的 jackknife+ 才是 ≥1−2α），非 split-CP 的 ≥1−α，
+    # 誠實標（紅隊 A11；2026-11 AF1 更正）。
     cv_plus_folds: int = 5        # CV+ 折數 K（n_folds≥n → jackknife+ 逐一 LOO）
     cv_plus_min_obs: int = 20     # CV+ 上線最小觀測數（**獨立於 cp_min_calibration**；小 n 修法自有門檻）
 

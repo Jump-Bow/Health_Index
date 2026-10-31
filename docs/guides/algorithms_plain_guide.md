@@ -145,7 +145,7 @@ $e_j$ 是第 j 支表的殘差，$\tilde{C}_{jj}$ 是殘差投影矩陣的對角
 
   其中 $k = \lceil (n+1)(1-\alpha) \rceil$（`soft_sensor.py:95`）。
 
-- **可信帶不可用時的退路（誠實標）**：校準樣本不足（< `cp_min_calibration = 200`），或 α 太小導致需要無限寬區間時，split-CP **不啟用**（`cp_available=False`），上層改用 L1 的 GSI/域相似度當可信度依據（`soft_sensor.py:79` docstring）。系統寧可說「這次無法給保證」也不靜默近似。小 n 情境另有 CV+/jackknife+（`detectors/conformal_cv.py::CVPlusConformal`）：自有門檻 `cv_plus_min_obs=20`（獨立於 200），覆蓋保證為誠實 worst-case ≥1−2α（0.80@α=0.1、非 ≥1−α），供 batch-AVM 小 n golden 路徑使用；SoftSensor/PLSSoftSensor 的 split-CP 契約不變。
+- **可信帶不可用時的退路（誠實標）**：校準樣本不足（< `cp_min_calibration = 200`），或 α 太小導致需要無限寬區間時，split-CP **不啟用**（`cp_available=False`），上層改用 L1 的 GSI/域相似度當可信度依據（`soft_sensor.py:79` docstring）。系統寧可說「這次無法給保證」也不靜默近似。小 n 情境另有 CV+/jackknife+（`detectors/conformal_cv.py::CVPlusConformal`）：自有門檻 `cv_plus_min_obs=20`（獨立於 200），供 batch-AVM 小 n golden 路徑使用；SoftSensor/PLSSoftSensor 的 split-CP 契約不變。覆蓋保證（誠實口徑，不是 ≥1−α）依建模批數與折數而定：預設 5 折時比 1−2α（0.80@α=0.1）低，例如 40 批 ≥65%、60 批 ≥67%、120 批 ≥73%（Barber 等 Theorem 4；`coverage_floor` 與舊精靈第⑦關照這個算，畫面無條件捨去到整數百分比）；批數不能被 5 整除時算出的是近似值，批數少於約 50 時真正的底線可能更低（待審），畫面寫「約」並註明這一點；只有 K＝n 的 jackknife+ 才是 ≥1−2α。這個保證的前提是資料可交換——白話：每一批像是從同一個穩定的製程隨機抽出來、前後批互不相關；化驗值前後批相關（工廠常見）或製程有變化時不成立，實際覆蓋要實測（2026-11 更正）。
 
 - **map_health（X→Y 關係還成不成立）**（`y_health.py:73`）：把窗內有量到的實際 Y 跟軟測量 Ŷ 比，看殘差**有沒有超出可信帶**。帶內＝關係正常（健康=1）；超帶越多、健康越低（exp 衰減）。
 

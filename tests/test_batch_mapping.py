@@ -11,6 +11,7 @@ marquee WHY：
 """
 
 import numpy as np
+import pytest
 
 from health_index.batch_avm.mapping import fit_batch_model, score_batches
 
@@ -33,14 +34,35 @@ def test_pls_selected_for_wide_xstar():
 
 def test_cvplus_band_available_at_batch_scale():
     # WHY：n=60 批 << cp_min_calibration=200 → split-CP 必不可用；CV+ 必須可用且區間有限。
+    # 回報的最壞覆蓋底線要誠實（AF1 更正）：不是 split-CP 的 1−α，K 折 CV+ 也不是 1−2α——60 批、5 折依
+    # Theorem 4 是 1−0.2−2(1−1/5)/(60/5+1) ≈ 0.677（舊版寫 0.80 是把保證講大了，設計 §1.4 第 6 點）。
     X, y = _xstar(60, 10, seed=1)
     m = fit_batch_model(X, y)
     res = score_batches(m, X)
     s = res["summary"]
     assert s["cv_available"] is True and s["band_kind"] == "CV+"
-    assert abs(s["coverage_floor"] - 0.8) < 1e-12  # 誠實 worst-case ≥1−2α，非 ≥1−α
+    assert s["coverage_floor"] == pytest.approx(1 - 0.2 - 2 * (1 - 1 / 5) / (60 / 5 + 1), abs=1e-12)
+    assert s["coverage_floor"] < 0.8 < 0.9  # 誠實：低於 1−2α，更不是 ≥1−α
     b0 = res["batches"][0]
     assert b0["band_lo"] is not None and b0["band_hi"] > b0["band_lo"]
+
+
+def test_cv_fold_mode_is_passed_to_cvplus_and_reported():
+    # WHY（設計 §2.7）：新流程要用依時間分塊的 CV+（可信帶與 G2 殘差基準都來自它）。參數沒透傳到 CV+ 時，
+    # 新流程會默默用交錯折，可信帶與殘差基準偏窄（試用回報實測會高估，report.md:467-474）。summary 要寫明
+    # 用了哪種折，審查時才知道這個模型的可信帶怎麼來的。改動前存下的模型沒有這兩個屬性 → 當交錯（原行為），
+    # 而且覆蓋底線照樣算得出來（舊模型檔仍能評分）。
+    X, y = _xstar(60, 10, seed=1)
+    m_tb = fit_batch_model(X, y, cv_fold_mode="time_block")
+    assert m_tb.cv_.fold_mode == "time_block" and m_tb.cv_fold_mode_ == "time_block"
+    assert score_batches(m_tb, X)["summary"]["cv_fold_mode"] == "time_block"
+    m_old = fit_batch_model(X, y)
+    assert m_old.cv_.fold_mode == "interleaved" and m_old.cv_fold_mode_ == "interleaved"
+    del m_old.__dict__["cv_fold_mode_"]            # 模擬改動前存下的模型（沒有這兩個屬性）
+    del m_old.cv_.__dict__["fold_mode"]
+    s_old = score_batches(m_old, X)["summary"]
+    assert s_old["cv_fold_mode"] == "interleaved"
+    assert s_old["coverage_floor"] == pytest.approx(1 - 0.2 - 2 * (1 - 1 / 5) / (60 / 5 + 1), abs=1e-12)
 
 
 def test_mapping_recovers_y_heldout():

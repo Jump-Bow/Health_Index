@@ -9,9 +9,14 @@
 再逐分割做 K-fold；repeat 0＝恆等排列（＝一般 K-fold）。故 ``rmse_std`` 反映 CV 估計對折分配的
 敏感度（穩定度），是真實訊號、非結構性 0（紅隊 must-fix：舊版 offset 旋轉只重命名 fold 標籤、
 分割不變＝no-op，rmse_std 恆 0 且 n_eval 重複計數，已修）。
+折法（AF1，設計 design_v1.md §2.7、§4.3）：``fold_mode`` 預設 ``"interleaved"``（既有呼叫端逐位元不變）；
+``"time_block"``＝依時間連續塊（``validation/time_folds.py``，與 CV+ 同一個切法），只有一種分割、repeats
+固定 1；``conformal_coverage(forward_only=True)``＝「只往前」：每一塊只用它以前的塊建 CV+、評這一塊。
 誠實口徑（Rule 12）：
-- conformal coverage 底線與 ``CVPlusConformal`` 一致＝worst-case **1−2α**（非 split-CP 的 1−α），
-  同時揭示 nominal 1−α 供參照，但**不宣稱**達成 nominal。
+- conformal coverage 的 ``floor``／``meets_floor`` 是**實測覆蓋門檻 1−2α**（非 split-CP 的 1−α）：比 K 折
+  CV+ 的理論最壞底線更嚴，**不是理論保證**（主代理 2026-11-01 擇定：評估工具要嚴一點才有用；鍵名沿用
+  ``floor``）。理論最壞底線另由 ``CVPlusConformal.coverage_floor`` 提供（Theorem 4，依 n、K；只有 K=n 的
+  jackknife+ 才是 1−2α）。同時揭示 nominal 1−α 供參照，但**不宣稱**達成 nominal。
 - repeats 用確定性排列、非 Monte-Carlo 隨機重排：分割確實不同（非 no-op），但排列族有限、
   不等於完整隨機 repeated CV 的變異估計；如需嚴格 Monte-Carlo 需 RNG（與 Rule 5 衝突，不採），侷限明標。
 - ``n_eval``＝**distinct** out-of-fold 點數（=n）；RMSE 為 R 個分割池化殘差之估計（每點各分割各評一次）。
@@ -26,9 +31,15 @@ from typing import Callable
 import numpy as np
 
 from ..config import DEFAULT, Config
-from ..detectors.conformal_cv import CVPlusConformal
+from ..detectors.conformal_cv import _FOLD_MODES, CVPlusConformal  # 折法清單只在 conformal_cv 定義一份
+from .time_folds import time_block_folds
 
 Factory = Callable[[], object]  # 無參工廠 → 未 fit 之估計器（具 fit(X,y)->self 與 predict(X)）
+
+
+def _check_fold_mode(mode: str) -> None:
+    if mode not in _FOLD_MODES:
+        raise ValueError(f"未知的 fold_mode：{mode!r}（可用：{_FOLD_MODES}）")
 
 
 @dataclass
@@ -37,10 +48,12 @@ class CVScore:
 
     label: str
     rmse: float                    # R 個折分割的 oof 殘差池化 RMSE
-    rmse_std: float                # 跨分割的 per-partition RMSE 標準差（對折分配的敏感度＝穩定度）
+    rmse_std: float                # 跨分割的 per-partition RMSE 標準差（對折分配的敏感度＝穩定度）；time_block＝NaN
     mae: float
     n_eval: int                    # distinct out-of-fold 點數（=n；非 n×repeats）
     per_repeat_rmse: list = field(default_factory=list)
+    fold_mode: str = "interleaved"  # AF1：interleaved | time_block
+    repeats_used: int = 1          # 實際用了幾個分割（time_block 固定 1，不論傳入的 repeats）
 
 
 def _finite_xy(X, y):
@@ -64,17 +77,27 @@ def _perm(n: int, r: int) -> np.ndarray:
     return np.argsort(key, kind="stable")  # argsort 恆為合法排列（ties 以 stable 確定性打破）
 
 
-def _fold_of(n: int, k: int, r: int) -> np.ndarray:
-    """第 r 個確定性折分割：以排列 _perm(n,r) 打散後按位置取模 → 不同 r 得不同分割（非只重命名）。"""
+def _fold_of(n: int, k: int, r: int, mode: str = "interleaved") -> np.ndarray:
+    """第 r 個確定性折分割：以排列 _perm(n,r) 打散後按位置取模 → 不同 r 得不同分割（非只重命名）。
+
+    ``mode="time_block"``：依時間連續塊（``validation/time_folds.py``，與 CV+ 同一個切法）。只有一種分割，
+    r 必須是 0（fail loud：同一分割重算多次不是 repeated CV）。
+    """
+    _check_fold_mode(mode)
+    if mode == "time_block":
+        if r != 0:
+            raise ValueError(f"time_block 只有一種分割（r 必須為 0，收到 {r}）")
+        return time_block_folds(n, k)
     fold = np.empty(n, dtype=int)
     fold[_perm(n, r)] = np.arange(n) % k
     return fold
 
 
-def _oof_residuals(make_estimator: Factory, X: np.ndarray, y: np.ndarray, k: int, r: int) -> np.ndarray:
+def _oof_residuals(make_estimator: Factory, X: np.ndarray, y: np.ndarray, k: int, r: int,
+                   mode: str = "interleaved") -> np.ndarray:
     """單一折分割的 out-of-fold 有號殘差（每點由**未見它**的折模型預測）。"""
     n = len(y)
-    fold = _fold_of(n, k, r)
+    fold = _fold_of(n, k, r, mode)
     resid = np.empty(n, dtype=float)
     for f in range(k):
         te = np.where(fold == f)[0]
@@ -89,23 +112,28 @@ def _oof_residuals(make_estimator: Factory, X: np.ndarray, y: np.ndarray, k: int
 
 
 def repeated_kfold_score(make_estimator: Factory, X, y, *, k: int = 5, repeats: int = 3,
-                         label: str = "model", config: Config = DEFAULT) -> CVScore:
+                         label: str = "model", config: Config = DEFAULT,
+                         fold_mode: str = "interleaved") -> CVScore:
     """repeated K-fold out-of-fold 誤差（無洩漏；每 repeat 為一個**不同的**確定性折分割）。
 
     ``rmse``＝R 個分割池化殘差之 RMSE；``rmse_std``＝跨分割 per-partition RMSE 的標準差（對折分配的
     敏感度）；``n_eval``＝distinct 點數 n（非 n×repeats）。
+    ``fold_mode="time_block"``：依時間連續塊只有一種分割 → 只算 1 次（``repeats_used``=1，不論 ``repeats``），
+    ``rmse_std`` 回 NaN（沒有分割間變異可估；不回結構性 0，比照本模組紅隊 must-fix）。
 
     Raises:
-        ValueError: 有效觀測 < k 或 k < 2（折無法成立）。
+        ValueError: 有效觀測 < k 或 k < 2（折無法成立），或 fold_mode 不是 interleaved / time_block。
     """
+    _check_fold_mode(fold_mode)
     X, y = _finite_xy(X, y)
     n = len(y)
     if k < 2 or n < k:
         raise ValueError(f"CV 折不成立：n={n}, k={k}（需 k≥2 且 n≥k）")
+    reps = 1 if fold_mode == "time_block" else max(1, repeats)
     all_resid: list = []
     per_repeat: list = []
-    for r in range(max(1, repeats)):
-        resid = _oof_residuals(make_estimator, X, y, k, r=r)
+    for r in range(reps):
+        resid = _oof_residuals(make_estimator, X, y, k, r=r, mode=fold_mode)
         good = resid[np.isfinite(resid)]
         all_resid.append(good)
         per_repeat.append(round(float(np.sqrt(np.mean(good ** 2))), 6))
@@ -113,49 +141,76 @@ def repeated_kfold_score(make_estimator: Factory, X, y, *, k: int = 5, repeats: 
     return CVScore(
         label=label,
         rmse=round(float(np.sqrt(np.mean(pool ** 2))), 6),
-        rmse_std=round(float(np.std(per_repeat)), 6),
+        rmse_std=float("nan") if fold_mode == "time_block" else round(float(np.std(per_repeat)), 6),
         mae=round(float(np.mean(np.abs(pool))), 6),
         n_eval=int(n),  # distinct oof 點數（各分割各評一次，不重複計數）
         per_repeat_rmse=per_repeat,
+        fold_mode=fold_mode,
+        repeats_used=reps,
     )
 
 
 def compare_models(candidates: dict[str, Factory], X, y, *, k: int = 5, repeats: int = 3,
-                   config: Config = DEFAULT) -> dict:
-    """多候選映射模型的 repeated CV 比較。回傳 {scores:{name→CVScore}, best:name（最小 RMSE）}。"""
-    scores = {name: repeated_kfold_score(f, X, y, k=k, repeats=repeats, label=name, config=config)
+                   config: Config = DEFAULT, fold_mode: str = "interleaved") -> dict:
+    """多候選映射模型的 repeated CV 比較。回傳 {scores:{name→CVScore}, best:name（最小 RMSE）}。
+
+    ``fold_mode`` 原樣傳給 ``repeated_kfold_score``（time_block：每個候選都只算 1 個依時間分割）。
+    """
+    scores = {name: repeated_kfold_score(f, X, y, k=k, repeats=repeats, label=name, config=config,
+                                         fold_mode=fold_mode)
               for name, f in candidates.items()}
     best = min(scores, key=lambda nm: scores[nm].rmse)
     return {"scores": scores, "best": best}
 
 
-def conformal_coverage(make_estimator: Factory, X, y, *, outer_k: int = 5, config: Config = DEFAULT) -> dict:
+def conformal_coverage(make_estimator: Factory, X, y, *, outer_k: int = 5, config: Config = DEFAULT,
+                       fold_mode: str = "interleaved", forward_only: bool = False) -> dict:
     """稽核 CV+ conformal 帶的 **held-out** 覆蓋：外層 K-fold，每折當 test、其餘 fit CV+，量覆蓋。
 
+    Args:
+        fold_mode: 外層分割與內層 CV+ 的折法：``"interleaved"``（預設，既有行為逐位元不變）或
+            ``"time_block"``（依時間連續塊；列須依時間排序）。
+        forward_only: True＝「只往前」（設計 §4.3 第 4 步）：外層一律依時間連續塊，第 b 塊只用它**以前**
+            的塊建 CV+、評這一塊（第 0 塊沒有歷史，不評）；``fold_mode`` 只決定內層 CV+ 的折法。時間相依時
+            只有這種評法像「拿去預測之後的資料」——兩側都用的外層分割會讓之後的資料進到建模。
+
     Returns:
-        {achieved, floor(=1−2α), nominal(=1−α), mean_width, n_eval, n_folds_unavailable, meets_floor}。
-        achieved/mean_width 僅統計 CV+ 可用的外折；全折不可用時 achieved=None（誠實不評）。
+        {achieved, floor(=實測覆蓋門檻 1−2α), nominal(=1−α), mean_width, n_eval, n_folds_unavailable,
+        meets_floor, fold_mode, forward_only, per_block}。achieved/mean_width 僅統計 CV+ 可用的外折；全折不可用時
+        achieved=None（誠實不評）。per_block：每個被評的外折一列 {block, n_train, n_test, covered,
+        mean_width}（CV+ 不可用的外折 covered/mean_width=None）。floor／meets_floor 是比 K 折 CV+ 理論最壞
+        底線更嚴的實測門檻，不是理論保證（見模組說明）。
     """
+    _check_fold_mode(fold_mode)
     X, y = _finite_xy(X, y)
     n = len(y)
     if outer_k < 2 or n < outer_k:
         raise ValueError(f"外層折不成立：n={n}, outer_k={outer_k}")
-    fold = _fold_of(n, outer_k, 0)
+    if forward_only:
+        fold = time_block_folds(n, outer_k)
+        plan = [(f, np.where(fold < f)[0], np.where(fold == f)[0]) for f in range(1, outer_k)]
+    else:
+        fold = _fold_of(n, outer_k, 0, mode=fold_mode)
+        plan = [(f, np.where(fold != f)[0], np.where(fold == f)[0]) for f in range(outer_k)]
     covered = 0
     total = 0
     widths: list = []
     n_unavail = 0
-    for f in range(outer_k):
-        te = np.where(fold == f)[0]
-        trn = np.where(fold != f)[0]
-        cv = CVPlusConformal(config=config).fit(make_estimator, X[trn], y[trn])
+    per_block: list = []
+    for f, trn, te in plan:
+        cv = CVPlusConformal(config=config, fold_mode=fold_mode).fit(make_estimator, X[trn], y[trn])
         if not cv.available:
             n_unavail += 1
+            per_block.append({"block": f, "n_train": int(len(trn)), "n_test": int(len(te)),
+                              "covered": None, "mean_width": None})
             continue
         lo, hi = cv.predict_interval(X[te])
-        covered += int(np.sum((y[te] >= lo) & (y[te] <= hi)))
+        hit = int(np.sum((y[te] >= lo) & (y[te] <= hi)))
+        covered += hit
         total += len(te)
         widths.extend((hi - lo).tolist())
+        per_block.append({"block": f, "n_train": int(len(trn)), "n_test": int(len(te)),
+                          "covered": hit, "mean_width": round(float(np.mean(hi - lo)), 6)})
     floor = 1.0 - 2.0 * config.cp_alpha
     achieved = (covered / total) if total else None
     return {
@@ -166,6 +221,9 @@ def conformal_coverage(make_estimator: Factory, X, y, *, outer_k: int = 5, confi
         "n_eval": int(total),
         "n_folds_unavailable": int(n_unavail),
         "meets_floor": bool(achieved is not None and achieved >= floor),
+        "fold_mode": fold_mode,
+        "forward_only": bool(forward_only),
+        "per_block": per_block,
     }
 
 
@@ -206,7 +264,8 @@ def format_report(compare_result: dict, coverage: dict | None = None) -> str:
     lines = [
         "# 映射模型 CV 比較 + conformal coverage（離線、out-of-fold）",
         "",
-        "> 範圍：某資料集上映射模型 repeated K-fold 誤差比較；覆蓋底線＝worst-case **1−2α**（非 1−α）。",
+        "> 範圍：某資料集上映射模型 repeated K-fold 誤差比較；覆蓋以**實測覆蓋門檻 1−2α**判定（比 K 折 CV+ 的"
+        "理論最壞底線更嚴，不是理論保證；也不是 1−α）。",
         "> repeats 為確定性 index 旋轉（非 Monte-Carlo 隨機重排），降變異效果有限——侷限明標（Rule 12）。",
         "",
         "| model | RMSE (oof) | RMSE std | MAE | n_eval | best |",
@@ -220,9 +279,9 @@ def format_report(compare_result: dict, coverage: dict | None = None) -> str:
         lines += [
             "",
             "## CV+ conformal coverage（held-out 稽核）",
-            f"- achieved：**{coverage['achieved']}**（floor 1−2α = {coverage['floor']}，"
+            f"- achieved：**{coverage['achieved']}**（實測覆蓋門檻 1−2α = {coverage['floor']}，不是理論保證；"
             f"nominal 1−α = {coverage['nominal']} 僅參照、不宣稱）",
-            f"- 達底線：{'PASS' if coverage['meets_floor'] else 'FAIL'}｜平均帶寬 {coverage['mean_width']}"
+            f"- 達實測門檻：{'PASS' if coverage['meets_floor'] else 'FAIL'}｜平均帶寬 {coverage['mean_width']}"
             f"｜n_eval {coverage['n_eval']}｜不可用外折 {coverage['n_folds_unavailable']}",
         ]
     return "\n".join(lines)

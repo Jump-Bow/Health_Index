@@ -2,7 +2,10 @@
 
 - **映射**：`make_soft_sensor` 依規模路由（X* 高維共線 → PLS 主力；小 p → GPR），零新模型
   （模型分析裁決）。可信帶＝ **CV+/jackknife+**（批次尺度 n << cp_min_calibration=200，split-CP
-  必不可用）；覆蓋誠實 worst-case ≥1−2α（`coverage_floor`）。
+  必不可用）；誠實最壞覆蓋底線依建模批數 n 與折數 K 計算（`coverage_floor`，Barber 等 Theorem 4：
+  K=5、n=40 約 0.654；K=n 的 jackknife+ 才是 1−2α；AF1 更正，只改回報的數字）。CV+ 折法由
+  `cv_fold_mode` 透傳（預設 interleaved＝既有呼叫端逐位元不變；新流程傳 time_block＝依時間連續塊，
+  可信帶與 G2 殘差基準都跟著變；設計 design_v1.md §2.7），summary 回報用了哪一種。
 - **X* MSPC**：**fresh** `MSPCModel`（不 route 過 live L2 物件）＋ **highdim PCA-score 預投影**
   （整合紅隊 must-fix #7：naive cov 在 n<p 奇異、λ floor 出垃圾限）。降維與否/維度/變異匱乏
   以 `reduced_/r_/degraded_` 誠實 surface（比照 `DQIxGate._fit_reduction`）。
@@ -49,6 +52,7 @@ class BatchAvmModel:
     reduce_V_: object = None      # (p_kept, r) 投影矩陣；None＝未降維
     homogeneity_: object = None   # 池化 Golden 同質性閘結果（fit 給 cells 時；設計 §8，WARN-only）
     ad_: object = None            # G3 正式適用域（leverage + Ŷ 範圍；fit 時建，None=y 範圍退化）
+    cv_fold_mode_: str = "interleaved"  # CV+ 折法（AF1）；改動前存的模型檔沒有這個屬性 → 讀時當 interleaved
 
     def _kept(self, Xstar: np.ndarray) -> np.ndarray:
         X = np.asarray(Xstar, dtype=float)
@@ -61,7 +65,8 @@ class BatchAvmModel:
         return ((Xk - self.red_mean_) / self.red_std_) @ self.reduce_V_
 
 
-def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFAULT) -> BatchAvmModel:
+def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFAULT,
+                    cv_fold_mode: str = "interleaved") -> BatchAvmModel:
     """以 golden 批的 (X*, y) 建映射模型 + CV+ 可信帶 + fresh X* MSPC（全部凍結）。
 
     Args:
@@ -72,9 +77,12 @@ def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFA
             同質性閘（設計 §8，WARN-only，結果存 ``homogeneity_`` 並進 score summary）；
             None＝不評（誠實 None，不偽造）。
         config: 全域超參。
+        cv_fold_mode: CV+ 折法，原樣傳給 ``CVPlusConformal.fold_mode``：``"interleaved"``（預設，既有呼叫端
+            逐位元不變）或 ``"time_block"``（依時間連續塊；列須依時間排序，新流程用，設計 §2.7）。
+            G2 殘差監控的歷史基準（CV+ out-of-fold 殘差，``residual.py``）也跟著這個折法。
 
     Raises:
-        ValueError: 有效 (X*, y) 觀測 < 2，或剔除非有限欄後無可用欄。
+        ValueError: 有效 (X*, y) 觀測 < 2，或剔除非有限欄後無可用欄，或 cv_fold_mode 不是上述兩者。
     """
     X = np.asarray(Xstar, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -90,7 +98,7 @@ def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFA
 
     # 映射（點預測）＋ CV+ 可信帶（批次尺度小 n 唯一路徑；工廠每折 fresh 實例）
     ss = make_soft_sensor(config, n_samples=n, n_features=pk).fit(Xk, y)
-    cv = CVPlusConformal(config).fit(
+    cv = CVPlusConformal(config, fold_mode=cv_fold_mode).fit(
         lambda: make_soft_sensor(config, n_samples=n, n_features=pk), Xk, y
     )
 
@@ -132,6 +140,7 @@ def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFA
         r_=int(r),
         degraded_=bool(degraded),
         n_golden_=n,
+        cv_fold_mode_=cv_fold_mode,
     )
     m.ss_ = ss
     m.cv_ = cv
@@ -154,8 +163,9 @@ def score_batches(model: BatchAvmModel, Xstar) -> dict:
 
     Returns:
         dict：batches（yhat/band_lo/band_hi/t2/spe/gsi/t2_over/spe_over/anomaly/yhat_reliable/
-        rbc_top）、summary（t2_lim/spe_lim/band_kind/coverage_floor/cv_available/mapping_kind/
-        reduced/r/degraded/dropped_columns/n_golden）、is_advisory=True。
+        rbc_top）、summary（t2_lim/spe_lim/band_kind/coverage_floor/cv_available/cv_fold_mode/
+        mapping_kind/reduced/r/degraded/dropped_columns/n_golden）、is_advisory=True。
+        ``coverage_floor``＝CV+ 依建模批數與折數算的理論最壞底線（CV+ 不可用時 None）。
         `yhat_reliable`＝X* 域內（T²/SPE 未超限）——G3 適用域的 T²/SPE 代理（正式 AD 為後續項）。
     """
     Xk = model._kept(Xstar)
@@ -208,6 +218,7 @@ def score_batches(model: BatchAvmModel, Xstar) -> dict:
         "band_kind": model.cv_.band_kind if model.cv_.available else None,
         "coverage_floor": float(model.cv_.coverage_floor) if model.cv_.available else None,
         "cv_available": bool(model.cv_.available),
+        "cv_fold_mode": getattr(model, "cv_fold_mode_", "interleaved"),  # 舊模型檔沒有 → 原行為 interleaved
         "mapping_kind": model.mapping_kind,
         "reduced": bool(model.reduced_),
         "r": int(model.r_),

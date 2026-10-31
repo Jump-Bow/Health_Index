@@ -122,7 +122,7 @@ flowchart TD
 | 有 lab-Y 且累積 ≥ 最小 calibration 門檻 | **split-CP** 預測區間 |
 | 時序漂移 | **不宣稱 EnbPI/ACI 覆蓋保證**（re-entry 破前提）；僅批次校準 |
 | ~~相容對照~~ 已淘汰 | RI 已移除——CP 刻意取代（`soft_sensor.py:3-6`），live code 無 RI，不得稱 RI |
-| 小 n（n<200）| CV+/jackknife+（`conformal_cv.py`，自有門檻 `cv_plus_min_obs`、誠實覆蓋 ≥1−2α）|
+| 小 n（n<200）| CV+/jackknife+（`conformal_cv.py`，自有門檻 `cv_plus_min_obs`、誠實覆蓋 ≥1−2α）（2026-11 更正：K 折 CV+ 的理論最壞底線依批數與折數，比 1−2α 低，見 `conformal_cv.coverage_floor`；1−2α 只對 K＝n 的 jackknife+ 成立）|
 
 ## 9. 降級階梯（FR-13）
 CP→GSI／MMD→KS／Sinkhorn→1D-Wasserstein／FastMCD 失敗→sample cov+警示；UI 標「降級模式」。
