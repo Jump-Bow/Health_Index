@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 import sqlite3
 import struct
+import time
 import unicodedata
 from uuid import uuid4
 import zipfile
@@ -50,6 +51,21 @@ def _json(value):
 
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _read_settled(path, attempts=6, first_wait=0.02):
+    """讀剛封存好的檔。Windows 上別的執行緒剛把檔換到這個名字、還沒收尾時（防毒軟體掃新檔也可能，NOT VERIFIED），讀檔偶爾會短暫丟
+    PermissionError（2026-10-31 量到：修掉覆寫之後，並發匯入 300 次仍有數次，次數視機器忙碌程度）；照 0.02、0.04…秒重試，
+    最多約 0.6 秒，仍失敗就照原樣丟出。"""
+    wait = first_wait
+    for attempt in range(attempts):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(wait)
+            wait *= 2
 
 
 def _now():
@@ -1780,16 +1796,24 @@ class DataWorkspace:
         folder = self.root / 'artifacts'; folder.mkdir(exist_ok=True)
         path = folder / (digest + suffix)
         if path.exists():
-            if _digest(path.read_bytes()) != digest:
+            if _digest(_read_settled(path)) != digest:
                 raise ValueError('已保存檔案摘要不符；請檢查完整性，未覆寫原檔。')
         else:
             temp = folder / (uuid4().hex + '.tmp')
+            sealed_by_other = False
             try:
                 with temp.open('wb') as out:
                     out.write(content); out.flush(); os.fsync(out.fileno())
-                os.replace(temp, path)
+                try:
+                    # 不覆寫：檔名就是內容摘要，已經有人封存就不必換。Windows 的 rename 在目的地存在時丟 FileExistsError；
+                    # os.replace 會覆寫，碰上另一個執行緒正在讀的同名檔就丟 PermissionError（並發匯入偶發失敗的原因）。
+                    os.rename(temp, path)
+                except FileExistsError:
+                    sealed_by_other = True
             finally:
                 temp.unlink(missing_ok=True)
+            if sealed_by_other and _digest(_read_settled(path)) != digest:
+                raise ValueError('已保存檔案摘要不符；請檢查完整性，未覆寫原檔。')
         return path.relative_to(self.root).as_posix(), digest
 
     def _bytes(self, record, path_key='path', digest_key='sha256'):

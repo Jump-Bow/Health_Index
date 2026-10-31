@@ -1,6 +1,7 @@
 """WHY: a new file is new evidence, never an implicit new baseline or live incident."""
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from hashlib import sha256
@@ -57,6 +58,103 @@ def test_concurrent_import_has_one_visible_snapshot(tmp_path):
         ids = list(pool.map(lambda _: snapshot(w)['id'], range(2)))
     assert ids[0] == ids[1]
     assert len(w.snapshots()) == 1
+
+
+def _pretend_not_yet_sealed(monkeypatch, path):
+    """讓 _seal 檢查「存在嗎」的那一刻看不到 path（模擬另一個寫入者剛好在這一刻之後才封存好）。"""
+    real_exists = type(path).exists
+    monkeypatch.setattr(type(path), 'exists', lambda self, **kw: False if self == path else real_exists(self, **kw))
+
+
+def _spy_rename(monkeypatch):
+    calls = []
+    real_rename = os.rename
+
+    def spying(src, dst):
+        calls.append((str(src), str(dst)))
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, 'rename', spying)
+    return calls
+
+
+def test_seal_does_not_overwrite_an_artifact_another_writer_just_sealed(tmp_path, monkeypatch):
+    """WHY：兩個執行緒（或程序）同時保存同一份內容時，後到的寫入者不得去覆寫先到者剛封存、可能正被讀的檔。
+    Windows 上覆寫一個正被開著的檔會丟 PermissionError，那次匯入就失敗——上面那條並發測試在 Windows 偶發失敗就是這個原因
+    （同一情境 300 次約 12～39 次，視機器忙碌程度；2026-10-31 量到）。這裡把競態固定下來：檔已經封存、而且正被開著讀，
+    這一個寫入者在檢查「存在嗎」的那一刻還沒看到它。同一個摘要就是同一份內容，不必覆寫：核對摘要後沿用原檔。
+    監看 os.rename：要真的走到「換檔名」那一步（不能靠別的寫法剛好躲過）。舊寫法（os.replace）在 Windows 上會紅；
+    POSIX 的 rename 可以換掉開著的檔，在那裡本來就不會紅。"""
+    w = DataWorkspace(tmp_path)
+    content = b'time,pressure\n2026-01-01 00:00,1\n'
+    rel, digest = w._seal(content, '.csv')
+    path = tmp_path / rel
+    _pretend_not_yet_sealed(monkeypatch, path)
+    renames = _spy_rename(monkeypatch)
+    with path.open('rb'):  # 另一邊正在讀
+        assert w._seal(content, '.csv') == (rel, digest)
+    assert len(renames) == 1 and renames[0][1] == str(path)
+    assert path.read_bytes() == content
+    assert not list((tmp_path / 'artifacts').glob('*.tmp'))  # 暫存檔不能留下
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='POSIX 的 rename 會直接換掉同名檔，走不到「別人先封存了」那條路')
+def test_seal_refuses_to_reuse_a_corrupted_artifact_another_writer_left(tmp_path, monkeypatch):
+    """WHY：「別人剛封存了同一個檔名」那條路，和「檔案已存在」那條路一樣要核對摘要：檔名相同但內容被改壞時，
+    不能默默沿用壞檔（之後建的資料版本會讀到錯的資料），也不能覆寫它（原檔是證據），要大聲說摘要不符。"""
+    w = DataWorkspace(tmp_path)
+    content = b'time,pressure\n2026-01-01 00:00,1\n'
+    rel, digest = w._seal(content, '.csv')
+    path = tmp_path / rel
+    path.write_bytes(b'tampered')
+    _pretend_not_yet_sealed(monkeypatch, path)
+    renames = _spy_rename(monkeypatch)
+    with pytest.raises(ValueError, match='已保存檔案摘要不符'):
+        w._seal(content, '.csv')
+    assert len(renames) == 1
+    assert path.read_bytes() == b'tampered'
+    assert not list((tmp_path / 'artifacts').glob('*.tmp'))
+
+
+@pytest.mark.parametrize('branch', [
+    'already_sealed',
+    pytest.param('sealed_by_other', marks=pytest.mark.skipif(
+        os.name != 'nt', reason='POSIX 的 rename 會直接換掉同名檔，走不到「別人先封存了」那條路')),
+])
+def test_seal_waits_out_a_brief_read_lock_on_a_just_sealed_file(tmp_path, monkeypatch, branch):
+    """WHY：別的執行緒剛把同一份內容封存到這個檔名、或防毒軟體正在掃新檔時，Windows 會短暫拒絕讀它（PermissionError），
+    _seal 核對已存在的檔就會失敗——修掉覆寫之後，並發匯入 300 次仍有數次（視機器忙碌程度）是這一種，兩條路都量到過
+（哪一條多，隨量測情境不同：不重讀時多在「別人先封存了」，有重讀時記到的重試多在「檔已經在了」）
+    （2026-10-31 量到）。兩條路都要先等一下再讀（0.02、0.04…秒，最多約 0.6 秒），不能讓那次匯入失敗；
+    一直鎖住才照原樣丟出 PermissionError（呼叫端原本怎麼處理儲存錯誤就照舊，見 test_workspace_recovery）。"""
+    w = DataWorkspace(tmp_path)
+    content = b'time,pressure\n2026-01-01 00:00,1\n'
+    rel, digest = w._seal(content, '.csv')
+    path = tmp_path / rel
+    if branch == 'sealed_by_other':
+        _pretend_not_yet_sealed(monkeypatch, path)
+    renames = _spy_rename(monkeypatch)
+    real_read = type(path).read_bytes
+    locked = {'left': 2}
+
+    def flaky(self):
+        if self == path and locked['left'] > 0:
+            locked['left'] -= 1
+            raise PermissionError(13, 'Permission denied')
+        return real_read(self)
+
+    sleeps = []
+    monkeypatch.setattr(type(path), 'read_bytes', flaky)
+    monkeypatch.setattr('time.sleep', sleeps.append)  # 不真的等，只記下要等多久
+    assert w._seal(content, '.csv') == (rel, digest)
+    assert locked['left'] == 0 and sleeps == [0.02, 0.04]  # 真的等過、重試過兩次
+    assert len(renames) == (1 if branch == 'sealed_by_other' else 0)  # 真的走到了要測的那條路
+    locked['left'] = 10 ** 6  # 一直鎖住
+    sleeps.clear()
+    with pytest.raises(PermissionError):
+        w._seal(content, '.csv')
+    assert 0.5 <= sum(sleeps) <= 0.7  # 有上限，不會無限等
+    assert not list((tmp_path / 'artifacts').glob('*.tmp'))
 
 
 def test_snapshot_preserves_small_signals_and_full_float_precision(tmp_path):

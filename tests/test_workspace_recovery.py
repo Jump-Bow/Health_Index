@@ -285,7 +285,7 @@ def test_storage_error_has_no_partial_visibility_and_retry_recovers(ready, monke
         hits.append(str(path))
         raise error_type(failure, 'deterministic storage fault', str(path))
 
-    real_open, real_replace, real_fsync = Path.open, os.replace, os.fsync
+    real_open, real_replace, real_fsync, real_rename = Path.open, os.replace, os.fsync, os.rename
     class PartialWrite:
         def __init__(self, stream, path):
             self.stream, self.path = stream, path
@@ -309,6 +309,13 @@ def test_storage_error_has_no_partial_visibility_and_retry_recovers(ready, monke
             fail(src)
         return real_replace(src, dst)
 
+    def renaming(src, dst):
+        # 2026-10-31 起 _seal 用 os.rename 把暫存檔換成正式檔名（不覆寫已封存的同名檔，修 Windows 並發匯入的競態），
+        # 「最後一步失敗不留一半、不留暫存檔、重試能恢復」要在這一步照樣檢查，所以 replace 這一組的故障也放到 rename。
+        if boundary == 'replace' and Path(src).parent == w.root / 'artifacts':
+            fail(src)
+        return real_rename(src, dst)
+
     def syncing(fd):
         if boundary == 'fsync':
             fail('artifact fsync')
@@ -317,6 +324,7 @@ def test_storage_error_has_no_partial_visibility_and_retry_recovers(ready, monke
     with monkeypatch.context() as patched:
         patched.setattr(Path, 'open', opening)
         patched.setattr(os, 'replace', replacing)
+        patched.setattr(os, 'rename', renaming)
         patched.setattr(os, 'fsync', syncing)
         with pytest.raises(error_type) as caught:
             _operation(w, payload, 'storage-failure')
