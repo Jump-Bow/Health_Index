@@ -5,6 +5,7 @@ WHY：儀表斷線時 PI／DCS 常寫入 -9999、99999 這類固定數字；不�
 哪支儀表、幾筆、原檔哪幾列。沒宣告的既有快照，身分與內容逐位元不變。
 """
 import json
+import zipfile
 
 import numpy as np
 import pandas as pd
@@ -63,7 +64,8 @@ def test_measurement_limits_keep_boundary_values_and_separate_blank_and_nan_text
 
 def test_declared_values_are_nan_not_dropped_and_no_hidden_side_channel(tmp_path):
     """WHY：不補值也不默默剔除；旗標不能藏在 frame.attrs 或資料檔的額外鍵裡（attrs 裡放 list 會讓每個時段多花
-    約 100 ms；用結構斷言守住，不用計時以免 CI 抖動）。"""
+    約 100 ms；用結構斷言守住，不用計時以免 CI 抖動）。期望值改變（D1，W1 §4.1）：資料檔改成 schema 2（npz）：
+    「旗標不能藏在資料檔的額外成員裡」——WHY 相同，檔案格式換了。"""
     raw = fx3_frame()
     plain, _ = normalize_frame(raw, spec())
     data, summary = normalize_frame(raw, declared())
@@ -82,15 +84,23 @@ def test_declared_values_are_nan_not_dropped_and_no_hidden_side_channel(tmp_path
     big.loc[:9999, 'PRES'] = -9999.0
     rec = w.create_snapshot(_upload(w, big)['id'], declared(), title='big')
     assert rec['summary']['declared_invalid']['PRES']['code'] == 10000
-    payload = json.loads((w.root / rec['data_path']).read_bytes())
-    assert set(payload) == {'schema_version', 'columns'}
+    with zipfile.ZipFile(w.root / rec['data_path']) as zf:  # 成員恰好是 W1 §4.1 的清單（3 個參數、0 筆化驗值）
+        names = zf.namelist()
+    text = ('machine_id', 'grade_label', 'mode', 'campaign_id')
+    assert names == (['manifest.npy', 'process__timestamp.npy', 'process__source_file.npy', 'process__source_row.npy']
+                     + [f'process__{c}__{k}.npy' for c in text for k in ('values', 'codes')]
+                     + [f'process__x__{j:04d}.npy' for j in range(3)]
+                     + [f'lab__{c}__{k}.npy' for c in ('item', 'machine_id') for k in ('values', 'codes')]
+                     + [f'lab__{c}.npy' for c in ('sample_time', 'value', 'status', 'source_file', 'source_row')])
     _, frame = w.read_snapshot(rec['id'])
     assert frame.attrs == {}
 
 
-# 在 b01db3a（本步驟改動前）用同一份 tests/test_data_workspace.py 的 frame()/mapping() 實際跑出的值，寫死。
-BASELINE = dict(identity='19228d77c7cd3e2d5cc2e28bb731facd3f3d4748c6512f10aa5a8f883a970820',
-                data_sha256='eaf4ab30715b03a9774a036f59eb6329500a288e44798ccd06ffacc94e7893b2')
+# b01db3a（P0-11 改動前）用同一份 tests/test_data_workspace.py 的 frame()/mapping() 實際跑出的是 v1 的身分 19228d77…、
+# 資料檔 eaf4ab30…（重現由 test_data_workspace_lab 的 T-W1-5 鎖住）。期望值改變（D1，W1 §4.1、§7）：資料檔改成 schema 2
+# 後，用 D1 實作的 create_snapshot 對同一份輸入實際跑出的值，寫死（不在測試執行時算）。
+BASELINE = dict(identity='495275fccb3afb579a5970b658efda4b259a05a9d496275a6132635ca3e534db',
+                data_sha256='775d5e6c21da3a1cd6a038932931704575a4f81ea8389eba9701f41ce99deb52')
 
 
 def _base_frame(n=12):
@@ -109,10 +119,18 @@ def _base_mapping(**changes):
 @pytest.mark.parametrize('empty', [dict(), dict(invalid_codes=None), dict(invalid_codes={}),
                                    dict(invalid_codes={'pressure': []}), dict(invalid_codes={'pressure': ['', ' ']}),
                                    dict(valid_ranges={}), dict(valid_ranges={'pressure': [None, None]}),
-                                   dict(valid_ranges={'pressure': ['', ' ']})])
+                                   dict(valid_ranges={'pressure': ['', ' ']}),
+                                   # D1：新的宣告是空的時，也等於沒宣告（W1 §4.5「不得替舊 mapping 補任何空鍵」）
+                                   dict(lab=None), dict(lab={}), dict(descriptions={}), dict(descriptions={'pressure': ' '}),
+                                   dict(value_kind=None, time_stamp_at='', value_kind_confirmed=False)])
 def test_undeclared_snapshot_identity_and_data_are_byte_identical(tmp_path, empty):
     """WHY（使用者裁決 (8)）：報告、候選、使用中版本都靠快照 id 互相引用；沒宣告（或宣告是空的）時，身分與資料檔
-    必須和改動前逐位元相同，也不能因為空宣告分裂出第二份快照。"""
+    必須和改動前逐位元相同，也不能因為空宣告分裂出第二份快照。
+
+    期望值改變（D1，W1 §4.1；主代理擇定 Q5）：資料版本格式升到 schema 2，同一份檔與設定的身分與資料檔**一次性**換新，
+    在這裡重新釘住；舊紀錄不動、照讀，已引用舊 id 的報告、候選、模型不受影響（升版後重存＝新 id、舊的不變，由
+    test_data_workspace_lab 的 T-W1-5 鎖）；舊值的重現（v1 摘要 eaf4ab30…、身分 19228d77…）也由 T-W1-5 鎖住。之後任何
+    改動讓同一份輸入的身分或資料檔改變都會紅。空宣告等於沒宣告（使用者裁決 (8)）照舊。"""
     w = DataWorkspace(tmp_path)
     u = w.upload('data.csv', _base_frame().to_csv(index=False).encode())
     rec = w.create_snapshot(u['id'], _base_mapping(**empty), title='January')

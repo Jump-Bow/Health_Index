@@ -219,6 +219,9 @@ def line_key_of(ref: dict | None) -> str:
 def _check_mapping(mapping: Any) -> dict:
     if not isinstance(mapping, dict):
         raise SourceError("config", "資料來源要有欄位對應（時間欄、製程參數、單位、時區、取樣間隔）。")
+    if mapping.get("lab"):  # 2026-10 D1（W1 §5.3）：先擋下（寫錯的化驗值宣告也是這句），資料流收化驗值是 AF9b
+        raise SourceError("config", "自動監控與「從 API 取得」的資料來源這一版不收化驗值（化驗值欄位）；化驗值請放在檔案裡，"
+                                    "用資料管理的「上傳檔案」匯入成資料版本。")
     try:
         spec = canonical_mapping(mapping)
     except ValueError as exc:
@@ -2217,7 +2220,11 @@ def snapshot_defaults(data_dir: Any, dataset: str) -> dict | None:
     機台）的最後一筆（使用者裁決 Q-M2）。不是 ``ws-`` 資料集、或資料版本找不到 → None（不猜欄位）。
 
     P1-M7：資料版本是從 API 抓的（有抓取紀錄）→ 另有 ``api``＝{spec_id, revision（抓取時）, latest（最新版本）, title,
-    url, env}：綁資料來源時預設用同一份 API 設定（最新版本），讓自動監控定期向同一個 API 要新資料。"""
+    url, env}：綁資料來源時預設用同一份 API 設定（最新版本），讓自動監控定期向同一個 API 要新資料。
+
+    2026-10 D1（W1 §5.3）：不帶化驗值欄的宣告（``lab``：資料流這一版不收化驗值，帶著會被 ``_check_mapping`` 擋下）與取值方式
+    三個鍵（``value_kind``、``time_stamp_at``、``value_kind_confirmed``：資料流的身分 ``stream_key`` 含整份 mapping，資料
+    來源的取值方式留給 D4，主代理擇定 Q2）；製程參數的點位描述（``descriptions``）照樣帶。"""
     from . import workspace_datasets as _wsd
     parsed = _wsd.parse_name(dataset)
     if parsed is None:
@@ -2231,7 +2238,8 @@ def snapshot_defaults(data_dir: Any, dataset: str) -> dict | None:
     except (ValueError, KeyError, OSError):
         return None
     last = part["timestamp"].max() if len(part) else None
-    mapping = {k: v for k, v in (rec.get("mapping") or {}).items() if k != "header_row"}
+    mapping = {k: v for k, v in (rec.get("mapping") or {}).items()
+               if k not in ("header_row", "lab", "value_kind", "time_stamp_at", "value_kind_confirmed")}
     parse = dict(rec.get("parse") or {})
     api = None
     try:

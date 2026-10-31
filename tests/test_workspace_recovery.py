@@ -119,6 +119,8 @@ def sealed(content, suffix):
     op = payload['operation']
     if op == 'upload' and suffix == '.csv':
         state['armed'] = True
+    elif op == 'snapshot' and suffix == '.npz':  # D1（W1 §7）：資料版本的資料檔改成 .npz；WHY 不變（不得留下半套資料版本）
+        state['armed'] = True
     elif suffix == '.json':
         record = json.loads(content)
         if ((op == 'snapshot' and 'columns' in record)

@@ -51,21 +51,31 @@ def test_zone_traps_are_rejected_for_naive_times(zone, words):
     assert zone_trap(zone) is not None and zone_trap('Asia/Taipei') is None
 
 
-# 在 b01db3a（本步驟改動前）實際保存的值，寫死。
-OLD = {'asia/taipei': ('272a42d212fd44eeccc40960262f8015a926f8b98ce3fdff2d863c7259c7d9e7',
-                       'eaf4ab30715b03a9774a036f59eb6329500a288e44798ccd06ffacc94e7893b2'),
-       'ROC': ('7ef2c264b4b828c1aedf3496ccce436e5a9714e671cfe5cad59bd59a2ae5ee29',
-               'eaf4ab30715b03a9774a036f59eb6329500a288e44798ccd06ffacc94e7893b2'),
-       'US/Eastern': ('30bede1ad0d5a8a4fa5bcfa94cb420c1ac2e2ab7d258eb8762fdc0674420c081',
-                      '729f2cfd264f913b29d953bec0c4646b0fc9b367eb1db63d951b17776b6c433f')}
+# 在 b01db3a（本步驟改動前）實際保存的是 v1 值（asia/taipei 與 ROC 的資料檔都是 eaf4ab30…、US/Eastern 是 729f2cfd…）。
+# 期望值改變（D1，W1 §7）：資料檔改成 schema 2 後，用 D1 實作的 create_snapshot 實際保存的值，寫死。
+OLD = {'asia/taipei': ('39bcd6c4d3e68e703c825faf1881df39cdcd1c06a65fbc95f4a650dfdbe2fb8a',
+                       '775d5e6c21da3a1cd6a038932931704575a4f81ea8389eba9701f41ce99deb52'),
+       'ROC': ('de0e6b544557f906cadb4513ab8501fe88ac150f1bd2d2fbc1eded7cfae07f08',
+               '775d5e6c21da3a1cd6a038932931704575a4f81ea8389eba9701f41ce99deb52'),
+       'US/Eastern': ('75fc5a8c8ae22f0521bc9df75a8af9d6087981e9036fde78cff80f5ee2f71ba6',
+                      '1e467b78c9add9b0531691244cab80082cd153ad00b9d58c458de7879fc0c8c2')}
+FIRST_UTC = {'asia/taipei': '2025-12-31T16:00:00+00:00', 'ROC': '2025-12-31T16:00:00+00:00',
+             'US/Eastern': '2026-01-01T05:00:00+00:00'}
 
 
 @pytest.mark.parametrize('zone', sorted(OLD))
 def test_zone_names_accepted_before_still_accepted(tmp_path, zone):
-    """WHY：既有流程用同一組設定重新匯入時，不能突然被拒，身分與換算結果也不能改變（舊別名雖從選單移除，後端仍接受）。"""
+    """WHY：既有流程用同一組設定重新匯入時，不能突然被拒，身分與換算結果也不能改變（舊別名雖從選單移除，後端仍接受）。
+
+    期望值改變（D1）：格式換了，身分重新釘住；『舊別名照收、換算結果不變』改由兩個別名的資料檔相同、和讀回的 UTC 時間
+    來鎖，不靠 v1 位元組。"""
     w = DataWorkspace(tmp_path)
-    rec = w.create_snapshot(w.upload('data.csv', frame().to_csv(index=False).encode())['id'], mapping(timezone=zone), title='January')
+    upload = w.upload('data.csv', frame().to_csv(index=False).encode())['id']
+    rec = w.create_snapshot(upload, mapping(timezone=zone), title='January')
     assert (rec['identity'], rec['data_sha256']) == OLD[zone]
+    taipei = w.create_snapshot(upload, mapping(timezone='Asia/Taipei'), title='January')['data_sha256']
+    assert (rec['data_sha256'] == taipei) is (zone != 'US/Eastern')  # 台北的兩個別名換算相同，US/Eastern 不同
+    assert w.read_snapshot(rec['id'])[1]['timestamp'].iloc[0].isoformat() == FIRST_UTC[zone]
 
 
 @pytest.mark.parametrize('zone', ['UTC+8', 'Taipei', 'GMT+8', '', '台北'])
@@ -100,7 +110,9 @@ def test_fixed_offset_option_is_intuitive_and_converts_correctly(tmp_path):
 
 
 def test_aware_strings_and_excel_native_times_unchanged(tmp_path):
-    """WHY：既有正確行為不能變：時間已寫時差時直接採用（選任何時區都一樣，含陷阱名稱）；Excel 原生日期照舊換算。"""
+    """WHY：既有正確行為不能變：時間已寫時差時直接採用（選任何時區都一樣，含陷阱名稱）；Excel 原生日期照舊換算。
+
+    期望值改變（D1）：格式換了，資料檔摘要重新釘住；Excel 原生日期的換算結果改由讀回的時間直接鎖。"""
     f = frame(); f['time'] = [t + '+08:00' for t in f['time']]
     for zone in ('Asia/Taipei', 'Etc/GMT+8', 'UTC', ''):
         data, summary = normalize_frame(f, mapping(timezone=zone))
@@ -109,9 +121,10 @@ def test_aware_strings_and_excel_native_times_unchanged(tmp_path):
     buf = io.BytesIO(); x.to_excel(buf, index=False, sheet_name='Data', engine='openpyxl')
     w = DataWorkspace(tmp_path)
     rec = w.create_snapshot(w.upload('data.xlsx', buf.getvalue())['id'], mapping(), sheet='Data')
-    # b01db3a 實際值（xlsx 檔頭含建立時間，所以只比對資料檔雜湊）
-    assert rec['data_sha256'] == '6a2e0e5ca931af603412c574dec045336bd042e78d31dc7e1c03a3817d82da10'
+    # xlsx 檔頭含建立時間，所以只比對資料檔雜湊。b01db3a 的 v1 值是 6a2e0e5c…；D1 實作後實際保存的 v2 值，寫死
+    assert rec['data_sha256'] == 'd440f76302ef8950e3b6b314c432461133f4abe64179c41872ef63d3cd5a1d57'
     assert rec['summary']['start'] == '2026-01-01T00:00:00+00:00'
+    assert w.read_snapshot(rec['id'])[1]['timestamp'].iloc[0].isoformat() == '2026-01-01T00:00:00+00:00'
 
 
 def _xlsx(times, header_row):

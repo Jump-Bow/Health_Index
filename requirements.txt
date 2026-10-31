@@ -2,7 +2,7 @@
 numpy>=1.23
 scipy>=1.9
 scikit-learn>=1.1
-pandas>=1.5
+pandas>=2.0
 pytz>=2023.3   # 資料管理時區驗證與換算（P0-11）；pandas 3 不再保證會裝
 POT>=0.9
 ruptures>=1.1

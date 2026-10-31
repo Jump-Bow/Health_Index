@@ -35,6 +35,10 @@ REUSE_NOTE = ("只帶入這一區的連線設定（網址、參數、認證、�
               "量測極限不會帶入：試抓後要重新填（例如要把狀態文字加進無效值代碼時，也要把整份欄位對應重新填好），再保存。")
 SPEC_NOTE = ("第一版只支援寬表：每筆一個時間點、各參數各一欄（JSON 記錄清單或 CSV）；認證只支援 Bearer、Basic，或 header 引用"
              "環境變數。真實 API 的規格（寬表或長表、品質旗標、分頁限流）等 IT 回覆後再加，不猜。")
+# 2026-10 D1（W1 §5.5；主代理擇定 Q1）：「從 API 取得」這一版不收化驗值、不記取值方式
+API_VALUE_KIND_NOTE = "從 API 取得的資料這一版不記錄取值方式與點位描述；請向 IT 確認 API 給的是平均值還是當時值。"
+API_LAB_REFUSED = ("從 API 取得的資料，這一版不保存化驗值。請清空「化驗值欄位」再存；化驗值請放在檔案裡，用「上傳檔案（Excel／CSV）」"
+                   "匯入。")
 _FIELDS = ("title", "url", "params", "start_param", "end_param", "time_format", "auth", "token_env", "user_env",
            "pass_env", "headers", "format", "records_path", "timeout", "retries", "settle")
 DEFAULT_FORM = {"title": "", "url": "", "params": "", "start_param": "start", "end_param": "end",
@@ -154,6 +158,7 @@ def layout():
     return html.Div([
         dcc.Store(id="dm-api-loaded"),
         wb.notice("從 API 取得資料（第一版）", SPEC_NOTE, "info"),
+        html.P(API_VALUE_KIND_NOTE, className="pg-help"),
         _field("沿用已存的 API 設定（選了會帶入下方欄位；保存時存成新版本）",
                dcc.Dropdown(id="dm-api-existing", options=[], placeholder="新的 API 設定請留空"), REUSE_NOTE),
         html.Div([
@@ -267,10 +272,11 @@ def register(app, *, data_dir) -> None:
     states = [State(f"dm-api-{k.replace('_', '-')}", "value") for k in _FIELDS]
 
     @app.callback(Output("dm-file-box", "style"), Output("dm-api-box", "style"), Output("dm-save", "style"),
-                  Output("dm-api-save", "style"), Input("dm-source-kind", "value"))
+                  Output("dm-api-save", "style"), Output("dm-value-kind-box", "style"), Input("dm-source-kind", "value"))
     def choose_kind(kind):
+        """D1：「從 API 取得」時收起「這份資料怎麼取值」那一段（API 這一版不記取值方式，主代理擇定 Q1）。"""
         shown, hidden = {}, {"display": "none"}
-        return (hidden, shown, hidden, shown) if kind == "api" else (shown, hidden, shown, hidden)
+        return (hidden, shown, hidden, shown, hidden) if kind == "api" else (shown, hidden, shown, hidden, shown)
 
     @app.callback(Output("dm-api-existing", "options"), Output("dm-sources-list", "children"),
                   Input("screen", "data"), Input("dm-refresh", "data"), Input("registry-refresh", "data"))
@@ -391,18 +397,22 @@ def register(app, *, data_dir) -> None:
 def save_and_pull(data_dir, form: dict, *, start, end, by, reason, parsed, loaded, mapping_values,
                   declaration_fields) -> dict:
     """「存 API 設定並抓成資料版本」（純函式，callback 只是薄殼）。回 {kind: ok|range|error, title, text, snapshot,
-    loaded}。設定沒變就沿用原版本（不為了同一份設定一直加版本）；改既有設定要對得上畫面上帶入的版本。"""
+    loaded}。設定沒變就沿用原版本（不為了同一份設定一直加版本）；改既有設定要對得上畫面上帶入的版本。
+    2026-10 D1（W1 §5.5）：選了化驗值欄位（y_col，多選）就不存並說明（API 這一版不收化驗值；[] 與 None 照舊放行）；
+    mapping 不再放 y_column（清單放進去會讓 normalize_frame 的角色集合出現不可雜湊的值），也不放取值方式（主代理擇定 Q1）。"""
     (title, time, zone, cadence, machine_col, machine, product_col, product, mode_col, mode, campaign_col, y_col,
      features, unit_rows, range_confirm) = mapping_values
     conn = connection_from_form(form)
     if not parsed or not parsed.get("api") or parsed.get("digest") != draft_digest(conn, start, end):
         return {"kind": "error", "title": "尚未保存", "text": "API 設定或抓取時段在試抓之後改過了，請先重新「試抓並讀取欄位」再保存。"}
+    if y_col:
+        return {"kind": "error", "title": "尚未保存", "text": API_LAB_REFUSED}
     by, reason = str(by or "").strip(), str(reason or "").strip()
     if not by or not reason:
         return {"kind": "error", "title": "尚未保存", "text": "請填設定人／抓取人與理由（會留紀錄）。"}
     mapping = dict(timestamp=time, timezone=zone, sample_seconds=cadence, machine_column=machine_col, machine=machine,
                    product_column=product_col, product=product, mode_column=mode_col, mode=mode,
-                   campaign_column=campaign_col, y_column=y_col, features=features,
+                   campaign_column=campaign_col, features=features,
                    units={r["source"]: str(r.get("unit") or "").strip() for r in unit_rows or []},
                    **declaration_fields(unit_rows))
     mapping = {k: v for k, v in mapping.items() if v not in (None, "")}

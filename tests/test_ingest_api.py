@@ -50,6 +50,22 @@ def _rec(i, **over):
     return r
 
 
+def _npz_text(path) -> str:
+    """D1（W1 §7）：資料版本的資料檔是 npz，文字欄是 UTF-32（<U）；當 UTF-8 文字掃永遠找不到金鑰，測試會在該紅的時候綠
+    （Rule 9）。逐成員讀成陣列（allow_pickle=False），把文字陣列的值與 manifest 的 JSON 接成文字再掃。"""
+    import io
+    import zipfile
+    parts = []
+    with zipfile.ZipFile(path) as zf:
+        for info in zf.infolist():
+            arr = np.lib.format.read_array(io.BytesIO(zf.read(info)), allow_pickle=False)
+            if info.filename == "manifest.npy":
+                parts.append(arr.tobytes().decode("utf-8"))
+            elif arr.dtype.kind == "U":
+                parts.extend(str(v) for v in arr.tolist())
+    return "\n".join(parts)
+
+
 def _csv_text(recs):
     lines = ["time,TI101,PI201"]
     for r in recs:
@@ -235,7 +251,8 @@ def test_ti2_secret_never_appears_in_any_saved_text_including_url_params(tmp_pat
                  "catalog": _sqlite_text(data / "catalog.sqlite3"),
                  "stream": _sqlite_text(cat.stream_path(b["stream_id"]))}
         for (path,) in [(x,) for x in (data / "artifacts").glob("*")]:
-            texts[f"artifact {path.name}"] = path.read_text(encoding="utf-8", errors="replace")
+            texts[f"artifact {path.name}"] = (_npz_text(path) if path.suffix == ".npz"  # D1：npz 讀成表再掃
+                                              else path.read_text(encoding="utf-8", errors="replace"))
     finally:
         api.stop()
         for h in list(monitor.log.handlers):

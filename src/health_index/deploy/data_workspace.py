@@ -17,7 +17,10 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+import struct
+import unicodedata
 from uuid import uuid4
+import zipfile
 from zipfile import ZipFile
 
 import numpy as np
@@ -291,6 +294,43 @@ class TextOnlyColumns(ValueError):
     """API 抓歷史資料時，某參數整欄沒有任何數值、只有沒宣告的文字（P1-M7 收尾：多半是欄位對應錯了）→ 擋下。"""
 
 
+# ---------- 2026-10 D1（施工圖 W1）：資料版本 schema 2（npz：製程表＋化驗表）、點位描述、取值方式 ----------
+# 畫面與訊息照 W1 的字寫「化驗值」（使用者 2026-10-31 裁決）；程式識別字與存檔的鍵照 W1（lab…）。
+SNAPSHOT_SCHEMA = 2
+VALUE_KINDS = {'time_weighted_average': '時間加權平均', 'interpolated': '當時內插值', 'snapshot': '前一筆值（快照）'}
+TIME_STAMP_AT = {'start': '區間起點', 'end': '區間終點'}
+LAB_STATUS = ('valid', 'invalid_code')          # 索引＝資料檔裡的 int8 碼
+LAB_DENSE_SHARE = 0.5                            # 暫定（審查 A S10）：超過一半的列有化驗值
+LAB_SAME_RUN = 6                                 # 暫定：連續 6 列以上同值
+LAB_PLACEHOLDER_SHARE = 0.5                      # 暫定（W1 第二版，審查 A S-4）：超過一半的列是無效值代碼
+LAB_ITEM_MAX, DESCRIPTION_MAX = 40, 200
+V2_MEMBER_MAX = 2_000_000_000                    # < ZIP64_LIMIT ÷ 1.05：成員不用 zip64（W1 §3.3 第 3 項）
+V2_FILE_MAX = zipfile.ZIP64_LIMIT                # 2,147,483,647：整個檔不用 zip64
+_V2_TEXT = ('machine_id', 'grade_label', 'mode', 'campaign_id')
+_V2_DATE = (1980, 1, 1, 0, 0, 0)
+_ZIP_MAGIC = b'PK\x03\x04'
+# 化驗值欄的確認句：畫面的勾選框（frontend.data_workspace）與擋下保存的訊息（lab_warning）共用這一句
+LAB_CONFIRM_LABEL = '我確認這幾欄是一筆一筆的化驗值（不是 PI 平均或保持上一筆的值）'
+
+
+class LabConfirmationRequired(ValueError):
+    """化驗值欄看起來是 PI 平均、保持的值，或沒化驗的列填了代碼（W1 §4.3）：要勾選確認才保存。
+    ``columns``＝被點名的原檔欄名（排序）。"""
+
+    def __init__(self, message, columns=()):
+        super().__init__(message)
+        self.columns = list(columns)
+
+
+class LabUnavailable(ValueError):
+    """這份資料版本沒有可用的化驗表。``reason``＝legacy_version（化驗表功能之前存的 v1；AF2 再加 not_declared）。
+    是 ValueError：呼叫端照舊當成使用者看得懂的錯誤。"""
+
+    def __init__(self, message, *, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
 # ---------- 2026-10 A6（GAP-R1.1.3.1 批 1＋動工前補遺）：標籤空白、模式值看不懂時的事實句 ----------
 LABEL_MODES = ('steady', 'transition', 'maintenance')
 _LABEL_ROLE_ZH = {'machine': '機台', 'product': '產品', 'mode': '模式', 'campaign': '生產段'}
@@ -480,14 +520,138 @@ def _invalid_rule(mapping):
     return codes, ranges
 
 
+_LAB_KEYS = ('item', 'unit', 'spec_low', 'spec_high', 'invalid_codes', 'description')
+_LAB_ROLES = ('timestamp', 'machine_column', 'product_column', 'mode_column', 'campaign_column', 'y_column')
+_DECLARATIONS = ('invalid_codes', 'valid_ranges', 'lab', 'descriptions', 'value_kind', 'time_stamp_at', 'value_kind_confirmed')
+
+
+def _has_control(text):
+    return any(unicodedata.category(ch) == 'Cc' for ch in text)
+
+
+def _check_description(column, text):
+    if len(text) > DESCRIPTION_MAX:
+        raise ValueError(f'{column} 的點位描述最多 {DESCRIPTION_MAX} 個字（目前 {len(text)} 個字）。')
+    if _has_control(text):
+        raise ValueError(f'{column} 的點位描述不能含換行、Tab 這類控制字元，請改成一行文字。')
+
+
+def _lab_rule(mapping):
+    """化驗值欄的宣告（D1，W1 §4.5）→ {原檔欄名: {item, unit, spec_low, spec_high, invalid_codes, description}}，沒宣告
+    （None 或 {}）回 {}。化驗項目名稱空白＝用欄名；1～40 字、不含 @ # 與控制字元、不分大小寫不得重複（AF2 用
+    「{化驗項目}@{取樣時間}#{序號}」當批的識別碼）；單位必填；規格上下限是品質規格（不是儀表量程），兩個都有時下限要小於
+    上限；無效值代碼照製程參數的規則（_invalid_rule）。化驗值欄不得同時是製程參數、角色欄、舊設定的 y_column 或保留欄名。
+    錯誤一律白話中文並點名欄位。"""
+    raw = mapping.get('lab')
+    if raw is None or (isinstance(raw, dict) and not raw):
+        return {}
+    if not isinstance(raw, dict) or not all(isinstance(c, str) and c.strip() and isinstance(d, dict) for c, d in raw.items()):
+        raise ValueError('化驗值欄位的設定要逐欄填寫（每個化驗值欄一組）。')
+    features = set(mapping.get('features') or [])
+    roles = {mapping.get(k) for k in _LAB_ROLES} - {None, ''}
+    lab, seen = {}, {}
+    for col, decl in raw.items():
+        if col in features:
+            raise ValueError(f'{col} 已選成製程參數 X，不能同時當化驗值欄。')
+        if col in roles:
+            raise ValueError(f'{col} 已是時間、機台、產品、模式、生產段欄或舊設定的品質量測欄（y_column），不能同時當化驗值欄。')
+        if col in RESERVED:
+            raise ValueError(f'{col} 是系統保留的欄名，不能當化驗值欄。')
+        unknown = sorted(str(k) for k in set(decl) - set(_LAB_KEYS))
+        if unknown:
+            raise ValueError(f"化驗值欄「{col}」的設定有不認得的項目：{'、'.join(unknown)}。")
+        item = str(decl.get('item') or '').strip() or col
+        if len(item) > LAB_ITEM_MAX or '@' in item or '#' in item or _has_control(item):
+            raise ValueError(f'化驗值欄「{col}」的化驗項目名稱不能空白、最多 {LAB_ITEM_MAX} 個字，也不能含「@」「#」'
+                             '（之後用來組批次代號）。')
+        if item.casefold() in seen:
+            raise ValueError(f'化驗項目名稱「{item}」和「{seen[item.casefold()]}」重複（不分大小寫算同一個），請改成不同的名稱。')
+        seen[item.casefold()] = item
+        unit = str(decl.get('unit') or '').strip()
+        if not unit:
+            raise ValueError(f'化驗值欄「{col}」要註明單位；無因次請填 unitless，不可猜測。')
+        low, high = (None if _decl_blank(decl.get(k)) else _decl_number(decl.get(k), f'化驗值欄「{col}」的{name}', kind='range')
+                     for k, name in (('spec_low', '規格下限'), ('spec_high', '規格上限')))
+        if low is not None and high is not None and not low < high:
+            raise ValueError(f'化驗值欄「{col}」的規格下限要小於上限（目前是 {number_text(low)} ～ {number_text(high)}）。')
+        codes, _ranges = _invalid_rule({'features': [col], 'invalid_codes': {col: decl.get('invalid_codes')}})
+        description = str(decl.get('description') or '').strip()
+        _check_description(col, description)
+        lab[col] = dict(item=item, unit=unit, spec_low=low, spec_high=high, invalid_codes=codes.get(col, []),
+                        description=description)
+    return {c: lab[c] for c in sorted(lab)}
+
+
+def _descriptions_rule(mapping):
+    """製程參數的點位描述（D1，W1 §4.5）→ {參數: 描述}：去頭尾空白、最多 200 字、不含控制字元，鍵必須是已選的製程參數；
+    空白的不放，全部空白回 {}（化驗值欄的描述在 lab 裡）。"""
+    raw = mapping.get('descriptions')
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError('點位描述要逐參數填寫（每個製程參數一格）。')
+    features = set(mapping.get('features') or [])
+    out = {}
+    for col, text in raw.items():
+        text = '' if text is None else str(text).strip()
+        if not text:
+            continue
+        if col not in features:
+            raise ValueError(f'{col} 不是已選的製程參數，不能填點位描述（化驗值欄的描述填在化驗值設定表）。')
+        _check_description(col, text)
+        out[col] = text
+    return {c: out[c] for c in sorted(out)}
+
+
+def _value_kind_rule(mapping):
+    """製程參數的取值方式（D1，W1 §4.5）→ {value_kind, value_kind_confirmed, time_stamp_at（只有時間加權平均才存：當時值
+    沒有區間）}；沒有選取值方式回 {}（不補鍵）。value_kind_confirmed 只認 True（有勾）；False、None＝沒勾；其他值擋下。"""
+    kind, stamp, confirmed = (mapping.get(k) for k in ('value_kind', 'time_stamp_at', 'value_kind_confirmed'))
+    if not (confirmed is None or confirmed is True or confirmed is False):
+        raise ValueError('取值方式的確認只能是有勾或沒勾。')
+    if kind is None or kind == '':
+        if (stamp is not None and stamp != '') or confirmed is True:
+            raise ValueError('沒有選取值方式，不能只填時間標記或勾確認。')
+        return {}
+    if not isinstance(kind, str) or kind not in VALUE_KINDS:
+        raise ValueError(f'取值方式「{kind}」不認得；只能是時間加權平均、當時內插值或前一筆值（快照）。')
+    out = dict(value_kind=kind, value_kind_confirmed=confirmed is True)
+    if kind == 'time_weighted_average':
+        if not isinstance(stamp, str) or stamp not in TIME_STAMP_AT:
+            raise ValueError('時間加權平均要選時間標在區間起點或終點。')
+        out['time_stamp_at'] = stamp
+    return out
+
+
+def value_kind_of(mapping):
+    """資料版本 mapping 記的取值方式（D1 畫面用；D4、AF7 之後共用）→ {kind, stamp（None＝當時值，沒有區間）, confirmed}；
+    沒有記錄 → None（＝未記錄，不擋，設計 §3.3）。"""
+    kind = (mapping or {}).get('value_kind')
+    if not kind:
+        return None
+    return dict(kind=kind, stamp=mapping.get('time_stamp_at') if kind == 'time_weighted_average' else None,
+                confirmed=mapping.get('value_kind_confirmed') is True)
+
+
 def canonical_mapping(mapping):
-    """宣告正規化後**只有非空時**才放回 mapping（排序去重、去負零）；空宣告等於沒宣告，身分與改動前逐位元相同。"""
-    spec = {k: v for k, v in mapping.items() if k not in ('invalid_codes', 'valid_ranges')}
+    """宣告正規化後**只有非空時**才放回 mapping（排序去重、去負零）；空宣告等於沒宣告，身分與改動前逐位元相同。
+
+    2026-10 D1（W1 §4.5）：化驗值欄（lab）、製程參數的點位描述（descriptions）與取值方式（value_kind、time_stamp_at、
+    value_kind_confirmed）也在這裡正規化，同一個意思只有一種寫法；沒有這些鍵（或是空的）的 mapping，輸出和改動前逐位相同，
+    不替舊 mapping 補任何空鍵。資料來源設定也走這裡（ingest._check_mapping 先擋下 lab）。"""
+    spec = {k: v for k, v in mapping.items() if k not in _DECLARATIONS}
     codes, ranges = _invalid_rule(mapping)
     if codes:
         spec['invalid_codes'] = {c: codes[c] for c in sorted(codes)}
     if ranges:
         spec['valid_ranges'] = {c: ranges[c] for c in sorted(ranges)}
+    lab = _lab_rule(mapping)
+    if lab:
+        spec['lab'] = lab
+    descriptions = _descriptions_rule(mapping)
+    if descriptions:
+        spec['descriptions'] = descriptions
+    spec.update(_value_kind_rule(mapping))
     return spec
 
 
@@ -632,6 +796,7 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
     if not features or len(set(features)) != len(features):
         raise ValueError('請選擇不重複的製程參數欄位。')
     roles = {mapping.get(k) for k in ('timestamp', 'machine_column', 'product_column', 'mode_column', 'campaign_column', 'y_column')} - {None, ''}
+    roles |= set(mapping.get('lab') or {})  # 2026-10 D1：化驗值欄要存在、不得當 X（數值不在這裡解析，見 normalize_lab）
     if not mapping.get('timestamp') or any(c not in frame for c in set(features) | roles):
         raise ValueError('缺少已指定的時間或資料欄位，請重新核對。')
     if set(features) & (roles | RESERVED):
@@ -750,6 +915,157 @@ def normalize_frame(frame, mapping, *, max_rows=MAX_ROWS, undeclared_text='block
     if undeclared:  # 自動監控路徑才可能有（Q-M3）
         summary['undeclared_text'] = undeclared
     return out, summary
+
+
+_LAB_TABLE = ('item', 'machine_id', 'sample_time', 'value', 'status', 'source_file', 'source_row')
+
+
+def _lab_table(item, machine, sample_time, value, status, source_row):
+    return pd.DataFrame({'item': np.asarray(item, dtype=object), 'machine_id': np.asarray(machine, dtype=object),
+                         'sample_time': sample_time, 'value': np.asarray(value, dtype=np.float64),
+                         'status': np.asarray(status, dtype=np.int8), 'source_file': np.zeros(len(status), dtype=np.int32),
+                         'source_row': np.asarray(source_row, dtype=np.int64)})
+
+
+def _same_run(valid, values):
+    """依時間相鄰的列裡，連續都有 valid 而且數值完全相同的最長列數（沒有 valid 時 0）。"""
+    if not valid.any():
+        return 0
+    same = valid[1:] & valid[:-1] & (values[1:] == values[:-1])
+    return 1 + max((e - s for s, e in _runs(same)), default=0)
+
+
+def _lab_triggers(m):
+    """一個機台的化驗值欄觸發了哪幾條偵測（暫定門檻；m＝summary.lab.<項目>.by_machine.<機台>，用列數算、不用四捨五入過的
+    比例）。偵測（normalize_lab）與警示（lab_warning）共用這一份規則：dense＝valid 超過一半的列（無效值代碼不算）；
+    same_run＝連續 6 列以上 valid 而且同值；placeholder＝超過一半的列是無效值代碼。"""
+    rows, found = max(1, int(m['rows'])), set()
+    if m['valid'] / rows > LAB_DENSE_SHARE:
+        found.add('dense')
+    if m['longest_same_run'] >= LAB_SAME_RUN:
+        found.add('same_run')
+    if m['invalid'] / rows > LAB_PLACEHOLDER_SHARE:
+        found.add('placeholder')
+    return found
+
+
+def normalize_lab(frame, spec, out):
+    """寬表的化驗值欄 → (化驗表, {化驗項目: 摘要})（D1，W1 §4.3、§5.1 (e)）。frame＝read_table 的原始表；spec＝
+    canonical_mapping 後的 mapping；out＝normalize_frame 的輸出（與 frame 逐列對齊：時間、原檔列號、機台都已驗證，機台已去
+    空白；同機台時間嚴格遞增）。
+
+    每一格：空白（None、NaN、空字串、只有空白）不是一筆；有限數字是一筆 valid（超出規格上下限照樣是 valid：規格是品質規格，
+    不是儀表量程）；等於宣告的數字代碼或文字代碼（空白正規化後比對，規則同製程參數）是一筆 invalid_code（數值 NaN、時間
+    保留）；nan、inf、1e400 這類文字不是一筆（計 nonfinite_text）；其他文字擋下並給原檔列號。不內插、不補值、不刪列；取樣
+    時間＝那一列的時間（UTC），機台＝那一列去過空白的機台，項目＝宣告的化驗項目名稱。
+
+    偵測（暫定門檻）每個化驗值欄、每個機台分開算：有 valid 的列超過一半＝dense；連續 6 列以上 valid 而且同值＝same_run；
+    超過一半的列是無效值代碼＝placeholder（多半是匯出時把沒化驗的列填成 -9999 之類的代碼）。摘要的 first／last＝最早／
+    最晚一筆 valid 的取樣時間（沒有 valid 時 None）。
+
+    化驗表的欄：item、machine_id、sample_time（datetime64[ns, UTC]）、value、status（int8：0 valid、1 invalid_code）、
+    source_file（int32，D1 全是 0）、source_row，依 item、machine_id、sample_time、source_file、source_row 排序；沒有宣告 →
+    (空表, {})。成本：每格一次 Python 判斷，與製程參數同一種寫法。"""
+    lab_spec = spec.get('lab') or {}
+    if not lab_spec:
+        return _lab_table([], [], pd.DatetimeIndex([], dtype='datetime64[ns, UTC]'), [], [], []), {}
+    machines = out['machine_id'].to_numpy(dtype=object)
+    times = pd.DatetimeIndex(out['timestamp'])
+    rows = out['source_row'].to_numpy(dtype=np.int64)
+    groups = [np.flatnonzero(machines == m) for m in out['machine_id'].unique()]
+    parts, summary = [], {}
+    for col in sorted(lab_spec):
+        decl = lab_spec[col]
+        number_codes = [c for c in decl['invalid_codes'] if not isinstance(c, str)]
+        text_codes = {c for c in decl['invalid_codes'] if isinstance(c, str)}
+        raw = frame[col].reset_index(drop=True)
+        values = np.full(len(raw), np.nan)
+        status = np.full(len(raw), -1, dtype=np.int8)  # -1＝不是一筆
+        hits, bad, blank, nonfinite = {}, [], 0, 0
+        for i, cell in enumerate(raw):
+            if _blank(cell):
+                blank += 1
+                continue
+            try:
+                number = float(cell)
+            except (TypeError, ValueError):
+                text = ' '.join(str(cell).split())
+                if text in text_codes:
+                    status[i] = 1
+                    hits[text] = hits.get(text, 0) + 1
+                else:
+                    bad.append(i)
+                continue
+            if not np.isfinite(number):
+                nonfinite += 1
+            elif number in number_codes:
+                status[i] = 1
+                hits[number_text(number)] = hits.get(number_text(number), 0) + 1
+            else:
+                status[i], values[i] = 0, number
+        if bad:
+            first = ' '.join(str(raw.iloc[bad[0]]).split())
+            try:  # 代碼規則（_text_code）收得下的文字才叫人宣告成代碼；<0.01、-、* 這類符號宣告不了，改叫人在原檔改
+                codable = _text_code(first, col) is not None
+            except ValueError:
+                codable = False
+            hint = ('如果這是化驗系統或 PI 寫的狀態文字，可以把它加進這一欄的無效值代碼，系統就會把它當成無效的化驗。' if codable
+                    else '請在原檔把這類符號改成空白（沒有化驗）或數字；「<0.01」這類低於偵測極限的值，這一版請先改成空白，'
+                         '之後建模時再定怎麼處理。')
+            raise ValueError(f'{col}（化驗值欄）含非數值，請修正原檔列 {rows[bad[:5]].tolist()}。（第一個是「{first}」；{hint}）')
+        by_machine, suspect = {}, set()
+        for g in groups:
+            valid, n_rows = status[g] == 0, int(g.size)
+            n_valid, n_invalid = int(valid.sum()), int((status[g] == 1).sum())
+            m = dict(rows=n_rows, valid=n_valid, invalid=n_invalid, fill_share=round(n_valid / n_rows, 4),
+                     invalid_share=round(n_invalid / n_rows, 4), longest_same_run=_same_run(valid, values[g]))
+            by_machine[str(machines[g[0]])] = m
+            suspect |= _lab_triggers(m)
+        ok = np.flatnonzero(status == 0)
+        summary[decl['item']] = dict(
+            column=col, unit=decl['unit'], samples=int(ok.size), invalid=int((status == 1).sum()), codes=hits, blank=blank,
+            nonfinite_text=nonfinite, first=times[ok].min().isoformat() if ok.size else None,
+            last=times[ok].max().isoformat() if ok.size else None, time_source='row', by_machine=by_machine,
+            suspect=sorted(suspect))
+        keep = np.flatnonzero(status >= 0)
+        if keep.size:
+            parts.append(_lab_table([decl['item']] * keep.size, machines[keep], times[keep], values[keep], status[keep],
+                                    rows[keep]))
+    if not parts:
+        return _lab_table([], [], pd.DatetimeIndex([], dtype='datetime64[ns, UTC]'), [], [], []), summary
+    lab = pd.concat(parts, ignore_index=True)
+    return lab.sort_values(['item', 'machine_id', 'sample_time', 'source_file', 'source_row'], kind='mergesort',
+                           ignore_index=True), summary
+
+
+def lab_suspects(lab_summary):
+    """被偵測點名（dense、same_run、placeholder 任一）的化驗值欄：原檔欄名，排序。"""
+    return sorted({d['column'] for d in (lab_summary or {}).values() if d.get('suspect')})
+
+
+def lab_warning(lab_summary):
+    """化驗值欄看起來不是一筆一筆的化驗時的白話警示（W1 §5.1 (f)；暫定門檻）。觸發的每個（欄、機台）寫一句事實：PI 平均或
+    保持值那一類共用一段建議，填代碼那一類各自一段；最後一句叫人勾保存按鈕上方的確認框。"""
+    held, coded = [], []
+    for item, d in (lab_summary or {}).items():
+        codes = '、'.join(d.get('codes') or {})  # 只列代碼：摘要的筆數是整欄合計，放在逐機台的句子裡會對不上（D1 修正回合）
+        for machine, m in (d.get('by_machine') or {}).items():
+            found, rows = _lab_triggers(m), max(1, int(m['rows']))
+            head = f"{d['column']}（化驗項目 {item}）在機台 {machine}："
+            if found & {'dense', 'same_run'}:
+                run = f"，最長連續 {m['longest_same_run']} 列是同一個值" if 'same_run' in found else ''
+                held.append(f"{head}{m['valid']}／{m['rows']} 列有化驗值（{m['valid'] / rows:.0%}）{run}。")
+            if 'placeholder' in found:
+                coded.append(f"{head}{m['invalid']}／{m['rows']} 列是無效值代碼（代碼 {codes}）。沒有化驗的列請留空白，不要填成代碼："
+                             '照這樣存，總覽圖會畫出一大片「無效值」，也分不出哪幾筆是真的化驗失敗。請把沒化驗的列清空後重新匯出。'
+                             '（暫定門檻：超過一半的列是無效值代碼。）')
+    parts = []
+    if held:
+        parts.append(''.join(held) + '一般化驗一天只有幾筆。這通常表示 PI 對化驗點位做了平均或保持上一筆的值，不是一筆一筆的'
+                     '化驗；照這樣存，之後會把同一筆化驗算成很多筆。請先確認匯出方式（化驗點位要用原始值，只在有化驗的那一列'
+                     '放值）。如果這一欄是線上分析儀、本來每一列都有值，它比較像製程參數，建議改選成製程參數 X。（暫定門檻：'
+                     f'超過一半的列有化驗值，或連續 {LAB_SAME_RUN} 列以上同值。）')
+    return ''.join(parts + coded) + f'確定照這樣存，請勾選保存按鈕上方的「{LAB_CONFIRM_LABEL}」後再保存。本次未保存。'
 
 
 # 出路句引用的畫面字面（frontend/data_workspace.py、data_sources._rebase_box）；G5a／G5b 改這些字時要一起改（補-9）
@@ -1061,9 +1377,276 @@ def score_snapshot(bundle, frame, mapping, declaration, *, stop_gap_minutes, sto
     return result
 
 
-def snapshot_frame(rec, data):
-    """資料版本的資料檔內容（已核對摘要）→ DataFrame。``DataWorkspace.read_snapshot`` 與自家資料的資料集解析器
-    （``workspace_datasets``，P1-7）共用同一段，兩邊讀出來的資料一定相同；不寫任何檔。"""
+# ---------- 2026-10 D1（W1 §4.1）：schema 2 資料檔（npz）的寫法與讀法 ----------
+_TEXT_ZH = {'machine_id': '機台', 'grade_label': '產品', 'mode': '模式', 'campaign_id': '生產段', 'item': '化驗項目'}
+_MISMATCH = '資料版本紀錄與資料檔的格式版本不一致，完整性檢查未通過；請從備份還原，或用原檔重新保存。'
+_V2_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, KeyError, EOFError, struct.error, IndexError, ValueError, TypeError,
+              OverflowError, RecursionError)  # RecursionError：manifest 的 JSON 極深巢狀（D1 修正回合）
+
+
+def _v2_names(p):
+    """schema 2 資料檔的成員清單（含順序；W1 §4.1）；p＝製程參數個數。寫檔與讀檔共用。"""
+    names = ['manifest.npy', 'process__timestamp.npy', 'process__source_file.npy', 'process__source_row.npy']
+    names += [f'process__{c}__{k}.npy' for c in _V2_TEXT for k in ('values', 'codes')]
+    names += [f'process__x__{j:04d}.npy' for j in range(p)]
+    return names + ['lab__item__values.npy', 'lab__item__codes.npy', 'lab__machine_id__values.npy',
+                    'lab__machine_id__codes.npy', 'lab__sample_time.npy', 'lab__value.npy', 'lab__status.npy',
+                    'lab__source_file.npy', 'lab__source_row.npy']
+
+
+def _npy(array):
+    buf = io.BytesIO()
+    np.lib.format.write_array(buf, np.ascontiguousarray(array), allow_pickle=False)
+    return buf.getvalue()
+
+
+def _ns(values, what):
+    """UTC 時間欄 → int64 奈秒。**先轉 ns**：datetime64[us, UTC] 的 asi8 是微秒，當奈秒存就差 1,000 倍（W1 §3.3 第 8 項）。"""
+    dtype = getattr(values, 'dtype', None)
+    if not isinstance(dtype, pd.DatetimeTZDtype) or str(dtype.tz) != 'UTC':
+        raise ValueError(f'{what}不是 UTC 時間（程式錯誤），未保存。')
+    return pd.DatetimeIndex(values).as_unit('ns').asi8.astype('<i8')
+
+
+def _dictionary(values, column):
+    """文字欄 → (不重複值〔np.unique：依字碼排序〕, codes)。解回來和原值逐一比對：<U 會吃掉字串結尾的 NUL（'L1\\x00' 存回來
+    變 'L1'），照原樣存不下就擋（W1 §4.1 寫法 3）。"""
+    texts = list(values)
+    if not all(isinstance(v, str) for v in texts):
+        raise ValueError(f'「{column}」有不是文字的值（程式錯誤），未保存。')
+    unique, codes = np.unique(np.asarray(texts, dtype=str), return_inverse=True)
+    if unique[codes].tolist() != texts:
+        raise ValueError(f'「{_TEXT_ZH.get(column, column)}」有值的結尾是看不見的 NUL 字元，無法照原樣保存；請修正原檔。')
+    return unique, codes.astype('<i4')
+
+
+def _integers(series, what):
+    if not pd.api.types.is_integer_dtype(series):
+        raise ValueError(f'{what}不是整數（程式錯誤），未保存。')
+    return series.to_numpy()
+
+
+def _v2_bytes(frame, features, lab):
+    """製程表（normalize_frame 的輸出）＋化驗表（normalize_lab 的輸出）→ schema 2 資料檔的位元組（W1 §4.1「寫法」1～5）。
+
+    一個 zip、成員全是 .npy（allow_pickle=False）、**不壓縮**、名稱與順序固定（_v2_names）；每個成員用固定的 ZipInfo
+    （1980-01-01、MS-DOS、權限 0600）＋writestr 寫：同一份資料不論何時、哪個 Python（3.10、3.13 實測）寫出的位元組都相同
+    （不用 zf.open(…, 'w')、force_zip64、np.savez：寫法會隨 Python 版本或時鐘變，W1 §3.3 第 3 項）。製程表的欄恰好是時間、
+    原檔列號、四個文字欄加 features（多一欄、少一欄都擋，不默默丟掉）；型別先核對（時間是 UTC、文字欄都是 str）；文字欄
+    解回來要和原值相同。不符 → ValueError（程式錯誤，大聲失敗）。單一成員 ≥ V2_MEMBER_MAX 或整個檔 > V2_FILE_MAX →
+    ValueError（白話），不存（留在不用 zip64、測過的路上）。"""
+    features = list(features)
+    fixed = ('timestamp', 'source_row') + _V2_TEXT
+    columns = [str(c) for c in frame.columns]
+    if len(columns) != len(fixed) + len(features) or set(columns) != set(fixed) | set(features):
+        extra = sorted(set(columns) - set(fixed) - set(features))
+        missing = sorted((set(fixed) | set(features)) - set(columns))
+        raise ValueError(f"資料版本的製程表欄位和格式說明不同（多了：{'、'.join(extra) or '無'}；少了：{'、'.join(missing) or '無'}；"
+                         '或欄名重複），程式錯誤，未保存。')
+    if [str(c) for c in lab.columns] != list(_LAB_TABLE):
+        raise ValueError('資料版本的化驗表欄位和格式說明不同，程式錯誤，未保存。')
+    status = _integers(lab['status'], '化驗表的狀態碼')
+    if not np.isin(status, (0, 1)).all():
+        raise ValueError('化驗表的狀態碼只能是 0（valid）或 1（invalid_code），程式錯誤，未保存。')
+    arrays = [('process__timestamp.npy', _ns(frame['timestamp'], '製程表的時間')),
+              ('process__source_file.npy', np.zeros(len(frame), dtype='<i4')),
+              ('process__source_row.npy', _integers(frame['source_row'], '製程表的原檔列號').astype('<i8'))]
+    for c in _V2_TEXT:
+        unique, codes = _dictionary(frame[c].tolist(), c)
+        arrays += [(f'process__{c}__values.npy', unique), (f'process__{c}__codes.npy', codes)]
+    for j, c in enumerate(features):
+        try:
+            arrays.append((f'process__x__{j:04d}.npy', frame[c].to_numpy(dtype='<f8')))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'製程參數 {c} 不能轉成數字（程式錯誤），未保存。') from exc
+    for c in ('item', 'machine_id'):
+        unique, codes = _dictionary(lab[c].tolist(), c)
+        arrays += [(f'lab__{c}__values.npy', unique), (f'lab__{c}__codes.npy', codes)]
+    arrays += [('lab__sample_time.npy', _ns(lab['sample_time'], '化驗值的取樣時間')),
+               ('lab__value.npy', lab['value'].to_numpy(dtype='<f8')),
+               ('lab__status.npy', status.astype('i1')),
+               ('lab__source_file.npy', _integers(lab['source_file'], '化驗表的來源檔').astype('<i4')),
+               ('lab__source_row.npy', _integers(lab['source_row'], '化驗表的原檔列號').astype('<i8'))]
+    manifest = _json(dict(lab=dict(rows=len(lab)), lab_status=list(LAB_STATUS),
+                          process=dict(features=features, rows=len(frame)), schema_version=SNAPSHOT_SCHEMA)).encode()
+    members = [('manifest.npy', _npy(np.frombuffer(manifest, dtype=np.uint8)))] + [(n, _npy(a)) for n, a in arrays]
+
+    def too_big(size):
+        return ValueError(f'這份資料太大（約 {max(1, round(size / 1024 / 1024)):,} MB），這一版的資料版本放不下；'
+                          '請縮短期間或減少參數。')
+    if any(len(data) >= V2_MEMBER_MAX for _, data in members):
+        raise too_big(sum(len(data) for _, data in members))
+    buf = io.BytesIO()
+    with ZipFile(buf, 'w') as zf:
+        for name, data in members:
+            info = zipfile.ZipInfo(name, date_time=_V2_DATE)
+            info.compress_type = zipfile.ZIP_STORED
+            info.create_system = 0
+            info.external_attr = 0o600 << 16
+            zf.writestr(info, data)
+    content = buf.getvalue()
+    if len(content) > V2_FILE_MAX:
+        raise too_big(len(content))
+    return content
+
+
+def _newer(version):
+    return isinstance(version, int) and not isinstance(version, bool) and version > SNAPSHOT_SCHEMA
+
+
+def _newer_text(version):
+    return f'這份資料版本是較新版的程式存的（格式 {version}），這一版讀不懂；請更新程式，或用原檔在這一版重新保存。'
+
+
+class _FormatProblem(ValueError):
+    """讀 schema 2 資料檔時哪一項和格式說明不符（訊息＝哪一項；_v2_tables 加上開頭與結尾）。"""
+
+
+class _NewerFormat(ValueError):
+    """資料檔的 manifest 寫著較新的格式：用專屬白話，不套「資料檔內容與格式說明不符」的開頭。"""
+
+
+def _data_format(rec, data):
+    """資料檔是哪一種格式（1＝v1 JSON、2＝schema 2 npz；W1 §4.1 讀法 1）。紀錄寫著較新的格式 → 專屬白話；開頭是
+    PK\\x03\\x04 才當 schema 2，紀錄也要寫 2；不是 → v1，紀錄不得有 schema_version 或必須是 1（舊紀錄沒有這個鍵，預設 1）。
+    對不上 → ValueError（格式版本不一致）。"""
+    version = rec.get('schema_version')
+    if _newer(version):
+        raise ValueError(_newer_text(version))
+    if bytes(data[:4]) == _ZIP_MAGIC:
+        if version != SNAPSHOT_SCHEMA or isinstance(version, bool):
+            raise ValueError(_MISMATCH)
+        return SNAPSHOT_SCHEMA
+    if rec.get('schema_version', 1) != 1:
+        raise ValueError(_MISMATCH)
+    return 1
+
+
+def _member(zf, info):
+    """讀一個 .npy 成員（allow_pickle=False，不載入任何程式物件）。先看表頭：宣告的大小和實際的位元組對不上就拒讀，不照
+    被改過的表頭配置記憶體。"""
+    content = zf.read(info)
+    fp = io.BytesIO(content)
+    try:
+        version = np.lib.format.read_magic(fp)
+        if version not in ((1, 0), (2, 0)):
+            raise ValueError(f'npy {version}')
+        header = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+        shape, _fortran, dtype = header(fp)
+        if not dtype.hasobject and int(np.prod(shape, dtype=object)) * dtype.itemsize != len(content) - fp.tell():
+            raise ValueError('size')
+        fp.seek(0)
+        return np.lib.format.read_array(fp, allow_pickle=False)
+    except (ValueError, EOFError, TypeError, OverflowError) as exc:
+        raise _FormatProblem(f'成員「{info.filename}」不是可讀的 npy 陣列') from exc
+
+
+def _count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _manifest(array):
+    if array.ndim != 1 or array.dtype != np.uint8:
+        raise _FormatProblem('manifest.npy 不是一維的位元組陣列')
+    try:
+        manifest = json.loads(array.tobytes().decode('utf-8'))
+    except ValueError as exc:
+        raise _FormatProblem('manifest.npy 不是 UTF-8 的 JSON') from exc
+    if not isinstance(manifest, dict):
+        raise _FormatProblem('manifest 不是 JSON 物件')
+    if _newer(manifest.get('schema_version')):
+        raise _NewerFormat(_newer_text(manifest['schema_version']))
+    process, lab = manifest.get('process'), manifest.get('lab')
+    if (manifest.get('schema_version') != SNAPSHOT_SCHEMA or isinstance(manifest.get('schema_version'), bool)
+            or set(manifest) != {'lab', 'lab_status', 'process', 'schema_version'}
+            or manifest['lab_status'] != list(LAB_STATUS)
+            or not isinstance(process, dict) or set(process) != {'features', 'rows'} or not _count(process['rows'])
+            or not isinstance(process['features'], list) or not all(isinstance(c, str) for c in process['features'])
+            or not isinstance(lab, dict) or set(lab) != {'rows'} or not _count(lab['rows'])):
+        raise _FormatProblem('manifest 的格式版本、製程表或化驗表的說明不對')
+    return manifest
+
+
+def _array(arrays, name, dtype, length):
+    a = arrays[name]
+    ok = a.dtype.kind == 'U' if dtype == 'U' else a.dtype == np.dtype(dtype)
+    if a.ndim != 1 or not ok or (length is not None and a.shape[0] != length):
+        raise _FormatProblem(f'成員「{name}」的型別或長度不對')
+    return a
+
+
+def _decoded(arrays, prefix, length):
+    values = _array(arrays, f'{prefix}__values.npy', 'U', None)
+    codes = _array(arrays, f'{prefix}__codes.npy', '<i4', length)
+    if codes.size and (codes.min() < 0 or codes.max() >= values.size):
+        raise _FormatProblem(f'成員「{prefix}__codes.npy」的代碼超出範圍')
+    return values[codes].astype(object)
+
+
+def _source_files(arrays, name, length, sources):
+    a = _array(arrays, name, '<i4', length)
+    if a.size and (a.min() < 0 or a.max() >= sources):
+        raise _FormatProblem(f'成員「{name}」指到紀錄裡沒有的來源檔')
+    return a
+
+
+def _v2_parse(rec, data):
+    with ZipFile(io.BytesIO(data)) as zf:
+        infos = zf.infolist()
+        for info in infos:  # 不壓縮、不加密（壓縮或加密的成員讀取時會丟 zlib、RuntimeError 這類例外）
+            if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 0x1:
+                raise _FormatProblem(f'成員「{info.filename}」被壓縮或加密')
+        if not infos or infos[0].filename != 'manifest.npy':
+            raise _FormatProblem('第一個成員不是 manifest.npy')
+        manifest = _manifest(_member(zf, infos[0]))
+        features = manifest['process']['features']
+        if features != list(rec['mapping']['features']):
+            raise _FormatProblem('manifest 的製程參數和紀錄的欄位對應不同')
+        names = [info.filename for info in infos]  # 整個清單（含順序）比對：多一個、少一個、重複、順序不同都拒讀
+        if names != _v2_names(len(features)):
+            raise _FormatProblem('成員清單和格式說明不同（多了、少了、重複或順序不同）')
+        arrays = {info.filename: _member(zf, info) for info in infos[1:]}
+    n, m = manifest['process']['rows'], manifest['lab']['rows']
+    sources = len(rec.get('sources') or [])
+    columns = {'timestamp': pd.to_datetime(_array(arrays, 'process__timestamp.npy', '<i8', n), unit='ns', utc=True),
+               'source_row': _array(arrays, 'process__source_row.npy', '<i8', n)}
+    _source_files(arrays, 'process__source_file.npy', n, sources)
+    for c in _V2_TEXT:
+        columns[c] = _decoded(arrays, f'process__{c}', n)
+    for j, c in enumerate(features):
+        columns[c] = _array(arrays, f'process__x__{j:04d}.npy', '<f8', n)
+    process = pd.DataFrame({c: columns[c] for c in sorted(columns)})  # 欄序＝欄名排序（與 v1 的 _json 排序相同）
+    status = _array(arrays, 'lab__status.npy', 'i1', m)
+    if status.size and not np.isin(status, (0, 1)).all():
+        raise _FormatProblem('成員「lab__status.npy」有不認得的狀態碼')
+    lab = pd.DataFrame({'item': _decoded(arrays, 'lab__item', m), 'machine_id': _decoded(arrays, 'lab__machine_id', m),
+                        'sample_time': pd.to_datetime(_array(arrays, 'lab__sample_time.npy', '<i8', m), unit='ns', utc=True),
+                        'value': _array(arrays, 'lab__value.npy', '<f8', m),
+                        'status': np.asarray(LAB_STATUS, dtype=object)[status],
+                        'source_file': _source_files(arrays, 'lab__source_file.npy', m, sources).astype(np.int64),
+                        'source_row': _array(arrays, 'lab__source_row.npy', '<i8', m)})
+    return process, lab
+
+
+def _v2_tables(rec, data):
+    """schema 2 資料檔 → (製程表, 化驗表)（W1 §4.1「讀法」2～6）。讀取中的錯誤一律轉成 ValueError（呼叫端多半只接
+    ValueError；BadZipFile、IndexError、KeyError 會讓整頁壞掉），訊息開頭「資料檔內容與格式說明不符：」＋哪一項（原例外
+    保留在 __cause__）；manifest 寫著較新的格式時用專屬白話。"""
+    try:
+        return _v2_parse(rec, data)
+    except _NewerFormat:
+        raise
+    except _V2_ERRORS as exc:
+        what = str(exc).rstrip('。') if isinstance(exc, _FormatProblem) else 'zip 結構或成員內容讀不出來'
+        raise ValueError(f'資料檔內容與格式說明不符：{what}。完整性檢查未通過；請從備份還原，或用原檔重新保存。') from exc
+
+
+def snapshot_tables(rec, data):
+    """資料版本的資料檔內容（已核對摘要）→ (製程表, 化驗表或 None)：讀資料檔唯一的入口（2026-10 D1，W1 §5.1 (h)）。
+    schema 2 → (製程表, 化驗表〔W1 §4.3〕)；v1（D1 之前的 JSON；下面幾行與 D1 之前逐行相同）→ (製程表, None)。
+    兩種的製程表逐位相同：欄依欄名排序、時間 datetime64[ns, UTC]、製程參數 float64、文字欄是 str。不寫任何檔。"""
+    if _data_format(rec, data) == SNAPSHOT_SCHEMA:
+        return _v2_tables(rec, data)
     payload = json.loads(data)
     if payload.get('schema_version') != 1:
         raise ValueError('資料快照格式不支援。')
@@ -1071,7 +1654,28 @@ def snapshot_frame(rec, data):
     for column in rec['mapping']['features']:
         frame[column] = pd.to_numeric(frame[column], errors='raise').astype(float)
     frame['timestamp'] = pd.to_datetime(frame['timestamp'], utc=True)
-    return frame
+    return frame, None
+
+
+def snapshot_frame(rec, data):
+    """資料版本的資料檔內容（已核對摘要）→ DataFrame。``DataWorkspace.read_snapshot`` 與自家資料的資料集解析器
+    （``workspace_datasets``，P1-7）共用同一段，兩邊讀出來的資料一定相同；不寫任何檔。2026-10 D1：v1 與 schema 2 都讀得到
+    （``snapshot_tables`` 的製程表）。"""
+    return snapshot_tables(rec, data)[0]
+
+
+def legacy_lab_text(rec):
+    """D1 之前存的資料版本沒有化驗表時的白話（W1 §4.8；read_lab 的 LabUnavailable 與畫面的資訊行共用）。"""
+    return (f"這份資料版本「{rec.get('title') or rec.get('id')}」是化驗表功能之前存的，沒有保存化驗值。要用化驗值，"
+            '請到資料管理重新上傳原檔、選化驗值欄位後再保存一次（會成為新的資料版本，舊的不變）。')
+
+
+def read_lab(rec, data):
+    """資料版本的化驗表（W1 §4.3；data＝已核對摘要的資料檔內容）。D1 之前存的 v1 → LabUnavailable
+    （reason='legacy_version'，訊息說明要重新上傳原檔再存）；schema 2 沒有宣告化驗值欄 → 0 列（欄與型別相同）。不寫任何檔。"""
+    if _data_format(rec, data) != SNAPSHOT_SCHEMA:
+        raise LabUnavailable(legacy_lab_text(rec), reason='legacy_version')
+    return _v2_tables(rec, data)[1]
 
 
 def read_table(content, suffix, *, sheets=None, sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
@@ -1242,7 +1846,7 @@ class DataWorkspace:
                           encoding=encoding, delimiter=delimiter)
 
     def create_snapshot(self, upload_id, mapping, *, title='', sheet=None, header_row=1, encoding='utf-8-sig', delimiter=',',
-                        range_confirmed=False, undeclared_text='block', range_columns=None):
+                        range_confirmed=False, undeclared_text='block', range_columns=None, lab_confirmed=False):
         """保存資料版本。2026-10 P0-11：宣告正規化（空宣告不寫入，身分與改動前逐位元相同）；量測極限疑似被填成規格界限
         （數值逐步越界）時，沒有 range_confirmed=True 不保存（RangeConfirmationRequired，使用者裁決 Q5）。
 
@@ -1253,11 +1857,18 @@ class DataWorkspace:
         變了）→ 不保存、重新提醒，確認不帶過沒被點名的參數。
 
         2026-10 畫面流程定稿 G4（§6 B5-3）：另記原檔表頭 ``header``（欄名清單，依原檔順序；不在身分裡，舊紀錄沒有這個鍵）供
-        『表頭完全相同就帶入欄位設定』比對。"""
+        『表頭完全相同就帶入欄位設定』比對。
+
+        2026-10 D1（W1）：資料檔改成 schema 2（npz，製程表＋化驗表放在同一個檔，``_v2_bytes``）；v1 不再寫，舊的 v1 照讀。
+        mapping 的 ``lab``（化驗值欄的宣告）存成化驗表、摘要另記 ``summary['lab']``；化驗值欄看起來是 PI 平均、保持值或
+        沒化驗的列填了代碼（暫定門檻，``normalize_lab``）時，沒有 ``lab_confirmed=True`` 不保存（LabConfirmationRequired），
+        確認過的記在紀錄的 ``lab_confirmation``（不在身分裡）。紀錄另記 ``schema_version``＝2、``sources``＝[上傳 id]。身分公式
+        不變；格式升版時同一份輸入一次性換身分（主代理擇定 Q5），之後不再變。"""
         parse = dict(sheet=sheet, header_row=header_row, encoding=encoding, delimiter=delimiter)
         raw = self.read_upload(upload_id, **parse)
         spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
         frame, summary = normalize_frame(raw, spec, undeclared_text=undeclared_text)
+        lab, lab_summary = normalize_lab(raw, spec, frame)  # 化驗值的資料錯誤和製程參數同一種擋法，先擋
         suspected = suspected_columns(summary)
         if suspected and range_confirmed is not True:
             raise RangeConfirmationRequired(excursion_warning(summary, spec) + ' 如果確定填的是儀表量程（不是規格界限），'
@@ -1268,17 +1879,20 @@ class DataWorkspace:
                 f"{'、'.join(sorted(suspected))}），之前的確認不算數。" + excursion_warning(summary, spec)
                 + ' 如果確定填的是儀表量程（不是規格界限），請再勾選「我確認這是儀表量程，不是規格界限」後保存。本次未保存。',
                 suspected)
-        # Python's JSON float representation round-trips binary64, including tiny
-        # signals. pandas.to_json's decimal precision cap can silently zero them.
-        columns = {c: [None if pd.isna(v) else v.isoformat() if isinstance(v, pd.Timestamp)
-                       else v.item() if isinstance(v, np.generic) else v for v in frame[c]] for c in frame}
-        data_path, digest = self._seal(_json(dict(schema_version=1, columns=columns)).encode(), '.json')
+        lab_suspected = lab_suspects(lab_summary)
+        if lab_suspected and lab_confirmed is not True:
+            raise LabConfirmationRequired(lab_warning(lab_summary), lab_suspected)
+        if lab_summary:  # 只有宣告化驗值欄時才加（沒宣告的 summary 與改動前相同）
+            summary['lab'] = lab_summary
+        data_path, digest = self._seal(_v2_bytes(frame, spec['features'], lab), '.npz')
         identity = _digest(_json(dict(upload=upload_id, mapping=spec, parse=parse, data_digest=digest)).encode())
-        rec = dict(id=uuid4().hex, identity=identity, created_at=_now(), title=str(title or '匯入資料').strip()[:100],
-                   upload_id=upload_id, mapping=spec, parse=parse, summary=summary, data_path=data_path, data_sha256=digest,
-                   header=list(raw.columns))
+        rec = dict(id=uuid4().hex, identity=identity, schema_version=SNAPSHOT_SCHEMA, created_at=_now(),
+                   title=str(title or '匯入資料').strip()[:100], upload_id=upload_id, sources=[upload_id], mapping=spec,
+                   parse=parse, summary=summary, data_path=data_path, data_sha256=digest, header=list(raw.columns))
         if suspected:  # 不在身分裡：只記錄保存時有人確認過（可追溯）
             rec['range_confirmation'] = dict(confirmed=True, columns=suspected)
+        if lab_suspected:  # 同上（D1）：化驗值欄的確認不在身分裡；沒確認根本存不進去
+            rec['lab_confirmation'] = dict(confirmed=True, columns=lab_suspected)
         with self._connect() as con:
             con.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?,?)', (rec['id'], identity, _json(rec)))
             row = con.execute('SELECT body FROM snapshots WHERE identity=?', (identity,)).fetchone()

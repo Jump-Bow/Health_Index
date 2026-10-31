@@ -87,6 +87,18 @@ UNIQUE_OUTPUT = {'next_step': 'dm-check-next.children', 'columns': 'dm-prefill-n
                  'candidate_catalog': 'cw-reference.options', 'catalog': 'rv-snapshot.options',
                  'evaluate': 'dm-eval-message.children', 'fit_candidate': 'cw-fit-message.children',
                  'compare_candidate': 'cw-compare-message.children', 'units': 'dm-units.data'}
+# D1（W1 §5.4 (c)）新增的 5 個 callback；依名稱找。reset_value_kind_confirmation 的 Input 不在這裡比（T-W1-14 鎖，不重複）
+D1_WIRING = {
+    'lab_settings': dict(outputs=['dm-lab.data'], inputs=['dm-y-col.value'],
+                         state=['dm-lab.data', 'dm-parsed.data', 'dm-prefill.data'], prevent=False),
+    'reset_lab_confirmation': dict(outputs=['dm-lab-confirm.value'], inputs=['dm-lab.data', 'dm-y-col.value'], state=[],
+                                   prevent=True),
+    'prefill_value_kind': dict(outputs=['dm-value-kind.value', 'dm-time-stamp-at.value'], inputs=['dm-prefill.data'],
+                               state=[], prevent=True),
+    'time_stamp_options': dict(outputs=['dm-time-stamp-at.options', 'dm-time-stamp-note.children'],
+                               inputs=['dm-value-kind.value'], state=[], prevent=False),
+    'reset_value_kind_confirmation': dict(outputs=['dm-value-kind-confirm.value'], inputs=None, state=[], prevent=True),
+}
 
 
 # ---------------- helpers ----------------
@@ -231,13 +243,15 @@ def _candidate(case):
 # ---------------- B5-3 重讀欄位保留交集 ----------------
 def test_tw1_rereading_columns_keeps_the_selection_that_still_exists(tmp_path):
     """T-W1 WHY：每月重讀欄位（改表頭列、換工作表）不能把 22 個參數清空要重選（報告 T4 重選）；只拿掉新檔沒有的欄。
-    時間、機台、產品沒有可保留的值時照原本規則依欄名自動挑。"""
+    時間、機台、產品沒有可保留的值時照原本規則依欄名自動挑。
+
+    期望值改變（D1）：化驗值欄位改成多選，值是清單；保留交集的規則與製程參數相同。"""
     columns = _dw_calls(tmp_path / 'nb')['columns']
-    current = ['時間', '機台', '產品', '模式', None, 'Q', ['FEED', 'TEMP', 'PRES']]
+    current = ['時間', '機台', '產品', '模式', None, ['Q'], ['FEED', 'TEMP', 'PRES']]
     names = ['時間', 'FEED', 'TEMP', '產品', '機台', '模式', 'Q', 'NEW']  # PRES 不見了
     options, values, carried = _split(columns(dict(upload_id='u2', parse=PARSE, columns=names), *current))
     assert options == [names] * 7
-    assert values == ['時間', '機台', '產品', '模式', None, 'Q', ['FEED', 'TEMP']]
+    assert values == ['時間', '機台', '產品', '模式', None, ['Q'], ['FEED', 'TEMP']]
     assert carried == NO_PREFILL
     renamed = ['Time', 'FEED', 'TEMP', '產品', '機台', '模式']  # 時間欄改名、品質欄不見
     _, values, _ = _split(columns(dict(upload_id='u3', parse=PARSE, columns=renamed), *current))
@@ -333,7 +347,8 @@ def test_tw2c_no_prefill_when_header_differs_selection_survives_or_api(tmp_path)
 
 def test_tw2d_header_is_not_part_of_the_version_identity(tmp_path):
     """T-W2d WHY：加記表頭不能改變資料版本身分：升級前存的舊紀錄（身分不含表頭）在升級後重存同一份檔、同一組設定，
-    不能變成兩個版本。"""
+    不能變成兩個版本。（例外：D1 把資料版本格式升到 schema 2，D1 之前存的版本在升級後重存，會一次性多一個新版本；見 W1
+    §1.3 第 8 點、主代理擇定 Q5。這條測的『表頭不在身分』照舊。）"""
     w = DataWorkspace(tmp_path / 'id')
     u = w.upload('fx3.csv', fx3_frame().to_csv(index=False).encode())
     rec1 = w.create_snapshot(u['id'], spec())
@@ -576,7 +591,10 @@ def test_tw4d_next_buttons_never_duplicate_ids_on_the_data_page():
 
 def test_tw4e_callback_wiring_matches_the_spec():
     """T-W4e WHY：直接呼叫函式的測試看不到接線：輸出宣告順序與回傳順序不一致、按鈕 id 的鍵和 pattern 對不上（瀏覽器裡
-    按了沒反應）、漏設 prevent_initial_call、驗證區又接回 dm-last-report，其他測試全部仍會綠。"""
+    按了沒反應）、漏設 prevent_initial_call、驗證區又接回 dm-last-report，其他測試全部仍會綠。
+
+    期望值改變（D1）：保存多帶化驗值設定與取值方式，新 State 與輸出接在最後（既有測試用位置參數直接呼叫，不能插在中間）；
+    新的 5 個 callback 的接線也在這裡鎖，直接呼叫函式的測試看不到接線。"""
     found = {}
     for name, unique in UNIQUE_OUTPUT.items():
         hits = [c for c in ui.app._callback_list if unique in _output_parts(c)
@@ -584,7 +602,9 @@ def test_tw4e_callback_wiring_matches_the_spec():
         assert len(hits) == 1, (name, unique)
         assert ui.app.callback_map[hits[0]['output']]['callback'].__name__ == name
         found[name] = hits[0]
-    for name in ('save_snapshot', 'save'):
+    # D1：新的 5 個 callback 依名稱找（reset_lab_confirmation 唯一的輸出 dm-lab-confirm.value 也是 save_snapshot 的輸出，
+    # UNIQUE_OUTPUT 找不到唯一的一個）
+    for name in ('save_snapshot', 'save') + tuple(D1_WIRING):
         hits = [c for c in ui.app._callback_list
                 if ((ui.app.callback_map.get(c['output']) or {}).get('callback') or SimpleNamespace(__name__=''))
                 .__name__ == name]
@@ -607,6 +627,19 @@ def test_tw4e_callback_wiring_matches_the_spec():
     assert 'running' not in nxt
     for name in ('columns', 'candidate_catalog', 'catalog'):
         assert found[name]['prevent_initial_call'] is False, name
-    for name in ('save_snapshot', 'save'):
-        assert [f"{i['id']}.{i['property']}" for i in found[name]['state'][-3:]] == [
-            'dm-range-confirm.value', 'dm-prefill.data', 'dm-prefill-confirm.value'], name
+    assert [f"{i['id']}.{i['property']}" for i in found['save']['state'][-3:]] == [  # API 的保存不變
+        'dm-range-confirm.value', 'dm-prefill.data', 'dm-prefill-confirm.value']
+    states = [f"{i['id']}.{i['property']}" for i in found['save_snapshot']['state']]
+    assert states[states.index('dm-units.data') + 1:] == [
+        'dm-range-confirm.value', 'dm-prefill.data', 'dm-prefill-confirm.value', 'dm-lab.data', 'dm-value-kind.value',
+        'dm-time-stamp-at.value', 'dm-value-kind-confirm.value', 'dm-lab-confirm.value']
+    assert _output_parts(found['save_snapshot']) == [
+        'dm-save-message.children', 'dm-snapshot.value', 'dm-refresh.data', 'dm-snapshot.options', 'dm-range-confirm-box.style',
+        'dm-range-confirm.value', 'dm-lab-confirm-box.style', 'dm-lab-confirm.value']
+    for name, want in D1_WIRING.items():
+        c = found[name]
+        assert _output_parts(c) == want['outputs'], name
+        if want['inputs'] is not None:  # reset_value_kind_confirmation 的 Input 由 test_data_workspace_lab_ui 的 T-W1-14 鎖
+            assert [f"{i['id']}.{i['property']}" for i in c['inputs']] == want['inputs'], name
+        assert [f"{i['id']}.{i['property']}" for i in c['state']] == want['state'], name
+        assert c['prevent_initial_call'] is want['prevent'], name

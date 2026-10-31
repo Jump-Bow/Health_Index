@@ -18,6 +18,8 @@ from health_index.deploy.data_workspace import (DataWorkspace, LabelProblem, MAX
                                                 clock_preview, excursion_warning, fixed_zone_text, label_problem_advice,
                                                 local_span, number_text, read_model_catalog, rows_text, split_codes,
                                                 suspected_columns, zone_display, zone_trap)
+from health_index.deploy.data_workspace import (LAB_CONFIRM_LABEL, LabConfirmationRequired, TIME_STAMP_AT, VALUE_KINDS,  # D1
+                                                _blank, legacy_lab_text, value_kind_of)
 from health_index.deploy.replay_workspace import reason_text
 from health_index.deploy.bundle import load
 from health_index.deploy import demo
@@ -250,11 +252,12 @@ def save_message(rec):
 
 
 def _save_message(rec):
+    """2026-10 D1（W1 §5.4 (b)）：最後加化驗值與取值方式兩行（lab_lines）；某個化驗項目整欄沒有有效的化驗值時另加橘字。"""
     summary, mapping = rec['summary'], rec['mapping']
     declared = summary.get('declared_invalid')
     if declared is None:
-        return wb.notice('資料版本已保存', '可往下查看時間曲線，再選既有模型檢查。再次匯入相同內容與設定會沿用同一版本。'
-                         '這次未宣告儀表無效值代碼與量測極限。')
+        return html.Div([wb.notice('資料版本已保存', '可往下查看時間曲線，再選既有模型檢查。再次匯入相同內容與設定會沿用同一版本。'
+                                   '這次未宣告儀表無效值代碼與量測極限。'), *lab_lines(rec), *empty_lab_notes(rec)])
     parts = []
     for col, d in declared.items():
         kinds = [f'代碼 {code} {n} 筆' for code, n in d['codes'].items()]
@@ -276,7 +279,7 @@ def _save_message(rec):
                                 style={'color': ORANGE, 'fontWeight': 600}))
     if suspected_columns(summary):
         items.append(wb.notice('注意：量測極限可能填成了規格界限', excursion_warning(summary, mapping), 'warning'))
-    return html.Div(items)
+    return html.Div(items + lab_lines(rec) + empty_lab_notes(rec))
 
 
 def _local_clock(value, zone):
@@ -328,13 +331,14 @@ def interrupted_notice(result):
 
 # ---------- 畫面流程定稿 G4（§6 B5-3、B5-5）：重讀欄位保留、同表頭帶入、下一步 ----------
 ROLE_IDS = ('dm-time', 'dm-machine-col', 'dm-product-col', 'dm-mode-col', 'dm-campaign-col', 'dm-y-col', 'dm-features')
-ROLE_KEYS = ('timestamp', 'machine_column', 'product_column', 'mode_column', 'campaign_column', 'y_column', 'features')
+ROLE_KEYS = ('timestamp', 'machine_column', 'product_column', 'mode_column', 'campaign_column', 'lab', 'features')  # D1：第 6 格＝化驗值欄（多選）
 PREFILL_CONFIRM_LABEL = '我已逐欄核對帶入的欄位角色、參數、單位與無效值代碼'
 PREFILL_DETAIL = ('這份檔案的欄位名稱與順序，和這份已保存的資料版本完全相同，所以帶入了它的：時間、機台、產品、操作模式、'
-                  '生產段與品質量測欄位的選擇，選了哪些製程參數，以及各參數的單位與儀表無效值代碼。沒有帶入、請自己確認：'
-                  '資料版本名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、無模式欄位時的模式、量測下限與上限。'
-                  '逐欄核對後，勾選保存按鈕上方的「' + PREFILL_CONFIRM_LABEL + '」才能保存；再讀一次欄位時，只要帶入的參數還在，'
-                  '這段提醒與勾選框都會留著。')
+                  '生產段欄位的選擇，化驗值欄位與各化驗值欄的設定（項目名稱、單位、規格上下限、無效值代碼、描述），選了哪些'
+                  '製程參數，各參數的單位、儀表無效值代碼與點位描述，以及取值方式與時間標記。沒有帶入、請自己確認：資料版本'
+                  '名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、無模式欄位時的模式、量測下限與上限、取值方式的'
+                  '確認勾選。逐欄核對後，勾選保存按鈕上方的「' + PREFILL_CONFIRM_LABEL + '」才能保存；再讀一次欄位時，只要帶入的'
+                  '參數還在，這段提醒與勾選框都會留著。')
 NEXT_TARGETS = {'check': 'dm-check-next', 'candidate': 'cw-next', 'validate': 'rv-next'}
 NEXT_HINTS = {  # 按下時「已嘗試帶入」，不宣稱一定選上（之後使用者可能換掉，或選項裡找不到）——請使用者先核對
     ('check', 'save'): '接續剛保存的資料。按下時已把上方「選擇資料版本」設成剛保存的那份，請先核對選到的是不是它。'
@@ -376,7 +380,11 @@ def column_choices(parsed, current, records, previous=None):
        由 units_table 帶入單位表。
     2. 其他情況 → 保留目前選擇中仍在新欄位清單裡的（交集，不再一律清空）；時間、機台、產品沒有可保留的值時，
        照原本規則依欄名自動挑。這時畫面上已有帶入（previous），而且保留下來的製程參數裡還有帶入的參數 → 沿用 previous
-       （帶入的單位與代碼還在單位表裡，「要勾核對才能保存」不能因為重讀而消失）；帶入的參數一個都不在了 → None。"""
+       （帶入的單位與代碼還在單位表裡，「要勾核對才能保存」不能因為重讀而消失）；帶入的參數一個都不在了 → None。
+    2026-10 D1（W1 §5.4 (b)）：第 6 格（化驗值欄位）比照製程參數是清單：帶入時取來源 mapping 的 lab（來源的 y_column 不論
+    新舊都**不帶**成化驗值欄：舊語意的品質欄沒有單位、規格）；不帶入時保留交集。prefill 只在來源有值時多 descriptions、
+    lab、value_kind、time_stamp_at；來源是 D1 之前的版本（沒有 schema_version）而且有 y_column 時另多 legacy_y_column（只給
+    prefill_note 的提醒句用）；**不帶**任何確認（取值方式與化驗值欄的確認要匯入者對這一份檔自己勾）。"""
     names = list(parsed.get('columns') or [])
     current = list(current) + [None] * (len(ROLE_IDS) - len(current))
     kept_features = [c for c in (current[6] or []) if c in names]
@@ -386,25 +394,45 @@ def column_choices(parsed, current, records, previous=None):
     if source is not None:
         mapping = source.get('mapping') or {}
         features = [c for c in mapping.get('features') or [] if c in names]
-        values = [mapping.get(k) if mapping.get(k) in names else None for k in ROLE_KEYS[:6]] + [features]
+        lab = {c: d for c, d in (mapping.get('lab') or {}).items() if c in names}
+        values = [mapping.get(k) if mapping.get(k) in names else None for k in ROLE_KEYS[:5]] + [list(lab) or None, features]
         units, codes = mapping.get('units') or {}, mapping.get('invalid_codes') or {}
         prefill = dict(snapshot_id=source['id'], title=source.get('title') or '',
                        units={c: str(units.get(c) or '') for c in features},
                        codes={c: codes_text(codes.get(c)) for c in features})
+        descriptions = {c: d for c, d in (mapping.get('descriptions') or {}).items() if c in features}
+        if descriptions:
+            prefill['descriptions'] = descriptions
+        if lab:
+            prefill['lab'] = {c: dict(item=d.get('item') or c, unit=d.get('unit') or '',
+                                      spec_low='' if d.get('spec_low') is None else number_text(d['spec_low']),
+                                      spec_high='' if d.get('spec_high') is None else number_text(d['spec_high']),
+                                      codes=codes_text(d.get('invalid_codes')), description=d.get('description') or '')
+                              for c, d in lab.items()}
+        for key in ('value_kind', 'time_stamp_at'):
+            if mapping.get(key):
+                prefill[key] = mapping[key]
+        if source.get('schema_version', 1) == 1 and mapping.get('y_column'):  # D1 修正回合：D1 之前的版本選過品質量測欄
+            prefill['legacy_y_column'] = mapping['y_column']
         return values, prefill
     pick = lambda choices: next((c for c in names if c.lower() in choices), None)  # 與原本 columns 的規則相同
     auto = [pick(['time', 'timestamp', '時間']), pick(['machine', 'machine_id']), pick(['product', 'grade_label'])]
-    values = [current[i] if current[i] in names else (auto[i] if i < 3 else None) for i in range(6)] + [kept_features]
+    kept_lab = [c for c in _columns_list(current[5]) if c in names] or None  # 舊瀏覽器狀態可能還是字串
+    values = [current[i] if current[i] in names else (auto[i] if i < 3 else None) for i in range(5)] + [kept_lab, kept_features]
     carried = set((previous or {}).get('units') or {})
     return values, (previous if previous and carried & set(kept_features) else None)
 
 
 def prefill_note(prefill):
-    """帶入時的橘字提醒（§6 B5-3）；沒有帶入 → ''。"""
+    """帶入時的橘字提醒（§6 B5-3）；沒有帶入 → ''。D1 修正回合：來源是 D1 之前的版本、而且選過品質量測欄（y_column）時，
+    多一句講明它沒有帶成化驗值欄（舊語意的品質欄沒有單位、規格），要用化驗值得自己選。"""
     if not prefill:
         return ''
+    legacy = prefill.get('legacy_y_column')
     return html.Div([html.P(f"已從「{prefill['title']}」帶入欄位設定，請逐欄核對。", style={'color': ORANGE, 'fontWeight': 600}),
-                     html.P(PREFILL_DETAIL, className='pg-help')])
+                     html.P(PREFILL_DETAIL, className='pg-help'),
+                     html.P(f'舊版本選的品質量測欄「{legacy}」沒有帶成化驗值欄；要用化驗值，請在「化驗值欄位」自己選。',
+                            className='pg-help') if legacy else None])
 
 
 def prefill_unconfirmed(prefill, confirm, button='保存資料版本'):
@@ -420,7 +448,8 @@ def prefill_unconfirmed(prefill, confirm, button='保存資料版本'):
 def units_table(features, old, parsed=None, prefill=None):
     """單位表（units callback 的本體；純函式）。同名參數保留已填的單位、代碼、上下限（原本行為）；沒填過、而且這次是
     帶入的參數 → 單位與代碼取帶入來源（上下限不帶）；其餘 → 單位空白、代碼預設 DEFAULT_CODES_TEXT（原本行為）。
-    原檔最小／最大一律依這次的 parsed 重算。（名稱刻意不叫 unit_rows：save_snapshot 的參數已叫 unit_rows。）"""
+    原檔最小／最大一律依這次的 parsed 重算。（名稱刻意不叫 unit_rows：save_snapshot 的參數已叫 unit_rows。）
+    2026-10 D1：每列多「點位描述」description：已填的保留；沒填過而且是帶入的參數 → 帶入來源的描述；其餘空白。"""
     previous = {r['source']: r for r in old or []}
     extremes = (parsed or {}).get('raw_range') or {}
     carried = prefill or {}
@@ -433,12 +462,166 @@ def units_table(features, old, parsed=None, prefill=None):
         if c in previous:
             p = previous[c]
             unit, codes, low, high = p.get('unit', ''), p.get('codes', DEFAULT_CODES_TEXT), p.get('low', ''), p.get('high', '')
+            description = p.get('description', '')
         elif c in (carried.get('units') or {}):
             unit, codes, low, high = carried['units'][c], (carried.get('codes') or {}).get(c, ''), '', ''
+            description = (carried.get('descriptions') or {}).get(c, '')
         else:
-            unit, codes, low, high = '', DEFAULT_CODES_TEXT, '', ''
-        rows.append(dict(source=c, unit=unit, codes=codes, raw_min=extreme(c, 0), raw_max=extreme(c, 2), low=low, high=high))
+            unit, codes, low, high, description = '', DEFAULT_CODES_TEXT, '', '', ''
+        rows.append(dict(source=c, unit=unit, codes=codes, raw_min=extreme(c, 0), raw_max=extreme(c, 2), low=low, high=high,
+                         description=description))
     return rows
+
+
+# ---------- 2026-10 D1（施工圖 W1 §5.4）：化驗值欄位與化驗值設定表、取值方式、點位描述 ----------
+# 畫面字照 W1 寫「化驗值」（使用者 2026-10-31 裁決）；程式識別字與存檔的鍵照 W1（lab…）。
+# VALUE_KIND_HELP 與 W1 §5.4 (a) 2 只差一處：W1 的「試用實測」改成「真實資料實測」——畫面字串不得出現「試用」（主代理裁定，
+# tests/test_unverified_activation.py::test_closeout_1_screens_never_say_trial_activation 鎖住）；數字出處 report.md:330、:636。
+VALUE_KIND_HELP = ('這裡講的是製程參數每一列的數值怎麼從 PI 取出來（化驗值欄不受影響）。建模用的資料，和之後監控、審查用的'
+                   '資料，取值方式與時間標記必須一樣；不一樣時，同一段期間可能整段誤報（真實資料實測：同一個模型，評平均值時 73 段'
+                   '裡 0 段告警，評當時值時 73 段裡 72 段告警）。用轉檔工具從密集的原始值轉的檔：預設的 --agg mean（區間平均、'
+                   '標區間起點）選「時間加權平均」「區間起點」；--agg interp（格點當時的內插值）選「當時內插值」；來源本來就是'
+                   '固定間隔的計算值時，--agg 不起作用，照 PI 匯出設定選。不確定請問 PI 管理者或看匯出設定。沒有勾確認也能保存，'
+                   '但之後比對時會寫「未確認」。')
+VALUE_KIND_OPTIONS = [{'label': '時間加權平均（PI「計算值」的平均；建議）', 'value': 'time_weighted_average'},
+                      {'label': '當時內插值（PI「取樣值」）', 'value': 'interpolated'},
+                      {'label': '前一筆值（每個時間點取當時最後一筆紀錄，不內插；也稱快照）', 'value': 'snapshot'}]
+TIME_STAMP_OPTIONS = [{'label': '區間起點（例如 08:00 代表 08:00～08:10 的平均；建議）', 'value': 'start'},
+                      {'label': '區間終點（08:10 代表 08:00～08:10 的平均）', 'value': 'end'}]
+TIME_STAMP_NOTE = '當時值（內插值、前一筆值）沒有區間，不用選起點或終點。'
+VALUE_KIND_CONFIRM_LABEL = '我已對照 PI 匯出設定，確認上面的取值方式與時間標記'
+LAB_HELP = ('要建品質模型時，一定要在這裡選化驗值欄位。選出實驗室化驗值的欄位，例如 Y1、Y2，可以選多欄。系統把這一欄「有值的'
+            '那一列」當成一筆化驗：化驗時間就是那一列的時間（精度只到每列的間隔，例如 10 分鐘），空白的列不算，不內插、也不補值。'
+            '化驗值不會當成製程參數，也不會影響連續監控的燈號。從 API 取得的資料這一版不保存化驗值。')
+LAB_TABLE_HELP = ('每個化驗值欄要填：化驗項目名稱（預設是欄名，之後建品質模型時用這個名字）、單位（必填，無因次填 unitless）、'
+                  '規格上下限（選填；這是品質規格，不是儀表量程，超出規格的化驗值照樣保存）、無效值代碼（化驗系統或 PI 寫入的'
+                  f'固定數字或文字，例如 -9999；預設帶入 {DEFAULT_CODES_TEXT}，不適用請刪掉；沒有化驗的列請留空白，不要填代碼）、'
+                  '點位描述（選填）。「有值的列」是這一欄在這份檔裡不是空白的列數：一般化驗一天只有幾筆，遠多於這個數就要小心。')
+LAB_COLUMNS = [{'name': '化驗值欄（原檔）', 'id': 'source', 'editable': False},
+               {'name': '化驗項目名稱', 'id': 'item', 'editable': True},
+               {'name': '單位（必填）', 'id': 'unit', 'editable': True},
+               {'name': '規格下限（選填）', 'id': 'spec_low', 'editable': True},
+               {'name': '規格上限（選填）', 'id': 'spec_high', 'editable': True},
+               {'name': '無效值代碼（可填多個，用「、」分開）', 'id': 'codes', 'editable': True},
+               {'name': '有值的列', 'id': 'filled', 'editable': False},
+               {'name': '原檔最小（列）', 'id': 'raw_min', 'editable': False},
+               {'name': '原檔最大（列）', 'id': 'raw_max', 'editable': False},
+               {'name': '點位描述（選填）', 'id': 'description', 'editable': True}]
+
+
+def _columns_list(columns):
+    """選單的值 → 欄名清單（舊瀏覽器狀態可能還是單選的字串；None、空的 → []）。"""
+    return [columns] if isinstance(columns, str) else list(columns or [])
+
+
+def filled_counts(frame):
+    """{欄: 不是空白的格數}（空白＝None、NaN、空字串、只有空白；與 normalize_lab 的空白規則相同）。parse_file 呼叫。"""
+    arr = frame.to_numpy(dtype=object)
+    return {c: int(sum(1 for v in arr[:, j] if not _blank(v))) for j, c in enumerate(frame.columns)}
+
+
+def lab_table(columns, old, parsed=None, prefill=None):
+    """化驗值設定表（lab_settings callback 的本體；純函式，比照 units_table）。同名欄保留已填的設定；沒填過、而且是帶入的欄
+    → 取帶入來源的設定；其餘 → 項目名稱＝欄名、單位空白、代碼預設 DEFAULT_CODES_TEXT。「有值的列」與原檔最小／最大一律依
+    這次的 parsed 重算（沒有，例如 API 試抓 → 「—」）。"""
+    previous = {r['source']: r for r in old or []}
+    carried = (prefill or {}).get('lab') or {}
+    extremes = (parsed or {}).get('raw_range') or {}
+    filled, total = (parsed or {}).get('raw_filled'), (parsed or {}).get('raw_rows')
+
+    def extreme(column, k):
+        v = extremes.get(column)
+        return f'{number_text(v[k])}（第 {v[k + 1]} 列）' if v else '—'
+    rows = []
+    for c in _columns_list(columns):
+        base = previous.get(c) or carried.get(c) or dict(item=c, unit='', spec_low='', spec_high='', codes=DEFAULT_CODES_TEXT,
+                                                         description='')
+        n = (filled or {}).get(c)
+        rows.append(dict(source=c, item=base.get('item', c), unit=base.get('unit', ''), spec_low=base.get('spec_low', ''),
+                         spec_high=base.get('spec_high', ''), codes=base.get('codes', DEFAULT_CODES_TEXT),
+                         filled=f'{int(n):,}／{int(total):,}' if n is not None and total is not None else '—',
+                         raw_min=extreme(c, 0), raw_max=extreme(c, 2), description=base.get('description', '')))
+    return rows
+
+
+def lab_fields(columns, rows):
+    """選的化驗值欄＋化驗值設定表 → 後端的 lab 宣告（純函式）。字串原樣交後端驗證（只有一套口徑）；沒選 → {}。"""
+    columns = _columns_list(columns)
+    if not columns:
+        return {}
+    by = {r.get('source'): r for r in rows or []}
+    lab = {}
+    for c in columns:
+        r = by.get(c)
+        if r is None:
+            raise ValueError(f'化驗值欄「{c}」還沒有出現在下方的化驗值設定表，請等表格更新後再保存。')
+        lab[c] = dict(item=r.get('item'), unit=r.get('unit'), spec_low=r.get('spec_low'), spec_high=r.get('spec_high'),
+                      invalid_codes=split_codes(r.get('codes')), description=r.get('description'))
+    return {'lab': lab}
+
+
+def description_fields(unit_rows):
+    """單位表的點位描述 → 後端的 descriptions（有填的才放；全空 → {}）。"""
+    descriptions = {r['source']: r.get('description') for r in unit_rows or [] if str(r.get('description') or '').strip()}
+    return {'descriptions': descriptions} if descriptions else {}
+
+
+def value_kind_fields(kind, stamp, confirm):
+    """取值方式三格 → 後端的 value_kind、time_stamp_at（只有時間加權平均才送）、value_kind_confirmed；沒選 → {}。"""
+    if not kind:
+        return {}
+    return {'value_kind': kind, 'time_stamp_at': stamp if kind == 'time_weighted_average' else None,
+            'value_kind_confirmed': 'confirmed' in (confirm or [])}
+
+
+def lab_text(rec):
+    """資料版本存了哪些化驗值（W1 §5.4 (b)；資訊行與保存訊息共用）。"""
+    mapping, summary = rec.get('mapping') or {}, rec.get('summary') or {}
+    lab = summary.get('lab') or {}
+    if rec.get('schema_version', 1) == 1:  # D1 之前存的 v1
+        text = legacy_lab_text(rec)
+    elif not lab:
+        text = '化驗值：這份資料版本保存時沒有選化驗值欄位。'
+    else:
+        invalid = [f"{item}另有 {d['invalid']:,} 筆是無效值代碼（{'、'.join(f'{c} {n:,} 筆' for c, n in d['codes'].items())}）"
+                   for item, d in lab.items() if d['invalid']]
+        text = ('化驗值：' + '、'.join(f"{item}（{d['unit']}）{d['samples']:,} 筆" for item, d in lab.items())
+                + (('；' + '；'.join(invalid) + '，保存了時間、沒有數值') if invalid else '') + '。')
+        every = summary.get('sample_seconds') or mapping.get('sample_seconds')
+        text += f'化驗時間是那一列的時間，只精確到每列的間隔（{float(every):g} 秒）。'
+        text += ''.join(f"{item}有 {d['nonfinite_text']:,} 格寫 nan／inf，當成沒有化驗。" for item, d in lab.items()
+                        if d.get('nonfinite_text'))
+        confirmed = (rec.get('lab_confirmation') or {}).get('columns')
+        if confirmed:
+            text += f"保存時 {'、'.join(confirmed)} 看起來不是一筆一筆的化驗，匯入者確認照存。"
+    if mapping.get('y_column'):  # v1、v2 都可能有（舊的 API 或檔案資料來源設定帶過來的）
+        text += f"保存時選的品質量測欄「{mapping['y_column']}」只檢查了欄位存在，數值沒有保存。"
+    return text
+
+
+def value_kind_text(mapping):
+    """資料版本記的取值方式（W1 §5.4 (b)；資訊行與保存訊息共用）。"""
+    kind = value_kind_of(mapping)
+    if kind is None:
+        return '取值方式：未記錄（這份資料版本保存時沒有記錄取值方式）。'
+    name = VALUE_KINDS.get(kind['kind'], kind['kind'])
+    if kind['stamp']:
+        name += f"，時間標在{TIME_STAMP_AT.get(kind['stamp'], kind['stamp'])}"
+    who = ('匯入者已確認' if kind['confirmed'] else
+           '匯入者沒有勾確認，之後比對時會寫「未確認」；之後勾確認再存，會成為另一個資料版本')
+    return f'取值方式：{name}（{who}）。'
+
+
+def lab_lines(rec):
+    """保存訊息與「② 查看已保存的資料」資訊最後加的兩行：存了哪些化驗值、取值方式。"""
+    return [html.P(lab_text(rec)), html.P(value_kind_text(rec.get('mapping') or {}))]
+
+
+def empty_lab_notes(rec):
+    """保存訊息的橘字（審查 B #17）：某個化驗項目整欄沒有任何有效的化驗值（使用者會以為存了化驗值）。"""
+    return [html.P(f"注意：化驗值欄「{d['column']}」整欄沒有任何有效的化驗值，這份資料版本沒有 {item} 的化驗。請確認選對了欄位，"
+                   '或這段期間本來就沒有化驗。', style={'color': ORANGE, 'fontWeight': 600})
+            for item, d in ((rec.get('summary') or {}).get('lab') or {}).items() if not d.get('samples')]
 
 
 def section_styles(action):
@@ -475,7 +658,8 @@ def layout():
         dcc.Store(id='dm-model-info'), dcc.Download(id='dm-download'),
         dcc.Store(id='dm-prefill'), dcc.Store(id='dm-last-report'), dcc.Store(id='dm-last-candidate'),  # G4 §6 B5-3／B5-4（只存在這個分頁的記憶體）
         wb.notice('換資料：檢查 → 視需要建立候選 → 驗證與選擇使用版本', '匯入與檢查不會重訓或自動啟用。完成工程驗證並預覽確認後，才會切換首頁的離線回播資料與模型。'),
-        html.P('支援連續 X 模型的資料檢查、候選建模、工程驗證與回退。真實製程效能、Y 品質與批次模型不在此流程中。', className='pg-help'),
+        html.P('這一頁做連續監控用的資料檢查、候選建模、工程驗證與回退，只看製程參數。匯入時選的化驗值會一起保存成化驗表，'
+               '給之後的「建品質模型」用；這一頁不拿化驗值評分，也不判定產品是否合格。', className='pg-help'),  # D1（W1 §5.4 (a)）
         html.Div(id='dm-catalog-message', role='status'),
         html.Details([html.Summary('① 加入另一份資料'),
             html.Fieldset([
@@ -522,13 +706,30 @@ def layout():
                         {'label': '停機／維修', 'value': 'maintenance'}], placeholder='請確認，無預設值')),
                 ], className='dm-grid'),
                 html.Div(id='dm-clock-check', role='status'),
+                # 2026-10 D1（W1 §5.4 (a)）：製程參數的取值方式（「從 API 取得」時收起，api_sources.choose_kind）
+                html.Div([
+                    html.H4('這份資料怎麼取值（看 PI 匯出設定）'),
+                    html.P(VALUE_KIND_HELP, className='pg-help'),
+                    _field('取值方式', dcc.RadioItems(id='dm-value-kind', value='time_weighted_average',
+                                                   options=VALUE_KIND_OPTIONS)),
+                    _field('時間標在哪裡', dcc.RadioItems(id='dm-time-stamp-at', value='start', options=TIME_STAMP_OPTIONS)),
+                    html.Small(id='dm-time-stamp-note', className='pg-help'),
+                    dcc.Checklist(id='dm-value-kind-confirm', options=[{'label': VALUE_KIND_CONFIRM_LABEL, 'value': 'confirmed'}],
+                                  value=[]),
+                ], id='dm-value-kind-box'),
+                # 段落名不改（被 data_workspace._CAMPAIGN_OPTIONAL 的出路句引用）；D1 起預設打開
                 html.Details([html.Summary('生產段與檢驗欄位（選填）'), html.Div([
                     _field('生產段／campaign 欄位', _select('dm-campaign-col', placeholder='未提供時仍依產品與缺口切段')),
-                    _field('品質量測 Y 欄位（只保留原檔，不評分）', _select('dm-y-col', placeholder='選出以避免誤當成 X')),
-                ], className='dm-grid')]),
+                    _field('化驗值欄位（品質量測，可多選）', _select('dm-y-col', multi=True,
+                                                             placeholder='例如 Y1、Y2；沒有化驗值就留空')),
+                ], className='dm-grid'),
+                    html.P(LAB_HELP, className='pg-help'),
+                    html.P(LAB_TABLE_HELP, className='pg-help'),
+                    _table('dm-lab', LAB_COLUMNS, editable=True)], open=True),
                 _field('製程參數 X', _select('dm-features', multi=True, placeholder='選擇要保存的製程參數'),
-                       '不要選時間、識別碼或實驗室品質 Y；缺值會保留並標示無法判讀。'),
-                html.P('填寫各參數的實際單位。只有無因次資料才填 unitless。', className='pg-help'),
+                       '不要選時間、識別碼或化驗值；缺值會保留並標示無法判讀。'),
+                html.P('填寫各參數的實際單位。只有無因次資料才填 unitless。點位描述選填，例如「反應器 R-101 出口溫度」；這一版先保存，'
+                       '之後建品質模型的畫面會顯示在參數名旁邊。', className='pg-help'),
                 html.H4('儀表無效值（選填）'),
                 html.P('儀表斷線或通訊中斷時，系統常寫入固定數字。「儀表無效值代碼」逐參數填，可一次填多個，用「、」或逗號分開；'
                        f'預設已帶入 {DEFAULT_CODES_TEXT}（不含 9999），某參數的這些數字若是合法值，請把它刪掉。等於代碼的格子會標成'
@@ -545,10 +746,14 @@ def layout():
                                     {'name': '原檔最小（列）', 'id': 'raw_min', 'editable': False},
                                     {'name': '原檔最大（列）', 'id': 'raw_max', 'editable': False},
                                     {'name': '量測下限（儀表量程）', 'id': 'low', 'editable': True},
-                                    {'name': '量測上限（儀表量程）', 'id': 'high', 'editable': True}], editable=True),
+                                    {'name': '量測上限（儀表量程）', 'id': 'high', 'editable': True},
+                                    {'name': '點位描述（選填）', 'id': 'description', 'editable': True}], editable=True),
                 html.Div([dcc.Checklist(id='dm-range-confirm', options=[{'label': '我確認這是儀表量程，不是規格界限',
                                                                          'value': 'confirmed'}], value=[])],
                          id='dm-range-confirm-box', style={'display': 'none'}),
+                # D1（W1 §5.4 (a) 5）：化驗值欄的確認框也在保存按鈕上方（擋下保存的訊息叫人勾「保存按鈕上方的…」）
+                html.Div([dcc.Checklist(id='dm-lab-confirm', options=[{'label': LAB_CONFIRM_LABEL, 'value': 'confirmed'}],
+                                        value=[])], id='dm-lab-confirm-box', style={'display': 'none'}),
                 html.Div([dcc.Checklist(id='dm-prefill-confirm', options=[{'label': PREFILL_CONFIRM_LABEL, 'value': 'confirmed'}],
                                         value=[])], id='dm-prefill-box', style={'display': 'none'}),
                 wb.button('保存資料版本', 'dm-save', primary=True),
@@ -636,7 +841,17 @@ def validate_model_selection(info, model_id, snapshot_id):
 
 
 def snapshot_choices(records):
-    return [dict(label=f"{s['title']} · {s['summary']['rows']:,} 列 · {s['id'][:8]}", value=s['id']) for s in records]
+    """「選擇資料版本」下拉。D1（W1 §5.4 (b)）：標籤後面加「· 化驗值 項目、項目」或「· 沒有化驗值」，取值方式沒確認的再加
+    「· 取值方式未確認」（升版後新舊版本同名並存，要在下拉裡就分得出來）。D1 修正回合：沒記錄取值方式的（D1 之前的版本）
+    加「· 取值方式未記錄」；0 筆的化驗項目寫成「項目（0 筆）」。"""
+    def label(s):
+        lab = (s.get('summary') or {}).get('lab')
+        kind = value_kind_of(s.get('mapping'))
+        items = '、'.join(item if d.get('samples') else f'{item}（0 筆）' for item, d in (lab or {}).items())
+        return (f"{s['title']} · {s['summary']['rows']:,} 列 · {s['id'][:8]}"
+                + (f' · 化驗值 {items}' if lab else ' · 沒有化驗值')
+                + (' · 取值方式未記錄' if kind is None else '' if kind['confirmed'] else ' · 取值方式未確認'))
+    return [dict(label=label(s), value=s['id']) for s in records]
 
 
 def report_choices(records):
@@ -947,7 +1162,8 @@ def register(app, *, data_dir, registry_path, models_dir):
                 style_cell={'textAlign': 'left', 'padding': '8px', 'fontSize': '13px', 'maxWidth': '200px', 'overflow': 'hidden'})
             numeric = [c for c in columns if pd.api.types.is_numeric_dtype(frame[c])]
             edges, raw_range = preview_extras(frame, header or 1)  # 2026-10 P0-11：時間核對、原檔最小／最大
-            return dict(upload_id=upload_id, parse=options, columns=columns, numeric=numeric, edges=edges, raw_range=raw_range), \
+            return dict(upload_id=upload_id, parse=options, columns=columns, numeric=numeric, edges=edges, raw_range=raw_range,
+                        raw_filled=filled_counts(frame), raw_rows=len(frame)), \
                 preview, wb.notice('預覽已就緒', f'{len(frame):,} 列、{len(columns)} 欄；以下顯示前 8 列，請繼續確認資料意義。')
         except Exception as exc:
             return None, '', wb.notice('解析失敗', str(exc), 'warning')
@@ -989,21 +1205,60 @@ def register(app, *, data_dir, registry_path, models_dir):
     def reset_range_confirmation(rows):
         return []  # 代碼或量測極限改了，上一次的確認不算數
 
+    # ---------- 2026-10 D1（W1 §5.4 (c)）：化驗值設定表、取值方式 ----------
+    @app.callback(Output('dm-lab', 'data'), Input('dm-y-col', 'value'), State('dm-lab', 'data'), State('dm-parsed', 'data'),
+                  State('dm-prefill', 'data'))
+    def lab_settings(columns, old, parsed=None, prefill=None):
+        """（名稱刻意不叫 lab_rows：save_snapshot 的參數已叫 lab_rows。）"""
+        return lab_table(columns, old, parsed, prefill)
+
+    @app.callback(Output('dm-lab-confirm', 'value'), Input('dm-lab', 'data'), Input('dm-y-col', 'value'),
+                  prevent_initial_call=True)
+    def reset_lab_confirmation(*changed):
+        return []  # 化驗值設定表或選的欄改了，之前「我確認這幾欄是一筆一筆的化驗值」不算數
+
+    @app.callback(Output('dm-value-kind', 'value'), Output('dm-time-stamp-at', 'value'), Input('dm-prefill', 'data'),
+                  prevent_initial_call=True)
+    def prefill_value_kind(prefill):
+        """同表頭帶入：帶入來源記了取值方式就帶入兩個選項（確認不帶，要匯入者對這一份檔自己勾）。"""
+        if not prefill or not prefill.get('value_kind'):
+            return no_update, no_update
+        return prefill['value_kind'], prefill.get('time_stamp_at') or 'start'
+
+    @app.callback(Output('dm-time-stamp-at', 'options'), Output('dm-time-stamp-note', 'children'),
+                  Input('dm-value-kind', 'value'))
+    def time_stamp_options(kind):
+        """當時值沒有區間：兩個時間標記選項都停用並說明（RadioItems 只能逐選項停用）。"""
+        if kind == 'time_weighted_average':
+            return [dict(o) for o in TIME_STAMP_OPTIONS], ''
+        return [dict(o, disabled=True) for o in TIME_STAMP_OPTIONS], TIME_STAMP_NOTE
+
+    @app.callback(Output('dm-value-kind-confirm', 'value'), Input('dm-value-kind', 'value'), Input('dm-time-stamp-at', 'value'),
+                  Input('dm-parsed', 'data'), prevent_initial_call=True)
+    def reset_value_kind_confirmation(*changed):
+        return []  # 改了取值方式或時間標記、讀了另一份檔或試抓 API，之前的確認都不算數
+
     @app.callback(Output('dm-save-message', 'children'), Output('dm-snapshot', 'value'), Output('dm-refresh', 'data'),
         Output('dm-snapshot', 'options', allow_duplicate=True), Output('dm-range-confirm-box', 'style'),
-        Output('dm-range-confirm', 'value', allow_duplicate=True),
+        Output('dm-range-confirm', 'value', allow_duplicate=True), Output('dm-lab-confirm-box', 'style'),
+        Output('dm-lab-confirm', 'value', allow_duplicate=True),
         Input('dm-save', 'n_clicks'), State('dm-parsed', 'data'), State('dm-upload-id', 'data'),
         *[State(id, prop) for id, prop in [('dm-sheet','value'),('dm-header','value'),('dm-encoding','value'),('dm-delimiter','value'),
           ('dm-title','value'),('dm-time','value'),('dm-timezone','value'),('dm-cadence','value'),('dm-machine-col','value'),
           ('dm-machine-fixed','value'),('dm-product-col','value'),('dm-product-fixed','value'),('dm-mode-col','value'),
           ('dm-mode-fixed','value'),('dm-campaign-col','value'),('dm-y-col','value'),('dm-features','value'),('dm-units','data'),
-          ('dm-range-confirm','value'),('dm-prefill','data'),('dm-prefill-confirm','value')]],
+          ('dm-range-confirm','value'),('dm-prefill','data'),('dm-prefill-confirm','value'),
+          ('dm-lab','data'),('dm-value-kind','value'),('dm-time-stamp-at','value'),('dm-value-kind-confirm','value'),
+          ('dm-lab-confirm','value')]],
         prevent_initial_call=True, running=wb.busy_controls('save_snapshot') + [(Output('dm-import-fields', 'disabled'), True, False)])
     def save_snapshot(n, parsed, upload_id, sheet, header, encoding, delimiter, title, time, zone, cadence, machine_col,
                       machine, product_col, product, mode_col, mode, campaign_col, y_col, features, unit_rows, range_confirm=None,
-                      prefill=None, prefill_confirm=None):
+                      prefill=None, prefill_confirm=None, lab_rows=None, value_kind=None, time_stamp_at=None,
+                      value_kind_confirm=None, lab_confirm=None):
+        """D1（W1 §5.4 (c)）：y_col 是化驗值欄位（多選；舊瀏覽器狀態可能是字串），不再送 y_column；另送化驗值設定、點位
+        描述與取值方式。新參數接在最後、都有預設值（既有測試用位置參數直接呼叫）。"""
         if not n:
-            return (no_update,) * 6
+            return (no_update,) * 8
         try:
             parse = dict(sheet=sheet, header_row=header, encoding=encoding, delimiter=delimiter)
             validate_preview(parsed, upload_id, parse)
@@ -1012,20 +1267,28 @@ def register(app, *, data_dir, registry_path, models_dir):
                 raise ValueError(blocked)
             spec = dict(timestamp=time, timezone=zone, sample_seconds=cadence, machine_column=machine_col, machine=machine,
                         product_column=product_col, product=product, mode_column=mode_col, mode=mode,
-                        campaign_column=campaign_col, y_column=y_col, features=features,
+                        campaign_column=campaign_col, features=features,
                         units={r['source']: str(r.get('unit') or '').strip() for r in unit_rows or []},
-                        **declaration_fields(unit_rows))  # 2026-10 P0-11：逐參數無效值代碼與量測極限
-            rec = store().create_snapshot(upload_id, spec, title=title, range_confirmed='confirmed' in (range_confirm or []), **parse)
-            # 保存後收起勾選框並清掉確認：下一次保存要重新確認
+                        **declaration_fields(unit_rows),  # 2026-10 P0-11：逐參數無效值代碼與量測極限
+                        **lab_fields(y_col, lab_rows), **description_fields(unit_rows),
+                        **value_kind_fields(value_kind, time_stamp_at, value_kind_confirm))
+            rec = store().create_snapshot(upload_id, spec, title=title, range_confirmed='confirmed' in (range_confirm or []),
+                                          lab_confirmed='confirmed' in (lab_confirm or []), **parse)
+            # 保存後收起勾選框並清掉確認：下一次保存要重新確認（量測極限與化驗值欄都一樣）
             return (html.Div([save_message(rec), wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])]), rec['id'], uuid4().hex,
-                    snapshot_choices(store().snapshots()), {'display': 'none'}, [])
+                    snapshot_choices(store().snapshots()), {'display': 'none'}, [], {'display': 'none'}, [])
         except RangeConfirmationRequired as exc:  # 使用者裁決 Q5：醒目提醒＋顯示勾選框，沒勾不保存
-            return wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {}, no_update
+            return (wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {},
+                    no_update, no_update, no_update)
+        except LabConfirmationRequired as exc:  # D1：化驗值欄看起來不是一筆一筆的化驗 → 顯示保存按鈕上方的勾選框，沒勾不保存
+            return (wb.notice('尚未保存：化驗值欄看起來不是一筆一筆的化驗', str(exc), 'warning'), no_update, no_update,
+                    no_update, no_update, no_update, {}, no_update)
         except LabelProblem as exc:  # A6：標籤空白、模式值看不懂 → 事實句（哪幾列、什麼時間）＋怎麼補
             return (wb.notice('尚未保存', f'{exc}{label_problem_advice(exc, "upload")}', 'warning'), no_update, no_update,
-                    no_update, no_update, no_update)
+                    no_update, no_update, no_update, no_update, no_update)
         except Exception as exc:
-            return wb.notice('尚未保存', str(exc), 'warning'), no_update, no_update, no_update, no_update, no_update
+            return wb.notice('尚未保存', str(exc), 'warning'), no_update, no_update, no_update, no_update, no_update, no_update, \
+                no_update
 
     @app.callback(Output('dm-snapshot', 'options'), Output('dm-model', 'options'), Output('dm-report', 'options'),
         Output('dm-catalog-message', 'children'), Output('dm-jobs', 'children'), Output('dm-storage', 'children'),
@@ -1078,6 +1341,7 @@ def register(app, *, data_dir, registry_path, models_dir):
                 info = html.Div([info, wb.notice('注意：這份資料保存時選的時區可能讓時間差了幾小時',
                     f'保存時選的時區是 {zone}。{trap} 如果原始時間沒有寫時差，所有時間可能都差了幾小時；'
                     '請改選正確的時區重新保存一份。', 'warning')])
+            info = html.Div([info, *lab_lines(rec)])  # D1（W1 §5.4 (c)）：存了哪些化驗值、取值方式
             return info, features, features[0], summary['machines'], summary['machines'][0], summary['products'], summary['products'][0]
         except Exception as exc:
             return wb.notice('資料版本無法讀取', str(exc), 'warning'), [], None, [], None, [], None

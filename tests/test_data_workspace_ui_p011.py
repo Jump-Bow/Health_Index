@@ -100,18 +100,21 @@ def test_declaration_fields_per_parameter_and_fullwidth():
 
 def test_units_table_prefills_default_codes_keeps_inputs_and_shows_raw_extremes(tmp_path):
     """WHY：預覽只有 8 列；看不到 -9999 時工程師根本不知道要宣告。預設帶入 -9999、-99999、99999（使用者裁決 Q1，
-    不含 9999），增刪參數時已填的單位、代碼、上下限都要保留。"""
+    不含 9999），增刪參數時已填的單位、代碼、上下限都要保留。
+
+    期望值改變（D1）：單位表多一欄點位描述；增刪參數時已填的描述也要保留（與單位、代碼同一條 WHY）。"""
     calls = _calls(tmp_path)
     parsed = dict(raw_range={'PRES': [-9999.0, 232, 5.9, 40], 'TEMP': [47.1, 10, 99999.0, 264]})
     rows = calls['units'](['PRES'], [], parsed)
     assert rows == [dict(source='PRES', unit='', codes=view.DEFAULT_CODES_TEXT, raw_min='-9999（第 232 列）',
-                         raw_max='5.9（第 40 列）', low='', high='')]
+                         raw_max='5.9（第 40 列）', low='', high='', description='')]
     assert view.DEFAULT_CODES_TEXT == '-9999、-99999、99999'
-    rows[0].update(unit='bar', codes='-9999', low='0', high='25')
+    rows[0].update(unit='bar', codes='-9999', low='0', high='25', description='反應器出口壓力')
     again = calls['units'](['TEMP', 'PRES'], rows, parsed)
     assert again[1] == dict(source='PRES', unit='bar', codes='-9999', raw_min='-9999（第 232 列）',
-                            raw_max='5.9（第 40 列）', low='0', high='25')
+                            raw_max='5.9（第 40 列）', low='0', high='25', description='反應器出口壓力')
     assert again[0]['raw_max'] == '99999（第 264 列）'
+    assert again[0]['description'] == ''  # 新加的參數描述是空的，不沿用別欄
     layout = str(view.layout())
     assert '量測下限' in layout and '量測上限' in layout and '不要填規格界限' in layout and '儀表無效值' in layout
 
