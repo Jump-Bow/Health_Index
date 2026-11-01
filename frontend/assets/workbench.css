@@ -149,3 +149,5 @@ h1,h2,h3,h4,p{margin-top:0}h2{font-size:24px!important;font-weight:650!important
 .pg-tool-busy{opacity:.6;pointer-events:none}
 /* 畫面流程定稿 L2：產線頁分頁列（§2.6）、網址打不開時的說明 */
 .pg-line-tabs{margin:-14px 0 20px;border-bottom:1px solid var(--line)}.pg-line-tabs-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.pg-line-tabs-head strong{font-size:16px}.pg-line-tabs-head small{color:var(--amber);font-size:12px}.pg-line-tabs-row{display:flex;gap:4px;flex-wrap:wrap}.pg-line-tab{background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 14px;min-height:40px;font-size:14px;color:#3e5875;cursor:pointer}.pg-line-tab:hover{background:#eef3f8}.pg-line-tab.active{border-bottom-color:var(--blue);color:var(--ink);font-weight:650}#url-notice:not(:empty){margin:-12px 0 16px}
+/* 2026-11 AF4 修正回合 F10：批次精靈第⑥關「目前排除的批」——Dash 4 多選下拉內建的「全選」在這裡等於「全部排除」，太容易誤按，Dash 4 沒有關掉它的參數：藏起整排動作鈕（全部加回用右邊的 ×；字也改成中文，這條樣式失效時看得出按了會怎樣） */
+.pg-no-select-all .dash-dropdown-actions{display:none}

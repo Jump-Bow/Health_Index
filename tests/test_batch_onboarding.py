@@ -127,8 +127,10 @@ def test_ninth_step_saves_before_returning_and_failure_keeps_results(monkeypatch
     tok = bw.do_lab_cut(q1, bw.settings_defaults(q1), {'modeling': [], 'excluded': []}, ['xmeas01', 'xmeas02'])
     job = next(bw._token)
     bw._JOBS[job] = {**bw.convert_cells(tok, ['xmeas01', 'xmeas02'], ['mean'], 0), 'done': True, 'error': None}
-    golden = list(range(10))
-    lab_model = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden, review_note='示範')
+    # 期望值改變（AF4，設計 §2.5、§2.7）：以化驗切批的模型只能用精靈第⑥關確認的、分割點以前的合格批建，不經確認會擋下；
+    # 這裡要的只是「一個以化驗切批建的模型」，照第⑥關的做法確認。意圖不變：第⑨關精靈那一支白話擋下、不存。
+    gold = bw.confirm_gold(tok, [], {}, '示範', '王小明', bw.data_check(tok, ['mean'])['reviewed'])
+    lab_model = bw.fit_from_job(job, tok, [], gold=gold)
     monkeypatch.setattr(archive, 'save_analysis', lambda *a: (_ for _ in ()).throw(AssertionError('不得保存')))
     monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bw-next'))
     refused = finish(0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, lab_model, score, '九步', *wizard_values)

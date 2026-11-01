@@ -174,12 +174,18 @@ def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(mo
     assert str(e.value) == ('找不到這份切批結果：可能還沒切批，或同時開了太多份分析、較早的已被釋放。'
                             '請回第④關重新切批。') == bw.CUT_MISSING
     gone = cuts[0]
-    _fig, detail, _auto = _callback('_bw_review_preview')(gone, 'a', 0, 0, [0], [], None)
-    assert detail == bw.CUT_MISSING
-    assert _callback('_eligibility')(gone, [0], [], []) == bw.CUT_MISSING
+    # 期望值改變（AF4，設計 §2.5）：第⑥關改版（化驗值走勢圖、排除清單、確認合格基準），舊的曲線對照、時間選取、可納入批數
+    # 那幾個 callback 換成新的；意圖不變——切批結果被擠掉時每一個都寫白話、不丟例外。
     from types import SimpleNamespace
-    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-apply-time', triggered=[{'value': 1}]))
-    assert _callback('_bw_apply_review')(0, 1, 0, gone, [0], None, '2026-01-01', '2026-01-02', [], '')[2] == bw.CUT_MISSING
+    q1 = {'timezone': 'UTC', 'kind': 'demo', 'source': 'tep_tp', 'item': 'Y'}
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_reset')(gone, q1)[3])
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_view')(gone, [], {})[1])
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_result')(None, gone))
+    assert bw.CUT_MISSING in str(_callback('_bw_dqi')(1, gone, ['mean'])[0])
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-gold-filter', triggered=[{'value': 1}]))
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(0, 0, 1, 0, gone, None, [], {}, None, q1)[2])
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_confirm')(1, gone, [], {}, '依據', '王小明', {'cut': gone})[1])
     # 修正回合 F7：第⑤關以後按「下一步」時切批已被擠掉，要直接說找不到切批結果（原本寫「請分別確認穩態、品質合格…」，
     # 畫面上還留著舊的可納入批數）
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
@@ -245,12 +251,16 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
     for name, missing in (('_CUT', bw.CUT_MISSING), ('_SCORES', bw.SCORE_MISSING), ('_MODELS', bw.MODEL_MISSING),
                           ('_MODEL_META', bw.MODEL_MISSING)):
         monkeypatch.setattr(bw, name, _GoneBetweenCheckAndUse(missing))
-    opts = _callback('_bw_review_options')(5, [0], 0)
-    assert opts[0] == [] and opts[1] == []
-    assert _callback('_bw_review_controls')(5, [0], ['a'])[0] == []
-    _fig, detail, _auto = _callback('_bw_review_preview')(5, 'a', 0, 0, [0], [], None)
-    assert detail == bw.CUT_MISSING
-    assert _callback('_eligibility')(5, [0], [], []) == bw.CUT_MISSING
+    # 期望值改變（AF4）：第⑥關的 callback 換成新的（見上一條）；意圖不變——先查後取之間被擠掉也不丟例外、寫白話
+    q1 = {'timezone': 'UTC', 'kind': 'demo', 'source': 'tep_tp', 'item': 'Y'}
+    reset = _callback('_bw_gold_reset')(5, q1)
+    assert reset[0] == [] and reset[1] == [] and bw.CUT_MISSING in str(reset[3])
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_view')(5, [], {})[1])
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_result')(None, 5))
+    assert bw.CUT_MISSING in str(_callback('_bw_dqi')(1, 5, ['mean'])[0])
+    assert _callback('_bw_count_note')(5)  # 找不到切批時寫兩種批的範圍各自的說明，不丟例外
+    from dash import no_update
+    assert _callback('_bw_gold_labels')({}, 5) is no_update  # AF4 修正回合 F10：排除清單寫原因的 callback 也不丟例外
     assert not _callback('_bw_overlay')('a', 0, 5).data
     panel = _callback('_bw_panels')(9, 7, 8)
     assert panel[-3] is True  # 找不到評分：「保存分析並完成」不能按
@@ -259,8 +269,10 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-inspect', triggered=[{'value': 0}]))
     assert _callback('_bw_detail')(None, 0, 8) == ''
     assert _callback('_test_start')(7)[1] == bw.MODEL_MISSING
-    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-apply-time', triggered=[{'value': 1}]))
-    assert _callback('_bw_apply_review')(0, 1, 0, 5, [0], None, '2026-01-01', '2026-01-02', [], '')[2] == bw.CUT_MISSING
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-gold-box-out', triggered=[{'value': 1}]))
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(1, 0, 0, 0, 5, {'points': []}, [], {}, None, q1)[2])
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_confirm')(1, 5, [], {}, '依據', '王小明', {'cut': 5})[1])
 
 
 def test_tokens_from_a_restarted_program_do_not_reuse_old_numbers(tmp_path):

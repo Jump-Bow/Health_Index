@@ -131,6 +131,7 @@ class Config:
     lab_per_param_min: float = 0.9        # 每個參數至少幾成有效
     lab_min_steady: float = 0.9           # 至少幾成在穩態
     batch_valid_frac: float = 0.2         # 依時間最後幾成當驗證
+    batch_valid_min: int = 10             # 驗證批少於這個數就不判斷預測力（設計 §2.5、§2.7、§2.11；2026-11 AF4 加，暫定）
 
 
 DEFAULT = Config()

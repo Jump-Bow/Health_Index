@@ -525,7 +525,8 @@ BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "d
                    "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview",
                    "line_evidence",  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
                    "report_window")  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
-COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-quality-param", "bw-review-batch", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
+# 2026-11 AF4：批次精靈第⑥關改版，舊的 bw-quality-param、bw-review-batch 拿掉，換成排除清單 bw-gold-excluded
+COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-gold-excluded", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
 # 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
 # 規則一句話：你自己按下去的短計算才鎖整頁（page_lock＝True）；超過 1 分鐘的計算與一開程式就跑的計算只鎖自己的工具
@@ -583,7 +584,8 @@ USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶
 # 會帶入目前使用者的姓名欄（理由、說明、門檻值、勾選框一律不帶入）。靜態＝版面一開始就有的 id；pattern＝動態產生的
 # 表單（type 名稱）。T-N3 以 id 規則掃版面與動態畫面核對這兩份名單，漏一欄就紅。
 PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
-                  "wiz-api-by", "dm-api-by")
+                  "wiz-api-by", "dm-api-by",
+                  "bw-confirm-by")  # 2026-11 AF4：批次精靈第⑥關「確認人」
 PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
                    "del-proc-actor", "restore-proc-actor", "rollback-actor", "exempt-actor")
 

@@ -1,18 +1,20 @@
 """batch-AVM 9 步建模精靈（INC-5，呈現殼）。
 
-9 步（2026-11 AF3 起第①～④關以化驗切批；設計 docs/handoff/designs/analyst_flow/design_v1.md 第四版 §2.0～§2.3）：
+9 步（2026-11 AF3 起第①～④關以化驗切批、AF4 改第⑤⑥關；設計 docs/handoff/designs/analyst_flow/design_v1.md 第四版
+§0.2、§2.0～§2.5）：
 ①選資料與標籤（資料來源、機台、化驗項目、線別／產品別／料號別）→ ②整段資料總覽（框選建模區間與排除區間、切批設定，
-一改就重算每段幾批）→ ③挑製程參數 → ④切批結果（每一筆化驗一列：用或不用、為什麼；疊圖）→ ⑤轉換 Indicator
-（[param×stat]，惰性計算+進度）→ ⑥DQI 資料品質/完整度 → ⑦建映射模型 → ⑧選測試時間區間 → ⑨映射與監控結果
-（GSI/可信度 CP-band/隱性飄移，點擊下鑽粗→細）。
+一改就重算每段幾批）→ ③挑製程參數 → ④切批結果（每一筆化驗一列：用或不用、為什麼；疊圖）→ ⑤每批特徵（中文勾 8 種
+統計量，筆數預設不勾；惰性計算+進度；小倍數圖同一參數同一刻度）→ ⑥合格基準（Gold）與依時間分割（分割點在 Gold 之前定；
+化驗值走勢圖、框選排除、依化驗值篩選、資料檢查、確認依據與確認人）→ ⑦建映射模型（只用分割點以前的 Gold 批）→
+⑧選測試時間區間 → ⑨映射與監控結果（GSI/可信度 CP-band/隱性飄移，點擊下鑽粗→細）。
 
 架構：本檔為**呈現殼**——計算全在已單元測試的 batch_avm/*（selection/quality/mapping/lab_batches/recipe）與
 preprocess/batch_features；callback 為薄殼、核心為本檔可直呼的純函數（tests/test_batch_wizard.py、
 tests/test_batch_wizard_lab.py）。以化驗切批一律經 ``recipe.apply_recipe``（W3a §4.9 不變式 3）。
 「轉換計算」採 **thread + dcc.Interval 輪詢**（使用者定案的輕量進度方案）；模型/評分等不可 JSON
 物件放模組級快取、dcc.Store 只放 token。快取有上限、最近最少用的先擠掉（設計 §2.11）。與現行 5 步精靈並存（Rule 3）。
-第⑤～⑨關這一版沿用；第⑧關遇到以化驗切批建的模型白話擋下（它會用固定時長重切測試區間），AF6 改成依時間自動驗證
-（主代理 2026-11-01 擇定）。呈現一律稱「可信度（CP-band）」，不得稱 RI。
+第⑦～⑨關這一版沿用（第⑦關只多接第⑥關的確認結果）；第⑧關遇到以化驗切批建的模型白話擋下（它會用固定時長重切測試
+區間），AF6 改成依時間自動驗證（主代理 2026-11-01 擇定）。呈現一律稱「可信度（CP-band）」，不得稱 RI。
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ from health_index.batch_avm import lab_batches as lb
 from health_index.batch_avm.attribution import domain_exit_attribution, y_event_attribution
 from health_index.batch_avm.lab_source import lab_source
 from health_index.batch_avm.mapping import fit_batch_model, score_batches
-from health_index.batch_avm.quality import batch_quality_view, golden_eligibility
+from health_index.batch_avm.quality import _y_stuck_flags, batch_quality_view, golden_eligibility
 from health_index.batch_avm.recipe import apply_recipe, build_recipe, recipe_to_dict
 from health_index.batch_avm.residual import fit_residual_monitor, score_residuals
 from health_index.batch_avm.selection import cut_batches, machines_in_interval
@@ -56,6 +58,28 @@ _ACCENT = "#4338ca"
 _OK, _BAD = "#16a34a", "#dc2626"
 _STATS_ALL = ("mean", "std", "min", "max", "range", "median", "count", "cv")
 _META = ("batch", "start", "end", "len")
+# 第⑤關統計量的畫面（AF4，設計 §2.4、§0.2）：內部代碼（_STATS_ALL、配方存的 stats）不改，只改畫面的字與排列。畫面順序照使用者
+# 列的 7 種，最後是筆數（使用者列的 8 種含筆數；預設不勾，說明見 count_note）。
+STAT_ZH = {"mean": "平均", "max": "最大", "min": "最小", "median": "中位數", "std": "標準差", "range": "全距", "cv": "變異係數",
+           "count": "筆數"}
+STAT_ORDER = ("mean", "max", "min", "median", "std", "range", "cv", "count")
+LEVEL_STATS = ("mean", "median", "min", "max")  # 和原始讀值同單位、同水準：同一刻度＝這個參數原始讀值的範圍
+SPREAD_STATS = ("std", "range")                 # 和原始讀值同單位的變動幅度：同一刻度＝從 0 到原始讀值的全距
+# 「控制限為零」的容許浮點誤差（試用回報 R-20 (a)；只是畫面判斷，不改偵測器數學）。T²／SPE 是標準化後（每個特徵變異數 1）的
+# 平方距離：殘差空間 0 維時 SPE 的控制限在數學上是 0，實際算出約 1e-29～1e-31（report.md:657、:660；本機 5 個無關特徵
+# 實測 1e-31 量級），是 float64 誤差的平方乘上特徵數；真正有殘差空間時，即使兩個特徵相關 0.999999，殘差方向的變異也約 1e-6。
+# 取 1e-9：比浮點雜訊大十幾個數量級、比最小的有意義控制限小約 1000 倍。
+ZERO_LIMIT_TOL = 1e-9
+# 化驗值明顯離群：離中位數超過 Y_BOUND_K 倍的穩健標準差（1.4826 × MAD）；和資料檢查 batch_avm.quality.batch_quality_view 的
+# y_bound_k 預設同值。卡值：連續 Y_STUCK_RUN 批以上完全相同；和 batch_quality_view 的 y_stuck_run 預設同值
+Y_BOUND_K = 5.0
+Y_STUCK_RUN = 3
+GOLD_SUGGEST_MIN = 50  # 建議合格基準至少幾批（設計 §2.5、§6.2：每天一批約 2 個月的運轉；暫定）
+# 自動平穩檢查：判得出平穩與否的批裡，超過這個比例被判「曲線不平穩」時，當成判斷方法不適用這種批（修正回合 F12，修正者擇定、
+# 待主代理確認）。理由：第②關框的是穩定生產的期間，裡面大多數批應該判得出平穩；一半以上都被判不平穩，多半是方法不適合這種批
+# （示範資料每批只有 20 筆製程資料，tep_tp 205 批裡 175 批被判不平穩），不是這些批真的都不正常——照它一鍵排除會排掉大部分批，
+# 確認時建模用的批就不夠。
+UNSTABLE_MAX_FRAC = 0.5
 
 # 快取被擠掉的 token 和「還沒做」分不出來，訊息要兩種情況都說得通（設計 §2.11；主代理 2026-11-01 擇定 e）
 CUT_MISSING = "找不到這份切批結果：可能還沒切批，或同時開了太多份分析、較早的已被釋放。請回第④關重新切批。"
@@ -178,6 +202,9 @@ EMPTY_LAB_LABEL = "化驗值欄沒有任何有效的化驗值，請到資料管�
 # 原檔時間寫了時差時，匯入可以不選時區；例行時刻要照當地時鐘判斷（W3a §3.2），這一版不在精靈補選（修正回合 F4）
 NO_ZONE_LABEL = "沒有記錄時區，判斷不出每天幾點取樣；請到資料管理用原檔重新保存，並選「原始時間的時區」"
 NO_DEMO_LABEL = "這台電腦沒有示範資料"
+# 精靈裡選好的資料版本後來找不到時（AF3 留給 AF4）：留成一個不能選的選項，瀏覽器的下拉才不會自己把值清掉、第①關寫得出原因。
+# 資料管理畫面沒有刪除鈕，找不到通常是資料夾（HEALTH_INDEX_DATA_DIR）換了或從備份還原過
+GONE_LABEL = "找不到這份資料版本（資料管理的資料夾可能換了，或從備份還原過）：請改選其他資料來源"
 NO_ZONE_TEXT = ("這份資料版本沒有記錄時區（原檔時間有寫時差時可以不選），判斷不出每天幾點取樣；請到資料管理用原檔"
                 "重新保存，並選「原始時間的時區」（會成為新的資料版本，舊的不變）。")
 DELAY_HELP = ("可能差 4～8 小時（待確認），可在這裡調整。設了延遲，每一批的時窗整段往前移這麼久"
@@ -454,8 +481,8 @@ def do_lab_cut(q1: dict, settings: dict, intervals, params) -> int:
     """第④關「切批」：照第②關的設定與框選、第③關的參數建配方，經 apply_recipe 切批並快取，回 token。
 
     下游（第⑤～⑦關）讀的鍵與 cut_batches 相同（W3a §2.3），另補 dataset（資料集名稱）、source_window、``batch_minutes=None``
-    （化驗批沒有固定的分鐘數；第⑧、⑨關靠它認出以化驗切批的模型）、cut_kind、配方（recipe，之後 AF4／AF6 用）。
-    參數依資料的欄序排（勾選的先後不影響配方，Rule 5）。
+    （化驗批沒有固定的分鐘數；第⑧、⑨關靠它認出以化驗切批的模型）、cut_kind、配方（recipe，之後 AF6 用）、split（依時間的
+    分割點，切批時就定好：分割點在 Gold 之前、只看取樣時間，W3a §4.8；AF4）。參數依資料的欄序排（勾選的先後不影響配方，Rule 5）。
     """
     src = lab_source_for(q1)
     rule = rule_from_settings(q1, settings)
@@ -467,6 +494,7 @@ def do_lab_cut(q1: dict, settings: dict, intervals, params) -> int:
     res = apply_recipe(src, recipe)
     res.update(dataset=src.name, batch_minutes=None, source_window=[None, None], cut_kind="lab",
                recipe=recipe_to_dict(recipe))
+    res["split"] = lb.time_split(res)
     tok = next(_token)
     _CUT[tok] = res
     return tok
@@ -599,7 +627,11 @@ def overlay_figure(cut_tok: int, param: str, trim_pct: float) -> go.Figure:
 
 
 def convert_cells(cut_tok: int, params: list, stats: list, trim_pct: float, progress_cb=None) -> dict:
-    """⑤ 指標轉換核心：X*=[param×stat]（含進度回呼）。回 {cells, xs_cols, xs}。"""
+    """⑤ 指標轉換核心：每批特徵＝每個參數 × 每個統計量（含進度回呼）。回 {cells, xs_cols, xs, …}。
+
+    另回 raw_range（每個參數在各批時窗裡原始讀值的最小、最大，第⑤關小倍數圖「同一刻度」用）與 descriptions（點位描述，
+    圖的標題用；只有以化驗切批的有）——都不在 transform 裡，簡易設定存的分析檔不變（AF4）。勾了筆數（count）就和其他統計量
+    一樣進特徵欄（設計 §0.2）。"""
     c = _CUT[cut_tok]
     cols = [p for p in c["x_columns"] if p in set(params)]
     Xsel = c["X"][:, [c["x_columns"].index(p) for p in cols]]
@@ -613,9 +645,98 @@ def convert_cells(cut_tok: int, params: list, stats: list, trim_pct: float, prog
         if progress_cb:
             progress_cb(int((i + 1) / max(1, len(cols)) * 100))
     feat_cols = [cc for cc in xs.columns if cc not in _META]
-    return {"cells": cells, "xs_cols": feat_cols, "xs": xs, "cut_tok": cut_tok,
+    covered: np.ndarray = np.zeros(len(Xsel), dtype=bool)
+    for s, e in c["spans"]:
+        covered[s:e] = True
+    raw_range: dict = {}
+    for k, p in enumerate(cols):
+        v = Xsel[covered, k]
+        v = v[np.isfinite(v)]
+        raw_range[p] = [float(v.min()), float(v.max())] if v.size else None
+    descriptions = ((c.get("recipe") or {}).get("features") or {}).get("descriptions") or {}
+    return {"cells": cells, "xs_cols": feat_cols, "xs": xs, "cut_tok": cut_tok, "raw_range": raw_range,
+            "descriptions": dict(descriptions),
             "transform": {"version": 1, "params": cols, "stats": list(stats), "trim_pct": float(trim_pct),
                           "batch_minutes": c["batch_minutes"], "dataset": c["dataset"], "machine": c["machine"]}}
+
+
+COUNT_NOTES = {  # 筆數的說明跟著這次切批的「批的範圍」換（設計 §0.2）
+    "fixed": ("筆數＝每一批時窗裡這個參數有幾筆有效資料。現在的批是化驗前固定 {window}，筆數只反映缺資料或停機，不建議勾；"
+              "勾了就會當成模型的特徵。"),
+    "between": ("筆數＝每一批（兩次例行化驗之間那一段）裡這個參數有幾筆有效資料。現在的批是兩次例行化驗之間，筆數代表兩次化驗"
+                "隔多久（缺資料時也會變少）；勾了就會當成模型的特徵。"),
+    None: ("筆數：批是化驗前固定 N 小時時，筆數只反映缺資料或停機，不建議勾；批是兩次例行化驗之間時，筆數代表兩次化驗隔多久。"
+           "勾了就會當成模型的特徵。"),
+}
+
+
+def count_note(rule: dict | None) -> str:
+    """第⑤關「筆數」的說明（設計 §0.2）：照這次切批的批的範圍寫；還沒切批時兩種都寫。"""
+    r = rule or {}
+    extent = r.get("extent")
+    if extent == "fixed" and r.get("window_minutes"):
+        return COUNT_NOTES["fixed"].format(window=_minutes_text(float(r["window_minutes"])))
+    return COUNT_NOTES["between" if extent == "between" else None]
+
+
+def indicator_title(param: str, stat: str, descriptions: dict) -> str:
+    """小倍數圖的標題：「P12 的平均（點位描述）」（設計 §2.4）；沒有描述就只寫前半。"""
+    desc = (descriptions or {}).get(param)
+    return f"{param} 的{STAT_ZH.get(stat, stat)}" + (f"（{desc}）" if desc else "")
+
+
+def indicator_range(stat: str, raw) -> list | None:
+    """「同一刻度」的 y 軸範圍（設計 §2.4 的「同一指標同一刻度」；試用回報 R-25 ①：每格各自縮放時，很小的抖動看起來像大段差）。
+    平均、中位數、最大、最小畫在這個參數原始讀值的範圍上（四種統計量同一個刻度，切換時不跳）；標準差、全距從 0 畫到原始讀值的
+    全距；其他（筆數、變異係數）回 None（從 0 起、自動縮放，見 run_charts）。raw＝[最小, 最大]（convert_cells 的 raw_range）。"""
+    if not raw or raw[0] is None or raw[1] is None:
+        return None
+    lo, hi = float(raw[0]), float(raw[1])
+    span = hi - lo
+    if stat in LEVEL_STATS:
+        pad = 0.05 * span if span > 0 else max(0.05 * abs(hi), 1e-9)
+        return [lo - pad, hi + pad]
+    if stat in SPREAD_STATS:
+        return [0.0, 1.05 * span if span > 0 else 1e-9]
+    return None
+
+
+SCALE_OPTIONS = [{"label": " 同一刻度（小變化看起來就小）", "value": "same"},
+                 {"label": " 各自縮放（放大看細節）", "value": "own"}]
+SCALE_HELP = ("同一刻度：平均、中位數、最大、最小畫在這個參數原始讀值的範圍上，標準差、全距從 0 畫起，很小的變化看起來就小。"
+              "各自縮放：每一格放大到自己的範圍，很小的變化也會看起來很大，只用來看細節。")
+
+
+def run_charts(job: dict, stat: str, scale: str = "same") -> html.Div:
+    """第⑤關的小倍數圖（每個參數一格，畫選的那個統計量；最多 12 格）。scale＝'same'（預設，同一刻度）或 'own'（各自縮放）。"""
+    stat = stat or "mean"
+    cells = [c for c in job["cells"] if c["stat"] == stat]
+    shown = cells[:12]
+    raw, desc = job.get("raw_range") or {}, job.get("descriptions") or {}
+    charts = []
+    for c in shown:
+        xs_axis = list(range(1, len(c["values"]) + 1))
+        f = go.Figure(go.Scatter(x=xs_axis, y=c["values"], mode="lines+markers", marker={"size": 5},
+                                 hovertemplate="第 %{x} 批：%{y:.4g}<extra></extra>"))
+        yaxis: dict[str, Any] = {"tickfont": {"size": 9}}
+        if scale != "own":
+            rng = indicator_range(stat, raw.get(c["param"]))
+            if rng is not None:
+                yaxis["range"] = rng
+            elif stat not in LEVEL_STATS:
+                yaxis["rangemode"] = "tozero"
+        f.update_layout(height=120, margin={"l": 34, "r": 6, "t": 22, "b": 18},
+                        title={"text": indicator_title(c["param"], stat, desc), "font": {"size": 11}},
+                        xaxis={"visible": False}, yaxis=yaxis)
+        charts.append(dcc.Graph(figure=f, config={"displayModeBar": False}))
+    n_params = len({c["param"] for c in job["cells"]})
+    n_stats = len({c["stat"] for c in job["cells"]})
+    note = (f"✓ 轉換完成：{n_params} 個參數 × {n_stats} 個統計量，共 {len(job['cells'])} 張。這裡畫「{STAT_ZH.get(stat, stat)}」"
+            + (f"的前 {len(shown)} 個參數（共 {n_params} 個）" if n_params > len(shown) else "")
+            + "；要看其他統計量，用上方的下拉切換。每一格的橫軸是批（依取樣時間）。")
+    return html.Div([html.Div(note, style={"fontSize": "12px", "color": "#51607a"}),
+                     html.Div(charts, className="pg-grid",
+                              style={"display": "grid", "gridTemplateColumns": "repeat(3,1fr)", "gap": "6px"})])
 
 
 def start_convert_job(cut_tok: int, params: list, stats: list, trim_pct: float) -> int:
@@ -672,21 +793,27 @@ def suggest_stable_batches(cut_tok: int, selected: list, params: list, trim_pct:
     cols = [c['x_columns'].index(p) for p in params]
     if not cols:
         raise ValueError('請先選擇製程參數')
-    suggested, excluded = [], {}
+    # AF4：第⑥關的提示要分清楚「曲線不平穩」（unstable）和「有缺值或太短、自動判斷不了」（unjudged）——後者不能說成不平穩；
+    # 原因寫白話（原本是「有效 X…」）。suggested／excluded 照舊（excluded＝兩者合起來）。
+    suggested: list = []
+    excluded: dict = {}
+    unstable: list = []
+    unjudged: dict = {}
     for i in sorted(set(selected or [])):
         s, e = _trim_span(*c['spans'][i], float(trim_pct) / 100.0)
         X = c['X'][s:e][:, cols]
         if not np.isfinite(X).all():
-            excluded[i] = '有效 X 含缺值或非有限值'
+            excluded[i] = unjudged[i] = '製程資料有缺值，無法自動判斷是否平穩'
         elif len(X) < DEFAULT.seg_min_len:
-            excluded[i] = f'有效 X 少於 {DEFAULT.seg_min_len} 筆，無法自動判穩'
+            excluded[i] = unjudged[i] = f'製程資料少於 {DEFAULT.seg_min_len} 筆，無法自動判斷是否平穩'
         else:
             spans = detect_steady_segments(X, method='ssd')
             if (0, len(X)) in spans:
                 suggested.append(i)
             else:
-                excluded[i] = '未找到涵蓋整批有效 X 的平穩段（可能有趨勢、變點或凍結）'
-    return dict(suggested=suggested, excluded=excluded)
+                excluded[i] = '整批曲線不平穩（可能有趨勢、突然改變或數值卡住）'
+                unstable.append(i)
+    return dict(suggested=suggested, excluded=excluded, unstable=unstable, unjudged=unjudged)
 
 
 def stable_batches_in_time(cut_tok: int, selected: list, start, end) -> list[int]:
@@ -735,12 +862,503 @@ def quality_timeline_figure(cut_tok, param, trim_pct, selected, suggested, stabl
     return fig
 
 
-def fit_from_job(job_tok: int, cut_tok: int, golden_batches: list, *, stable_batches=None,
-                 qualified_batches=None, review_note: str = "") -> int:
-    """⑦ 建模：X*（⑤ 轉換結果）取 golden 批列 × 有限 y → fit，回 model token。
+# ---------- 第⑥關：合格基準（Gold）與依時間分割（2026-11 AF4；設計 §2.5；W3a §4.8） ----------
+# 分割點在 do_lab_cut 時就定好（只看取樣時間、不看化驗值與 Gold）；這一關預設把第④關的可用批全部當成 Gold，分析師只做排除，
+# 最後填確認依據與確認人。之後所有依化驗值算的界限（依化驗值篩選、資料檢查的化驗值離群）與製程特徵的基準都只用分割點以前
+# （建模用）的批。以化驗切批才有這一關（固定時長切批只在簡易設定，那邊照舊）。
+GOLD_NAME = "合格基準（Gold）"
+GOLD_REASONS = {"box": "框選排除", "manual": "人工排除", "spec": "化驗值超出規格（依化驗值篩選）",
+                "outlier": "化驗值明顯離群（依化驗值篩選）", "unstable": "曲線不平穩（資料檢查的提示）"}
+GOLD_TAGS = {"box": "框選", "manual": "人工排除", "spec": "超出規格", "outlier": "明顯離群", "unstable": "曲線不平穩"}  # 排除清單的短標
+# 「目前排除的批」下拉的字（修正回合 F10；Dash 4 預設是英文）。下拉內建的「全選」在這裡等於「全部排除」，太容易誤按：Dash 4 沒有
+# 關掉它的參數，外層加 NO_SELECT_ALL，由 assets/workbench.css 藏起整排動作鈕（全部加回用右邊的 ×）；字也寫成中文，樣式失效時
+# 看得出按了會怎樣
+GOLD_DROPDOWN_LABELS = {"select_all": "全部排除", "deselect_all": "全部加回", "selected_count": "已排除 {num_selected} 批",
+                        "search": "搜尋（打日期或化驗值）", "clear_search": "清除搜尋",
+                        "clear_selection": "全部加回（清空排除清單）", "no_options_found": "找不到符合的批"}
+NO_SELECT_ALL = "pg-no-select-all"
+# 第①～④關改了、或重新切了批（bw-cut-token 換了）時，第⑥關的排除清單、原因、確認依據都清空；不能默默清掉（修正回合 F13）
+GOLD_RESET_TEXT = ("前面幾關（第①～④關）的設定改了、或重新切了批：先前在第⑥關排除的批、排除原因、確認依據與確認都已清除，"
+                   "請重新排除並確認。")
+SIDE_ZH = {"train": "建模用", "valid": "驗證用"}
+LAB_ONLY_TEXT = "這一關只用於以化驗切批的資料：請回第④關重新切批。"
+NO_CUT_TEXT = "請先在第④關切批。"
+GOLD_INTRO = ("依第②關框選的穩定期間帶入：第④關切出的可用批（例行化驗、資料夠完整、運轉中、單一產品）全部先當成合格基準（Gold），"
+              "你只要排除不合格或不正常的批。")
+VALID_NOTE = ("驗證用的批也要是合格的；驗證期排除的批會寫在確認結果裡（驗證期排除越多，驗證越不公正）。例如每批 24 小時時，在第②關"
+              "框掉驗證期的一整天會讓 2 批不能用（那天取樣的，和隔天時窗涵蓋那天的），候選少 2 批、分割點也往前 1～2 批；這幾批會"
+              "算進確認結果的「驗證期人工排除（框選）」。")
+GOLD_MISSING = "請先在第⑥關確認合格基準：按「檢查資料」，填確認依據與確認人，再按「已核對紀錄：確認合格基準」。"
+GOLD_STALE = "第⑥關的合格基準是在別次切批（或改過設定之前）確認的：請回第⑥關重新確認。"
+
+
+def _lab_cut(cut_tok) -> dict:
+    """第⑥關的切批結果（只收以化驗切批的）。找不到時丟 CacheMiss（白話）；沒有切批或不是以化驗切批時丟 ValueError。"""
+    if cut_tok is None:
+        raise ValueError(NO_CUT_TEXT)
+    c = _CUT[cut_tok]
+    if c.get("cut_kind") != "lab":
+        raise ValueError(LAB_ONLY_TEXT)
+    return c
+
+
+def _clock(c: dict) -> str:
+    return "（示範資料不分時區，時間當成 UTC）" if (c.get("source") or {}).get("kind") == "demo" else "（當地時間）"
+
+
+def gold_candidates(cut_tok) -> dict:
+    """第⑥關的候選批＝第④關的可用批（依取樣時間；和 time_split 的候選同一份、同一個順序）。
+
+    Returns:
+        dict：ids（批號）、local（取樣時間，當地 YYYY-MM-DD HH:MM）、y（化驗值）、side（'train' 建模用／'valid' 驗證用，照分割點）、
+        split（time_split 的結果，Gold 之前定）、tz、clock（時間的說明）、local_of（每筆例行化驗的批號 → 當地取樣時間，含不能用的）。
+    """
+    c = _lab_cut(cut_tok)
+    if c.get("split") is None:  # do_lab_cut 時就定好；舊的切批結果沒有時補算（同一個函式、同樣的結果）
+        c["split"] = lb.time_split(c)
+    split = c["split"]
+    br = c["batch_rows"]
+    local_of = {str(s): str(t) for s, t in zip(br["sample_id"], br["local_time"])}
+    sampled = {str(s): pd.Timestamp(t) for s, t in zip(br["sample_id"], br["sample_time"])}
+    ids = [str(s) for s in c["batch_ids"]]
+    cut_at = None if split["split_time"] is None else pd.Timestamp(split["split_time"])
+    # 建模用／驗證用照取樣時間判，和 time_split 同一個口徑（修正回合 F8）。y_available_at 現在等於取樣時間，之後可能改成「化驗值
+    # 進 PI 的時間」；用它判，分割點前取樣、分割點後才進 PI 的批會被算成驗證用，兩邊就和 time_split 的清單對不上
+    side = ["valid" if cut_at is not None and sampled[s] >= cut_at else "train" for s in ids]
+    return {"ids": ids, "local": [local_of[s] for s in ids], "y": [float(v) for v in c["y"]], "side": side,
+            "split": split, "tz": c["rule"]["timezone"], "clock": _clock(c), "local_of": local_of}
+
+
+def spec_limits(q1: dict | None) -> tuple | None:
+    """第①關選的化驗項目在資料管理宣告的規格上下限（選填）→ (下限或 None, 上限或 None)；沒有規格、示範資料回 None。"""
+    if not q1 or q1.get("kind") == "demo":
+        return None
+    info = _snapshot_of(q1.get("source"))
+    for decl in (((info or {}).get("mapping") or {}).get("lab") or {}).values():
+        if decl.get("item") == q1.get("item"):
+            lo, hi = decl.get("spec_low"), decl.get("spec_high")
+            if lo is None and hi is None:
+                return None
+            return (None if lo is None else float(lo), None if hi is None else float(hi))
+    return None
+
+
+def spec_text(spec) -> str:
+    lo, hi = spec
+    if lo is not None and hi is not None:
+        return f"規格 {lo:g}～{hi:g}"
+    return f"規格下限 {lo:g}（沒有上限）" if lo is not None else f"規格上限 {hi:g}（沒有下限）"
+
+
+def y_outlier_bounds(values, k: float = Y_BOUND_K):
+    """化驗值明顯離群的界限：中位數 ± k × 1.4826 × MAD（k 倍的穩健標準差）——和資料檢查（batch_avm.quality.batch_quality_view
+    的「化驗值界外」）同一個算法、同一個 k；有效值少於 5 筆回 None（樣本不足不假評，比照資料檢查）。回 (中位數, 容許的差)，
+    |y − 中位數| > 容許的差就是離群。第⑥關一律只拿分割點以前（建模用）的批算（設計 §2.5、審查 A S7）。"""
+    ref = np.asarray(values, dtype=float)
+    ref = ref[np.isfinite(ref)]
+    if ref.size < 5:
+        return None
+    med = float(np.median(ref))
+    mad_s = 1.4826 * float(np.median(np.abs(ref - med)))
+    return med, max(k * mad_s, 1e-12)
+
+
+def value_filter(cut_tok, spec) -> dict:
+    """「依化驗值篩選」（設計 §2.5）：有規格時排除化驗值在規格外的批（只有一邊的規格就只看那一邊）；沒有規格時排除明顯離群的批，
+    界限只用建模用的候選批算。建模用、驗證用都篩。只回建議排除的批（按了只是幫忙排除，人確認後才算）。
+
+    Returns:
+        dict：kind（'spec'／'outlier'）、excluded（批號，依時間）、bounds（規格 (下限, 上限)，或離群的 (中位數, 容許的差)，或 None）。
+    """
+    g = gold_candidates(cut_tok)
+    if spec is not None:
+        lo, hi = spec
+        out = [s for s, v in zip(g["ids"], g["y"]) if (lo is not None and v < lo) or (hi is not None and v > hi)]
+        return {"kind": "spec", "excluded": out, "bounds": tuple(spec)}
+    bounds = y_outlier_bounds([v for v, side in zip(g["y"], g["side"]) if side == "train"])
+    if bounds is None:
+        return {"kind": "outlier", "excluded": [], "bounds": None}
+    med, thr = bounds
+    return {"kind": "outlier", "excluded": [s for s, v in zip(g["ids"], g["y"]) if abs(v - med) > thr], "bounds": bounds}
+
+
+def filter_note(cut_tok, spec) -> str:
+    """「依化驗值篩選」會做什麼（按之前就寫清楚）。"""
+    tail = "按了只是幫忙排除，要你按下方「已核對紀錄：確認合格基準」才算。"
+    if spec is not None:
+        return f"有規格上下限（{spec_text(spec)}）：「依化驗值篩選」會排除化驗值在規格外的批（建模用、驗證用都看）。{tail}"
+    return (f"沒有規格上下限：「依化驗值篩選」會排除化驗值明顯離群的批，也就是離中位數超過 {Y_BOUND_K:g} 倍穩健標準差的批（穩健"
+            "標準差＝1.4826 × MAD，MAD 是各批和中位數差多少的中位數；資料接近常態時，穩健標準差約等於標準差）。和資料檢查同一個"
+            f"界限；界限只用建模用的批算，驗證用的化驗值不影響界限。{tail}")
+
+
+def split_note(cut_tok) -> list:
+    """第⑥關開頭的說明：怎麼帶入、分割點在哪裡、建模用與驗證用各幾批、驗證期的排除怎麼算（設計 §2.5；AF2 留給 AF4）。"""
+    g = gold_candidates(cut_tok)
+    sp = g["split"]
+    tenths = f"{float(sp['valid_frac']) * 10:g}"
+    if sp["split_time"] is None:
+        head = (f"可用的批只有 {sp['n_candidates']} 批，依時間最後 {tenths} 成（暫定）留不出驗證批：全部當建模用，這一版不能驗證"
+                "預測力。")
+    else:
+        head = (f"分割點：{bo.local_text(sp['split_time'], g['tz'])}{g['clock']}。依取樣時間排序，最後 {tenths} 成（暫定）留著驗證："
+                f"在這之前取樣的 {sp['n_train_side']} 批是「建模用」、之後的 {sp['n_valid_side']} 批是「驗證用」。分割點在確認合格基準"
+                "之前就定好，只看取樣時間、不看化驗值；之後依化驗值算的界限（依化驗值篩選、資料檢查的化驗值離群）與製程特徵的基準"
+                "都只用建模用的批。")
+    return [GOLD_INTRO, head, VALID_NOTE]
+
+
+def gold_options(cut_tok, why=None) -> list:
+    """「目前排除的批」下拉的選項：每個候選批一個（當地取樣時間、化驗值、建模用／驗證用）；排除了的批在最後寫排除原因，例如
+    「（框選）」（修正回合 F10：原本只有在圖上滑過才看得到）。why＝排除的批 → 原因代碼（bw-gold-why）。"""
+    g = gold_candidates(cut_tok)
+    why = dict(why or {})
+    return [{"label": f"{t}｜化驗值 {v:g}｜{SIDE_ZH[side]}"
+                      + (f"（{GOLD_TAGS.get(why[s], GOLD_TAGS['manual'])}）" if s in why else ""), "value": s}
+            for s, t, v, side in zip(g["ids"], g["local"], g["y"], g["side"])]
+
+
+def gold_figure(cut_tok, excluded, why=None) -> go.Figure:
+    """第⑥關的化驗值走勢圖（設計 §2.5）：每一點是一批的例行化驗值；合格基準與排除兩種顏色；分割點一條直線，左邊建模用、右邊
+    驗證用；時間是當地時間；拖曳是框選（框到的點再按「排除框選的批」）。形狀一次放進版面（只有一條線），不隨批數變慢。"""
+    g = gold_candidates(cut_tok)
+    out, why = set(excluded or []), dict(why or {})
+    fig = go.Figure()
+    for name, color, symbol, keep in ((GOLD_NAME, _OK, "circle", False), ("排除", "#94a3b8", "x", True)):
+        pick = [i for i, s in enumerate(g["ids"]) if (s in out) == keep]
+        notes = [f"{SIDE_ZH[g['side'][i]]}｜" + (GOLD_REASONS.get(why.get(g["ids"][i]), GOLD_REASONS["manual"]) if keep
+                                                  else "合格基準") for i in pick]
+        fig.add_trace(go.Scatter(x=[g["local"][i] for i in pick], y=[g["y"][i] for i in pick], mode="markers", name=name,
+                                 marker={"color": color, "symbol": symbol, "size": 8},
+                                 customdata=[[g["ids"][i], n] for i, n in zip(pick, notes)],
+                                 hovertemplate="%{x}<br>化驗值 %{y:.4g}<br>%{customdata[1]}<extra>%{fullData.name}</extra>"))
+    sp = g["split"]
+    shapes: list = []
+    notes_layout: list = []
+    if sp["split_time"] is not None:
+        x = bo.local_text(sp["split_time"], g["tz"])
+        shapes.append({"type": "line", "xref": "x", "yref": "paper", "x0": x, "x1": x, "y0": 0, "y1": 1,
+                       "line": {"color": _BAD, "dash": "dash", "width": 2}})
+        # 標在圖裡的頂端（圖上方右側是工具列，滑鼠移上去時會蓋住；畫面走查發現）
+        notes_layout += [{"xref": "x", "yref": "paper", "x": x, "y": 0.99, "yanchor": "top", "text": "← 建模用 ",
+                          "xanchor": "right", "showarrow": False, "bgcolor": "rgba(255,255,255,0.75)"},
+                         {"xref": "x", "yref": "paper", "x": x, "y": 0.99, "yanchor": "top", "text": " 驗證用 →",
+                          "xanchor": "left", "showarrow": False, "bgcolor": "rgba(255,255,255,0.75)"}]
+    else:
+        notes_layout.append({"xref": "paper", "yref": "paper", "x": 0, "y": 0.99, "yanchor": "top", "showarrow": False,
+                             "xanchor": "left", "text": "批數太少，沒有留驗證批（全部建模用）",
+                             "bgcolor": "rgba(255,255,255,0.75)"})
+    fig.update_layout(height=340, margin={"l": 48, "r": 12, "t": 36, "b": 30}, shapes=shapes, annotations=notes_layout,
+                      dragmode="select", legend={"orientation": "h", "y": -0.2},
+                      xaxis={"type": "date", "title": f"取樣時間{g['clock']}"}, yaxis={"title": "化驗值"},
+                      uirevision=f"gold:{cut_tok}")
+    return fig
+
+
+def gold_draft_text(cut_tok, excluded) -> str:
+    """還沒確認時的合格基準批數（建模用、驗證用各幾批；排除幾批）。建模用的批裡時窗和驗證批重疊（共用製程資料）的，確認時會
+    拿掉（time_split 帶目前的 Gold 算，和確認時同一個函式）；確認前就寫出來，確認後的建模用批數才不會默默變少（修正回合 F14）。"""
+    g = gold_candidates(cut_tok)
+    out = set(excluded or [])
+    kept = [side for s, side in zip(g["ids"], g["side"]) if s not in out]
+    gone = [side for s, side in zip(g["ids"], g["side"]) if s in out]
+    head = (f"目前{GOLD_NAME}{len(kept)} 批：建模用 {kept.count('train')} 批、驗證用 {kept.count('valid')} 批；"
+            f"排除 {len(gone)} 批" + (f"（建模用 {gone.count('train')}、驗證用 {gone.count('valid')}）" if gone else ""))
+    sp = lb.time_split(_CUT[cut_tok], gold=[s for s in g["ids"] if s not in out])
+    if sp["train_dropped_shared_ids"]:
+        head += (f"。建模用裡有 {len(sp['train_dropped_shared_ids'])} 批的時窗和驗證批重疊（共用製程資料），確認時會拿掉、"
+                 f"不用於建模，實際建模用 {len(sp['train_ids'])} 批")
+    return head + "。這還不是確認：要按下方「已核對紀錄：確認合格基準」才算。"
+
+
+def gold_edit(action: str, cut_tok, selected, excluded, why, reviewed, q1) -> tuple:
+    """第⑥關改排除清單（排除框選的批、加回框選的批、依化驗值篩選、排除曲線不平穩的批）→ (排除的批, 原因, 訊息)。只改排除清單，
+    不會替人確認。
 
     Raises:
-        ValueError: 轉換未完成、或 golden 批中有限 y 不足 2。
+        ValueError、CacheMiss：沒有框選、資料檢查不是這次切批的、找不到切批結果（白話）。
+    """
+    g = gold_candidates(cut_tok)
+    order = {s: i for i, s in enumerate(g["ids"])}
+    out = {s for s in (excluded or []) if s in order}
+    reasons = {s: r for s, r in (why or {}).items() if s in out}
+    if action in ("bw-gold-box-out", "bw-gold-box-in"):
+        picked = []
+        for p in (selected or {}).get("points") or []:
+            cd = p.get("customdata")
+            sid = cd[0] if isinstance(cd, (list, tuple)) and cd else cd
+            if isinstance(sid, str) and sid in order and sid not in picked:
+                picked.append(sid)
+        if not picked:
+            raise ValueError("請先在圖上框選要排除（或加回）的批：在化驗值走勢圖上拖曳框出那幾個點。")
+        if action == "bw-gold-box-out":
+            new = [s for s in picked if s not in out]
+            for s in new:
+                out.add(s)
+                reasons[s] = "box"
+            text = f"已排除 {len(new)} 批（框選）" + (f"；另有 {len(picked) - len(new)} 批本來就已排除" if len(new) < len(picked) else "")
+        else:
+            back = [s for s in picked if s in out]
+            for s in back:
+                out.discard(s)
+                reasons.pop(s, None)
+            text = f"已加回 {len(back)} 批" + (f"；另有 {len(picked) - len(back)} 批本來就是合格基準" if len(back) < len(picked) else "")
+    elif action == "bw-gold-filter":
+        res = value_filter(cut_tok, spec_limits(q1))
+        new = [s for s in res["excluded"] if s not in out]
+        for s in new:
+            out.add(s)
+            reasons[s] = res["kind"]
+        found, already = len(res["excluded"]), len(res["excluded"]) - len(new)
+        if res["kind"] == "spec":
+            text = f"依化驗值篩選（{spec_text(res['bounds'])}）：化驗值在規格外的有 {found} 批"
+        elif res["bounds"] is None:
+            text = "依化驗值篩選：建模用的批少於 5 批，算不出明顯離群的界限（界限只用建模用的批算），這次沒有排除"
+        else:
+            med, thr = res["bounds"]
+            text = (f"依化驗值篩選（沒有規格上下限，看明顯離群：中位數 {med:.4g} ± {thr:.4g}，界限只用建模用的批算）："
+                    f"明顯離群的有 {found} 批")
+        if found:
+            text += f"，這次新排除 {len(new)} 批" + (f"（另 {already} 批本來就已排除）" if already else "")
+        text += "。這只是幫忙排除，要按下方「已核對紀錄：確認合格基準」才算"
+    elif action == "bw-apply-auto":
+        if not reviewed or reviewed.get("cut") != cut_tok:
+            raise ValueError("請先按「檢查資料」（要檢查目前這次切批的資料），再排除曲線不平穩的批。")
+        new = [s for s in reviewed.get("unstable") or [] if s in order and s not in out]
+        for s in new:
+            out.add(s)
+            reasons[s] = "unstable"
+        text = f"已排除曲線不平穩的 {len(new)} 批"
+    else:
+        raise ValueError(f"不認得的動作：{action}")
+    ordered = sorted(out, key=order.__getitem__)
+    return ordered, {s: reasons.get(s, "manual") for s in ordered}, text + "。"
+
+
+def _mark(flag) -> str:
+    return "—" if flag is None else ("⚠" if flag else "✓")
+
+
+DQ_COLUMNS = (("time", "取樣時間"), ("side", "建模用／驗證用"), ("y", "化驗值"), ("n", "製程資料筆數"), ("length", "批長異常"),
+              ("feature", "製程特徵異常"), ("y_outlier", "化驗值離群"), ("y_stuck", "化驗值卡值"), ("steady", "曲線平穩"))
+
+
+def _stuck_by_side(y, side) -> list:
+    """化驗值卡值在分割點切開算（修正回合 F1；設計 §2.5：之後所有依化驗值算的東西只用分割點以前的批）：建模用、驗證用各自看
+    自己那一串的時間順序，另一邊的批當成沒有化驗值、斷開連續段——跨過分割點連在一起算時，只改驗證批的化驗值，建模用那幾批的
+    旗標就會跟著變。算法和資料檢查的「化驗值卡值」相同（batch_avm.quality._y_stuck_flags，連續 Y_STUCK_RUN 批以上完全相同）。"""
+    y = np.asarray(y, dtype=float)
+    present = np.isfinite(y)
+    out = [False] * len(y)
+    for which in SIDE_ZH:
+        mine = np.array([s == which for s in side], dtype=bool)
+        for i, flag in enumerate(_y_stuck_flags(y, present & mine, Y_STUCK_RUN)):
+            if mine[i]:
+                out[i] = flag
+    return out
+
+
+def data_check(cut_tok, stats) -> dict:
+    """第⑥關的資料檢查（設計 §2.5：沿用舊精靈的資料檢查——製程特徵異常、批長異常、化驗值界外與卡值——加上自動平穩檢查）。
+    製程特徵異常的基準（batch_quality_view 的 golden_batches）與化驗值離群的界限都只用建模用的候選批（設計 §2.5：之後所有依
+    化驗值算的東西只用分割點以前的批）；化驗值卡值在分割點切開，建模用、驗證用各自看自己那一串的時間順序（_stuck_by_side）。
+    自動平穩檢查判得出的批裡超過 UNSTABLE_MAX_FRAC 被判不平穩時，當成判斷方法不適用這種批（表格寫「不適用」、不給一鍵排除；
+    修正回合 F12）。只檢查、不改排除清單。
+
+    Returns:
+        dict：rows（表格每批一列）、summary（batch_quality_view 的 summary）、bounds、n_train、reviewed（存進 bw-reviewed：cut、
+        unstable〔曲線不平穩的批號〕、unjudged〔有缺值或太短、自動判斷不了的批號 → 原因〕、suggested、excluded、
+        auto_applicable〔自動平穩檢查適不適用這種批〕）。
+    """
+    c = _lab_cut(cut_tok)
+    g = gold_candidates(cut_tok)
+    if not g["ids"]:
+        raise ValueError(ZERO_CUT_TEXT.format(mark=""))
+    train = [i for i, side in enumerate(g["side"]) if side == "train"]
+    cols = list(c["x_columns"])
+    view = batch_quality_view(c["X"], c["y"], c["spans"], cols, golden_batches=train,
+                              stats=tuple(stats or ("mean", "std")), trim_frac=float(c["rule"]["trim_frac"]))
+    bounds = y_outlier_bounds([g["y"][i] for i in train])
+    outlier = [None if bounds is None else bool(abs(v - bounds[0]) > bounds[1]) for v in g["y"]]
+    stuck = _stuck_by_side(c["y"], g["side"])
+    sug = suggest_stable_batches(cut_tok, list(range(len(g["ids"]))), cols, 0.0)
+    unstable = [g["ids"][i] for i in sug["unstable"]]
+    unjudged = {g["ids"][i]: why for i, why in sug["unjudged"].items()}
+    judged = len(sug["suggested"]) + len(unstable)
+    applicable = not (judged and len(unstable) > UNSTABLE_MAX_FRAC * judged)
+    shaky = set(unstable)
+    rows = []
+    for i, b in enumerate(view["per_batch"]):
+        sid = g["ids"][i]
+        steady = "無法判斷" if sid in unjudged else ("不適用" if not applicable else ("不平穩" if sid in shaky else "平穩"))
+        rows.append({"time": g["local"][i], "side": SIDE_ZH[g["side"][i]], "y": format(g["y"][i], "g"), "n": int(b["n"]),
+                     "length": _mark(b["n_out_of_family"]), "feature": _mark(b["dqi_x_over"]),
+                     "y_outlier": _mark(outlier[i]), "y_stuck": _mark(stuck[i]), "steady": steady})
+    reviewed = {"cut": cut_tok, "unstable": unstable, "unjudged": unjudged, "suggested": [g["ids"][i] for i in sug["suggested"]],
+                "excluded": {g["ids"][i]: why for i, why in sug["excluded"].items()}, "auto_applicable": applicable}
+    return {"rows": rows, "summary": view["summary"], "bounds": bounds, "n_train": len(train), "reviewed": reviewed}
+
+
+def data_check_view(res: dict) -> html.Div:
+    """資料檢查的結果（白話；不出現 DQI、golden、X* 這類字）。"""
+    s, n_train, n = res["summary"], res["n_train"], len(res["rows"])
+    lines = [f"共 {n} 批（建模用 {n_train}、驗證用 {n - n_train}）。✓＝沒問題、⚠＝要留意、—＝這一項沒算。"]
+    lines.append(f"製程特徵異常：這一批的每批特徵和建模用的批差很多就標 ⚠（基準只用建模用的 {n_train} 批）。"
+                 if s["dqi_available"] else "製程特徵異常：沒算（建模用的批少於 4 批，或沒有可用的特徵；樣本不足不假評）。")
+    if s["x_star_dropped_columns"]:
+        lines.append("這些特徵在某些批算不出來（例如變異係數遇到平均接近 0），製程特徵異常先不看它們："
+                     + "、".join(indicator_title(col.split("__", 1)[0], col.split("__", 1)[-1], {})
+                                for col in s["x_star_dropped_columns"]) + "。")
+    lines.append("批長異常：這一批的製程資料列數和多數批差很多。")
+    if res["bounds"] is None:
+        lines.append("化驗值離群：建模用的批少於 5 批，算不出界限，沒有評。")
+    else:
+        med, thr = res["bounds"]
+        lines.append(f"化驗值離群：中位數 {med:.4g} ± {thr:.4g}，超出就標 ⚠（離中位數超過 {Y_BOUND_K:g} 倍穩健標準差；穩健標準差＝"
+                     "1.4826 × MAD，資料接近常態時約等於標準差；界限只用建模用的批算）。")
+    lines.append(f"化驗值卡值：連續 {Y_STUCK_RUN} 批以上的化驗值完全相同就標 ⚠（可能是儀器或紀錄卡住；建模用、驗證用分開數，"
+                 "不跨過分割點）。")
+    table = dash_table.DataTable(
+        data=res["rows"], columns=[{"name": label, "id": key} for key, label in DQ_COLUMNS], page_size=20,
+        sort_action="native", style_table={"overflowX": "auto"},
+        style_cell={"textAlign": "left", "whiteSpace": "normal", "height": "auto", "fontSize": "12px", "minWidth": "56px"})
+    return html.Div([*[html.P(t, className="pg-help", style={"margin": "4px 0"}) for t in lines], table])
+
+
+def _times(ids: list, local_of: dict, limit: int = 20) -> str:
+    shown = "、".join(local_of.get(s, s) for s in ids[:limit])
+    return shown + (f" 等 {len(ids)} 批" if len(ids) > limit else "")
+
+
+def unstable_hint(cut_tok, reviewed: dict) -> list:
+    """自動平穩檢查改成提示（設計 §2.5）：「以下 N 批曲線不平穩，要不要排除？」，按了才排除；有缺值或太短的另列，不說成不平穩。
+    被判不平穩的批太多（超過 UNSTABLE_MAX_FRAC）時，改寫自動判斷不適用這種批、請看曲線自己決定，不給一鍵排除（修正回合 F12）。"""
+    local_of = gold_candidates(cut_tok)["local_of"]
+    un, uj = list(reviewed.get("unstable") or []), list((reviewed.get("unjudged") or {}))
+    if un and reviewed.get("auto_applicable") is False:
+        spans = _CUT[cut_tok]["spans"]
+        rows = int(np.median([e - s for s, e in spans])) if spans else 0
+        judged = len(un) + len(reviewed.get("suggested") or [])
+        lines = [f"自動判斷不適用這種批：判得出的 {judged} 批裡有 {len(un)} 批被判曲線不平穩（超過 {UNSTABLE_MAX_FRAC:.0%}；這次每批"
+                 f"約 {rows} 筆製程資料），多半是判斷方法不適合這種批（例如每批只有幾十筆資料），不是這些批真的都不正常，所以這次"
+                 "不提供一鍵排除。請看第④關的疊圖或第②關的走勢自己決定；要排除的批，在上面的化驗值走勢圖框選排除。"]
+    elif un:
+        lines = [f"以下 {len(un)} 批曲線不平穩，要不要排除？取樣時間：{_times(un, local_of)}。按「排除這幾批（曲線不平穩）」才會"
+                 "排除；要先看曲線，可回第④關的疊圖或第②關的走勢。"]
+    else:
+        lines = ["曲線平穩檢查：沒有找到曲線不平穩的批。"]
+    if uj:
+        lines.append(f"另有 {len(uj)} 批有缺值或太短，自動判斷不了是否平穩，不列入：{_times(uj, local_of)}。")
+    return lines
+
+
+def confirm_gold(cut_tok, excluded, why, basis, by, reviewed) -> dict:
+    """確認合格基準（設計 §2.5）：Gold＝候選批扣掉排除的；照分割點分成建模用、驗證用（time_split 帶 Gold；分割點不變）。確認依據
+    與確認人都必填（自動檢查不代替品質放行）；要先做過這次切批的資料檢查。回存進 bw-gold 的確認結果（JSON 安全）：cut、gold、
+    excluded（批號 → 原因）、basis、by、split（time_split 的結果）、fingerprint（W3a §4.8；和 Gold 確認一起留著，AF6 比對）。
+
+    Raises:
+        ValueError、CacheMiss：沒做資料檢查、沒填依據或確認人、建模用的合格批不到 2 批、找不到切批結果（白話）。
+    """
+    c = _lab_cut(cut_tok)
+    if not reviewed or reviewed.get("cut") != cut_tok:
+        raise ValueError("請先按「檢查資料」（要檢查目前這次切批的資料），再確認合格基準。")
+    basis, by = str(basis or "").strip(), str(by or "").strip()
+    if not basis:
+        raise ValueError("請填確認依據（紀錄編號，或核對了哪些檢驗、放行紀錄）：自動檢查不代替品質放行。")
+    if not by:
+        raise ValueError("請填確認人（姓名或工號）。")
+    ids = [str(s) for s in c["batch_ids"]]
+    drop = set(excluded or [])
+    gold = [s for s in ids if s not in drop]
+    split = lb.time_split(c, gold=gold)
+    if len(split["train_ids"]) < 2:
+        raise ValueError(f"建模用的合格批只有 {len(split['train_ids'])} 批，至少 2 批才建得了模型：請少排除一些，或回第②關多框一段"
+                         "穩定生產的期間。")
+    return {"cut": cut_tok, "gold": gold, "excluded": {s: (why or {}).get(s, "manual") for s in ids if s in drop},
+            "basis": basis, "by": by, "split": split, "fingerprint": split["fingerprint"]}
+
+
+def gold_result(cut_tok, gold) -> list:
+    """確認後顯示（設計 §2.5）：Gold N 批 → 建模用、驗證用各幾批與時間範圍；驗證批的段在建模資料裡有沒有；驗證期人工排除
+    （框選 a 批、Gold b 批，照 time_split 的清單）；與驗證批共用製程資料、未用於建模的批；批數提醒。回 (文字, 語氣) 的清單。"""
+    g = gold_candidates(cut_tok)
+    if not gold or gold.get("cut") != cut_tok:
+        return [("還沒確認合格基準：檢查資料、填確認依據與確認人後，按「已核對紀錄：確認合格基準」。確認後這裡會寫建模用、驗證用"
+                 "各幾批。", "info")]
+    sp, local_of = gold["split"], g["local_of"]
+    train, valid = sp["train_ids"], sp["valid_ids"]
+
+    def span(side, ids):
+        return f"{SIDE_ZH[side]} {local_of[ids[0]]} ～ {local_of[ids[-1]]}" if ids else ""
+    # 時間範圍與時鐘的說明放在同一對括號裡（修正回合 F14：原本「（…）（當地時間）」括號連用、沒有驗證批時寫「（—）」）
+    when = "、".join(t for t in (span("train", train), span("valid", valid)) if t)
+    out = [(f"✓ 已確認合格基準：Gold {len(gold['gold'])} 批 → 建模用 {len(train)} 批、驗證用 {len(valid)} 批（{when}；"
+            f"{g['clock'].strip('（）')}）。確認人 {gold['by']}；確認依據：{str(gold['basis']).rstrip('。')}。", "ok")]
+    box, manual = sp["valid_side_box_excluded_ids"], sp["valid_side_excluded_ids"]
+    text = f"驗證期人工排除 {len(box) + len(manual)} 批（框選 {len(box)} 批、Gold {len(manual)} 批）"
+    if box or manual:
+        text += ("：框選＝第②關框掉、或落在兩段建模區間之間而不能用的驗證期例行批" + (f"（{_times(box, local_of)}）" if box else "")
+                 + "；Gold＝這一關排除的驗證用的批" + (f"（{_times(manual, local_of)}）" if manual else "")
+                 + "。驗證期排除越多，驗證越不公正")
+    out.append((text + "。", "info"))
+    if sp["train_dropped_shared_ids"]:
+        out.append((f"與驗證批共用製程資料，未用於建模：{_times(sp['train_dropped_shared_ids'], local_of)}"
+                    f"（{len(sp['train_dropped_shared_ids'])} 批；時窗和驗證批重疊，同一列資料不能同時在建模和驗證兩邊）。", "info"))
+    c = _CUT[cut_tok]
+    br = c["batch_rows"]
+    seg = {str(s): (None if pd.isna(k) else int(k)) for s, k in zip(br["sample_id"], br["interval"])}
+    if valid and (c.get("intervals") or {}).get("modeling"):
+        only = set(sp["valid_only_intervals"])
+        used = sorted({int(k) for k in (seg.get(s) for s in valid) if k is not None})
+        out.append(("驗證批來自：" + "、".join(f"建模區間 {k + 1}（建模資料裡{'沒有' if k in only else '有'}）" for k in used) + "。",
+                    "info"))
+        if used and set(used) <= only:
+            out.append(("這一段的操作條件在建模資料裡沒出現過，成績差是正常的，代表模型不能外推到新的操作條件。", "warning"))
+    elif valid:
+        out.append(("驗證批和建模批在同一段（第②關沒有框建模區間，整份資料算一段）。", "info"))
+    need = max(DEFAULT.cv_plus_min_obs, DEFAULT.g1_min_golden)
+    if len(train) < need:
+        out.append((f"建模用只有 {len(train)} 批：可信範圍與化驗值偏移檢查需要至少 {need} 批。", "warning"))
+    if len(valid) < DEFAULT.batch_valid_min:
+        out.append((f"驗證用只有 {len(valid)} 批：驗證批太少，無法判斷預測力（至少 {DEFAULT.batch_valid_min} 批）。", "warning"))
+    if len(gold["gold"]) < GOLD_SUGGEST_MIN:
+        about = "；每天一批時約 2 個月的運轉" if float(c["rule"]["cadence_minutes"]) == 1440.0 else ""
+        out.append((f"合格基準只有 {len(gold['gold'])} 批：建議至少 {GOLD_SUGGEST_MIN} 批（暫定{about}）。", "warning"))
+    return out
+
+
+def _gold_training_rows(c: dict, cut_tok, gold) -> tuple:
+    """以化驗切批的模型只用第⑥關確認的、分割點以前的 Gold 批建（設計 §2.5、§2.7）：從確認結果的 Gold 重算 time_split（不信瀏覽器
+    送回來的清單），指紋要和確認時相同。回 (建模批在 spans 的位置, split)。
+
+    Raises:
+        ValueError: 沒有確認、確認的是別次切批、指紋不同、建模用不到 2 批（白話，都寫「第⑥關」）。
+    """
+    if not gold:
+        raise ValueError(GOLD_MISSING)
+    if gold.get("cut") != cut_tok or not str(gold.get("basis") or "").strip() or not str(gold.get("by") or "").strip():
+        raise ValueError(GOLD_STALE)
+    split = lb.time_split(c, gold=list(gold.get("gold") or []))
+    if split["fingerprint"] != gold.get("fingerprint"):
+        raise ValueError(GOLD_STALE)
+    where = {str(s): i for i, s in enumerate(c["batch_ids"])}
+    rows = [where[s] for s in split["train_ids"]]
+    if len(rows) < 2:
+        raise ValueError(f"第⑥關確認的建模用合格批只有 {len(rows)} 批，至少 2 批才建得了模型。")
+    return rows, split
+
+
+def fit_from_job(job_tok: int, cut_tok: int, golden_batches: list, *, stable_batches=None,
+                 qualified_batches=None, review_note: str = "", gold=None) -> int:
+    """⑦ 建模：X*（⑤ 轉換結果）取 golden 批列 × 有限 y → fit，回 model token。
+
+    以化驗切批（AF4，設計 §2.5、§2.7）：只用 ``gold``（第⑥關的確認結果）裡分割點以前的 Gold 批建（golden_batches、
+    stable_batches、qualified_batches、review_note 不用）；模型的設定多記 gold（確認人、依據、指紋）。固定時長切批（簡易設定）
+    照舊，``gold`` 預設 None、呼叫方式與存下來的設定都不變。
+
+    Raises:
+        ValueError: 轉換未完成、或 golden 批中有限 y 不足 2；以化驗切批而沒有第⑥關的確認（或確認不是這次切批的）。
     """
     j = _JOBS.get(job_tok)
     if not j and job_tok is not None:  # 有 token 卻找不到：可能還沒算，或被擠掉了（設計 §2.11；AF3 擇定 e）
@@ -752,10 +1370,16 @@ def fit_from_job(job_tok: int, cut_tok: int, golden_batches: list, *, stable_bat
     c = _CUT[cut_tok]
     xs = j["xs"]
     feat_cols = j["xs_cols"]
-    review = golden_eligibility(golden_batches, stable_batches, qualified_batches, c["y"])
-    rows = review["eligible"]
-    if len(rows) < 2 or not review_note.strip():
-        raise ValueError("請分別確認至少兩批的穩態及品質合格，並填寫確認依據；未知不視為合格")
+    lab = c.get("cut_kind") == "lab"
+    if lab:  # 只用分割點以前的 Gold 批（設計 §2.5、§2.7）；確認依據與確認人在第⑥關就已必填
+        rows, split = _gold_training_rows(c, cut_tok, gold)
+        review = golden_eligibility(rows, rows, rows, c["y"])
+        review_note = str(gold["basis"])
+    else:
+        review = golden_eligibility(golden_batches, stable_batches, qualified_batches, c["y"])
+        rows = review["eligible"]
+        if len(rows) < 2 or not review_note.strip():
+            raise ValueError("請分別確認至少兩批的穩態及品質合格，並填寫確認依據；未知不視為合格")
     Xg = xs[feat_cols].to_numpy(dtype=float)[rows]
     yg = c["y"][rows]
     ok = np.isfinite(yg)
@@ -772,6 +1396,13 @@ def fit_from_job(job_tok: int, cut_tok: int, golden_batches: list, *, stable_bat
                         "source_window": c.get('source_window', [None, None]),
                         "selection": {"selected": list(golden_batches), "stable": list(stable_batches or []),
                                       "qualified": list(qualified_batches or [])}}
+    if lab:  # 第⑥關一次確認「穩定生產、品質合格」（Gold）；只有以化驗切批的模型才多這些鍵，簡易設定存的設定不變
+        where = {str(s): i for i, s in enumerate(c["batch_ids"])}
+        gold_idx = sorted(where[s] for s in gold["gold"])
+        _MODEL_META[tok]["selection"] = {"selected": gold_idx, "stable": list(gold_idx), "qualified": list(gold_idx)}
+        _MODEL_META[tok]["gold"] = {"basis": str(gold["basis"]), "by": str(gold["by"]), "gold": list(gold["gold"]),
+                                    "excluded": dict(gold.get("excluded") or {}), "split": split,
+                                    "fingerprint": split["fingerprint"], "train_rows": list(rows)}
     return tok
 
 
@@ -845,13 +1476,25 @@ def guard_next(step: int, flags: dict) -> tuple[int, str]:
             3: (("params", "請至少勾選一個製程參數"),),
             4: (("cut", "請先按「切批」。如果剛才切過，可能同時開了太多份分析、較早的已被釋放，請再按一次。"),
                 ("cut_batches", ZERO_CUT_TEXT.format(mark="這次"))),
-            5: (("converted", "請先完成「轉換計算」"),), 6: (("quality_reviewed", "請分別確認穩態、品質合格與確認依據"),),
+            5: (("converted", "請先完成「轉換計算」"),),
+            # AF4（設計 §2.5）：第⑥關改成一次確認合格基準（Gold），確認的要是目前這次切批
+            6: (("quality_reviewed", "請先在這一關確認合格基準：按「檢查資料」，填確認依據與確認人，再按「已核對紀錄：確認合格基準」。"),),
             7: (("model", "請先按「建立模型」"),),
             8: (("scored", "請先完成 ⑧ 的「評分」"),)}
     for key, msg in need.get(step, ()):
         if not flags.get(key):
             return step, msg
     return min(step + 1, 9), ""
+
+
+def limit_is_zero(limit) -> bool:
+    """控制限是零（或不可用）：容許浮點誤差（ZERO_LIMIT_TOL；試用回報 R-20 (a)，實際值約 1e-29，用「== 0」「> 0」判斷時永遠不成立）。
+    只是畫面判斷，偵測器的數學不動。"""
+    try:
+        x = float(limit)
+    except (TypeError, ValueError):
+        return True
+    return not (np.isfinite(x) and x > ZERO_LIMIT_TOL)
 
 
 def score_figure(res: dict) -> go.Figure:
@@ -861,7 +1504,7 @@ def score_figure(res: dict) -> go.Figure:
     xs = list(range(1, n + 1))
     def ratios(key):
         limit = s[f'{key}_lim']
-        return [b[key] / limit for b in res['batches']] if np.isfinite(limit) and limit > 0 else [None] * n
+        return [b[key] / limit for b in res['batches']] if not limit_is_zero(limit) else [None] * n
     t2r, sper = ratios('t2'), ratios('spe')
     colors = [_BAD if b["anomaly"] or b.get("g3_ad_alarm") else ("#718096" if b.get("g3_ad_alarm") is None else _OK)
               for b in res["batches"]]
@@ -898,7 +1541,9 @@ _STEP_HELP = ("選資料來源、機台與化驗項目，填線別、產品別�
               "看整段資料，框出要用的期間與要排除的例外；切批設定也在這裡，一改就重算每段有幾批。",
               "選擇要分析的製程參數；之後的每批特徵、模型與品質檢查使用相同參數。",
               "按「切批」：每一筆例行化驗值配它之前一段製程資料當一批；每一筆化驗都列出用或不用、為什麼。",
-              "將每批曲線整理成平均值、波動等特徵，讓模型可以學習。按「轉換計算」後等待完成。", "先檢查資料，再分別確認穩態與品質合格。兩者都確認才可納入基準。",
+              "將每批曲線整理成平均值、波動等特徵，讓模型可以學習。按「轉換計算」後等待完成。",
+              "分割點已依時間定好；第④關的可用批先全部帶進來當合格基準。看化驗值走勢、檢查資料，排除不合格或不正常的批，"
+              "再填確認依據與確認人並確認。",
               "使用已確認的基準建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
               "用模型沒學過的較晚資料，檢查品質預測與偏移；沿用訓練時的資料處理設定。", "先查看需確認的批次與模型限制，再按「保存分析並完成」保留報告。")
 
@@ -1038,56 +1683,70 @@ def layout() -> list:
         ])),
         html.Div(id="bwp5", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[4], style={"margin": "0 0 8px"}),
-            html.Div("勾選需要的統計指標，再按「轉換計算」。完成後可切換指標查看批次差異。",
+            html.Div("勾選每一批要算哪些統計量（每個製程參數各算一次），再按「轉換計算」。完成後可以切換統計量，看每一批的變化。",
                      style={"fontSize": "13px", "color": "#51607a"}),
             dcc.Checklist(id="bw-stats", value=["mean", "std"], inline=True, style={"fontSize": "13px"},
-                          options=[{"label": f" {s}", "value": s} for s in _STATS_ALL]),
+                          options=[{"label": f" {STAT_ZH[s]}", "value": s} for s in STAT_ORDER]),
+            html.Div(count_note(None), id="bw-count-note", className="pg-help"),
             html.Div(style={"display": "flex", "gap": "8px", "alignItems": "center", "margin": "8px 0"}, children=[
                 _bbtn("轉換計算", "bw-convert", primary=True),
                 html.Div(id="bw-prog", style={"fontSize": "13px"}),
             ]),
             dcc.Interval(id="bw-poll", interval=500, disabled=True),
-            dcc.Dropdown(id="bw-chart-stat", options=[], style={"width": "180px"}),
+            html.Div(style=row, children=[
+                _labeled("圖上畫哪一個統計量", dcc.Dropdown(id="bw-chart-stat", options=[], style={"width": "180px"})),
+                _labeled("刻度", dcc.RadioItems(id="bw-chart-scale", value="same", options=SCALE_OPTIONS,
+                                                style={"fontSize": "13px"}), SCALE_HELP),
+            ]),
             html.Div(id="bw-runcharts"),
         ])),
         html.Div(id="bwp6", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[5], style={"margin": "0 0 8px"}),
-            html.Div("先檢查資料，再核對哪些批次生產穩定、品質合格。沒有品質量測的批次不能直接當作正常。",
-                     style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
+            html.Div(id="bw-split-note", className="pg-help", role="status"),
+            html.H5("化驗值走勢（每一點是一批的例行化驗值）", style={"marginTop": "12px"}),
+            dcc.Graph(id="bw-gold-chart", figure=go.Figure(), config={"displaylogo": False}),
+            html.Div(id="bw-gold-draft", role="status", style={"fontSize": "13px"}),
+            html.P("在圖上拖曳框出要處理的點（框時間或框數值都可以），再按「排除框選的批」或「加回框選的批」。", className="pg-help"),
+            html.Div([_bbtn("排除框選的批", "bw-gold-box-out"), _bbtn("加回框選的批", "bw-gold-box-in"),
+                      _bbtn("依化驗值篩選", "bw-gold-filter")], className="pg-toolbar"),
+            html.Div(id="bw-gold-filter-note", className="pg-help"),
+            html.Div(id="bw-gold-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_gold_edit）
+            html.Div([html.Label("目前排除的批（打開清單：取消勾選＝加回；勾選別的批＝加進排除，原因記成「人工排除」）",
+                                 htmlFor="bw-gold-excluded", style={"display": "block", "fontSize": "13px"}),
+                      html.Div(dcc.Dropdown(id="bw-gold-excluded", options=[], value=[], multi=True,
+                                            placeholder="還沒有排除任何批", labels=GOLD_DROPDOWN_LABELS),
+                               className=NO_SELECT_ALL)]),
+            html.H5("資料檢查", style={"marginTop": "20px"}),
             html.Details([
-                html.Summary("資料檢查與品質合格有什麼不同？"),
-                html.P("資料品質檢查（DQI）確認製程參數是否可用；平穩候選只是曲線較平穩的資料。兩者都不能取代檢驗或放行紀錄，仍須分別確認穩態與品質合格。"),
+                html.Summary("資料檢查和合格基準有什麼不同？"),
+                html.P("資料檢查只看製程資料能不能用、每批特徵有沒有和建模用的批差很多、化驗值有沒有離群或卡住；曲線平穩只是提示。"
+                       "這些都不能取代檢驗或放行紀錄，看過之後由你確認合格基準。"),
             ], className="pg-optional-tools pg-help"),
-            _bbtn("自動檢查資料與尋找平穩候選", "bw-dqi-btn", primary=True),
+            _bbtn("檢查資料（製程特徵、批長、化驗值、曲線平穩）", "bw-dqi-btn", primary=True),
             dcc.Loading(html.Div(id="bw-dqi-out", style={"marginTop": "8px"}), delay_show=0),
             html.Div(id="bw-auto-summary", className="pg-help", role="status"),
-            _bbtn("確認並採用自動平穩候選", "bw-apply-auto"),
-            html.H5("對照時間與曲線選取", style={"marginTop": "20px"}),
-            html.P("灰線為原始資料，深灰為第④關切出的可用批（有效 X），藍線為自動平穩候選，綠線為已確認穩態。可拖曳圖下時間軸"
-                   "縮小範圍。", className="pg-help"),
-            dcc.Dropdown(id="bw-quality-param", options=[], clearable=False, placeholder="選擇要看的製程參數"),
-            dcc.Graph(id="bw-quality-trend", config={"displayModeBar": False}),
-            dcc.Dropdown(id="bw-review-batch", options=[], clearable=False, placeholder="查看批次的實際時間與量測"),
-            html.Div(id="bw-review-detail", className="pg-help"),
-            html.Div([
-                dcc.Input(id="bw-select-start", type="text", placeholder="選取起：YYYY-MM-DD HH:MM"),
-                dcc.Input(id="bw-select-end", type="text", placeholder="選取迄：YYYY-MM-DD HH:MM"),
-                _bbtn("確認此時間內批次為穩態", "bw-apply-time"),
-            ], className="pg-toolbar"),
-            html.P("時間選取只納入整批落在起訖時間內、第④關切出的可用批；也可在下方逐批調整。", className="pg-help"),
-            html.Div(id="bw-selection-message", className="pg-inline-feedback", role="status"),
-            html.Div("已確認為穩態的批次（依製程紀錄判定）："),
-            dcc.Dropdown(id="bw-stable", options=[], value=[], multi=True),
-            html.Div("已確認品質合格的批次（依檢驗或放行紀錄判定，DQI 通過不等於合格）："),
-            dcc.Dropdown(id="bw-qualified", options=[], value=[], multi=True),
-            dcc.Input(id="bw-review-note", type="text", placeholder="確認依據／紀錄編號與確認人", style={"width": "100%"}),
-            _bbtn("已核對紀錄：確認所選穩態批次品質合格", "bw-confirm-quality"),
-            html.P("此按鈕是你的人工確認；自動平穩與 DQI 均不會代替產品品質放行。", className="pg-help"),
-            html.Div(id="bw-eligible-summary", className="pg-help", role="status"),
+            _bbtn("排除這幾批（曲線不平穩）", "bw-apply-auto", disabled=True),
+            html.H5("確認合格基準", style={"marginTop": "20px"}),
+            html.Div(style=row, children=[
+                _labeled("確認依據／紀錄編號（必填）", dcc.Input(id="bw-review-note", type="text", style={"width": "100%"},
+                                                         placeholder="例如：化驗紀錄、放行紀錄的編號")),
+                _labeled("確認人（必填）", dcc.Input(id="bw-confirm-by", type="text", placeholder="姓名或工號")),
+            ]),
+            _bbtn("已核對紀錄：確認合格基準", "bw-confirm-quality", primary=True),
+            html.P("這是你的人工確認；資料檢查、曲線平穩與依化驗值篩選都不會代替品質放行。確認結果記的是按下確認當下的確認人："
+                   "之後改確認人欄（或頁首的目前使用者閒置清空）不影響已確認的結果，要換確認人請再按一次確認。", className="pg-help"),
+            html.Div(id="bw-gold-confirm-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_gold_confirm）
+            html.Div(id="bw-eligible-summary", role="status", style={"fontSize": "13px"}),
+            # 簡易設定與精靈共用的 _batch_finish 仍讀這兩個元件（frontend/batch_onboarding.py 的 _ADVANCED_STATES；精靈那一支
+            # 遇到以化驗切批的模型會先擋下）。第⑥關改成一次確認合格基準後不再顯示；AF6 改成比對配方時一起拿掉。
+            dcc.Dropdown(id="bw-stable", options=[], value=[], multi=True, style={"display": "none"}),
+            dcc.Dropdown(id="bw-qualified", options=[], value=[], multi=True, style={"display": "none"}),
         ])),
         html.Div(id="bwp7", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[6], style={"margin": "0 0 8px"}),
-            html.Div("只使用已確認穩態、品質合格且具有有效量測的基準批次。完成後查看模型限制，再進行歷史驗證。",
+            # 修正回合 F7：這一句照 AF4 的新行為寫（第⑦關其他的字留給 AF5a）
+            html.Div("只用建模用的批建模：第⑥關確認過的合格基準裡、分割點以前的批（和驗證批共用製程資料的除外）。完成後查看模型"
+                     "限制，再進行歷史驗證。",
                      style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
             _bbtn("建立模型", "bw-fit", primary=True),
             html.Div(id="bw-fit-pending", className="pg-help", role="status"),
@@ -1123,6 +1782,7 @@ def layout() -> list:
         dcc.Store(id="bw-job"), dcc.Store(id="bw-model"), dcc.Store(id="bw-score-token"),
         dcc.Store(id="bw-reviewed"), dcc.Store(id="bw-intervals", data=EMPTY_INTERVALS), dcc.Store(id="bw-draft"),
         dcc.Store(id="bw-line-auto"),
+        dcc.Store(id="bw-gold"), dcc.Store(id="bw-gold-why", data={}),  # 第⑥關：確認結果；排除的批 → 原因（AF4）
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
             html.Div([html.H2("訓練批次品質模型 · 逐步設定"),
                       html.P("每一筆例行化驗值配它之前一段製程資料當一批，挑合格批次、整理每批特徵，再建立品質預測模型與驗證。",
@@ -1162,7 +1822,19 @@ def register(app) -> None:
             return no_update, no_update
         options = source_options()
         chosen = choose_source(options, value)
+        if str(chosen or "").startswith(_WS) and chosen not in {o["value"] for o in options}:
+            # 選好的資料版本後來被刪掉（AF4）：不在選項裡的值瀏覽器會自己清掉，留成不能選的選項，第①關才寫得出原因。值照樣送一次
+            # （修正回合 F11）：值不變時第①關不會重跑，「已載入：…」、機台、化驗項目都還在、「下一步」照樣放行，第②關會拿記憶體裡
+            # 被刪版本的資料算批數；送回同一個值就會清掉已載入的資料與之後每一關（下面的清除鏈），第①關改寫「找不到…」
+            return options + [{"label": GONE_LABEL, "value": chosen, "disabled": True}], chosen
         return options, (no_update if chosen == value else chosen)
+
+    @app.callback(Output("bw-dataset", "options", allow_duplicate=True), Input("bw-dataset", "value"),
+                  State("bw-dataset", "options"), prevent_initial_call=True)
+    def _bw_drop_gone(value, options):
+        """改選別份資料後，被刪掉的資料版本那個灰色的「找不到…」選項拿掉（修正回合 F11）；還選著它時留著（第①關寫得出原因）。"""
+        kept = [o for o in options or [] if not (o.get("label") == GONE_LABEL and o.get("value") != value)]
+        return no_update if len(kept) == len(options or []) else kept
 
     @app.callback(Output("screen", "data", allow_duplicate=True), Output("bw-dataset", "options", allow_duplicate=True),
                   Output("bw-dataset", "value", allow_duplicate=True), Output("bw-step", "data", allow_duplicate=True),
@@ -1301,98 +1973,106 @@ def register(app) -> None:
         return ({"ok": True, "name": q1["name"], "n_usable": int(res["summary"]["by_reason"].get("usable", 0))},
                 fig, hist, summary, _interval_list(intervals, res, q1["timezone"]))
 
-    @app.callback(Output("bw-stable", "options"), Output("bw-qualified", "options"),
-                  Output("bw-stable", "value"), Output("bw-qualified", "value"), Output("bw-review-note", "value"),
-                  Output('bw-selection-message', 'children'),
-                  Input("bw-cut-token", "data"), Input("bw-batches", "value"), Input("bw-trim", "value"))
-    def _bw_review_options(tok, selected, trim):
-        # 快取有上限：查在不在和拿出來之間可能被擠掉，所以不先查、直接拿（修正回合 F14；以下各 callback 同）
+    # ---- 第⑥關：合格基準（Gold）與依時間分割（AF4，設計 §2.5；W3a §4.8） ----
+    # 快取有上限：查在不在和拿出來之間可能被擠掉，所以不先查、直接拿，接住 CacheMiss（AF3 修正回合 F14 的做法）。
+    @app.callback(Output("bw-gold-excluded", "options"), Output("bw-gold-excluded", "value"), Output("bw-gold-why", "data"),
+                  Output("bw-split-note", "children"), Output("bw-gold-filter-note", "children"),
+                  Output("bw-review-note", "value"), Output("bw-gold-msg", "children"),
+                  Input("bw-cut-token", "data"), State("bw-q1", "data"), State("bw-gold-excluded", "value"),
+                  State("bw-gold", "data"), State("bw-review-note", "value"), State("bw-gold-msg", "children"))
+    def _bw_gold_reset(tok, q1, excluded=None, gold=None, note=None, shown=None):
+        """切了新的批（或切批被清掉）：候選批與分割點照新的切批結果；排除清單、原因、確認依據清空——預設帶入第②關框選期間的
+        全部可用批（設計 §2.5）。確認人不清（是誰在做，不是這次切批的設定；姓名欄照目前使用者帶入，畫面流程定稿 §1.2）。
+        清掉了東西（排除清單、確認、確認依據）時寫一句 GOLD_RESET_TEXT（修正回合 F13）；之後再切一次批時已經沒有東西可清，
+        這句留著，直到使用者在這一關做下一件事（排除、加回、篩選會換掉這一格的字；確認了就收起，_bw_gold_notice_done）。"""
+        had = bool(excluded) or bool(gold) or bool(str(note or "").strip())
+        msg = GOLD_RESET_TEXT if had else (no_update if shown == GOLD_RESET_TEXT else "")
         try:
-            rows = batch_review_rows(tok, float(trim or 0)) if tok is not None else []
-        except CacheMiss:
-            rows = []
-        opts = [{"label": f"P{i + 1}｜{rows[i]['start'].replace('T', ' ')} ～ {rows[i]['end'].replace('T', ' ')}"
-                          + ('｜有 Y' if rows[i]['y'] is not None else '｜未量測'), "value": i} for i in (selected or [])] if rows else []
-        return opts, opts, [], [], "", ""
+            options = gold_options(tok)
+            split = [html.P(t, style={"margin": "4px 0"}) for t in split_note(tok)]
+            spec_note = filter_note(tok, spec_limits(q1))
+        except (ValueError, CacheMiss) as e:
+            return [], [], {}, str(e), "", "", msg
+        return options, [], {}, split, spec_note, "", msg
 
-    @app.callback(Output('bw-quality-param', 'options'), Output('bw-quality-param', 'value'),
-                  Output('bw-review-batch', 'options'), Output('bw-review-batch', 'value'),
-                  Output('bw-select-start', 'value'), Output('bw-select-end', 'value'),
-                  Input('bw-cut-token', 'data'), Input('bw-batches', 'value'), State('bw-params', 'value'))
-    def _bw_review_controls(tok, selected, params):
-        if tok is None or not selected:
-            return [], None, [], None, '', ''
-        try:
-            rows = batch_review_rows(tok, 0)
-        except CacheMiss:
-            return [], None, [], None, '', ''
-        indices = sorted(set(selected))
-        opts = [{'label': f"P{i+1}｜{rows[i]['start'].replace('T', ' ')}", 'value': i} for i in indices]
-        return ([{'label': p, 'value': p} for p in params], params[0] if params else None, opts, indices[0],
-                rows[indices[0]]['start'].replace('T', ' '), rows[indices[-1]]['end'].replace('T', ' '))
+    @app.callback(Output("bw-gold-msg", "children", allow_duplicate=True), Input("bw-gold", "data"),
+                  State("bw-gold-msg", "children"), prevent_initial_call=True)
+    def _bw_gold_notice_done(gold, shown):
+        """確認了合格基準，「前面幾關的設定改了…已清除」那句就收起（修正回合 F13）；其他的字不動。"""
+        return "" if gold and shown == GOLD_RESET_TEXT else no_update
 
-    @app.callback(Output('bw-quality-trend', 'figure'), Output('bw-review-detail', 'children'),
-                  Output('bw-auto-summary', 'children'), Input('bw-cut-token', 'data'),
-                  Input('bw-quality-param', 'value'), Input('bw-review-batch', 'value'),
-                  Input('bw-trim', 'value'), Input('bw-batches', 'value'), Input('bw-stable', 'value'),
-                  Input('bw-reviewed', 'data'))
-    def _bw_review_preview(tok, param, batch, trim, selected, stable, reviewed):
-        if tok is not None and tok not in _CUT:  # 有 token 卻找不到：可能還沒切批，或被擠掉了（設計 §2.11）
-            return go.Figure(), CUT_MISSING, '請先執行自動檢查。'
-        if tok is None or not param:
-            return go.Figure(), '請先完成切批。', '請先執行自動檢查。'
-        reviewed = reviewed if (reviewed or {}).get('cut') == tok else {}
-        suggested = reviewed.get('suggested', [])
+    @app.callback(Output("bw-gold-excluded", "options", allow_duplicate=True), Input("bw-gold-why", "data"),
+                  State("bw-cut-token", "data"), prevent_initial_call=True)
+    def _bw_gold_labels(why, tok):
+        """排除清單一改，選項的字跟著寫排除原因（修正回合 F10）。找不到切批結果時不動（_bw_gold_reset 會寫原因）。"""
         try:
-            fig = quality_timeline_figure(tok, param, float(trim or 0), selected, suggested, stable)
-            rows = batch_review_rows(tok, float(trim or 0))
-        except CacheMiss:  # 查過之後才被擠掉
-            return go.Figure(), CUT_MISSING, '請先執行自動檢查。'
-        row = rows[batch] if isinstance(batch, int) and 0 <= batch < len(rows) else None
-        detail = (f"P{batch+1}｜原批 {row['start']} ～ {row['end']}；有效 X {row['x_start']} ～ {row['x_end']}；"
-                  + (f"整批量測 Y 平均 {row['y']:.4g}" if row['y'] is not None else '本批未量測 Y')) if row else '請選批次查看實際範圍。'
-        if row:
-            fig.add_vrect(x0=row['start'], x1=row['end'], fillcolor='#2563eb', opacity=.08, line_width=1)
-        message = (f"自動找到 {len(suggested)} 批平穩候選（只在第④關切出的可用批裡找）。請對照曲線與紀錄確認後採用。"
-                   if suggested else '未找到可自動選取的整批平穩候選；請查看原因、調整批長或依製程紀錄手動確認。') if reviewed else '請先執行自動檢查。'
-        if row and reviewed.get('excluded'):
-            reason = reviewed['excluded'].get(str(batch), reviewed['excluded'].get(batch))
-            if reason:
-                detail += f'；未自動建議：{reason}'
-        return fig, detail, message
+            return gold_options(tok, why)
+        except (ValueError, CacheMiss):
+            return no_update
 
-    @app.callback(Output('bw-stable', 'value', allow_duplicate=True), Output('bw-qualified', 'value', allow_duplicate=True),
-                  Output('bw-selection-message', 'children', allow_duplicate=True),
-                  Input('bw-apply-auto', 'n_clicks'), Input('bw-apply-time', 'n_clicks'), Input('bw-confirm-quality', 'n_clicks'),
-                  State('bw-cut-token', 'data'), State('bw-batches', 'value'), State('bw-reviewed', 'data'),
-                  State('bw-select-start', 'value'), State('bw-select-end', 'value'),
-                  State('bw-stable', 'value'), State('bw-review-note', 'value'), prevent_initial_call=True)
-    def _bw_apply_review(_a, _t, _q, tok, selected, reviewed, start, end, stable, note):
-        if not ctx.triggered[0].get('value'):
-            return no_update, no_update, no_update
+    @app.callback(Output("bw-gold-chart", "figure"), Output("bw-gold-draft", "children"),
+                  Input("bw-cut-token", "data"), Input("bw-gold-excluded", "value"), Input("bw-gold-why", "data"))
+    def _bw_gold_view(tok, excluded, why):
+        """化驗值走勢圖與目前的批數；排除清單一改就重畫（圖上只有一條分割線，不隨批數變慢）。"""
         try:
-            if tok not in _CUT:
-                raise ValueError(CUT_MISSING if tok is not None else '請先完成切批')
-            if ctx.triggered_id == 'bw-confirm-quality':
-                if not (note or '').strip():
-                    raise ValueError('請先填寫確認依據／紀錄編號與確認人，再按人工品質確認')
-                confirmed = sorted(set(selected or []) & set(stable or []))
-                if not confirmed:
-                    raise ValueError('請先選取並確認穩態批次')
-                return no_update, confirmed, f'已依你填寫的紀錄確認 {len(confirmed)} 批品質合格；無 Y 的批次仍不納入建模。'
-            if ctx.triggered_id == 'bw-apply-auto':
-                if (reviewed or {}).get('cut') != tok:
-                    raise ValueError('請先執行目前資料的自動檢查')
-                chosen = sorted(set(reviewed.get('suggested', [])) & set(selected or []))
-                if not chosen:
-                    raise ValueError('沒有可自動採用的候選；請對照曲線後手動確認')
-            else:
-                chosen = stable_batches_in_time(tok, selected or [], start, end)
-                if not chosen:
-                    raise ValueError('此時間範圍內沒有整批落在裡面的可用批（第④關切出的），請調整起訖時間')
-            return chosen, no_update, f'已選取 {len(chosen)} 批為確認穩態；請繼續核對品質紀錄。'
-        except (ValueError, TypeError, CacheMiss) as exc:  # CacheMiss：查過之後才被擠掉（白話）
-            return no_update, no_update, str(exc)
+            return gold_figure(tok, excluded, why), gold_draft_text(tok, excluded)
+        except (ValueError, CacheMiss) as e:
+            return go.Figure(), str(e)
+
+    @app.callback(Output("bw-gold-why", "data", allow_duplicate=True), Input("bw-gold-excluded", "value"),
+                  State("bw-gold-why", "data"), prevent_initial_call=True)
+    def _bw_gold_prune(excluded, why):
+        """從排除清單直接拿掉（加回）的批，原因一起拿掉；之後再選進來時記成「人工排除」，不沿用舊的原因。從清單直接勾進來的批
+        當下就記成「人工排除」（修正回合 F10：選項的字要寫得出原因）。"""
+        keep = {s: (why or {}).get(s, "manual") for s in excluded or []}
+        return no_update if keep == (why or {}) else keep
+
+    @app.callback(Output("bw-gold-excluded", "value", allow_duplicate=True),
+                  Output("bw-gold-why", "data", allow_duplicate=True),
+                  Output("bw-gold-msg", "children", allow_duplicate=True), Output("bw-gold-chart", "selectedData"),
+                  Input("bw-gold-box-out", "n_clicks"), Input("bw-gold-box-in", "n_clicks"),
+                  Input("bw-gold-filter", "n_clicks"), Input("bw-apply-auto", "n_clicks"),
+                  State("bw-cut-token", "data"), State("bw-gold-chart", "selectedData"), State("bw-gold-excluded", "value"),
+                  State("bw-gold-why", "data"), State("bw-reviewed", "data"), State("bw-q1", "data"),
+                  prevent_initial_call=True)
+    def _bw_gold_edit(_out, _in, _filter, _unstable, tok, selected, excluded, why, reviewed, q1):
+        """排除框選的批、加回框選的批、依化驗值篩選、排除曲線不平穩的批：只改排除清單，不會替人確認（設計 §2.5「按了只是幫忙
+        排除，人確認後才算」）。成功的訊息照一般說明的樣式，錯誤才紅字（AF3 留給 AF4）。框選用過就清掉，下一次不會誤用舊的框。
+        重新掛上的按鈕（值 0）不是點擊。"""
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update, no_update, no_update
+        action = ctx.triggered_id
+        try:
+            out, reasons, text = gold_edit(action, tok, selected, excluded, why, reviewed, q1)
+        except (ValueError, CacheMiss) as e:
+            return no_update, no_update, html.Span(str(e), className="pg-inline-feedback"), no_update
+        return out, reasons, text, (None if action in ("bw-gold-box-out", "bw-gold-box-in") else no_update)
+
+    @app.callback(Output("bw-gold", "data"), Output("bw-gold-confirm-msg", "children"),
+                  Input("bw-confirm-quality", "n_clicks"),
+                  State("bw-cut-token", "data"), State("bw-gold-excluded", "value"), State("bw-gold-why", "data"),
+                  State("bw-review-note", "value"), State("bw-confirm-by", "value"), State("bw-reviewed", "data"),
+                  prevent_initial_call=True)
+    def _bw_gold_confirm(_, tok, excluded, why, note, by, reviewed):
+        """確認合格基準：確認依據與確認人都必填、要先做過這次切批的資料檢查；確認結果（含 time_split 與指紋）存進 bw-gold。
+        錯誤才紅字。"""
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update
+        try:
+            return confirm_gold(tok, excluded, why, note, by, reviewed), ""
+        except (ValueError, CacheMiss) as e:
+            return no_update, html.Span(str(e), className="pg-inline-feedback")
+
+    @app.callback(Output("bw-eligible-summary", "children"), Input("bw-gold", "data"), Input("bw-cut-token", "data"))
+    def _bw_gold_result(gold, tok):
+        """確認後的結果（或還沒確認的說明）：建模用與驗證用、驗證期人工排除、共用製程資料的批、段、批數提醒。"""
+        try:
+            items = gold_result(tok, gold)
+        except (ValueError, CacheMiss) as e:
+            return str(e)
+        return html.Div([wb.notice("請留意", text, "warning") if tone == "warning" else
+                         html.P(text, style={"margin": "4px 0", **({"color": _OK, "fontWeight": 600} if tone == "ok" else {})})
+                         for text, tone in items])
 
     # ---- 第④關：切批結果（AF3，設計 §2.3） ----
     @app.callback(Output("bw-cut-token", "data"), Output("bw-msg4", "children"),
@@ -1448,89 +2128,77 @@ def register(app) -> None:
         if not tok or not params or not stats:
             return None, True, [], None
         job = start_convert_job(tok, params, stats, float(trim or 0))
-        return job, False, [{"label": s, "value": s} for s in stats], stats[0]
+        return job, False, [{"label": STAT_ZH.get(s, s), "value": s} for s in stats], stats[0]  # 畫面寫中文（AF4）
+
+    @app.callback(Output("bw-count-note", "children"), Input("bw-cut-token", "data"))
+    def _bw_count_note(tok):
+        """「筆數」的說明跟著這次切批的批的範圍換（設計 §0.2）；還沒切批或找不到時兩種都寫。"""
+        c = _CUT.get(tok) if tok is not None else None
+        return count_note((c or {}).get("rule"))
 
     @app.callback(Output("bw-prog", "children"), Output("bw-poll", "disabled", allow_duplicate=True),
                   Output("bw-runcharts", "children"),
                   Input("bw-poll", "n_intervals"), Input("bw-chart-stat", "value"),
-                  State("bw-job", "data"),
+                  State("bw-job", "data"), State("bw-chart-scale", "value"),
                   prevent_initial_call=True)
-    def _bw_poll(_n, chart_stat, job):
+    def _bw_poll(_n, chart_stat, job, scale="same"):
         j = _JOBS.get(job or -1)
         if not j and job is not None:  # 被擠掉了：停止輪詢並說明，不要一直顯示「計算中」（設計 §2.11）
             return JOB_MISSING, True, no_update
         if not j:
             return no_update, no_update, no_update
         if j.get("error"):
-            return f"⛔ {j['error']}", True, no_update
+            return f"轉換沒有完成：{j['error']}", True, no_update
         if not j["done"]:
             return f"計算中… {j['progress']}%", False, no_update
-        cells = [c for c in j["cells"] if c["stat"] == (chart_stat or "mean")]
-        shown = cells[:12]
-        charts = []
-        for c in shown:
-            xs_axis = list(range(1, len(c["values"]) + 1))
-            f = go.Figure(go.Scatter(x=xs_axis, y=c["values"], mode="lines+markers", marker={"size": 5}))
-            f.update_layout(height=120, margin={"l": 34, "r": 6, "t": 22, "b": 18},
-                            title={"text": f"{c['param']}__{c['stat']}", "font": {"size": 11}},
-                            xaxis={"visible": False}, yaxis={"tickfont": {"size": 9}})
-            charts.append(dcc.Graph(figure=f, config={"displayModeBar": False}))
-        note = (f"共 {len(j['cells'])} 張（param×stat）已計算；此頁顯示 {chart_stat} 前 {len(shown)} 張，"
-                f"其餘以上方下拉切換") if len(j["cells"]) > len(shown) else f"共 {len(j['cells'])} 張已計算"
-        grid = html.Div([html.Div(f"✓ 轉換完成。{note}", style={"fontSize": "12px", "color": "#51607a"}),
-                         html.Div(charts, className="pg-grid",
-                                  style={"display": "grid", "gridTemplateColumns": "repeat(3,1fr)", "gap": "6px"})])
-        return "✓ 100%", True, grid
+        return "✓ 100%", True, run_charts(j, chart_stat or "mean", scale or "same")
 
-    @app.callback(Output("bw-dqi-out", "children"), Output("bw-reviewed", "data"),
-                  Input("bw-dqi-btn", "n_clicks"),
-                  State("bw-cut-token", "data"), State("bw-batches", "value"),
-                  State("bw-stats", "value"), State("bw-trim", "value"), State("bw-params", "value"),
+    @app.callback(Output("bw-runcharts", "children", allow_duplicate=True), Input("bw-chart-scale", "value"),
+                  State("bw-chart-stat", "value"), State("bw-job", "data"), prevent_initial_call=True)
+    def _bw_chart_scale(scale, chart_stat, job):
+        """切換「同一刻度／各自縮放」（試用回報 R-25 ①）：只重畫小倍數圖；轉換還沒完成時不動。"""
+        j = _JOBS.get(job or -1)
+        if not j or not j.get("done") or j.get("error"):
+            return no_update
+        return run_charts(j, chart_stat or "mean", scale or "same")
+
+    @app.callback(Output("bw-dqi-out", "children"), Output("bw-reviewed", "data"), Output("bw-auto-summary", "children"),
+                  Output("bw-apply-auto", "disabled"),
+                  Input("bw-dqi-btn", "n_clicks"), State("bw-cut-token", "data"), State("bw-stats", "value"),
                   prevent_initial_call=True, running=wb.busy_controls("dqi"))
-    def _bw_dqi(_, tok, golden, stats, trim, params):
-        if not tok:
-            return "請先在第④關切批。", None
+    def _bw_dqi(_, tok, stats):
+        """第⑥關的資料檢查（照舊：製程特徵、批長、化驗值界外與卡值；基準與界限只用建模用的批）＋自動平穩檢查改成提示
+        （設計 §2.5）。只檢查：不改排除清單、不確認。"""
         try:
-            v = quality_view_for(tok, golden or [], stats or ["mean", "std"], float(trim or 0), params=params)
-            suggestion = suggest_stable_batches(tok, golden or [], params or [], float(trim or 0))
-        except Exception as exc:
-            return f"資料檢查未完成：{exc}", None
-        s = v["summary"]
-        badges = html.Div(style={"display": "flex", "gap": "12px", "flexWrap": "wrap", "fontSize": "13px"}, children=[
-            html.Span(f"批數 {s['n_batches']}"),
-            html.Span(f"Y 覆蓋 {s['n_y_present']}/{s['n_batches']}（{s['y_coverage']:.0%}）"),
-            html.Span("量測總數達到可信帶樣本門檻；仍須確認合格基準數" if s["y_enough_for_mapping"] else "量測總數不足可信帶門檻",
-                      style={"color": _OK if s["y_enough_for_mapping"] else "#b45309"}),
-            html.Span("DQI 已計算" if s["dqi_available"] else "DQI 無法計算（基準批不足或特徵不可用）"),
-        ])
-        warn = html.Div([html.Div(f"⚠ {w}", style={"color": "#b45309", "fontSize": "12px"}) for w in s["warnings"]])
-        head = ["批", "n", "批長異常", "DQI 超限", "Y", "Y 界外", "Y 卡值"]
-        rows = [html.Tr([html.Th(h, style={"textAlign": "left", "padding": "2px 8px"}) for h in head])]
-        for b in v["per_batch"]:
-            mark = lambda f: "—" if f is None else ("⚠" if f else "✓")
-            rows.append(html.Tr([
-                html.Td(f"P{b['batch'] + 1}", style={"padding": "2px 8px"}), html.Td(b["n"]),
-                html.Td(mark(b["n_out_of_family"])), html.Td(mark(b["dqi_x_over"])),
-                html.Td("✓" if b["y_present"] else "未量測"),
-                html.Td(mark(b["y_out_of_bounds"])), html.Td(mark(b["y_stuck"])),
-            ], style={"fontSize": "12px"}))
-        return html.Div([badges, warn, html.Div(html.Table(rows), className="pg-quality-table")]), {"cut": tok, **suggestion}
+            res = data_check(tok, stats)
+            hint = [html.P(t, style={"margin": "4px 0"}) for t in unstable_hint(tok, res["reviewed"])]
+        except (ValueError, CacheMiss) as e:
+            return str(e), None, "", True
+        except Exception as e:  # 呈現層：算不出來時寫原因、不炸 server
+            return f"資料檢查沒有完成：{e}", None, "", True
+        # 自動判斷不適用這種批（被判不平穩的太多）時不給一鍵排除（修正回合 F12）
+        rv = res["reviewed"]
+        return data_check_view(res), rv, hint, not (rv["unstable"] and rv["auto_applicable"])
 
     @app.callback(Output("bw-model", "data"), Output("bw-fit-out", "children"),
                   Input("bw-fit", "n_clicks"),
                   State("bw-job", "data"), State("bw-cut-token", "data"), State("bw-batches", "value"),
                   State("bw-stable", "value"), State("bw-qualified", "value"), State("bw-review-note", "value"),
+                  State("bw-gold", "data"),
                   prevent_initial_call=True, running=wb.busy_controls("fit") + [
                       (Output('bw-fit-pending', 'children'), '正在建立映射模型與檢查可信帶，請稍候…', ''),
                       (Output('bw-fit', 'children'), '建模中…', '建立模型'),
                   ])
-    def _bw_fit(_, job, tok, golden, stable, qualified, note):
+    def _bw_fit(_, job, tok, golden, stable, qualified, note, gold=None):
+        """⑦ 建模。以化驗切批時只用第⑥關確認的、分割點以前的 Gold 批（AF4，``gold``＝bw-gold 的確認結果）。"""
         try:
             mtok = fit_from_job(job, tok, golden or [], stable_batches=stable, qualified_batches=qualified,
-                                review_note=note or "")
+                                review_note=note or "", gold=gold)
             m, feat_cols, _gx, _gy = _MODELS[mtok]
+            # 修正回合 F7：批數照 AF4 的新行為寫（以化驗切批時只用分割點以前、確認過的合格基準）；第⑦關其他的字留給 AF5a
+            used = f"建模用 {m.n_golden_} 批" + ("（分割點以前、確認過的合格基準）" if is_lab_model(mtok) else "")
             info = [html.Div(f"✓ 模型建立完成：{('PLS（高維共線）' if m.mapping_kind == 'pls' else 'GPR（小維度非線性）')}"
-                             f"，特徵 {len(feat_cols)} 欄、golden {m.n_golden_} 批", style={"color": _OK}),
+                             f"，特徵 {len(feat_cols)} 欄、{used}", style={"color": _OK}),
                     # 最壞覆蓋依建模批數與折數算（AF1，Theorem 4）；無條件捨去，底線不往上進位；
                     # 批數不能被折數整除時是近似 → 寫「約」並明講真正的底線可能更低（統計驗證者推得 K=5、
                     # n<49 時最多高估約 9 個百分點，NOT VERIFIED；不寫「偏高」，免得被讀成覆蓋更高）；
@@ -1543,11 +2211,13 @@ def register(app) -> None:
                               if m.cv_.available
                               else "⚠ golden 批的有效 Y 不足 CV+ 門檻——Ŷ 無可信帶，僅點預測"),
                              style={"color": "#0f172a" if m.cv_.available else "#b45309"})]
-            if m.reduced_:
-                info.append(html.Div(f"⚠ X* 高維小 n：已預投影至 {m.r_} 維（批次下鑽歸因暫不可用）"
-                                     + ("；且變異匱乏（degraded），建議增加 golden 批" if m.degraded_ else ""),
+            if m.reduced_:  # 修正回合 F7：白話（原本「X* 高維小 n：已預投影…」）
+                info.append(html.Div(f"⚠ 每批特徵 {len(feat_cols)} 欄、建模用只有 {m.n_golden_} 批（批數相對特徵太少）：檢查新批有沒有"
+                                     f"超出建模範圍時，先把特徵壓成 {m.r_} 個綜合方向再算，所以看不出是哪個參數把那一批推出範圍"
+                                     + ("；壓成這幾個方向仍留不住大部分的變化，這項檢查的可信度下降，建議增加建模用的批"
+                                        if m.degraded_ else "") + "。",
                             style={"color": "#b45309"}))
-            if m.mspc_.spe_lim_ == 0:
+            if limit_is_zero(m.mspc_.spe_lim_):  # 容許浮點誤差（R-20 (a)；實際值約 1e-29，「== 0」永遠不成立）
                 info.append(wb.notice('SPE 殘差監控限制', '此模型的 SPE 控制限為零，無法呈現 SPE／控制限比值。仍可查看 T² 與品質預測，請增加基準資料及確認特徵變異。', 'warning'))
             info.append(html.P('建模已完成，請按下方「前往測試區間 →」。', className='pg-help'))
             return mtok, html.Div(info)
@@ -1629,10 +2299,10 @@ def register(app) -> None:
                   State("bw-stable", "value"), State("bw-qualified", "value"), State("bw-review-note", "value"),
                   State("bw-reviewed", "data"), State('bw-batches', 'value'),
                   State("bw-line", "value"), State("bw-product", "value"), State("bw-part", "value"),
-                  State("bw-draft", "data"),
+                  State("bw-draft", "data"), State("bw-gold", "data"),
                   prevent_initial_call=True)
     def _bw_nav(_n, _p, _g, step, q1, machine, params, cut, job, model, score, stable, qualified, note, reviewed, selected,
-                line, product, part, draft_state):
+                line, product, part, draft_state, gold=None):
         if ctx.triggered_id == "bw-back-golden":  # 第④關已沒有「基準候選」勾選（修正回合 F8）
             return 4, BACK_GOLDEN_TEXT
         if ctx.triggered_id == "bw-prev":
@@ -1643,15 +2313,17 @@ def register(app) -> None:
         c = _CUT.get(cut) if cut is not None else None
         if (step or 1) in (5, 6) and cut is not None and c is None:  # 切批被擠掉：直接說，不要叫人去確認穩態（F7）
             return step, CUT_MISSING
-        eligible = golden_eligibility(selected or [], stable, qualified, c["y"])["eligible"] if c is not None else []
         drafted = draft_state or {}
+        # AF4（設計 §2.5）：第⑥關＝確認了合格基準（Gold），而且確認的是目前這次切批（改了排除、依據或重做資料檢查，bw-gold 就被
+        # 清掉；確認人欄之後再變不算，修正回合 F4）。舊的「穩態 ∩ 品質合格」兩次勾選拿掉了（stable、qualified、note、reviewed、
+        # selected 不再用）。
+        confirmed = bool(gold) and c is not None and (gold or {}).get("cut") == cut
         flags = {"loaded": bool(q1 and q1.get("name")), "labels": labels_ok(line, product, part),
                  "overview": bool(drafted.get("ok")) and bool(q1) and drafted.get("name") == (q1 or {}).get("name"),
                  "machine": bool(machine), "params": bool(params), "cut": c is not None,
                  "cut_batches": c is not None and len(c["spans"]) > 0,
                  "converted": bool(j and j.get("done") and not j.get("error")),
-                 "quality_reviewed": bool(len(eligible) >= 2 and (note or "").strip() and (reviewed or {}).get("cut") == cut),
-                 "model": model in _MODELS, "scored": score in _SCORES}
+                 "quality_reviewed": confirmed, "model": model in _MODELS, "scored": score in _SCORES}
         return guard_next(step or 1, flags)
 
     @app.callback([Output(f"bwp{i}", "style") for i in range(1, 10)] + [Output("bw-stepbar", "children"),
@@ -1670,18 +2342,6 @@ def register(app) -> None:
         label = '前往測試區間 →' if step == 7 and ready else ('保存分析並完成' if step == 9 else '下一步 →')
         hint = '請先按「建立模型」，完成後即可繼續。' if step == 7 and not ready else f'步驟 {step} / 9'
         return (*styles, bar, _STEP_HELP[step - 1], step == 1, (step == 9 and not scored) or (step == 7 and not ready), label, hint)
-
-    @app.callback(Output("bw-eligible-summary", "children"), Input("bw-cut-token", "data"),
-                  Input("bw-batches", "value"), Input("bw-stable", "value"), Input("bw-qualified", "value"))
-    def _eligibility(tok, selected, stable, qualified):
-        if tok is None:
-            return "請先完成切批與資料轉換。"
-        c = _CUT.get(tok)
-        if c is None:  # 有 token 卻找不到：可能還沒切批，或被擠掉了（設計 §2.11）
-            return CUT_MISSING
-        review = golden_eligibility(selected or [], stable, qualified, c["y"])
-        n = len(review["eligible"])
-        return f"目前真正可納入基準：{n} 批（候選 ∩ 穩態 ∩ 品質合格 ∩ 有量測）。至少需 2 批；可信帶可能需要更多。"
 
     @app.callback(Output("bw-inspect", "options"), Output("bw-inspect", "value"), Input("bw-score-token", "data"))
     def _inspection_choices(stok):
@@ -1735,8 +2395,9 @@ def register(app) -> None:
 
     # AF3：第①關的資料來源、機台、化驗項目一改就要重新載入；第②關的切批設定與框選、第③關的參數一改就要重新切批。
     # 線別、產品別、料號別只是名稱，不在這裡（改了不重切）。
+    # AF4（AF3 留給 AF4）：換資料來源、機台或化驗項目時，舊的「已載入：…」一起清掉（畫面不能還寫著已載入上一份）
     invalidate_stage([(id, "value") for id in ("bw-dataset", "bw-machine-radio", "bw-item")],
-                     [("bw-q1", "data", None)])
+                     [("bw-q1", "data", None), ("bw-msg1", "children", "")])
     invalidate_stage([("bw-q1", "data"), ("bw-machine", "data"), ("bw-params", "value"), ("bw-intervals", "data"),
                       *[(id, "value") for id in ("bw-cadence", "bw-extent", "bw-window", "bw-delay", "bw-tol", "bw-perparam")]],
                      [("bw-cut-token", "data", None), ("bw-overlay", "figure", go.Figure),
@@ -1745,8 +2406,14 @@ def register(app) -> None:
                      [("bw-job", "data", None), ("bw-runcharts", "children", ""),
                       ("bw-prog", "children", "請按「轉換計算」。")])
     invalidate_stage([("bw-job", "data"), ("bw-batches", "value")],
-                     [("bw-reviewed", "data", None), ("bw-dqi-out", "children", "請檢查目前資料的 DQI／完整度。")])
-    invalidate_stage([("bw-reviewed", "data"), ("bw-stable", "value"), ("bw-qualified", "value"), ("bw-review-note", "value")],
+                     [("bw-reviewed", "data", None), ("bw-dqi-out", "children", "請按「檢查資料」。"),
+                      ("bw-auto-summary", "children", ""), ("bw-apply-auto", "disabled", True)])
+    # AF4（設計 §2.5）：確認合格基準之後再改排除、確認依據或重做資料檢查，確認就失效（不能拿舊的確認去建模）；確認一改，模型就
+    # 要重建。確認人欄不在這裡（修正回合 F4，主代理擇定）：它照頁首的目前使用者帶入，閒置 30 分鐘時頁首清空、這一欄跟著清空，
+    # 在這裡就會默默清掉已確認的合格基準與模型；確認結果本身已記下確認人（確認當下仍必填，confirm_gold）
+    invalidate_stage([("bw-gold-excluded", "value"), ("bw-review-note", "value"), ("bw-reviewed", "data")],
+                     [("bw-gold", "data", None), ("bw-gold-confirm-msg", "children", "")])
+    invalidate_stage([("bw-gold", "data")],
                      [("bw-model", "data", None), ("bw-fit-out", "children", "請使用目前確認的基準建立模型。")])
     # bw-msg8 的提示改由 _bw_msg8_reset 寫（以化驗切批的模型不寫「請按「評分」」；修正回合 F8）
     invalidate_stage([("bw-model", "data"), ("bw-tstart", "value"), ("bw-tend", "value")],

@@ -153,6 +153,16 @@ def test_initial_layout_has_the_machine_selector_required_by_callbacks():
     missing = {i["id"] for c in app._callback_list for i in c["inputs"] + c["state"]
                if not i["id"].startswith("{") and i["id"] not in ids}
     assert not missing
+    # 期望值改變（AF4）：輸出也要在畫面上。AF4 拿掉批次精靈第⑥關的幾個元件（曲線對照圖、逐批下拉），忙碌鎖
+    # （COMPOSITE_CONTROLS）若還輸出到它們，瀏覽器載入時就報錯；只查輸入與狀態抓不到。
+    outputs = set()
+    for c in app._callback_list:
+        o = c["output"]
+        for part in (o[2:-2].split("...") if o.startswith("..") else [o]):
+            cid = part.split("@")[0].rsplit(".", 1)[0]
+            if not cid.startswith("{"):
+                outputs.add(cid)
+    assert not outputs - ids, sorted(outputs - ids)
 
 
 # ---------- 2026-10 P0-8／P0-9：三處畫面同一套告警定義，首頁待確認 ----------

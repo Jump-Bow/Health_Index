@@ -10,6 +10,7 @@ WHY 總述（Rule 9）：每一筆例行化驗值配它之前一段製程資料�
 callback 照 tests/test_batch_onboarding.py 的寫法從 demo_app 取本體直接呼叫。畫面互動與外觀另標 NOT VERIFIED-visual。
 """
 import importlib
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -229,6 +230,8 @@ def test_step1_labels_are_required_and_the_data_sets_the_step2_defaults(ws, monk
     assert nav(*base, 'L1', 'A', 'P-1', None)[0] == 2
     assert nav(*[*base[:4], None, *base[5:]], 'L1', 'A', 'P-1', None)[0] == 1  # 還沒載入
     assert bw.labels_ok('L1', 'A', 'P-1') and not bw.labels_ok('L1', ' ', 'P-1')
+    # AF4（AF3 留給 AF4）：換了資料來源、機台或化驗項目就要重新載入；舊的「已載入：…」要一起清掉，畫面不能還寫著已載入上一份
+    assert _stage_values('bw-q1') == {'bw-q1': None, 'bw-msg1': ''}
 
 
 # ---------------------------------------------------------------- 第②關
@@ -509,7 +512,10 @@ def test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting(ws, 
     local_end = [pd.Timestamp(r['end']).tz_convert(TZ).strftime('%Y-%m-%d %H:%M') for r in rows]
     typed = bw.stable_batches_in_time(tok, golden, local[2], local_end[4])
     assert typed == bw.stable_batches_in_time(tok, golden, rows[2]['start'], rows[4]['end']) == [2, 3, 4]
-    model = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden, review_note='合成夾具')
+    # 期望值改變（AF4，設計 §2.5、§2.7）：以化驗切批的模型只能用第⑥關確認的、分割點以前的合格批建；不經確認就擋下
+    # （不默默用全部的批）。意圖不變：第⑤～⑦關接得上以化驗切批的結果。
+    gold = bw.confirm_gold(tok, [], {}, '合成夾具', '王小明', bw.data_check(tok, ['mean', 'std'])['reviewed'])
+    model = bw.fit_from_job(job, tok, golden, gold=gold)
     assert bw.is_lab_model(model)
     trim = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bw-trim')
     assert trim.value == 0  # 第⑤⑥關照舊讀這個值：化驗批不修剪頭尾（LabRule.trim_frac＝0），否則特徵和配方算的不同
@@ -538,8 +544,8 @@ def test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting(ws, 
     dtok = bw.do_lab_cut(demo, bw.settings_defaults(demo), EMPTY, ['xmeas01'])
     djob = next(bw._token)
     bw._JOBS[djob] = {**bw.convert_cells(dtok, ['xmeas01'], ['mean'], 0), 'done': True, 'error': None}
-    dg = list(range(10))
-    dmodel = bw.fit_from_job(djob, dtok, dg, stable_batches=dg, qualified_batches=dg, review_note='示範')
+    dgold = bw.confirm_gold(dtok, [], {}, '示範', '王小明', bw.data_check(dtok, ['mean'])['reviewed'])  # AF4（同上）
+    dmodel = bw.fit_from_job(djob, dtok, [], gold=dgold)
     assert callback('_test_start')(dmodel) == (None, bw.LAB_TEST_TEXT, True)  # 舊程式在這裡丟 TypeError（時區）
     # 修正回合 F15：第⑥關的說明不再提已拿掉的「基準候選」「第四步」
     sixth = _text(next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp6'))
@@ -550,7 +556,8 @@ def test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting(ws, 
 def test_data_management_names_both_builds_and_the_quality_one_opens_step1(ws, monkeypatch, tmp_path):
     """WHY（設計 §2.1 審查 B N2）：同一份資料可以建兩種完全不同的模型（連續監控只看製程參數；品質模型用化驗值），一顆「建第一個
     基準」分不出來；品質模型那顆要帶到精靈第①關、選好這份資料版本；沒有化驗值的資料版本按了也建不了，要先停用並說明；重新
-    掛上的按鈕（值 0）不是點擊。"""
+    掛上的按鈕（值 0）不是點擊。修正回合 F11：精靈裡選好的資料版本被刪掉後，不能再拿記憶體裡的舊資料繼續做（已載入的資料
+    一起清掉、守門擋在第①關），改選別份資料後灰色的「找不到…」選項不留在下拉裡。"""
     from dash import Dash
     from frontend import data_workspace as view
     page = {c.id: c for c in _walk(view.layout()) if isinstance(getattr(c, 'id', None), str)}
@@ -580,5 +587,565 @@ def test_data_management_names_both_builds_and_the_quality_one_opens_step1(ws, m
     sources = callback('_bw_sources')
     for ready in (True, False):
         monkeypatch.setattr(demo_mod, 'demo_data_ready', lambda ready=ready: ready)
-        for kept in (f"ws:{nozone['id']}", f"ws:{ws['plain']['id']}", 'ws:no-such-version'):
+        for kept in (f"ws:{nozone['id']}", f"ws:{ws['plain']['id']}"):
             assert sources('batchwiz', kept)[1] is no_update, (ready, kept)
+        # 期望值改變（修正回合 F11）：資料管理裡已經沒有的版本照樣不換成別份，但同一個值要再送一次（見下）
+        assert sources('batchwiz', 'ws:no-such-version')[1] == 'ws:no-such-version', ready
+    # AF4（AF3 留給 AF4）：值留著還不夠——瀏覽器的下拉遇到不在選項裡的值會自己清掉，第一次回來只寫「請先選資料來源」、
+    # 第二次就默默改選別份。被刪掉的資料版本要留成一個不能選、寫明「找不到」的選項，第①關才說得出為什麼不能用
+    deleted = 'ws:' + 'f' * 32  # 格式正確、但資料管理裡已經沒有這份
+    opts, value = sources('batchwiz', deleted)
+    gone = [o for o in opts if o['value'] == deleted]
+    # 期望值改變（修正回合 F11）：只留選項還不夠——值不變時第①關不會重跑，「已載入：…」、機台、化驗項目都還在，「下一步」照樣
+    # 放行，第②關拿記憶體裡被刪版本的資料算批數。同一個值再送一次（Dash 不比較新舊值）：清掉已載入的資料與之後每一關
+    # （_stage_values('bw-q1')，第①關的測試），機台與化驗項目清空、第①關寫「找不到…」，守門就擋在第①關（還沒載入）
+    assert value == deleted and len(gone) == 1 and gone[0].get('disabled') is True
+    assert '找不到這份資料版本' in gone[0]['label']
+    machines, machine, items, item, note = callback('_bw_source_choices')(deleted)
+    assert (machines, machine, items, item) == ([], None, [], None) and '找不到這份資料版本' in _text(note)
+    assert deleted not in {o['value'] for o in sources('batchwiz', ws['source'])[0]}  # 只留目前選的那一份
+    # 改選別份資料後，灰色的「找不到…」選項拿掉；還選著它時留著（第①關才寫得出原因）
+    drop = callback('_bw_drop_gone')
+    assert drop(deleted, opts) is no_update
+    rest = drop(ws['source'], opts)
+    assert deleted not in {o['value'] for o in rest} and len(rest) == len(opts) - 1
+
+
+# ================================================================ AF4：第⑤關每批特徵、第⑥關合格基準與依時間分割
+# 設計 docs/handoff/designs/analyst_flow/design_v1.md 第四版 §0.2（為準：筆數放進勾選框、預設不勾、勾了就進模型）、§2.4、
+# §2.5、§4.2 第 2.4、2.5 列；施工圖 W3a §4.8（time_split）。第⑤⑥關的新函式、新 callback 在未改的程式上不存在，各條紅在
+# 「沒有這個函式／callback」或舊的英文字。
+GOLD_DAYS = 60
+SPLIT_DAY = 49   # 第 1～59 天各一批可用（第 0 天的時窗在資料開始之前）：59 批 → 驗證 floor(59 × 0.2)＝11 批，第 49 天起是驗證用
+
+
+def _gold_value(d):
+    """第 d 天例行化驗值：50 附近小幅變動（±1.5）；第 10 天（建模用）80、第 55 天（驗證用）20 明顯離群；第 30 天 56（不算離群，
+    但在規格 45～55 之外）。"""
+    return {10: 80.0, 30: 56.0, 55: 20.0}.get(d, 50.0 + 0.5 * ((d * 37) % 7 - 3))
+
+
+@pytest.fixture
+def gold_ws(tmp_path, monkeypatch):
+    """第⑥關用的自家資料版本產生器（台灣時區、有運轉狀態欄、2025-01-01 起 60 天、每天 04:00 例行）：第 20 天 04:00 起 24 小時
+    P01 加一段 0→10 的斜坡（第 21 天那一批曲線不平穩；自動平穩檢查對一格的階梯不夠敏感，用斜坡）；第 25 天 08:00～09:00 的
+    P02 空 6 格（第 26 天那一批仍完整、可用，但有缺值，自動判斷不了平穩）。``make(title, values=None, spec=None, at=None)``：
+    化驗值、規格上下限、改某天的取樣時刻。"""
+    from health_index.deploy import workspace_datasets as wsd
+    root = tmp_path / 'gold'
+    monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(root))
+    wsd.clear_cache()
+
+    def make(title, values=None, *, spec=None, at=None):
+        grid = fx.process_grid(days=GOLD_DAYS, start='2025-01-01',
+                               holes=[('P02', fx.row_of('2025-01-26 08:00'), fx.row_of('2025-01-26 09:00'))])
+        ramp = grid.index[fx.row_of('2025-01-21 04:00'):fx.row_of('2025-01-22 04:00')]
+        grid.loc[ramp, 'P01'] = grid.loc[ramp, 'P01'] + np.linspace(0.0, 10.0, len(ramp))
+        values = [_gold_value(d) for d in range(GOLD_DAYS)] if values is None else values
+        minutes = [_m(d, (at or {}).get(d, '04:00')) for d in range(GOLD_DAYS)]
+        grid, left = fx.place_lab(grid, fx.samples_at(minutes, values=values))
+        assert left == []
+        lab = {'Y1': {'item': '純度', 'unit': '%', 'invalid_codes': '-9999', **(spec or {})}}
+        rec = fx.own_snapshot(root, grid, lab=lab, descriptions={'P01': '主進料流量'}, title=title)[1]
+        return bw.load_source(f"ws:{rec['id']}", 'L1', '純度')
+    yield make
+    wsd.clear_cache()
+
+
+def _sid(day, hhmm='04:00'):
+    """第 day 天 hh:mm（當地）那筆化驗的批號（W3a §4.4：{化驗項目}@{取樣時間 UTC ISO}#{序號}）。"""
+    t = (pd.Timestamp('2025-01-01') + pd.Timedelta(minutes=_m(day, hhmm))).tz_localize(TZ).tz_convert('UTC')
+    return f'純度@{t.isoformat()}#0'
+
+
+def _local(day, hhmm='04:00'):
+    return (pd.Timestamp('2025-01-01') + pd.Timedelta(minutes=_m(day, hhmm))).strftime('%Y-%m-%d %H:%M')
+
+
+def _press(monkeypatch, button):
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id=button, triggered=[{'value': 1}]))
+
+
+def _edit(monkeypatch, button, tok, q1, *, selected=None, excluded=(), why=None, reviewed=None):
+    """第⑥關排除／加回／依化驗值篩選／排除不平穩的批：按 ``button``，回 (排除的批, 原因, 訊息, 框選)。"""
+    _press(monkeypatch, button)
+    clicks = [int(button == b) for b in ('bw-gold-box-out', 'bw-gold-box-in', 'bw-gold-filter', 'bw-apply-auto')]
+    return callback('_bw_gold_edit')(*clicks, tok, selected, list(excluded), dict(why or {}), reviewed, q1)
+
+
+def _box(*sids):
+    """圖上框選到的點（plotly selectedData；customdata 第一格是批號）。"""
+    return {'points': [{'customdata': [s, '']} for s in sids]}
+
+
+def _outputs(name):
+    from frontend.demo_app import app
+    hit = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == name)
+    return {f'{o.component_id}.{o.component_property}' for o in hit['output']}
+
+
+def _wait_job(job):
+    import time
+    for _ in range(400):
+        if bw._JOBS[job]['done']:
+            return bw._JOBS[job]
+        time.sleep(0.05)
+    raise AssertionError('轉換計算沒有完成')
+
+
+def _red(node):
+    return 'pg-inline-feedback' in str(node)
+
+
+def _cleared_by(field):
+    """「改了要清掉」那幾個 callback 裡，輸入有 field 的：{元件: 清成什麼}（合併）。"""
+    from frontend.demo_app import app
+    out: dict = {}
+    for c in app.callback_map.values():
+        if c.get('callback') and c['callback'].__name__ == 'clear_stage' and field in [i['id'] for i in c['inputs']]:
+            outs = [o.component_id for o in c['output']]
+            out.update(zip(outs, c['callback'].__wrapped__(*([None] * len(c['inputs'])))))
+    return out
+
+
+def _reachable(start):
+    """從 start＝(元件, 屬性) 出發，沿著每個 callback「輸入 → 輸出」走得到的 (元件, 屬性)（含 clientside；pattern 元件以 type 代表）。"""
+    from frontend.demo_app import app
+
+    def key(cid, prop):
+        return ('pattern:' + str(cid.get('type')), prop) if isinstance(cid, dict) else (cid, prop)
+    edges: dict = {}
+    for c in app.callback_map.values():
+        outs = c['output'] if isinstance(c['output'], (list, tuple)) else [c['output']]
+        for i in c['inputs']:
+            edges.setdefault(key(i['id'], i['property']), set()).update(key(o.component_id, o.component_property)
+                                                                        for o in outs)
+    seen: set = set()
+    todo = [tuple(start)]
+    while todo:
+        k = todo.pop()
+        if k not in seen:
+            seen.add(k)
+            todo.extend(edges.get(k, ()))
+    return seen
+
+
+def test_step5_stats_are_chinese_checkboxes_and_count_is_opt_in_with_a_note_that_follows_the_batch_extent(ws):
+    """WHY（設計 §2.4、§0.2；AF3 留給 AF4）：分析師列的 8 種統計量要用中文勾（畫面原本是 mean、std 這類代碼）；內部代碼與配方
+    存的鍵不改（改了存檔、配方與之後的審查就對不上）；預設只勾平均、標準差。「筆數」：化驗前固定 N 小時時只反映缺資料或停機，
+    預設不勾、說明寫「不建議勾」；選「兩次例行化驗之間」時筆數代表兩次化驗隔多久，說明要跟著換；勾了就真的進模型特徵
+    （§0.2 推翻 §2.4 的「筆數不當特徵」與 §4.2 第 2.4 列）。既有測試沒有覆蓋（舊的勾選框沒有說明，筆數也照樣進特徵）。"""
+    page = {c.id: c for c in _walk(bw.layout()) if isinstance(getattr(c, 'id', None), str)}
+    stats = page['bw-stats']
+    assert [o['label'].strip() for o in stats.options] == ['平均', '最大', '最小', '中位數', '標準差', '全距', '變異係數', '筆數']
+    assert sorted(o['value'] for o in stats.options) == sorted(bw._STATS_ALL) and stats.value == ['mean', 'std']
+    assert bw._STATS_ALL == ('mean', 'std', 'min', 'max', 'range', 'median', 'count', 'cv')  # 內部代碼不改
+    q1 = _q1(ws)
+    tok = _cut(q1, _settings(q1), ['P01', 'P02'])[0]
+    note = _text(callback('_bw_count_note')(tok))
+    assert '化驗前固定 24 小時' in note and '只反映缺資料或停機' in note and '不建議勾' in note and '會當成模型的特徵' in note
+    between = _cut(q1, _settings(q1, extent='between'), ['P01', 'P02'])[0]
+    note2 = _text(callback('_bw_count_note')(between))
+    assert '兩次例行化驗之間' in note2 and '代表兩次化驗隔多久' in note2 and '不建議勾' not in note2
+    assert '化驗前固定' in _text(callback('_bw_count_note')(None)) and '兩次例行化驗之間' in _text(callback('_bw_count_note')(None))
+    assert not [c for c in bw.convert_cells(tok, ['P01', 'P02'], ['mean', 'std'], 0)['xs_cols'] if c.endswith('__count')]
+    assert {'P01__count', 'P02__count'} <= set(bw.convert_cells(tok, ['P01', 'P02'], ['mean', 'count'], 0)['xs_cols'])
+    job, _off, opts, first = callback('_bw_convert')(1, tok, ['P01', 'P02'], ['mean', 'max', 'std', 'count'], 0)
+    assert [o['label'] for o in opts] == ['平均', '最大', '標準差', '筆數'] and [o['value'] for o in opts] == [
+        'mean', 'max', 'std', 'count'] and first == 'mean'
+    _wait_job(job)
+    _prog, _stop, grid = callback('_bw_poll')(1, 'mean', job, 'same')
+    figs = [c.figure for c in _walk(grid) if hasattr(c, 'figure')]
+    titles = [f.layout.title.text for f in figs]
+    assert titles == ['P01 的平均（主進料流量）', 'P02 的平均'] and not any('__' in t or 'mean' in t for t in titles)
+    assert 'param×stat' not in _text(grid) and 'mean' not in _text(grid)
+
+
+def test_step5_small_multiples_put_each_parameter_on_its_own_raw_scale_unless_asked_to_zoom(ws):
+    """WHY（設計 §2.4「同一指標同一刻度」，出處試用回報 R-25 ①：每格 y 軸各自縮放時，批內很小的抖動看起來像大段差，使用端統一
+    刻度後才看清楚；不同單位的參數不能放同一個刻度，R-25 ②）：同一個參數的平均、中位數、最大、最小都畫在這個參數原始讀值的
+    範圍上（切換統計量時刻度不跳），標準差、全距從 0 畫到原始讀值的全距，筆數與變異係數從 0 起畫；要看細節時可以改成各自縮放
+    （R-25 ①「可切換各自縮放」）。實作者擇定的讀法（待主代理確認）。既有測試沒有覆蓋（舊的每格一律自動縮放）。"""
+    q1 = _q1(ws)
+    tok = _cut(q1, _settings(q1), ['P01', 'P02'])[0]
+    c = bw._CUT[tok]
+    covered = np.zeros(len(c['X']), dtype=bool)
+    for s, e in c['spans']:
+        covered[s:e] = True
+    raw = c['X'][covered, 0]
+    lo, hi = float(np.nanmin(raw)), float(np.nanmax(raw))
+    job = callback('_bw_convert')(1, tok, ['P01', 'P02'], ['mean', 'max', 'std', 'count'], 0)[0]
+    _wait_job(job)
+
+    def p01(stat, scale='same'):
+        grid = callback('_bw_poll')(1, stat, job, scale)[2]
+        return next(c.figure for c in _walk(grid) if hasattr(c, 'figure')).layout.yaxis
+
+    mean, top = p01('mean'), p01('max')
+    assert mean.range[0] <= lo < hi <= mean.range[1] and list(mean.range) == list(top.range)
+    assert mean.range[1] - mean.range[0] <= 1.2 * (hi - lo)
+    spread = p01('std')
+    assert spread.range[0] == 0 and hi - lo <= spread.range[1] <= 1.2 * (hi - lo)
+    assert p01('count').rangemode == 'tozero'
+    assert p01('mean', 'own').range is None  # 各自縮放：交給圖自己縮放
+    zoomed = callback('_bw_chart_scale')('own', 'mean', job)
+    assert next(c.figure for c in _walk(zoomed) if hasattr(c, 'figure')).layout.yaxis.range is None
+    page = {c.id: c for c in _walk(bw.layout()) if isinstance(getattr(c, 'id', None), str)}
+    assert page['bw-chart-scale'].value == 'same'
+
+
+def test_step6_split_is_fixed_before_gold_and_every_usable_batch_starts_as_gold(gold_ws):
+    """WHY（設計 §2.5、W3a §4.8）：分割點要在確認合格基準之前就定好、只看取樣時間——先排除再分，就能把不好看的批推到驗證之外；
+    第②關框選期間裡每一個可用批都先帶進來（畫面寫「依第②關框選的穩定期間帶入」，不再有「前 60% 預選」）；化驗值走勢圖要分得
+    出建模用、驗證用（分割點畫一條直線）與合格／排除兩種顏色、時間是當地時間（原本第⑥關顯示 UTC，差 8 小時）；在第②關框掉
+    驗證期一整天會少 2 批、分割點往前 1～2 批，說明要寫（AF2 留給 AF4）。既有測試沒有覆蓋（新畫面）。修正回合：建模用／驗證用
+    照取樣時間判、和 time_split 同一個口徑（F8）；前面幾關改了而清空第⑥關時要說（F13）。"""
+    lb = _lb()
+    q1 = gold_ws('第⑥關')
+    tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'])[0]
+    c = bw._CUT[tok]
+    sp = lb.time_split(c)
+    assert sp['split_time'] == pd.Timestamp(_local(SPLIT_DAY)).tz_localize(TZ).tz_convert('UTC').isoformat()
+    options, value, why, split_note, filter_note, note, msg = callback('_bw_gold_reset')(tok, q1)
+    assert value == [] and why == {} and note == '' and msg == ''
+    assert [o['value'] for o in options] == c['batch_ids'] and len(options) == sp['n_candidates'] == 59
+    assert _local(1) in options[0]['label'] and '建模用' in options[0]['label'] and '驗證用' in options[-1]['label']
+    text = _text(split_note)
+    assert '依第②關框選的穩定期間帶入' in text and _local(SPLIT_DAY) in text and '暫定' in text
+    assert f"{sp['n_train_side']} 批" in text and f"{sp['n_valid_side']} 批" in text and '最後 2 成' in text
+    # 修正回合 F5 X：建模用、驗證用各幾批不能寫反（只查兩個數字都有出現時，寫反也會過）
+    assert re.search(r'(\d+) 批是「建模用」', text).group(1) == str(sp['n_train_side'])
+    assert re.search(r'(\d+) 批是「驗證用」', text).group(1) == str(sp['n_valid_side'])
+    assert '一整天' in text and '2 批' in text and '往前 1～2 批' in text
+    assert '沒有規格上下限' in _text(filter_note) and '只用建模用的批' in _text(filter_note)
+    fig, draft = callback('_bw_gold_view')(tok, [], {})
+    gold = next(t for t in fig.data if t.name == '合格基準（Gold）')
+    assert len(gold.x) == 59 and all(str(x)[11:16] == '04:00' for x in gold.x) and str(gold.x[0])[:10] == _local(1)[:10]
+    assert not [t for t in fig.data if t.name == '排除' and len(t.x)]
+    line = [s for s in fig.layout.shapes if s.type == 'line']
+    assert len(line) == 1 and str(line[0].x0)[:16] == _local(SPLIT_DAY)
+    words = ' '.join(a.text for a in fig.layout.annotations)
+    assert '建模用' in words and '驗證用' in words and fig.layout.dragmode == 'select'
+    assert '合格基準（Gold）59 批' in _text(draft) and '建模用 48 批' in _text(draft) and '驗證用 11 批' in _text(draft)
+    fig2, draft2 = callback('_bw_gold_view')(tok, [_sid(10), _sid(55)], {_sid(10): 'manual', _sid(55): 'outlier'})
+    out = next(t for t in fig2.data if t.name == '排除')
+    assert len(out.x) == 2 and '化驗值明顯離群' in str(out.customdata) and '人工排除' in str(out.customdata)
+    assert '排除 2 批（建模用 1、驗證用 1）' in _text(draft2)
+    demo = bw.load_source('tep_tp', 'M0', 'Y')
+    dtok = bw.do_lab_cut(demo, bw.settings_defaults(demo), EMPTY, ['xmeas01'])
+    assert '示範資料不分時區' in _text(callback('_bw_gold_reset')(dtok, demo)[3])
+    assert callback('_bw_gold_reset')(None, q1)[1] == [] and '第④關' in _text(callback('_bw_gold_reset')(None, q1)[3])
+    # 修正回合 F13：改了第①～④關的設定或重新切批，第⑥關的排除清單、原因與確認依據都清空——要寫一句，不能默默清掉；之後再切
+    # 一次批時已經沒有東西可清，這句要留著（使用者通常切完批才回到這一關），直到在這一關做下一件事
+    cleared = callback('_bw_gold_reset')(None, q1, [_sid(10)], None, '', '')[6]
+    assert '已清除' in _text(cleared) and '請重新' in _text(cleared)
+    assert '已清除' in _text(callback('_bw_gold_reset')(tok, q1, [], {'cut': tok}, '', '')[6])  # 只有確認也算
+    assert '已清除' in _text(callback('_bw_gold_reset')(tok, q1, [], None, '化驗紀錄', '')[6])  # 只有確認依據也算
+    assert callback('_bw_gold_reset')(tok, q1, [], None, '', cleared)[6] is no_update
+    assert callback('_bw_gold_reset')(tok, q1, [], None, '', '已排除 2 批（框選）。')[6] == ''
+    done = callback('_bw_gold_notice_done')  # 重新確認了就收起這句（不然確認後還寫著「請重新排除並確認」）
+    assert done({'cut': tok}, cleared) == '' and done(None, cleared) is no_update and done({'cut': tok}, '已排除') is no_update
+    # 修正回合 F8：建模用／驗證用照取樣時間判，和 time_split 同一個口徑。化驗值進 PI 的時間（y_available_at）之後可能比取樣晚：
+    # 分割點前取樣、分割點後才進 PI 的批仍是建模用——照它判，兩邊就和 time_split 的清單對不上（建模批被當驗證批，或反過來
+    # 讓驗證批的化驗值進界限）
+    late = list(c['y_available_at'])
+    k = sp['n_train_side'] - 1  # 最後一批建模用
+    c['y_available_at'] = late[:k] + [(pd.Timestamp(sp['split_time']) + pd.Timedelta(hours=2)).isoformat()] + late[k + 1:]
+    try:
+        assert bw.gold_candidates(tok)['side'].count('train') == sp['n_train_side']
+    finally:
+        c['y_available_at'] = late
+
+
+def test_step6_value_filter_uses_the_spec_or_outlier_limits_from_batches_before_the_split_and_only_proposes(gold_ws,
+                                                                                                          monkeypatch):
+    """WHY（設計 §2.5、§4.2 第 2.5 列「先定分割點」；審查 A S7）：驗證批的化驗值流進篩選界限，驗證就不公正——把驗證批的化驗值
+    全部換成極端值、或整段水準平移（修正回合 F3），界限、建模用那邊被篩掉的批與資料檢查表建模用那幾列的離群旗標都不能變；
+    有規格上下限時只留規格內的批（只有一邊的規格就只看那一邊），沒有規格時
+    排除明顯離群的批（中位數 ± 5 倍 MAD，和資料檢查同一個界限，batch_avm/quality.py）；按了只是幫忙排除（加進排除清單、不刪掉
+    原本排除的），人確認後才算——篩選不得自己寫入確認結果。既有測試沒有覆蓋（新功能）。"""
+    from health_index.batch_avm import quality
+    import inspect
+    q1 = gold_ws('沒有規格')
+    tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'])[0]
+    value, why, msg, selected = _edit(monkeypatch, 'bw-gold-filter', tok, q1, excluded=[_sid(3)], why={_sid(3): 'manual'})
+    assert set(value) == {_sid(3), _sid(10), _sid(55)} and why == {_sid(3): 'manual', _sid(10): 'outlier', _sid(55): 'outlier'}
+    assert '只用建模用的批' in _text(msg) and '確認合格基準' in _text(msg) and not _red(msg)
+    assert 'bw-gold.data' not in _outputs('_bw_gold_edit')  # 篩選不會替人確認
+    bounds = bw.value_filter(tok, None)['bounds']
+    vals = [_gold_value(d) if d < SPLIT_DAY else 1e6 for d in range(GOLD_DAYS)]
+    q2 = gold_ws('驗證批換成極端值', vals)
+    tok2 = _cut(q2, _settings(q2), ['P01', 'P02', 'P03'])[0]
+    assert bw._CUT[tok2]['batch_ids'] == bw._CUT[tok]['batch_ids']  # 批與分割點都一樣（分割點不看化驗值）
+    extreme = bw.value_filter(tok2, None)
+    assert extreme['bounds'] == bounds
+    assert [s for s in extreme['excluded'] if s < _sid(SPLIT_DAY)] == [_sid(10)]
+    assert bw.data_check(tok2, ['mean'])['bounds'] == bounds  # 資料檢查的化驗值離群也一樣：驗證批的化驗值不影響界限
+    # 「沿用資料檢查的界限」：同一組化驗值時，和 batch_quality_view 的「化驗值界外」逐批相同
+    c = bw._CUT[tok]
+    flags = quality.batch_quality_view(c['X'], c['y'], c['spans'], c['x_columns'], stats=('mean',),
+                                       trim_frac=0.0)['per_batch']
+    med, thr = bw.y_outlier_bounds(c['y'])
+    assert [abs(v - med) > thr for v in c['y']] == [b['y_out_of_bounds'] for b in flags]
+    assert inspect.signature(quality.batch_quality_view).parameters['y_bound_k'].default == bw.Y_BOUND_K
+    assert bw.y_outlier_bounds(c['y'][:4]) is None  # 少於 5 批算不出界限（比照資料檢查，不假評）
+    # 修正回合 F3（程式審查必修）：中位數與 MAD 對少數極端值不敏感，上面「換成極端值」測不出資料檢查表的旗標有沒有用到驗證批。
+    # 改成水準平移：驗證批整段壓到 48.5、第 30 天（建模用）設 57.3——全部批一起算時中位數變 49.5、第 30 天超出界限；只用建模用
+    # 的批算時中位數 50、第 30 天在界限內。資料檢查表建模用那幾列的離群旗標、篩選建議的建模用批與界限都不能變
+    shifted = {}
+    for name, low in (('水準平移前', None), ('驗證批壓低', 48.5)):
+        vals = [57.3 if d == 30 else _gold_value(d) for d in range(GOLD_DAYS)]
+        vals = vals if low is None else [v if d < SPLIT_DAY else low for d, v in enumerate(vals)]
+        qs = gold_ws(name, vals)
+        toks = _cut(qs, _settings(qs), ['P01', 'P02', 'P03'])[0]
+        sides = bw.gold_candidates(toks)['side']
+        dq, vf = bw.data_check(toks, ['mean']), bw.value_filter(toks, None)
+        shifted[name] = dict(flags={r['time']: r['y_outlier'] for r, side in zip(dq['rows'], sides) if side == 'train'},
+                             proposed=[s for s in vf['excluded'] if s < _sid(SPLIT_DAY)], bounds=vf['bounds'],
+                             dq_bounds=dq['bounds'])
+        if low is not None:  # 前提：連驗證批一起算的界限會把第 30 天判成離群（這份資料分得出兩種算法）
+            med_all, thr_all = bw.y_outlier_bounds(bw._CUT[toks]['y'])
+            assert abs(57.3 - med_all) > thr_all
+    assert shifted['水準平移前'] == shifted['驗證批壓低']
+    assert shifted['驗證批壓低']['flags'][_local(30)] == '✓' and shifted['驗證批壓低']['proposed'] == [_sid(10)]
+    q3 = gold_ws('有規格', spec={'spec_low': 45.0, 'spec_high': 55.0})
+    tok3 = _cut(q3, _settings(q3), ['P01', 'P02', 'P03'])[0]
+    value3, why3, msg3, _s = _edit(monkeypatch, 'bw-gold-filter', tok3, q3)
+    assert set(value3) == {_sid(10), _sid(30), _sid(55)} and set(why3.values()) == {'spec'}
+    assert '規格 45～55' in _text(msg3)
+    assert '規格 45～55' in _text(callback('_bw_gold_reset')(tok3, q3)[4])
+    q4 = gold_ws('只有上限', spec={'spec_high': 55.0})
+    tok4 = _cut(q4, _settings(q4), ['P01', 'P02', 'P03'])[0]
+    assert set(_edit(monkeypatch, 'bw-gold-filter', tok4, q4)[0]) == {_sid(10), _sid(30)}  # 沒有下限：20 不算規格外
+
+
+def test_step6_box_selection_data_check_and_the_unstable_hint_only_exclude_what_the_analyst_asks(gold_ws, monkeypatch):
+    """WHY（設計 §2.5）：化驗值走勢圖上可以框選要排除的批（也能加回）；資料檢查照舊（製程特徵、批長、化驗值離群與卡值），但化驗值
+    離群的界限只用建模用的批算、製程特徵的基準也只用建模用的批；自動平穩檢查改成提示「以下 N 批曲線不平穩，要不要排除？」，
+    按了才排除——檢查本身不得改排除清單；有缺值、自動判斷不了平穩的批不能被說成「不平穩」。成功的訊息不放紅字（AF3 留給 AF4），
+    錯誤才紅。畫面不出現 DQI、golden、X*、量測這類字。既有測試沒有覆蓋（新畫面）。修正回合：化驗值卡值不跨過分割點（F1）；排除
+    清單看得到原因、沒有英文、藏起等於「全部排除」的全選（F10）；被判不平穩的太多時改說自動判斷不適用（F12）。"""
+    q1 = gold_ws('框選')
+    tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'])[0]
+    value, why, msg, selected = _edit(monkeypatch, 'bw-gold-box-out', tok, q1, selected=_box(_sid(5), _sid(6)))
+    assert value == [_sid(5), _sid(6)] and why == {_sid(5): 'box', _sid(6): 'box'} and selected is None
+    assert '已排除 2 批' in _text(msg) and not _red(msg)
+    back, why2, msg2, _s = _edit(monkeypatch, 'bw-gold-box-in', tok, q1, selected=_box(_sid(5)), excluded=value, why=why)
+    assert back == [_sid(6)] and why2 == {_sid(6): 'box'} and '已加回 1 批' in _text(msg2)
+    none, _w, msg3, _s = _edit(monkeypatch, 'bw-gold-box-out', tok, q1, selected=None, excluded=back, why=why2)
+    assert none is no_update and _red(msg3) and '先在圖上框選' in _text(msg3)
+    assert callback('_bw_gold_prune')([_sid(6)], {_sid(5): 'box', _sid(6): 'box'}) == {_sid(6): 'box'}
+    # 修正回合 F10：排除清單的每一批要看得到排除原因（原本只有在圖上滑過才看得到）；從清單直接勾進來的批當下就記成「人工排除」
+    labels = {o['value']: o['label'] for o in callback('_bw_gold_labels')(why, tok)}
+    assert labels[_sid(5)].endswith('（框選）') and labels[_sid(6)].endswith('（框選）') and '（' not in labels[_sid(7)]
+    assert callback('_bw_gold_prune')([_sid(6), _sid(7)], {_sid(6): 'box'}) == {_sid(6): 'box', _sid(7): 'manual'}
+    # 下拉內建的英文字（「1 selected」「Search」「Select All」…）都換成中文；「全選」在這裡等於「全部排除」，太容易誤按：Dash 4
+    # 沒有關掉它的參數，外層的樣式藏起那一排動作鈕（全部加回用右邊的 ×）
+    lay = bw.layout()
+    dd = next(c for c in _walk(lay) if getattr(c, 'id', None) == 'bw-gold-excluded')
+    assert set(dd.labels) == {'select_all', 'deselect_all', 'selected_count', 'search', 'clear_search', 'clear_selection',
+                              'no_options_found'}
+    assert not [t for t in dd.labels.values() if re.search('[A-Za-z]', t.replace('{num_selected}', ''))]
+    holder = next(c for c in _walk(lay) if getattr(c, 'children', None) is dd)
+    from pathlib import Path
+    css = (Path(bw.__file__).parent / 'assets' / 'workbench.css').read_text(encoding='utf-8')
+    assert holder.className == bw.NO_SELECT_ALL and f'.{bw.NO_SELECT_ALL} .dash-dropdown-actions{{display:none}}' in css
+    out, reviewed, hint, off = callback('_bw_dqi')(1, tok, ['mean', 'std'])
+    assert reviewed['cut'] == tok and reviewed['unstable'] == [_sid(21)] and list(reviewed['unjudged']) == [_sid(26)]
+    assert '以下 1 批曲線不平穩，要不要排除？' in _text(hint) and _local(21) in _text(hint) and off is False
+    assert '1 批有缺值' in _text(hint) and _local(26) in _text(hint)
+    assert {'bw-gold-excluded.value', 'bw-gold.data'}.isdisjoint(_outputs('_bw_dqi'))  # 檢查不會自己排除或確認
+    words = _text(out)
+    assert '只用建模用的批' in words and not any(w in words for w in ('DQI', 'golden', 'X*', '量測', 'Y 覆蓋'))
+    table = _table(out)
+    flagged = {r['time'] for r in table.data if r['y_outlier'] == '⚠'}
+    assert flagged == {_local(10), _local(55)}
+    assert {r['time']: r['side'] for r in table.data}[_local(SPLIT_DAY)] == '驗證用'
+    # 資料檢查的化驗值離群和「依化驗值篩選」同一個界限（只用建模用的批）；製程特徵的基準也只給建模用的批
+    seen = {}
+    real_view = bw.batch_quality_view
+    monkeypatch.setattr(bw, 'batch_quality_view', lambda *a, **k: seen.update(k) or real_view(*a, **k))
+    dq = bw.data_check(tok, ['mean'])
+    assert dq['bounds'] == bw.value_filter(tok, None)['bounds']
+    assert list(seen['golden_batches']) == list(range(SPLIT_DAY - 1))  # 第 1～48 天＝前 48 個候選
+    # 修正回合 F5 N：資料檢查要用第⑤關選的統計量、不修剪頭尾（W3a §10 風險 6：batch_quality_view 自己再算一次每批特徵，
+    # 統計量或修剪不同時，製程特徵異常看的特徵就和模型用的不同）
+    assert seen['stats'] == ('mean',) and seen['trim_frac'] == 0.0
+    value4, why4, msg4, _s = _edit(monkeypatch, 'bw-apply-auto', tok, q1, reviewed=reviewed)
+    assert value4 == [_sid(21)] and why4 == {_sid(21): 'unstable'} and not _red(msg4)
+    stale = _edit(monkeypatch, 'bw-apply-auto', tok, q1, reviewed={**reviewed, 'cut': -1})
+    assert stale[0] is no_update and _red(stale[2])
+    steady = callback('_bw_dqi')(1, _cut(q1, _settings(q1), ['P02', 'P03'])[0], ['mean'])
+    assert '沒有找到曲線不平穩的批' in _text(steady[2]) and steady[3] is True
+    # 修正回合 F12：示範資料每批只有 20 筆製程資料，自動平穩檢查把大部分批判成不平穩（tep_tp 205 批裡 175 批）；照舊提示一鍵排除，
+    # 按下去之後建模用的批不夠、確認被擋。判得出的批裡超過一半被判不平穩時，要寫自動判斷不適用、不給一鍵排除，表格也不寫
+    # 「不平穩」（同一個方法判的「平穩」一樣不可靠）
+    demo = bw.load_source('tep_tp', 'M0', 'Y')
+    dout, drev, dhint, doff = callback('_bw_dqi')(1, bw.do_lab_cut(demo, bw.settings_defaults(demo), EMPTY, ['xmeas01']),
+                                                  ['mean'])
+    assert len(drev['unstable']) > len(drev['suggested']) and drev['auto_applicable'] is False  # 前提：一半以上被判不平穩
+    assert '自動判斷不適用' in _text(dhint) and '要不要排除' not in _text(dhint) and doff is True
+    assert {r['steady'] for r in _table(dout).data} == {'不適用'}
+    assert reviewed['auto_applicable'] is True  # 上面那份（59 批裡 1 批不平穩）照舊提示
+    # 修正回合 F1（程式審查必修）：化驗值卡值在分割點切開算——第 47、48 天（建模用）化驗值相同、第 49 天（第一個驗證批）也相同時，
+    # 跨過分割點連成 3 批，會把建模用那兩批標成卡值；只改第 49 天的值，建模用的旗標就變了，等於驗證批的化驗值決定建模用哪些批
+    # （設計 §2.5）。建模用、驗證用各自連續 3 批相同照樣標（第 2～4 天、第 52～54 天）
+    from health_index.batch_avm import quality
+    import inspect
+    stuck = {}
+    for name, v49 in (('卡值同', 50.0), ('卡值異', 48.5)):
+        vals = [_gold_value(d) for d in range(GOLD_DAYS)]
+        for d, v in {2: 49.0, 3: 49.0, 4: 49.0, 47: 50.0, 48: 50.0, 49: v49, 52: 51.0, 53: 51.0, 54: 51.0}.items():
+            vals[d] = v
+        qs = gold_ws(name, vals)
+        rows_s = bw.data_check(_cut(qs, _settings(qs), ['P01', 'P02', 'P03'])[0], ['mean'])['rows']
+        stuck[name] = {r['time'] for r in rows_s if r['y_stuck'] == '⚠'}
+    assert stuck['卡值同'] == stuck['卡值異'] == {_local(d) for d in (2, 3, 4, 52, 53, 54)}
+    assert inspect.signature(quality.batch_quality_view).parameters['y_stuck_run'].default == bw.Y_STUCK_RUN
+
+
+def _confirm(monkeypatch, tok, excluded=(), why=None, note='化驗紀錄 2025-Q1 已核對', by='王小明', reviewed=None):
+    reviewed = callback('_bw_dqi')(1, tok, ['mean'])[1] if reviewed is None else reviewed
+    _press(monkeypatch, 'bw-confirm-quality')
+    return callback('_bw_gold_confirm')(1, tok, list(excluded), dict(why or {}), note, by, reviewed)
+
+
+def test_step6_confirmation_needs_basis_and_confirmer_and_reports_both_sides_and_every_manual_exclusion(gold_ws,
+                                                                                                        monkeypatch):
+    """WHY（設計 §2.5、W3a §4.8）：自動檢查不代替品質放行，確認依據與確認人都要填（缺一個就擋、紅字）；確認後要看得到 Gold N 批
+    怎麼分成建模用、驗證用（各自的時間、當地時間）；驗證期排除的批會讓驗證成績變好，一定要寫「驗證期人工排除 N 批（框選 a 批、
+    Gold b 批）」，a、b 就是 time_split 的兩份清單（框掉的那天不能寫 0）；和驗證批共用製程資料的建模批要標「未用於建模」；驗證批
+    全部來自建模資料沒出現過的段時要加註那句；批數太少要提醒。指紋要和 Gold 確認一起留著（AF6 比對看過成績後改過幾次設定）。
+    確認後再改排除、依據或重做資料檢查，確認就失效（不能拿舊的確認去建模）；確認人欄之後再變（例如頁首閒置清空、帶著清空）
+    不讓確認失效（修正回合 F4，主代理擇定）。既有測試沒有覆蓋（新功能）。"""
+    lb = _lb()
+    utc = _bo().to_utc_iso
+    q1 = gold_ws('確認', at={48: '03:50'})
+    boxes = {'modeling': [], 'excluded': [[utc(_local(53, '12:00'), TZ), utc(_local(54, '00:00'), TZ)]]}
+    tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'], boxes)[0]
+    c = bw._CUT[tok]
+    gold_out = [_sid(10), _sid(57), _sid(58)]  # 建模用 1 批、驗證用 2 批（框選 1、Gold 2：兩個數不同，寫反了才抓得到）
+    why = {_sid(10): 'outlier', _sid(57): 'box', _sid(58): 'manual'}
+    store, msg = _confirm(monkeypatch, tok, gold_out, why, note='')
+    assert store is no_update and _red(msg) and '確認依據' in _text(msg)
+    store, msg = _confirm(monkeypatch, tok, gold_out, why, by=' ')
+    assert store is no_update and _red(msg) and '確認人' in _text(msg)
+    _press(monkeypatch, 'bw-confirm-quality')
+    store, msg = callback('_bw_gold_confirm')(1, tok, gold_out, why, '依據', '王小明', None)
+    assert store is no_update and '檢查資料' in _text(msg)
+    # 修正回合 F5 D：要的是這次切批的資料檢查——別次切批的檢查結果（例如重新切批之前按的）不算
+    store, msg = _confirm(monkeypatch, tok, gold_out, why, reviewed={**callback('_bw_dqi')(1, tok, ['mean'])[1], 'cut': -1})
+    assert store is no_update and _red(msg) and '檢查資料' in _text(msg)
+    store, msg = _confirm(monkeypatch, tok, gold_out, why)
+    want = lb.time_split(c, gold=set(c['batch_ids']) - set(gold_out))
+    assert store['cut'] == tok and store['fingerprint'] == want['fingerprint'] == lb.time_split(c)['fingerprint']
+    assert store['split'] == want and store['by'] == '王小明' and store['basis'] == '化驗紀錄 2025-Q1 已核對'
+    assert store['excluded'] == why and set(store['gold']) == set(c['batch_ids']) - set(gold_out)
+    assert want['valid_side_box_excluded_ids'] == [_sid(54)] and want['valid_side_excluded_ids'] == [_sid(57), _sid(58)]
+    assert want['train_dropped_shared_ids'] == [_sid(47)]
+    text = _text(callback('_bw_gold_result')(store, tok))
+    n_gold = len(store['gold'])
+    assert f"Gold {n_gold} 批 → 建模用 {len(want['train_ids'])} 批" in text and f"驗證用 {len(want['valid_ids'])} 批" in text
+    assert f"{_local(1)} ～ {_local(46)}" in text and f"{_local(48, '03:50')} ～ {_local(59)}" in text
+    assert '驗證期人工排除 3 批（框選 1 批、Gold 2 批）' in text and _local(54) in text and _local(57) in text
+    assert '與驗證批共用製程資料，未用於建模' in text and _local(47) in text
+    assert '確認人 王小明' in text and '化驗紀錄 2025-Q1 已核對' in text
+    assert '這一段的操作條件在建模資料裡沒出現過' not in text  # 沒有框建模區間：整份資料一段，驗證批的段建模資料裡有
+    # 修正回合 F5 H：「與驗證批共用製程資料，未用於建模」要照確認時（帶 Gold）的分割算——Gold 排除了和第 47 天共用製程列的那一個
+    # 驗證批（第 48 天 03:50）時，第 47 天照常建模，畫面不能還說它沒用於建模
+    store_h = _confirm(monkeypatch, tok, [_sid(48, '03:50')], {_sid(48, '03:50'): 'manual'})[0]
+    assert store_h['split']['train_dropped_shared_ids'] == [] and _sid(47) in store_h['split']['train_ids']
+    assert '與驗證批共用製程資料' not in _text(callback('_bw_gold_result')(store_h, tok))
+    # 驗證批全部來自建模資料沒有的段（第②關框兩段，接在分割點上）→ 加註
+    two = {'modeling': [[utc('2025-01-01 00:00', TZ), utc(_local(SPLIT_DAY, '00:00'), TZ)],
+                        [utc(_local(SPLIT_DAY, '00:00'), TZ), utc('2025-03-03 00:00', TZ)]], 'excluded': []}
+    q2 = gold_ws('兩段')
+    tok2 = _cut(q2, _settings(q2), ['P01', 'P02', 'P03'], two)[0]
+    store2 = _confirm(monkeypatch, tok2)[0]
+    assert store2['split']['valid_only_intervals'] == [1]
+    text2 = _text(callback('_bw_gold_result')(store2, tok2))
+    assert '這一段的操作條件在建模資料裡沒出現過' in text2 and '建模區間 2' in text2
+    assert '驗證期人工排除 0 批（框選 0 批、Gold 0 批）' in text2  # 沒排除也要寫出來
+    ended = _text(callback('_bw_gold_result')(_confirm(monkeypatch, tok2, note='化驗紀錄已核對。')[0], tok2))
+    assert '確認依據：化驗紀錄已核對。' in ended and '。。' not in ended  # 依據自己以句號結尾時不重複（畫面走查發現）
+    assert not any(w in text2 for w in ('至少 20 批', '驗證批太少', '至少 50 批'))
+    # 只有一部分驗證批來自建模資料沒有的段：列出各段有沒有，但不加註「全部沒出現」那一句
+    part = {'modeling': [[utc('2025-01-01 00:00', TZ), utc(_local(52, '00:00'), TZ)],
+                         [utc(_local(52, '00:00'), TZ), utc('2025-03-03 00:00', TZ)]], 'excluded': []}
+    tok4 = _cut(q2, _settings(q2), ['P01', 'P02', 'P03'], part)[0]
+    text4 = _text(callback('_bw_gold_result')(_confirm(monkeypatch, tok4)[0], tok4))
+    assert '建模區間 1（建模資料裡有）、建模區間 2（建模資料裡沒有）' in text4
+    assert '這一段的操作條件在建模資料裡沒出現過' not in text4
+    few = {'modeling': [[utc('2025-01-01 00:00', TZ), utc('2025-01-22 00:00', TZ)]], 'excluded': []}  # 第 1～20 天：20 批
+    tok3 = _cut(q2, _settings(q2), ['P01', 'P02', 'P03'], few)[0]
+    text3 = _text(callback('_bw_gold_result')(_confirm(monkeypatch, tok3)[0], tok3))
+    assert '至少 20 批' in text3 and '驗證批太少' in text3 and '至少 50 批' in text3
+    assert '還沒確認合格基準' in _text(callback('_bw_gold_result')(None, tok))
+    # 守門：確認過才放行（確認的是別次切批就不算，由 test_batch_review_ui.py::test_navigation_uses_current_candidates_not_old_
+    # confirmation 守；修正回合 F9 拿掉這裡重複的一條）；確認後再改排除、依據或重做資料檢查，確認一律清掉
+    _press(monkeypatch, 'bw-next')
+    nav = callback('_bw_nav')
+    args = [q1, 'L1', ['P01'], tok, None, None, None, [], [], '', None, [], 'L1', 'A', 'P-1', None]
+    assert nav(1, 0, 0, 6, *args, None)[0] == 6 and '確認合格基準' in nav(1, 0, 0, 6, *args, None)[1]
+    assert nav(1, 0, 0, 6, *args, store) == (7, '')
+    for field in ('bw-gold-excluded', 'bw-review-note', 'bw-reviewed'):
+        assert _cleared_by(field).get('bw-gold', 'not cleared') is None, field
+    assert _cleared_by('bw-gold').get('bw-model', 'not cleared') is None
+    # 期望值改變（修正回合 F4，主代理擇定）：確認人欄照頁首的目前使用者帶入，閒置 30 分鐘時頁首清空、這一欄跟著清空；它若還在
+    # 失效鏈裡，已確認的合格基準與建好的模型會被一起清掉，畫面也不說原因。確認結果本身已記下確認人（確認當下仍必填，見上），
+    # 所以之後再改這一欄不讓確認失效：從頁首的目前使用者出發，沿著 callback 走得到確認人欄、走不到確認結果與模型
+    from frontend import workbench as wb
+    reach = _reachable(tuple(wb.CURRENT_USER))
+    assert ('bw-confirm-by', 'value') in reach and not {('bw-gold', 'data'), ('bw-model', 'data')} & reach
+    assert store['by'] == '王小明'  # 確認人記在確認結果裡（模型的設定也從這裡抄，見第⑦關的測試）
+
+
+def test_step7_model_is_built_only_from_confirmed_gold_batches_before_the_split(gold_ws, monkeypatch):
+    """WHY（設計 §2.5、§2.7：存下來的模型只用建模批建，Rule 7 擇一）：用全部 Gold（含驗證批）建模，之後驗證就是拿考過的題目
+    再考一次；和驗證批共用製程資料的建模批也不能進來；勾了筆數就真的是模型特徵（§0.2）。沒有在第⑥關確認、或確認的是別次切批、
+    或確認被改過時要白話擋下，不能默默用全部的批建模。簡易設定（固定時長切批）照舊呼叫，不受影響（既有 test_batch_onboarding）。
+    既有測試沒有覆蓋（舊的 fit_from_job 用第④關勾的全部批）。修正回合：建模批由伺服器重算、不信瀏覽器送回的分割（F2）；確認依據
+    或確認人被清空的確認結果不收（F5 C）；確認前的批數先扣掉和驗證批共用製程資料的批（F14）。"""
+    q1 = gold_ws('建模', at={SPLIT_DAY: '03:50'})  # 第一批驗證批提早 10 分鐘取樣：時窗和最後一批建模批共用 1 列
+    params = ['P01', 'P02', 'P03']
+    tok = _cut(q1, _settings(q1), params)[0]
+    c = bw._CUT[tok]
+    store = _confirm(monkeypatch, tok, [_sid(10)], {_sid(10): 'outlier'})[0]
+    assert store['split']['train_dropped_shared_ids'] == [_sid(SPLIT_DAY - 1)]
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, params, ['mean', 'count'], 0), 'done': True, 'error': None}
+    with pytest.raises(ValueError, match='第⑥關'):
+        bw.fit_from_job(job, tok, list(range(len(c['spans']))), stable_batches=[0, 1], qualified_batches=[0, 1],
+                        review_note='沒經過第⑥關')
+    with pytest.raises(ValueError, match='第⑥關'):
+        bw.fit_from_job(job, tok, [], gold={**store, 'cut': -1})
+    with pytest.raises(ValueError, match='第⑥關'):
+        bw.fit_from_job(job, tok, [], gold={**store, 'fingerprint': '0' * 64})
+    for blank in ({'basis': ''}, {'by': ' '}):  # 修正回合 F5 C：建模時也要再查確認依據與確認人（瀏覽器送回的確認結果可能被改過）
+        with pytest.raises(ValueError, match='第⑥關'):
+            bw.fit_from_job(job, tok, [], gold={**store, **blank})
+    model = bw.fit_from_job(job, tok, [], gold=store)
+    m, cols, gx, gy = bw._MODELS[model]
+    train = store['split']['train_ids']
+    rows = [c['batch_ids'].index(s) for s in train]
+    assert m.n_golden_ == len(train) == len(gy) and np.array_equal(gy, c['y'][rows])
+    assert _sid(SPLIT_DAY - 1) not in train and _sid(10) not in train and not set(store['split']['valid_ids']) & set(train)
+    assert gx.shape == (len(train), len(cols)) and {'P01__count', 'P02__count', 'P03__count'} <= set(cols)
+    # 修正回合 F2（程式審查必修）：伺服器從確認結果的 Gold 自己重算分割、不信瀏覽器送回來的 split——把驗證批塞進 train_ids 偽造
+    # 一份，建模用的批數與化驗值都不能變（否則改了瀏覽器裡存的確認結果，就能拿驗證批建模）
+    sp = store['split']
+    forged = {**store, 'split': {**sp, 'train_ids': sp['train_ids'] + sp['valid_ids']}}
+    m_forged, _cols_f, _gx_f, gy_forged = bw._MODELS[bw.fit_from_job(job, tok, [], gold=forged)]
+    assert m_forged.n_golden_ == len(train) and np.array_equal(gy_forged, gy)
+    # 修正回合 F14：確認前的批數就要算進「和驗證批共用製程資料」會拿掉的批，確認後建模用的批數才不會默默變少
+    draft = bw.gold_draft_text(tok, [_sid(10)])
+    assert f"實際建模用 {len(train)} 批" in draft and '共用製程資料' in draft
+    meta = bw._MODEL_META[model]
+    assert meta['gold']['by'] == '王小明' and meta['gold']['fingerprint'] == store['fingerprint']
+    assert meta['review_note'] == store['basis'] and bw.is_lab_model(model)
+    # 第⑦關的字是 AF5a 的範圍；這裡只看完成訊息的批數是真的建模用批數（修正回合 F7：原本寫「golden N 批」）
+    fitted, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store)
+    assert fitted in bw._MODELS and bw._MODELS[fitted][0].n_golden_ == len(train)
+    assert f"建模用 {len(train)} 批" in _text(message)
+    failed, why = callback('_bw_fit')(1, job, tok, [], [], [], '', None)
+    assert failed is None and '第⑥關' in _text(why)
