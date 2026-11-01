@@ -1026,8 +1026,8 @@ def normalize_lab(frame, spec, out):
             except ValueError:
                 codable = False
             hint = ('如果這是化驗系統或 PI 寫的狀態文字，可以把它加進這一欄的無效值代碼，系統就會把它當成無效的化驗。' if codable
-                    else '請在原檔把這類符號改成空白（沒有化驗）或數字；「<0.01」這類低於偵測極限的值，這一版請先改成空白，'
-                         '之後建模時再定怎麼處理。')
+                    else '請在原檔把這類符號改成空白（沒有化驗）或數字；「<0.01」這類低於偵測極限的值也改成空白，'
+                         '那一筆就當成沒有化驗：那天如果沒有別筆化驗可以當例行，那一批就不用。')  # 使用者 2026-11-01 定案（很少出現，照建議）
             raise ValueError(f'{col}（化驗值欄）含非數值，請修正原檔列 {rows[bad[:5]].tolist()}。（第一個是「{first}」；{hint}）')
         by_machine, suspect = {}, set()
         for g in groups:

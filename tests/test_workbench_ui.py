@@ -53,6 +53,13 @@ def test_configuration_edits_invalidate_the_right_downstream_results():
     assert "bw-score-token" in cleared_after("bw-tstart")
     assert "bw-model" not in cleared_after("bw-tstart")
     assert {"bw-q1", "bw-cut-token", "bw-job", "bw-reviewed", "bw-model", "bw-score-token"} <= cleared_after("bw-dataset")
+    # 期望值改變（AF3，設計 §2.1、§2.2）：第①關多了機台與化驗項目、第②關的切批設定與框選的區間都會改變切出的批，改了就要
+    # 清掉切批結果與之後的每一關；線別、產品別、料號別只是名稱、不篩資料，改了不能重切。
+    for field in ("bw-machine-radio", "bw-item"):
+        assert "bw-q1" in cleared_after(field) and "bw-model" in cleared_after(field)
+    for field in ("bw-intervals", "bw-cadence", "bw-extent", "bw-window", "bw-delay", "bw-tol", "bw-perparam"):
+        assert {"bw-cut-token", "bw-job", "bw-model", "bw-score-token"} <= cleared_after(field), field
+    assert not cleared_after("bw-line") and not cleared_after("bw-product") and not cleared_after("bw-part")
 
 
 def test_unavailable_quality_and_g3_only_alarm_are_actionable():

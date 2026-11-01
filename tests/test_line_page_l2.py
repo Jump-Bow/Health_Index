@@ -25,7 +25,7 @@ import pytest
 from dash import dcc, html, no_update
 from dash.development.base_component import Component
 
-from frontend import demo_app as ui, fleet, replay_workspace as rw, workbench as wb
+from frontend import demo_app as ui, batch_wizard as bw, fleet, replay_workspace as rw, workbench as wb
 from health_index.deploy import demo
 from health_index.deploy.events import IncidentStore
 
@@ -131,6 +131,8 @@ _OUTS = {"_open_line": ("screen", "fleet-line", "bundle-store"),
          # L4 步驟條：rv-process、dm-model 各兩次＝選項與值同一次送出（Dash 4 的下拉選單在選項還沒到時會把值清掉）
          "_open_step": ("screen", "dm-action", "rv-process", "rv-process", "dm-model", "dm-model", "wiz-proc",
                         "wstep"),
+         # AF3：資料管理「建品質模型（用化驗值）」→ 批次精靈第①關；bw-dataset 兩次＝選項與值同一次送出
+         "_bw_open_from_data": ("screen", "bw-dataset", "bw-dataset", "bw-step"),
          "_sync_url": _SYNC_OUT}
 
 
@@ -154,7 +156,7 @@ class _Browser:
 
     def _trigger(self, target, value=1):
         fake = SimpleNamespace(triggered_id=target, triggered=[{"value": value}])
-        for mod in (ui, fleet, rw):
+        for mod in (ui, fleet, rw, bw):
             self.mp.setattr(mod, "ctx", fake)
 
     def sync(self, target):
@@ -243,6 +245,11 @@ class _Browser:
 
     def step(self, pid, step):
         self.click(ui._open_step, {"type": "ui-step", "pid": pid, "step": step}, ([1],))
+
+    def quality_wizard(self, snapshot_id):
+        opener = next(c["callback"].__wrapped__ for c in ui.app.callback_map.values()
+                      if c.get("callback") and c["callback"].__name__ == "_bw_open_from_data")
+        self.click(opener, "dm-build-quality", (1, snapshot_id))
 
 
 @pytest.fixture
@@ -335,6 +342,8 @@ _CASES = [
     ("evt-clear", "?line=A&tab=events", None, lambda b: b.evt_clear(), "?page=events"),
     ("settings-resume", "?page=settings", {"mode": "new"}, lambda b: b.route("settings-resume"), "?page=wizard"),
     ("nav-data", "?line=A", None, lambda b: b.route("nav-data"), "?page=data"),
+    # 期望值改變（AF3）：資料管理新增「建品質模型（用化驗值）」，會換到批次精靈；照本表的規矩加一例
+    ("dm-build-quality", "?page=data", None, lambda b: b.quality_wizard("a" * 32), "?page=batchwiz"),
 ]
 
 # 寫導覽 Store（screen／fleet-line／evt-product／hist-proc）的 callback → 它在 _CASES 的例子。之後任何批次新增這種 callback
@@ -353,6 +362,7 @@ _NAV_WRITERS = {
     # L4 步驟條；「去啟用」（step=activate）留在本頁只捲畫面、不導覽，所以不在 _CASES（tests/test_line_page_l4.py 鎖住它不換頁）
     "_open_step": ("ui-step-check", "ui-step-candidate", "ui-step-validate", "ui-step-build"),
     "_batch_finish": (),  # 要先建批次模型，不放進 _CASES（規格 §0.1 D6）；走同一個「畫面→網址」分支，T-U7 鎖住沒有迴圈
+    "_bw_open_from_data": ("dm-build-quality",),  # AF3：資料管理 → 批次精靈第①關
     "_sync_url": (),      # 被測者本身
 }
 

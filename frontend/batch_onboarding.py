@@ -15,6 +15,15 @@ except ImportError:
 
 _PROPOSALS = {}
 _SOURCES = ('tep_fleet', 'tep', 'tep_tp')
+# AF3 起精靈的快取有上限（設計 §2.11），簡易設定共用同一份，準備好的結果也可能被擠掉。精靈的「找不到」訊息指的是精靈
+# 的第幾關，這一頁沒有那些關，改指回這一頁的按鈕。
+_WIZARD_MISSING = (bw.CUT_MISSING, bw.JOB_MISSING, bw.MODEL_MISSING, bw.SCORE_MISSING)
+_RELEASED = '找不到剛才{what}（可能同時開了太多份分析、較早的已被釋放，或程式重新啟動過）。請{again}。'
+
+
+def _released(what, demo):
+    again = '再按一次「用示範資料體驗訓練」' if demo else '重新按「準備基準與時間預覽」'
+    return _RELEASED.format(what=what, again=again)
 
 
 def prepare(name, machine, minutes):
@@ -46,6 +55,7 @@ def prepare(name, machine, minutes):
             raise ValueError('同產品資料不足以保留較晚批次，請改用進階設定或補充歷史資料。')
         test_start = c['timestamps'].iloc[c['spans'][split][0]].isoformat()
         test_end = end
+        bw._CUT.pop(cut, None)  # 第一次切只用來找分割點；快取有上限，不讓它白占一格（AF3 修正回合 F14）
         cut = bw.do_cut(name, machine, first['timestamp'].iloc[0].isoformat(), test_start, int(minutes))
         scope = '同段較晚資料（不代表換線回歸驗證）'
     else:
@@ -120,7 +130,7 @@ def layout():
                       html.Ul([
                           html.Li('只想了解操作：按「用示範資料體驗訓練」，系統完成示範計算，再由你查看與保存結果。'),
                           html.Li('使用預設計算方式：留在簡易設定，選資料與批長，看時間曲線後確認基準。'),
-                          html.Li('只採用部分合格批次，或想調整參數與統計特徵：改用「逐步設定批次品質模型」（原九步流程）。兩種方式使用同一條批次訓練管線。'),
+                          html.Li('只採用部分合格批次，或想調整參數與統計特徵：改用「逐步設定批次品質模型」（原九步流程）。兩種方式建模的算法相同，但切批不同：這裡按固定分鐘數切批，逐步設定按例行化驗切批。'),
                       ]),
                       html.P('切換設定方式不會自動帶入另一種方式尚未保存的設定。'),
                       html.P('若要更換製程監控使用的模型，請到「監控設定」選原製程並按「重建基準」。批次報告目前不能直接轉成連續監控模型。'),
@@ -206,13 +216,16 @@ def register(app, folder):
             return proposal, result, no_update, archive.report_view(archive.make_report(model, score, '本次批次歷史分析')), \
                 '計算完成。請往下查看結果，再保存分析。', hide, show, no_update, no_update
         except Exception as e:
+            if isinstance(e, bw.CacheMiss) or str(e) in _WIZARD_MISSING:
+                e = _released('準備的基準', t == 'bq-demo')
             return no_update, None, no_update, '', f'尚未完成：{e}', no_update, hide, no_update, no_update
 
     @app.callback(Output('bq-param', 'options'), Output('bq-param', 'value'), Input('bq-proposal', 'data'))
     def _bq_params(tok):
-        if tok not in _PROPOSALS:
+        cut = bw._CUT.get(_PROPOSALS[tok]['cut']) if tok in _PROPOSALS else None  # 一次拿：查完再拿之間可能被擠掉
+        if cut is None:  # 被擠掉時「建立模型並驗證」會寫原因
             return [], None
-        cols = bw._CUT[_PROPOSALS[tok]['cut']]['x_columns']
+        cols = cut['x_columns']
         return [{'label': p, 'value': p} for p in cols], cols[0]
 
     @app.callback(Output('bq-curve', 'figure'), Input('bq-proposal', 'data'), Input('bq-param', 'value'))
@@ -220,7 +233,10 @@ def register(app, folder):
         if tok not in _PROPOSALS or not param:
             return go.Figure()
         p = _PROPOSALS[tok]
-        return bw.quality_timeline_figure(p['cut'], param, 5, p['batches'], [], [])
+        try:
+            return bw.quality_timeline_figure(p['cut'], param, 5, p['batches'], [], [])
+        except bw.CacheMiss:  # 被擠掉時「建立模型並驗證」會寫原因
+            return go.Figure()
 
     @app.callback(Output('screen', 'data', allow_duplicate=True), Output('batch-saved-id', 'data'),
                   Output('bq-save-message', 'children'), Output('bw-finish-message', 'children'),
@@ -235,6 +251,8 @@ def register(app, folder):
         quick = ctx.triggered_id == 'bq-save'
         if not quick and step != 9:
             return (no_update,) * 4
+        if not quick and bw.is_lab_model(model):  # AF3：第⑧關這一版不能驗證以化驗切批建的模型，所以不能保存（AF6 改）
+            return no_update, no_update, no_update, bw.LAB_SAVE_TEXT
         try:
             if quick:
                 if not result or result['settings'] != [name, machine, minutes]:
@@ -248,6 +266,8 @@ def register(app, folder):
             saved = archive.save_analysis(folder, model, score, title)
             return 'analysis', saved, '', ''
         except Exception as e:
+            if quick and result and (result['model'] not in bw._MODELS or result['score'] not in bw._SCORES):
+                return no_update, no_update, '保存未完成：' + _released('的計算結果', result.get('demo')), no_update
             msg = f'保存未完成：{e}。結果仍保留在此頁，可修正後重試。'
             return no_update, no_update, msg if quick else no_update, no_update if quick else msg
 
@@ -281,13 +301,16 @@ def register(app, folder):
             return '', f'無法開啟分析：{e}'
 
 
-_ADVANCED_STATES = [(id, 'value') for id in ('bw-dataset', 'bw-params', 'bw-stats', 'bw-trim', 'bw-batchmin',
-                      'bw-start', 'bw-end', 'bw-tstart', 'bw-tend', 'bw-batches', 'bw-stable', 'bw-qualified', 'bw-review-note')]
+# 精靈第⑨關那一支讀的元件（AF3：第①關的「起訖」與第④關的「每批分鐘數」拿掉了，只讀還留在畫面上的；設計 §2.0）。
+_ADVANCED_STATES = [(id, 'value') for id in ('bw-dataset', 'bw-params', 'bw-stats', 'bw-trim', 'bw-tstart', 'bw-tend',
+                                             'bw-batches', 'bw-stable', 'bw-qualified', 'bw-review-note')]
 _ADVANCED_STATES.append(('bw-machine', 'data'))
 
 
 def advanced_snapshot(values):
-    name, params, stats, trim, minutes, start, end, ts, te, selected, stable, qualified, note, machine = values
+    """精靈畫面目前的設定（要和模型記的一致才保存）。AF3 起精靈只以化驗切批，第⑨關那一支遇到這種模型已先白話擋下
+    （bw.LAB_SAVE_TEXT）；畫面上已沒有「每批分鐘數」與「起訖」，其他模型比對不上就照舊擋下。AF6 改成比對配方。"""
+    name, params, stats, trim, ts, te, selected, stable, qualified, note, machine = values
     return dict(version=1, dataset=name, machine=machine, params=params, stats=stats, trim_pct=float(trim or 0),
-                batch_minutes=int(minutes), source_window=[start or None, end or None], test_start=ts or None,
-                test_end=te or None, selected=selected, stable=stable, qualified=qualified, review_note=(note or '').strip())
+                test_start=ts or None, test_end=te or None, selected=selected, stable=stable, qualified=qualified,
+                review_note=(note or '').strip())

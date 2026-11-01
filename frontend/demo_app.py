@@ -1013,7 +1013,7 @@ def _built_results(clicks, bundle):
               prevent_initial_call=True)
 def _enter_wizard(_new, _cta, _first=None, snapshot_id=None):
     """進精靈：btn-new＝全新製程（可命名/選源）；build-cta＝為既有製程建模/更換（資料源鎖定）；
-    dm-build-first（2026-10 P1-7）＝資料管理「用這份資料建第一個基準」：全新製程、第①關預先選好這份資料版本（第 1 個機台，
+    dm-build-first（2026-10 P1-7）＝資料管理「建連續監控的第一個基準（只看製程參數）」（AF3 前叫「用這份資料建第一個基準」）：全新製程、第①關預先選好這份資料版本（第 1 個機台，
     有多個機台時可在下拉選單改選）。"""
     t = ctx.triggered_id
     if not ctx.triggered or not ctx.triggered[0].get("value"):
@@ -1132,7 +1132,7 @@ def _wiz_bind(wp, created=None, triggered=None):
     這條製程新增版本（不另開同名產線）。資料源只改 disabled、不重設值（重設會觸發重新載入、清掉已選的基準段）。
 
     P1-7：資料源一律顯示標題（自家資料不印內部名稱）；資料來源選擇（示範／資料管理的資料版本）只在全新製程時出現，
-    從資料管理「用這份資料建第一個基準」進來時預先選「資料管理的資料版本」。
+    從資料管理「建連續監控的第一個基準（只看製程參數）」進來時預先選「資料管理的資料版本」。
 
     畫面流程定稿 G3（§4.2 收回後；第 1 輪驗證者）：建模失敗、產線被收回時 wiz-created 變成只記嘗試次數（沒有
     process_id）。這不是「剛進精靈」：只解除鎖定、顯示命名欄；資料源與資料來源都不重設（重設成同一個值，Dash 照樣連鎖

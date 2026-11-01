@@ -22,10 +22,20 @@ def _prep(machine="A", batch_minutes=10):
 
 def test_guard_next_blocks_missing_prereq():
     # WHY：缺前置就放行＝空模型精靈（UX 稽核 blocker 的結構性解）
+    # 期望值改變（AF3，設計 §2.0～§2.3）：第①關合併「選資料、選機台」並加線別、產品別、料號別（之後當模型名稱），所以第①關
+    # 要「載入了」而且「三個標籤都填了」才放行；第②關（新的整段資料總覽）要切批設定算得出批；第④關切出 0 批可用的批也不放行
+    # （第⑤關的轉換會在 0 批上出英文錯誤）。意圖不變：缺前置就停在原關並說明。
     step, msg = bw.guard_next(1, {"loaded": False})
     assert step == 1 and "載入" in msg
     step, msg = bw.guard_next(1, {"loaded": True})
+    assert step == 1 and "線別" in msg
+    step, msg = bw.guard_next(1, {"loaded": True, "labels": True})
     assert step == 2 and msg == ""
+    step, msg = bw.guard_next(2, {"overview": False})
+    assert step == 2 and "第②關" in msg
+    step, msg = bw.guard_next(4, {"cut": True, "cut_batches": False})
+    assert step == 4 and "0 個可用的批" in msg  # 修正回合 F15：字改成「0 個可用的批」（原本「0 批可用的批」），意圖不變
+    assert bw.guard_next(4, {"cut": True, "cut_batches": True}) == (5, "")
     step, msg = bw.guard_next(5, {"converted": False})
     assert step == 5 and "轉換" in msg
     step, msg = bw.guard_next(9, {})
@@ -135,6 +145,147 @@ def test_overlay_figure_has_band_and_traces():
     fig = bw.overlay_figure(tok, c["x_columns"][0], 5.0)
     # 批 trace + band(2) + 中位（band 以 fill 兩線呈現）
     assert len(fig.data) == len(c["spans"]) + 3
+
+
+def _callback(name):
+    from frontend.demo_app import app
+    return next(c['callback'].__wrapped__ for c in app.callback_map.values()
+                if c.get('callback') and c['callback'].__name__ == name)
+
+
+def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(monkeypatch):
+    """WHY（設計 §2.11，審查 A S15、審查 B S20；主代理 2026-11-01 擇定 e）：精靈的快取原本不設上限，10 條線、長資料時記憶體
+    會一直長；改成最近最少用的先擠掉，含整段資料的切批結果與評分少留（4 份），轉換計算與模型多留（20 份），模型的設定跟著
+    模型一起擠掉。被擠掉的 token 和「還沒切批」分不出來，訊息要兩種情況都說得通，不能只寫「請先完成切批」、不能丟例外或出
+    KeyError 的英文；輪詢已釋放的轉換計算要停下來說明，不能一直顯示「計算中」。自家資料由 workspace_datasets 自己的快取管，
+    精靈不另外多抓一份。既有測試沒有覆蓋（舊程式的快取是不設上限的 dict）。"""
+    from health_index.adapters import registry
+    cuts = []
+    for i in range(6):
+        cuts.append(next(bw._token))
+        bw._CUT[cuts[-1]] = {"i": i}
+    assert cuts[0] not in bw._CUT and cuts[1] not in bw._CUT and all(t in bw._CUT for t in cuts[2:])
+    bw._CUT[cuts[2]]  # 用過的移到最新
+    keep = next(bw._token)
+    bw._CUT[keep] = {"i": 6}
+    assert cuts[2] in bw._CUT and cuts[3] not in bw._CUT
+    with pytest.raises(bw.CacheMiss) as e:
+        bw._CUT[cuts[0]]
+    assert str(e.value) == ('找不到這份切批結果：可能還沒切批，或同時開了太多份分析、較早的已被釋放。'
+                            '請回第④關重新切批。') == bw.CUT_MISSING
+    gone = cuts[0]
+    _fig, detail, _auto = _callback('_bw_review_preview')(gone, 'a', 0, 0, [0], [], None)
+    assert detail == bw.CUT_MISSING
+    assert _callback('_eligibility')(gone, [0], [], []) == bw.CUT_MISSING
+    from types import SimpleNamespace
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-apply-time', triggered=[{'value': 1}]))
+    assert _callback('_bw_apply_review')(0, 1, 0, gone, [0], None, '2026-01-01', '2026-01-02', [], '')[2] == bw.CUT_MISSING
+    # 修正回合 F7：第⑤關以後按「下一步」時切批已被擠掉，要直接說找不到切批結果（原本寫「請分別確認穩態、品質合格…」，
+    # 畫面上還留著舊的可納入批數）
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
+    for step in (5, 6):
+        assert _callback('_bw_nav')(1, 0, 0, step, {'name': 'x'}, 'A', ['a'], gone, None, None, None, [0, 1], [0, 1],
+                                    'reviewed', {'cut': gone}, [0, 1], 'L1', 'A', 'P-1', {'ok': True}) == (step, bw.CUT_MISSING)
+    jobs = []
+    for i in range(21):
+        jobs.append(next(bw._token))
+        bw._JOBS[jobs[-1]] = {"progress": 100, "done": True, "error": None}
+    assert jobs[0] not in bw._JOBS and jobs[1] in bw._JOBS
+    message, stop, _charts = _callback('_bw_poll')(1, 'mean', jobs[0])
+    assert message == bw.JOB_MISSING and stop is True
+    with pytest.raises(ValueError, match='轉換') as e:
+        bw.fit_from_job(jobs[0], keep, [0, 1])
+    assert str(e.value) == bw.JOB_MISSING
+    models = []
+    for i in range(20):
+        models.append(next(bw._token))
+        bw._MODELS[models[-1]] = ("m", [], None, None)
+        bw._MODEL_META[models[-1]] = {"transform": {"batch_minutes": 10}}
+    bw._MODEL_META[models[0]]  # 讀過最早那個模型的設定（例如第⑧關查它是不是以化驗切批建的）
+    models.append(next(bw._token))
+    bw._MODELS[models[-1]] = ("m", [], None, None)
+    bw._MODEL_META[models[-1]] = {"transform": {"batch_minutes": 10}}
+    assert models[0] not in bw._MODELS and models[0] not in bw._MODEL_META  # 模型被擠掉時，它的設定一起拿掉
+    assert all(m in bw._MODELS and m in bw._MODEL_META for m in models[1:])  # 還在的模型，設定都還在
+    with pytest.raises(bw.CacheMiss) as e:
+        bw._MODELS[models[0]]
+    assert str(e.value) == bw.MODEL_MISSING
+    scores = []
+    for i in range(5):
+        scores.append(next(bw._token))
+        bw._SCORES[scores[-1]] = {"batches": []}
+    assert scores[0] not in bw._SCORES and all(t in bw._SCORES for t in scores[1:])
+    calls = []
+    monkeypatch.setattr(registry, 'build', lambda name, **kw: calls.append(name) or ("ds", "gt"))
+    before = dict(bw._DS)
+    assert bw.load_dataset('ws-' + 'a' * 32 + '-m1') == ("ds", "gt")
+    assert dict(bw._DS) == before and calls == ['ws-' + 'a' * 32 + '-m1']
+
+
+class _GoneBetweenCheckAndUse(dict):
+    """「in」說在、真的去拿時已被別的分頁擠掉：快取先查後取時，兩步之間可能被擠掉（設計 §2.11）。"""
+
+    def __init__(self, missing):
+        super().__init__()
+        self.missing = missing
+
+    def __contains__(self, key):
+        return True
+
+    def get(self, key, default=None):
+        return default
+
+    def __getitem__(self, key):
+        raise bw.CacheMiss(self.missing)
+
+
+def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkeypatch):
+    """WHY（修正回合 F14）：快取有上限之後，別的分頁可能在「查在不在」和「拿出來」之間把它擠掉；先 in 再 [] 的寫法會丟出沒人
+    接的例外，畫面只會停住、什麼都不說。每個用到快取的第④～⑨關畫面 callback 都要不丟例外、寫白話（或照舊留空）。"""
+    for name, missing in (('_CUT', bw.CUT_MISSING), ('_SCORES', bw.SCORE_MISSING), ('_MODELS', bw.MODEL_MISSING),
+                          ('_MODEL_META', bw.MODEL_MISSING)):
+        monkeypatch.setattr(bw, name, _GoneBetweenCheckAndUse(missing))
+    opts = _callback('_bw_review_options')(5, [0], 0)
+    assert opts[0] == [] and opts[1] == []
+    assert _callback('_bw_review_controls')(5, [0], ['a'])[0] == []
+    _fig, detail, _auto = _callback('_bw_review_preview')(5, 'a', 0, 0, [0], [], None)
+    assert detail == bw.CUT_MISSING
+    assert _callback('_eligibility')(5, [0], [], []) == bw.CUT_MISSING
+    assert not _callback('_bw_overlay')('a', 0, 5).data
+    panel = _callback('_bw_panels')(9, 7, 8)
+    assert panel[-3] is True  # 找不到評分：「保存分析並完成」不能按
+    assert _callback('_inspection_choices')(8) == ([], None)
+    from types import SimpleNamespace
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-inspect', triggered=[{'value': 0}]))
+    assert _callback('_bw_detail')(None, 0, 8) == ''
+    assert _callback('_test_start')(7)[1] == bw.MODEL_MISSING
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-apply-time', triggered=[{'value': 1}]))
+    assert _callback('_bw_apply_review')(0, 1, 0, 5, [0], None, '2026-01-01', '2026-01-02', [], '')[2] == bw.CUT_MISSING
+
+
+def test_tokens_from_a_restarted_program_do_not_reuse_old_numbers(tmp_path):
+    """WHY（2026-11-01）：快取的編號存在瀏覽器裡（dcc.Store），程式重開後模組快取是空的，開著的舊分頁還拿著舊編號。
+    編號每次都從 1 數時，重開後新做的分析會拿到和舊分頁相同的編號，舊分頁再按就讀到別份分析的切批或模型，而且不會有
+    任何提示——設計 §2.11 要的是找不到時白話說明、不能拿錯資料（快取擠掉時編號不會重用，只有重開會撞）。兩次各自啟動的
+    程式發的第一個編號要不同；編號也要小於 2**53：瀏覽器把數字當成 JavaScript 的 Number，超過就不準。"""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    import health_index
+    # 子程序 import 和這個測試程序同一份程式（變異測試時是複本），不照測試檔的位置找
+    root = Path(bw.__file__).resolve().parents[1]
+    src = Path(health_index.__file__).resolve().parents[1]
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(src), str(root)]), 'PYTHONDONTWRITEBYTECODE': '1',
+           'HEALTH_INDEX_DATA_DIR': str(tmp_path / 'data'), 'HEALTH_INDEX_MODELS_DIR': str(tmp_path / 'models')}
+    firsts = []
+    for _ in range(2):  # 兩次各自啟動，等於程式重開一次
+        r = subprocess.run([sys.executable, '-c', 'import frontend.batch_wizard as bw; print(next(bw._token))'],
+                           cwd=str(root), env=env, capture_output=True, text=True, timeout=120)  # 卡住時不拖住全套
+        assert r.returncode == 0, r.stderr
+        firsts.append(int(r.stdout.split()[-1]))
+    assert firsts[0] != firsts[1]
+    assert all(0 < t < 2**53 for t in firsts)
 
 
 def test_demo_app_layout_builds_with_batch_wizard():

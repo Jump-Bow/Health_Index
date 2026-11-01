@@ -94,29 +94,77 @@ def callback(name):
 
 
 def test_ninth_step_saves_before_returning_and_failure_keeps_results(monkeypatch, tmp_path):
+    """期望值改變（AF3，設計 §2.0、§4.2 第 2.0 列；主代理 2026-11-01 擇定 (1)）：原本用簡易設定的模型配上精靈第①～④關的元件值，
+    走精靈第⑨關那一支保存。AF3 起精靈第①～④關改成以化驗切批，舊的「起訖」「每批分鐘數」元件拿掉了，而第⑧關這一版不能驗證
+    以化驗切批建的模型（AF6 改成自動用依時間最後 2 成驗證），所以「精靈第⑨關也能保存」移到 AF6 測。這裡改測三件事：
+    (a) 兩邊共用的 _batch_finish 在元件拿掉之後，簡易設定那一支照舊真的存得進去、回到歷史分析；
+    (b) 保存失敗時不換頁、結果還在、訊息白話（原本鎖的是同一件事，改走簡易設定那一支）；
+    (c) 精靈第⑨關那一支遇到以化驗切批建的模型白話擋下、不丟例外、不存。
+    （「_batch_finish 用到的元件全都還在畫面上」由既有的 tests/test_workbench_ui.py::
+    test_initial_layout_has_the_machine_selector_required_by_callbacks 鎖：它查每個 callback 的 Input／State 都在畫面上。）"""
     from types import SimpleNamespace
     from dash import no_update
     model, score = quick.run_demo()
-    snapshot = archive.current_snapshot(model, score)
-    values = [snapshot[k] for k in ('dataset', 'params', 'stats', 'trim_pct', 'batch_minutes')]
-    values += snapshot['source_window']
-    values += [snapshot[k] for k in ('test_start', 'test_end', 'selected', 'stable', 'qualified', 'review_note', 'machine')]
-    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bw-next'))
     panel = callback('_bw_panels')(9, model, score)
     assert panel[-3] is False and panel[-2] == '保存分析並完成'
     assert callback('_bw_panels')(9, model, None)[-3] is True
     original_save = archive.save_analysis
     monkeypatch.setattr(archive, 'save_analysis', lambda folder, *args: original_save(tmp_path, *args))
-    args = [0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, model, score, '九步完成', *values]
     finish = callback('_batch_finish')
-    result = finish(*args)
-    assert result[0] == 'analysis'  # Offline output must return to its own reports, not the monitored assets.
-    assert archive.read_report(tmp_path, result[1])['title'] == '九步完成'
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bq-save'))
+    result = dict(model=model, score=score, settings=['tep_fleet', 'A', 20], demo=True, confirmed=[], note='')
+    wizard_values = [None] * len(quick._ADVANCED_STATES)
+    args = [1, 0, result, '簡易完成', 'tep_fleet', 'A', 20, [], '', 1, None, None, '', *wizard_values]
+    saved = finish(*args)
+    assert saved[0] == 'analysis'  # Offline output must return to its own reports, not the monitored assets.
+    assert archive.read_report(tmp_path, saved[1])['title'] == '簡易完成'
     monkeypatch.setattr(archive, 'save_analysis', lambda *a: (_ for _ in ()).throw(OSError('disk full')))
     failed = finish(*args)
     assert failed[0] is no_update and failed[1] is no_update
-    assert 'disk full' in failed[3] and '重試' in failed[3]
+    assert 'disk full' in failed[2] and '重試' in failed[2]
     assert score in bw._SCORES
+    q1 = bw.load_source('tep_tp', 'M0', 'Y')
+    tok = bw.do_lab_cut(q1, bw.settings_defaults(q1), {'modeling': [], 'excluded': []}, ['xmeas01', 'xmeas02'])
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, ['xmeas01', 'xmeas02'], ['mean'], 0), 'done': True, 'error': None}
+    golden = list(range(10))
+    lab_model = bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden, review_note='示範')
+    monkeypatch.setattr(archive, 'save_analysis', lambda *a: (_ for _ in ()).throw(AssertionError('不得保存')))
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bw-next'))
+    refused = finish(0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, lab_model, score, '九步', *wizard_values)
+    assert refused[:3] == (no_update,) * 3 and refused[3] == bw.LAB_SAVE_TEXT
+    assert '之後的版本會改成自動用依時間最後 2 成的批驗證' in bw.LAB_SAVE_TEXT
+
+
+def test_quick_setup_released_results_point_back_to_its_own_buttons(monkeypatch, tmp_path):
+    """WHY（AF3）：AF3 起精靈的快取有上限（設計 §2.11），簡易設定共用同一份快取，同時開了太多份分析時，它準備好的切批、
+    轉換、模型也會被擠掉。快取的白話訊息是寫給精靈的（「請回第④關重新切批」「請回第⑤關…」「請回第⑦關…」），簡易設定
+    畫面沒有這些關，照字面做不到；保存時原本那句「結果仍保留在此頁」在結果被擠掉時也不對。簡易設定要指回自己的按鈕；
+    參數下拉與曲線也不得因此丟例外（丟了畫面只會停住，沒有任何說明）。"""
+    from types import SimpleNamespace
+    from dash import no_update
+    act, finish = callback('_bq_action'), callback('_batch_finish')
+    wizard_steps = ('第④關', '第⑤關', '第⑦關', '第⑧關')
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bq-run'))
+    for cache, key in ((bw._CUT, 'cut'), (bw._JOBS, 'job')):
+        tok = quick.prepare('tep_fleet', 'A', 20)
+        cache.pop(quick._PROPOSALS[tok][key])  # 模擬被擠掉
+        msg = act(0, 0, 1, 'tep_fleet', 'A', 20, tok, ['stable', 'quality'], 'reviewed')[4]
+        assert '準備基準與時間預覽' in msg and not any(s in msg for s in wizard_steps)
+    tok = quick.prepare('tep_fleet', 'A', 20)
+    bw._CUT.pop(quick._PROPOSALS[tok]['cut'])
+    assert callback('_bq_params')(tok) == ([], None)
+    assert not callback('_bq_curve')(tok, 'xmeas01').data
+    model, score = quick.run_demo()
+    bw._MODELS.pop(model)
+    original_save = archive.save_analysis
+    monkeypatch.setattr(archive, 'save_analysis', lambda folder, *args: original_save(tmp_path, *args))
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bq-save'))
+    result = dict(model=model, score=score, settings=['tep_fleet', 'A', 20], demo=True, confirmed=[], note='')
+    saved = finish(1, 0, result, '簡易完成', 'tep_fleet', 'A', 20, [], '', 1, None, None, '',
+                   *[None] * len(quick._ADVANCED_STATES))
+    assert saved[0] is no_update and '用示範資料體驗訓練' in saved[2]
+    assert '仍保留' not in saved[2] and not any(s in saved[2] for s in wizard_steps)
 
 
 def test_corrupt_file_does_not_hide_other_saved_analyses(tmp_path):
@@ -144,9 +192,12 @@ def test_single_campaign_holdout_splits_at_whole_batch_boundary(monkeypatch):
     ds, truth = bw.load_dataset('tep_fleet')
     frame = ds.frame.loc[(ds.frame['machine_id'] == 'A') & truth.golden_mask].copy()
     monkeypatch.setattr(bw, '_DS', {'tep_fleet': (SimpleNamespace(frame=frame, x_columns=ds.x_columns), truth)})
+    before = set(bw._CUT)
     tok = quick.prepare('tep_fleet', 'A', 60)
     p = quick._PROPOSALS[tok]
     assert '同段' in p['scope']
+    # AF3 修正回合 F14：同段保留較晚批次時會切兩次，第一次那份沒人用；快取有上限（4 份）之後，它白占一格會把別的分析擠掉
+    assert set(bw._CUT) - before == {p['cut']}
     baseline = bw._CUT[p['cut']]
     assert len(baseline['spans']) == 6
     assert baseline['timestamps'].max().isoformat() < p['test_start']

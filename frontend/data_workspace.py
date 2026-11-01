@@ -56,6 +56,16 @@ def _table(id, columns, **kwargs):
                                 for state in ('active', 'selected')], **kwargs)
 
 
+# ---------- 2026-11 AF3：「② 查看已保存的資料」的兩顆建模按鈕（設計 §2.1 審查 B N2）----------
+BUILD_FIRST_LABEL = '建連續監控的第一個基準（只看製程參數）'
+BUILD_QUALITY_LABEL = '建品質模型（用化驗值）'
+BUILD_QUALITY_NO_LAB = ('這份資料版本沒有化驗值，不能建品質模型；要用化驗值，請用原檔重新匯入，並在「化驗值欄位」選化驗值欄'
+                        '（會成為新的資料版本，舊的不變）。')
+# 原檔時間寫了時差時匯入可以不選時區，但例行時刻要照當地時鐘判斷；精靈第①關不能選這種版本（AF3 第三輪：鈕若能按，
+# 進精靈後值會被換成別份資料）
+BUILD_QUALITY_NO_ZONE = ('這份資料版本沒有記錄時區，判斷不出每天幾點取樣，不能建品質模型；請用原檔重新保存，並選「原始時間的時區」'
+                         '（會成為新的資料版本，舊的不變）。')
+
 # ---------- 2026-10 P0-11：時區下拉（使用者裁決 Q6）與逐參數無效值宣告（Q1）----------
 DEFAULT_CODES_TEXT = '-9999、-99999、99999'  # 預先帶入（不含 9999）；是否套用由匯入者決定，可逐參數刪改
 ORANGE = '#c2410c'  # 與驗證畫面 warn 同一個橘色
@@ -766,13 +776,21 @@ def layout():
             html.Div(id='dm-snapshot-info'),
             # 2026-10 P1-7（監控設計 §5.3）：還沒有模型的新產線，直接用這份資料走建模精靈（預先選好這份資料版本）
             # P1-M4 收尾：還沒選資料版本時按鈕停用並明講（原本按了沒反應）；選了才能按（build_first_state）
-            html.Div([html.Button('用這份資料建第一個基準', id='dm-build-first', n_clicks=0, className='pg-button',
+            # 2026-11 AF3（設計 §2.1 審查 B N2）：兩顆按鈕寫清楚用途——連續監控只看製程參數；品質模型用化驗值
+            html.Div([html.Button(BUILD_FIRST_LABEL, id='dm-build-first', n_clicks=0, className='pg-button',
                                   disabled=True),
                       html.Span('請先選擇資料版本（上方「選擇資料版本」）。', id='dm-build-first-hint',
                                 className='pg-help', style={'marginLeft': '8px'}),
                       html.P('還沒有模型的新產線，用這份資料選一段正常期間建立第一個模型。已經有模型的產線，請用'
                              '「用原模型檢查」或「建立候選」。自家資料沒有標準答案：建好的模型會存成待啟用，抓不抓得到偏移'
                              '目前無法驗證。', className='pg-help')], style={'margin': '6px 0'}),
+            html.Div([html.Button(BUILD_QUALITY_LABEL, id='dm-build-quality', n_clicks=0, className='pg-button',
+                                  disabled=True),
+                      html.Span('請先選擇資料版本（上方「選擇資料版本」）。', id='dm-build-quality-hint',
+                                className='pg-help', style={'marginLeft': '8px'}),
+                      html.P('用這份資料的化驗值與製程參數建品質預測模型：每一筆例行化驗值配它之前一段製程資料當一批。'
+                             '按了會到「訓練批次品質模型 · 逐步設定」第①關，並選好這份資料版本。', className='pg-help')],
+                     style={'margin': '6px 0'}),
             _field('要看的參數', _select('dm-curve-param', placeholder='選擇曲線')),
             html.P('曲線依資料時間顯示；長序列僅圖形降採樣，評分使用全部資料。', className='pg-help'),
             dcc.Graph(id='dm-curve', figure=go.Figure(), responsive=True, config={'displaylogo': False}),
@@ -1349,9 +1367,26 @@ def register(app, *, data_dir, registry_path, models_dir):
     @app.callback(Output('dm-build-first', 'disabled'), Output('dm-build-first-hint', 'children'),
                   Input('dm-snapshot', 'value'))
     def build_first_state(snapshot_id):
-        """「用這份資料建第一個基準」只在選了資料版本時可以按（P1-M4 收尾：沒選時按了沒反應，使用者以為壞了）。"""
+        """「建連續監控的第一個基準」只在選了資料版本時可以按（P1-M4 收尾：沒選時按了沒反應，使用者以為壞了）。"""
         if not snapshot_id:
             return True, '請先選擇資料版本（上方「選擇資料版本」）。'
+        return False, ''
+
+    @app.callback(Output('dm-build-quality', 'disabled'), Output('dm-build-quality-hint', 'children'),
+                  Input('dm-snapshot', 'value'))
+    def build_quality_state(snapshot_id):
+        """「建品質模型（用化驗值）」只在選了有化驗值的資料版本時可以按（AF3；只讀資料版本的紀錄，不讀整份資料）。"""
+        if not snapshot_id:
+            return True, '請先選擇資料版本（上方「選擇資料版本」）。'
+        try:
+            rec = next((r for r in store().snapshots() if r['id'] == snapshot_id), None)
+        except Exception as exc:  # 目錄讀不到：照實寫、不能按
+            return True, f'無法讀取這份資料版本：{exc}'
+        lab = ((rec or {}).get('summary') or {}).get('lab') or {}
+        if not any(d.get('samples') for d in lab.values()):
+            return True, BUILD_QUALITY_NO_LAB
+        if not ((rec or {}).get('mapping') or {}).get('timezone'):  # 和精靈第①關同一個條件（batch_wizard.source_options）
+            return True, BUILD_QUALITY_NO_ZONE
         return False, ''
 
     @app.callback(Output('dm-curve', 'figure'), Input('dm-snapshot', 'value'), Input('dm-curve-param', 'value'))

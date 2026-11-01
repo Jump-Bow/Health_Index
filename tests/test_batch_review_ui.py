@@ -103,10 +103,12 @@ def test_auto_apply_does_not_release_quality_and_manual_release_requires_evidenc
 
 
 def test_navigation_uses_current_candidates_not_old_confirmation(review_cut, monkeypatch):
+    # 期望值改變（AF3）：_bw_nav 多讀線別、產品別、料號別與第②關的切批試算（守門第①、②關），參數多 4 個、接在最後；
+    # 意圖不變——第⑥關看的是目前的候選批，不是舊的確認。
     from types import SimpleNamespace
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next'))
     step, msg = callback('_bw_nav')(1, 0, 0, 6, {}, 'A', ['a'], review_cut,
-        None, None, None, [0, 1], [0, 1], 'reviewed', {'cut': review_cut}, [2])
+        None, None, None, [0, 1], [0, 1], 'reviewed', {'cut': review_cut}, [2], 'L1', 'A', 'P-1', {'ok': True})
     assert step == 6 and msg
 
 

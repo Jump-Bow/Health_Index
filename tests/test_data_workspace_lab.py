@@ -164,6 +164,12 @@ def test_lab_invalid_codes_blank_and_text_follow_the_declaration(tmp_path):
         text = str(e.value)
         assert f'「{symbol}」' in text and '改成空白' in text and '低於偵測極限' in text, text
         assert '加進這一欄的無效值代碼' not in text, text
+        # 使用者 2026-11-01 定案（低於偵測極限的值很少出現，照建議）：改成空白＝那一筆當成沒有化驗、那一批不拿來建模；
+        # 提示要講清楚改成空白的後果，不能再說「之後再定怎麼處理」（已經定了，照舊寫會讓人以為還要等）
+        assert '當成沒有化驗' in text and '再定' not in text, text
+        # 第三輪（兩位複驗者都提）：同一天例行時刻附近若還有別筆化驗（例如重量），那一筆會被當成例行、那一批照樣用；
+        # 提示不能說「那一批一定不用」
+        assert '別筆化驗可以當例行' in text and '建模時那一批不用' not in text, text
     assert len(w.snapshots()) == 1
 
 
