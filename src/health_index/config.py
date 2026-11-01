@@ -118,6 +118,20 @@ class Config:
     fwer_alpha: float = 0.05    # AC-6 族系錯誤率（FWER）目標水準；golden-A 誤報率須 ≤ 此值（B3）
     fwer_n_boot: int = 200      # L1/L2 窗級 p-value 的 golden bootstrap null 重抽次數（解析度 1/(B+1)）
 
+    # --- 以化驗切批（2026-10 AF2，施工圖 W3a；設計 §2.3、§2.11；全部暫定，畫面標「暫定」）---
+    lab_cadence_minutes: float = 1440.0   # 例行間隔的後備值（畫面預設改由 routine_overview 的建議帶入）
+    lab_extent: str = "fixed"             # 批的範圍：'fixed'＝化驗前固定 N 小時；'between'＝兩次例行化驗之間（使用者 2026-10-31 晚間）
+    lab_window_minutes: float = 1440.0    # 'fixed' 的每批長度。目前 default_rule 用例行間隔當批長（W3a §4.1），這個欄位由 AF3 決定怎麼用
+    lab_delay_minutes: float = 0.0        # 製程到取樣的延遲（可能 4～8 小時，未確認；預設 0）
+    lab_routine_tol_frac: float = 1 / 6   # 例行時刻 ± 例行間隔 × 這個比例內才可能是例行（24 h → ±4 h）
+    lab_phase_trailing_periods: int = 30  # 估例行時刻用前幾個時段
+    lab_phase_min_n: int = 5              # 少於這幾筆就改用最近的 lab_phase_recent_n 筆
+    lab_phase_recent_n: int = 10
+    lab_two_peak_ratio: float = 0.8       # 第二個常見時刻達最高的 8 成就提醒
+    lab_per_param_min: float = 0.9        # 每個參數至少幾成有效
+    lab_min_steady: float = 0.9           # 至少幾成在穩態
+    batch_valid_frac: float = 0.2         # 依時間最後幾成當驗證
+
 
 DEFAULT = Config()
 """預設組態單例；正式跑須以 TEP 掃描值覆寫並版本化。"""

@@ -20,6 +20,9 @@
   擠掉，加鎖供 Dash 多執行緒共用）；被擠掉的資料版本下次要用時重讀整個檔、算 sha256、解析，成本與檔案大小成正比。
   storage 檢查（``check``，幾乎每個頁面都會呼叫）不用這個快取：只在資料檔的大小或修改時間變了才重讀算 sha256，
   否則只看一次檔案資訊。
+- **2026-10 AF2（施工圖 W3a §5.2）**：快取一份（紀錄, 整份製程表, 整份化驗表或 None〔v1〕），由 ``_tables`` 讀檔與查快取，
+  ``_resolve`` 的輸入輸出不變；``lab_samples`` 給以化驗切批（``batch_avm/lab_source.py``）讀這台機台、這個化驗項目的化驗紀錄，
+  與 ``build`` 同一份快取、不另讀檔。方向只能是批次 → 共用：本模組不得 import 批次模組（隔離測試 T-W3a-25 鎖）。
 
 確定性、無 LLM（Rule 5）。不碰偵測器數學。
 """
@@ -51,7 +54,7 @@ _NAME = re.compile(r"^ws-([0-9a-f]{32})-m([1-9][0-9]*)$")
 STREAM_PREFIX = "st-"  # 2026-10 P1-M5（監控設計 §3.3、§5.1）：整條資料流，只供異常證據頁逐窗下鑽
 _STREAM_NAME = re.compile(r"^st-([0-9a-f]{32})$")
 _MODE_ZH = {"steady": "穩態", "transition": "換線過渡", "maintenance": "維修"}
-_CACHE: OrderedDict = OrderedDict()  # (DATA_DIR, 快照 id, 資料摘要) → (紀錄, 整份資料)；快照不可變所以安全
+_CACHE: OrderedDict = OrderedDict()  # (DATA_DIR, 快照 id, 資料摘要) → (紀錄, 整份製程表, 整份化驗表或 None〔v1〕)；快照不可變所以安全
 _CACHE_MAX = 4  # 每份是整個資料版本（全部機台）的 DataFrame：記憶體與份數成正比，所以不設大。實測（2026-10-09，本機）：
 #   CSV 上傳上限 10 MB 附近（43,200 列×22 參數）每份約 19 MB；被擠掉後重讀＋sha256＋解析約 0.26 秒、快取命中約 0.03 秒。
 #   XLSX 有壓縮，同樣 10 MB 可能多出數倍資料（未量測），所以不調大。同時在用的自家資料版本超過 4 份才會反覆重讀。
@@ -157,8 +160,9 @@ def _verified_bytes(name: str, root: Path, rec: dict, path: Path) -> bytes:
     return content
 
 
-def _resolve(name: str, root: Path | None = None) -> tuple[dict, str, pd.DataFrame]:
-    """(資料版本紀錄, 機台, 該機台的列)；找不到或摘要不符拋 WorkspaceDataUnavailable，名稱格式錯拋 KeyError。"""
+def _tables(name: str, root: Path | None = None) -> tuple[dict, str, pd.DataFrame, pd.DataFrame | None]:
+    """(紀錄, 機台, 整份製程表, 整份化驗表或 None〔v1〕)；快取（_CACHE）與 _resolve 共用（2026-10 AF2，W3a §5.2）。
+    找不到或摘要不符拋 WorkspaceDataUnavailable，名稱格式錯拋 KeyError（與 _resolve 原本相同）。"""
     parsed = parse_name(name)
     if parsed is None:
         raise KeyError(f"自家資料的資料集名稱格式不對：{name!r}（應為 ws-<資料版本代號>-m<機台序號>）")
@@ -176,21 +180,58 @@ def _resolve(name: str, root: Path | None = None) -> tuple[dict, str, pd.DataFra
         if hit is not None:
             _CACHE.move_to_end(key)
     if hit is not None:
-        frame = hit[1]
+        frame, lab = hit[1], hit[2]
     else:  # 讀檔、算摘要、解析不在鎖內（大檔不卡住其他執行緒）；兩個執行緒同時讀同一份時各讀一次，結果相同
-        from .data_workspace import snapshot_frame
+        from .data_workspace import snapshot_tables
         try:
             path = _data_path(name, root, rec)
         except OSError:
             raise _missing(name, root, rec.get("title"), "資料檔不見了。") from None
-        frame = snapshot_frame(rec, _verified_bytes(name, root, rec, path))
+        frame, lab = snapshot_tables(rec, _verified_bytes(name, root, rec, path))
         with _LOCK:
-            _CACHE[key] = (rec, frame)
+            _CACHE[key] = (rec, frame, lab)
             _CACHE.move_to_end(key)
             while len(_CACHE) > _CACHE_MAX:
                 _CACHE.popitem(last=False)
-    machine = machines[k - 1]
+    return rec, machines[k - 1], frame, lab
+
+
+def _resolve(name: str, root: Path | None = None) -> tuple[dict, str, pd.DataFrame]:
+    """(資料版本紀錄, 機台, 該機台的列)；找不到或摘要不符拋 WorkspaceDataUnavailable，名稱格式錯拋 KeyError。
+    （輸入輸出不變；2026-10 AF2 起讀檔與快取在 _tables。）"""
+    rec, machine, frame, _lab = _tables(name, root)
     return rec, machine, frame[frame["machine_id"] == machine].reset_index(drop=True)
+
+
+def lab_samples(name: str, item: str, *, include_invalid: bool = False) -> pd.DataFrame:
+    """自家資料線（ws-…）這台機台、這個化驗項目的化驗紀錄（2026-10 AF2；W1 §4.10、W3a §5.2）。唯讀、與 build 同一份快取。
+
+    欄同化驗表（item、machine_id、sample_time、value、status、source_file、source_row），依 sample_time、source_file、
+    source_row 排序；預設只回 valid（``include_invalid=True`` 連無效值代碼一起回）。回的是副本：呼叫端改了不影響快取。
+
+    Raises:
+        LabUnavailable: v1（化驗表功能之前存的）→ reason='legacy_version'；這份資料版本沒有宣告化驗值欄、或沒有這個
+            化驗項目 → reason='not_declared'（訊息列出有的化驗項目）。
+        WorkspaceDataUnavailable: 找不到資料版本或摘要不符（照 _resolve）。
+        KeyError: 名稱格式不對（照 _resolve）。
+    """
+    from .data_workspace import LabUnavailable, legacy_lab_text
+    rec, machine, _frame, lab = _tables(name)
+    if lab is None:
+        raise LabUnavailable(legacy_lab_text(rec), reason="legacy_version")
+    title = rec.get("title") or rec.get("id")
+    declared = (rec.get("summary") or {}).get("lab") or {}
+    if not declared:
+        raise LabUnavailable(f"這份資料版本「{title}」保存時沒有選化驗值欄位，沒有化驗值可以切批。要用化驗值，請到資料管理用原檔"
+                             "重新保存，並在「化驗值欄位」選化驗值欄（會成為新的資料版本，舊的不變）。", reason="not_declared")
+    if item not in declared:
+        raise LabUnavailable(f"這份資料版本「{title}」沒有化驗項目「{item}」；有的化驗項目：{'、'.join(declared)}。",
+                             reason="not_declared")
+    mask = (lab["item"] == item).to_numpy() & (lab["machine_id"] == machine).to_numpy()
+    if not include_invalid:
+        mask &= (lab["status"] == "valid").to_numpy()
+    out = lab[mask].sort_values(["sample_time", "source_file", "source_row"], kind="mergesort")
+    return out.reset_index(drop=True).copy()
 
 
 def clear_cache() -> None:
