@@ -1243,6 +1243,9 @@ def test_step7_uses_only_modeling_batches_and_validation_lab_values_change_nothi
     AF5a 修正回合 F4：驗證批的**製程資料**也一樣不能進來——原本只換化驗值，前處理改成看全部可用的批（含驗證批）時照樣綠。所以
     第二份資料另把驗證期的 P01 加 1000、P02 乘 −50，P03 只在分割點以前固定不變（驗證期照常變動；第一份整段不變）：前處理只看
     建模用的批，兩份都要把 P03 的平均、標準差當成幾乎不變去掉，其他輸出也都要相同。"""
+    # AF5b（設計 §2.6；主代理擇定的範圍：驗證批的化驗值與製程資料不得流進第⑦關的任何計算，包括 PCA、逐步迴歸、推薦）：系統另算的
+    # 三組（全部、PCA 代表參數、逐步迴歸，含每一輪重挑的巢狀成績與穩定度）、推薦與理由、「採用哪一組」的選項與預設、從推薦的那一組
+    # 建出來的模型，也要一模一樣
     seen = {}
     for name, changed in (('第⑦關', False), ('驗證批換掉', True)):
         vals = [_gold_value(d) for d in range(GOLD_DAYS)]
@@ -1260,9 +1263,18 @@ def test_step7_uses_only_modeling_batches_and_validation_lab_values_change_nothi
         assert st['relation']['n'] == len(train) == st['scores']['n_batches'] == len(gy)
         assert gy.tolist() == [float(c['y'][c['batch_ids'].index(s)]) for s in train]
         assert max(abs(v) for v in gy) < 1e3  # 沒有驗證批
+        polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))
+        group = polled['bw-sel-group.value']
+        assert group in {o['value'] for o in polled['bw-sel-group.options']}
+        adopted = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value, group)[0]
+        am, acols, agx, _agy = bw._MODELS[adopted]
+        assert acols == [col for col in cols if col in set(st['groups'][group]['features'])], (group, acols)
         seen[name] = dict(pre=st['pre'], relation=st['relation'], scores=st['scores'], text=(_text(rel), _text(sc)),
                           opts=opts, value=value, cols=cols, gx=gx.tolist(), gy=gy.tolist(),
-                          pred=np.asarray(m.ss_.predict(gx), dtype=float).tolist(), train=train)
+                          pred=np.asarray(m.ss_.predict(gx), dtype=float).tolist(), train=train,
+                          groups=st['groups'], recommend=st['recommend'], group=group,
+                          group_opts=polled['bw-sel-group.options'], from_opts=polled['bw-sel-from.options'],
+                          adopted=(acols, np.asarray(am.ss_.predict(agx), dtype=float).tolist()))
     assert seen['第⑦關'] == seen['驗證批換掉']
 
 
@@ -1348,6 +1360,202 @@ def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_t
     assert cleared.get('bw-sel-run') is False and cleared.get('bw-sel-rescore') is False and cleared.get('bw-sel-stat') is None
 
 
+def _p03_copies_p01(grid):
+    """P03 是 P01 換單位（2 × P01 ＋ 3）：P03 的平均、標準差和 P01 的相關都是 1，前處理要標「疑似重複」。"""
+    grid['P03'] = 2.0 * grid['P01'] + 3.0
+
+
+def test_step7_shows_four_groups_recommends_one_and_the_model_uses_the_adopted_group(gold_ws, monkeypatch):
+    """WHY（設計 §2.6：AF5b 起成績表四組並列——全部、PCA 代表參數、逐步迴歸、專家；推薦規則 K4；「從任一組出發」調整；疑似重複
+    標示、自動挑選只留欄序在前的；資料與存檔：評過的組、成績、推薦與理由、最後採用哪一組、專家改了哪些參數；交接 README §2.2a AF5b：
+    重新評分後保留上一組成績）：分析師要能看到系統各組和自己那一組用同一套依時間的考法考出來的成績、推薦哪一組與為什麼，選一組
+    建模；建出來的模型要正好是採用的那一組（不是勾選框裡剛好剩下的），模型的設定要記下採用哪一組、推薦什麼、專家從哪一組改了什麼
+    （AF6 寫進配方）。疑似重複的指標要看得出來、自動的組不用它，但專家可以加回。既有測試沒有覆蓋（新功能）。
+    實作者擇定（待主代理確認）：按「計算關係表與成績」後「採用哪一組建模」預設推薦的那一組；按「重新評分」後預設剛評的專家組（AF5b 修正
+    回合 F6：專家組不列入推薦、又有推薦的組時，預設推薦的那一組）；勾選框預設「全部」那一組（AF5a：從全部出發）。"""
+    q = gold_ws('四組', edit=_p03_copies_p01)
+    tok, job, store = _ready(monkeypatch, q)
+    stok, (prog, off, rel, sc, opts, value) = _select(monkeypatch, job, tok, store)
+    st = bw._SELECT[stok]
+    dup = st['pre']['duplicates']
+    assert set(dup) == {'P03__mean', 'P03__std'} and dup['P03__mean']['of'] == 'P01__mean', dup
+    groups = st['groups']
+    assert set(groups) == {'all', 'pca', 'stepwise', 'expert'} and groups['expert'] is None
+    assert groups['all']['features'] == [c for c in st['kept'] if c not in dup] == value  # 勾選框預設「全部」那一組
+    assert 'P03__mean' in [o['value'] for o in opts]                                     # 專家可以加回
+    label = next(o['label'] for o in opts if o['value'] == 'P03__mean')
+    # 期望值改變（AF5b 修正回合 F17）：勾選框與關係表不寫「疑似重複」（會讓人以為是點位接重複了），改寫「和…幾乎一樣」「幾乎一模一樣的
+    # 指標」；意圖不變——看得出是和哪一個幾乎一樣
+    assert '和P01 的平均' in label and '幾乎一樣' in label and '疑似重複' not in label, label
+    assert '幾乎一模一樣的指標' in _text(rel) and 'P01 的平均' in _text(rel) and '疑似重複' not in _text(rel)
+    # AF5b 修正回合 1b 第 1 點：那一句說自動的組「每一對只用「和」後面那個」，順序要真的是這樣——P03 是 P01 的複本（自動的組拿掉它，
+    # 見下面「全部」的指標），那一對寫成「P03 的平均和P01 的平均…」
+    assert 'P03 的平均和P01 的平均（主進料流量）' in _text(rel)
+    for g in ('pca', 'stepwise'):
+        assert not set(groups[g]['features']) & set(dup), g
+    rec = st['recommend']
+    assert rec['reason'] and set(rec['checks']) <= {'all', 'pca', 'stepwise'}
+    text = _text(sc)
+    assert '全部' in text and 'PCA 代表參數' in text and '逐步迴歸' in text and rec['reason'][:12] in text
+    polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))
+    choices = [o['value'] for o in polled['bw-sel-group.options']]
+    assert choices[0] == 'all' and 'pca' in choices and 'expert' not in choices         # 專家還沒評分：不能選
+    assert polled['bw-sel-group.value'] == (rec['group'] or 'all')
+    # AF5b 修正回合 1b 第 3 點：按「計算關係表與成績」後建模區那一句（FIT_AFTER_TABLE）要和實際的預設（default_group）一致：有推薦時是
+    # 推薦的那一組，沒有推薦時是「全部」。算完時「全部」一定有指標（前處理後第一個指標一定是代表），預設不會是空的
+    assert '（預設推薦的那一組；沒有推薦時是「全部」）' in bw.FIT_AFTER_TABLE
+    assert bw.default_group({**st, 'recommend': {**rec, 'group': None, 'kind': 'none'}}) == 'all'
+    # AF5b 修正回合 2 第 4 點：「採用哪一組建模」正上方那段固定說明也要一致（原本只寫「預設推薦的那一組」）
+    assert '按「計算關係表與成績」後預設推薦的那一組（沒有推薦時是「全部」），按「重新評分」後' in _text(bw.layout())
+    assert [o['value'] for o in polled['bw-sel-from.options']] == [g for g in ('all', 'pca', 'stepwise')
+                                                                   if groups[g]['features']]
+    # 從 PCA 那一組出發：勾選框換成 PCA 挑的指標，記下出發點；再加一個疑似重複的指標，重新評分
+    _press(monkeypatch, 'bw-sel-from-btn')
+    filled = _named('_bw_sel_from', callback('_bw_sel_from')(1, 'pca', stok))
+    assert filled['bw-sel-features.value'] == groups['pca']['features'] and filled['bw-sel-start.data'] == 'pca'
+    chosen = groups['pca']['features'] + ['P03__mean']
+    _press(monkeypatch, 'bw-sel-rescore')
+    s1 = callback('_bw_sel_start')(0, 1, job, tok, store, chosen, stok, 'pca')[0]
+    st1 = _wait_select(s1)
+    assert st1['groups']['expert']['features'] == [c for c in st['kept'] if c in set(chosen)]
+    for g in ('all', 'pca', 'stepwise'):
+        assert st1['groups'][g] == groups[g], g                                         # 系統的三組沿用、不重算
+    assert st1['relation'] == st['relation'] and st1.get('prev_expert') is None
+    assert 'expert' in st1['recommend']['checks'] or not st1['groups']['expert']['available']
+    after = _named('_bw_sel_poll', callback('_bw_sel_poll')(3, s1))
+    assert after['bw-sel-group.value'] == 'expert' and 'expert' in [o['value'] for o in after['bw-sel-group.options']]
+    assert after['bw-sel-features.value'] is no_update                                   # 重新評分不動勾選
+    # 再評一次（拿掉 PCA 挑的第一個、留著加回的 P03）：上一次的專家組成績保留，一起列出
+    first_pca = groups['pca']['features'][0]
+    second = [c for c in chosen if c != first_pca]
+    _press(monkeypatch, 'bw-sel-rescore')
+    s2 = callback('_bw_sel_start')(0, 1, job, tok, store, second, s1, 'pca')[0]
+    st2 = _wait_select(s2)
+    assert st2['prev_expert'] == st1['groups']['expert'] and '專家（上一次）' in _text(bw.scores_view(st2))
+    # 採用 PCA 那一組建模：模型用的正好是 PCA 挑的指標（勾選框是專家那一組，不影響）；設定記下採用哪一組、推薦、各組成績、專家改了什麼
+    fit = callback('_bw_fit')
+    model, msg = fit(1, job, tok, [], [], [], '', store, s2, second, 'pca')
+    assert model in bw._MODELS, _text(msg)
+    m, cols, _gx, _gy = bw._MODELS[model]
+    assert cols == [c for c in st['kept'] if c in set(groups['pca']['features'])]
+    fsel = bw._MODEL_META[model]['feature_select']
+    assert fsel['adopted'] == 'pca' and fsel['selected'] == cols and fsel['recommend'] == st2['recommend']
+    assert set(fsel['groups']) == {'all', 'pca', 'stepwise', 'expert'} and fsel['groups']['expert'] == st2['groups']['expert']
+    assert fsel['expert_changes'] == {'start': 'pca', 'added': ['P03__mean'], 'removed': [first_pca]}
+    dirty = callback('_bw_sel_dirty')
+    assert dirty(['P01__mean'], model) == ''  # 模型不是用勾選框那一組建的：改勾選不提示
+    # AF5b 修正回合 F8（畫面走查 v2 建議 1；batch_protocol §6：會讓人看錯）：建好模型後改選「採用哪一組建模」，模型不會跟著換——要說；
+    # 選回原組時提示消失。期望值改變（AF5b 修正回合 2 第 5 點，畫面複驗）：這條原本和勾選那條寫在同一處（勾選清單下面，離「採用哪一組
+    # 建模」約 240 像素，看選項時不一定注意到），改放在選項正下方自己的元件 bw-sel-group-dirty；勾選那條留在原處
+    seventh = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp7').children.children
+    at = next(i for i, c in enumerate(seventh) if any(getattr(k, 'id', None) == 'bw-sel-group' for k in _walk(c)))
+    assert getattr(seventh[at + 1], 'id', None) == 'bw-sel-group-dirty'  # 緊接在選項下面
+    from frontend.demo_app import app  # 只有一個輸出的 callback，callback_map 的鍵就是「元件.屬性」
+    hint = app.callback_map['bw-sel-group-dirty.children']
+    assert hint['callback'].__name__ == '_bw_sel_group_dirty'
+    assert app.callback_map['bw-sel-dirty.children']['callback'].__name__ == '_bw_sel_dirty'  # 勾選那條照舊在勾選清單下面
+    assert {'bw-sel-group', 'bw-model'} <= {i['id'] for i in hint['inputs']}  # 改選組、模型換了時都重算
+    group_hint = callback('_bw_sel_group_dirty')
+    moved = '目前的模型是用「PCA 代表參數（不看化驗值）」建的；改選組以後，要再按一次「建立模型」才會換。'
+    assert group_hint('all', model) == moved and group_hint('pca', model) == '' and group_hint('all', None) == ''
+    # 採用專家組：勾選要和評分的那一組相同；評分以後又改了勾選 → 白話擋下（同 AF5a）
+    model2, _msg = fit(1, job, tok, [], [], [], '', store, s2, second, 'expert')
+    assert bw._MODELS[model2][1] == st2['groups']['expert']['features']
+    assert bw._MODEL_META[model2]['feature_select']['adopted'] == 'expert'
+    extra = next(c for c in st['kept'] if c not in second)
+    # 勾選框那條提示照舊（F8）。期望值改變（AF5b 修正回合 2 第 5 點）：原本兩條串在同一個元件；現在各在自己的元件，各自出現、各自
+    # 消失，不互相蓋掉
+    assert dirty(second + [extra], model2) == bw.SELECT_MODEL_DIFF and dirty(second, model2) == ''
+    assert group_hint('pca', model2) == bw.SELECT_GROUP_DIFF.format(name='專家（你調的）') and group_hint('expert', model2) == ''
+    failed, why = fit(1, job, tok, [], [], [], '', store, s2, second + [extra], 'expert')
+    assert failed is None and '重新評分' in _text(why)
+    # 沒有挑出任何指標的組不能採用：白話擋下
+    empty = {**st2, 'groups': {**st2['groups'], 'stepwise': {**st2['groups']['stepwise'], 'features': [],
+                                                             'available': False, 'reason': '沒有挑出任何指標。'}}}
+    etok = next(bw._token)
+    bw._SELECT[etok] = empty
+    failed, why = fit(1, job, tok, [], [], [], '', store, etok, second, 'stepwise')
+    assert failed is None and '沒有' in _text(why) and 'KeyError' not in _text(why)
+    # 實作者擇定（待主代理確認；畫面走查找到的）：專家組從逐步迴歸挑的指標出發時，逐步迴歸挑的時候看過全部建模用批的化驗值，
+    # 固定那一組考出來的成績會偏樂觀（走查：逐步迴歸每一輪重挑 R² −0.37，同一組指標固定考 0.51，還被推薦）——照樣列出、照樣能
+    # 手動採用，但不列入推薦，畫面寫為什麼
+    _press(monkeypatch, 'bw-sel-rescore')
+    pressed3 = _named('_bw_sel_start', callback('_bw_sel_start')(0, 1, job, tok, store, second, s2, 'stepwise'))
+    s3 = pressed3['bw-select.data']
+    st3 = _wait_select(s3)
+    assert st3['expert_start'] == 'stepwise' and st3['groups']['expert']['available']  # 前提
+    assert st3['recommend']['skipped'] == ['expert'] and st3['recommend']['group'] != 'expert'
+    view3 = _text(bw.scores_view(st3))
+    assert bw.EXPERT_SKIPPED in view3 and '（不列入推薦）' in view3
+    assert 'expert' in [o['value'] for o in bw.group_options(st3)]  # 照樣能手動採用
+    # AF5b 修正回合 F11（畫面走查 v2 建議 4）：用同樣的勾選再評一次（這裡只換了出發點），「上一次」照留原來那組，不被一模一樣的這一次
+    # 擠掉
+    assert st3['groups']['expert']['features'] == st2['groups']['expert']['features']  # 前提：勾選相同
+    assert st3['prev_expert'] == st2['prev_expert'] == st1['groups']['expert']
+    # AF5b 修正回合 F6（畫面走查 v2 必修 1；主代理擇定，Rule 7）：系統說「不列入推薦」的這一組，「採用哪一組建模」不能預設勾它——排除
+    # 規則就是用來擋「挑的時候看過全部化驗值、成績偏樂觀」的組，預設勾它等於把擋下來的又送回去。有推薦的組時預設推薦的那一組，那一句
+    # 照舊寫「仍可以在…選它」
+    rec3 = st3['recommend']['group']
+    assert rec3 in ('all', 'pca', 'stepwise'), st3['recommend']  # 前提：這份資料有推薦的組
+    assert bw.default_group(st3) == rec3
+    assert _named('_bw_sel_poll', callback('_bw_sel_poll')(4, s3))['bw-sel-group.value'] == rec3
+    assert '「採用哪一組建模」預設選的是它' not in view3
+    # 跟著改的兩句（說明要照實）：建模區的下一步與「建立模型」上面的說明，不能再一律寫「重新評分後預設你剛評的那一組」
+    for words in (_text(pressed3['bw-fit-out.children']), _text(bw.layout())):
+        assert '它不列入推薦、又有推薦的組時，預設推薦的那一組' in words
+    # 沒有推薦的組時照舊預設專家組，那一句的句尾改說「目前選的就是它」
+    alone = {**st3, 'recommend': {**st3['recommend'], 'group': None, 'kind': 'none',
+                                  'reason': '每一組的指標數都超過建模用批數的一半，…'}}
+    assert bw.default_group(alone) == 'expert'
+    lone = _text(bw.scores_view(alone))
+    # 期望值改變（AF5b 修正回合 2 第 2 點）：這句只在算完時畫一次，使用者改選以後「目前」就不對了——寫「預設選的是它」
+    assert '「採用哪一組建模」預設選的是它（要用它建模，請先看清楚上面的原因）' in lone
+    assert '目前「採用哪一組建模」選的就是它' not in lone and '仍可以在「採用哪一組建模」選它' not in lone
+
+
+def test_step7_suggests_framing_each_run_separately_when_one_box_has_a_long_gap(gold_ws, monkeypatch):
+    """WHY（設計 §2.6「AF5b 擇定」第 3 點：第⑦關另加提示——只有一段，但建模用的批中間有相隔 7 天以上的空檔時（暫定），建議回第②關
+    把每一段運轉期分開框；第②關的框選說明加一句怎麼框）：判法把一段建模區間當成一種操作條件（前提，Rule 1）；中間停過機、只用排除
+    區間挖掉時前後仍算同一段，段與段的水準差會讓無關的參數也比較容易被判前後期同向。框了兩段以上、或空檔不到 7 天時不提示（提示太多
+    會被忽略）。既有測試沒有覆蓋（新提示）。"""
+    utc = _bo().to_utc_iso
+    q = gold_ws('長空檔')
+    # 排除 01-21 04:00～01-28 04:00：那天取樣的、時窗碰到的都不用 → 建模用的批 01-20 04:00 之後下一批是 01-29 04:00（相隔 9 天）
+    hole = {'modeling': [], 'excluded': [[utc('2025-01-21 04:00', TZ), utc('2025-01-28 04:00', TZ)]]}
+    tok, job, store = _ready(monkeypatch, q, boxes=hole)
+    stok, (_p, _o, rel, _s, _opts, _v) = _select(monkeypatch, job, tok, store)
+    gap = bw._SELECT[stok]['gap']
+    assert gap and gap['days'] == pytest.approx(9.0) and '相隔 9 天' in _text(rel), gap
+    assert '回第②關把每一段運轉期分開框' in _text(rel)
+    # AF5b 修正回合 F13（畫面走查 v2 建議 6）：第②關完全沒框時，空檔提示不寫「只有一段建模區間」（使用者其實沒框）；框了一段時照舊
+    assert '第②關沒有框建模區間（整份資料算一段），但建模用的批中間有相隔 9 天的空檔' in _text(rel)
+    assert '只有一段建模區間' not in _text(rel) and gap.get('framed') is False
+    one_box = {'modeling': [[utc('2025-01-01 00:00', TZ), utc('2025-03-02 00:00', TZ)]], 'excluded': hole['excluded']}
+    tok5, job5, store5 = _ready(monkeypatch, q, boxes=one_box)
+    framed = bw._long_gap(bw.select_inputs(job5, tok5, store5))
+    assert framed and framed['days'] == pytest.approx(9.0) and framed.get('framed') is True, framed
+    two = {'modeling': [[utc('2025-01-01 00:00', TZ), utc('2025-01-21 04:00', TZ)],
+                        [utc('2025-01-28 04:00', TZ), utc('2025-03-02 00:00', TZ)]], 'excluded': []}
+    tok2, job2, store2 = _ready(monkeypatch, q, boxes=two)
+    stok2, (_p, _o, rel2, _s, _opts, _v) = _select(monkeypatch, job2, tok2, store2)
+    assert bw._SELECT[stok2]['relation']['n_segments'] == 2 and bw._SELECT[stok2]['gap'] is None
+    # 剛好兩段也各半自扣（只驗接線；既有測試沒有覆蓋（AF5b 驗證者 v1 的變異 Y04 存活））
+    assert bw._SELECT[stok2]['relation']['within'] is True
+    assert '分開框' not in _text(rel2)
+    short = {'modeling': [], 'excluded': [[utc('2025-01-21 04:00', TZ), utc('2025-01-25 04:00', TZ)]]}  # 相隔 6 天
+    tok3, job3, store3 = _ready(monkeypatch, q, boxes=short)
+    stok3 = _select(monkeypatch, job3, tok3, store3)[0]
+    assert bw._SELECT[stok3]['gap'] is None  # 空檔 6 天：不提示
+    # 剛好相隔 7 天也要提示（「7 天以上」；既有測試沒有覆蓋（AF5b 驗證者 v1 的變異 X11 存活）：只有 9 天和 6 天，改成「超過 7 天才
+    # 提示」時照樣綠）。排除 01-21 04:00～01-26 04:00 → 01-20 04:00 之後下一批是 01-27 04:00
+    seven = {'modeling': [], 'excluded': [[utc('2025-01-21 04:00', TZ), utc('2025-01-26 04:00', TZ)]]}
+    tok4, job4, store4 = _ready(monkeypatch, q, boxes=seven)
+    edge = bw._long_gap(bw.select_inputs(job4, tok4, store4))
+    assert edge is not None and edge['days'] == pytest.approx(7.0), edge
+    page = _text(bw.layout())
+    assert '每一段建模區間請框操作條件相同的期間' in page and '只用排除區間挖掉停機時，前後仍算同一段' in page
+
+
 def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(gold_ws, monkeypatch):
     """WHY（設計 §2.6「成本」：背景計算、有進度，沿用第⑤關的背景執行緒＋輪詢；交接 README §2.2a「AF4 留給後面的批」的 AF5a 項：
     第⑦關其他的字——GPR、PLS、CV+ 不足那句的 golden、「請按下方「前往測試區間 →」」一起改白話）：5＋5 次建模與依月份分組在
@@ -1370,6 +1578,17 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     start = _named('_bw_sel_start', callback('_bw_sel_start')(1, 0, job, tok, store, [], None))
     stok = start['bw-select.data']
     assert start['bw-sel-poll.disabled'] is False and start['bw-sel-msg.children'] == ''
+    # 150 毫秒內連按兩下（AF5a 已知限制，交接 README §2.2a「之後」）：第二下送出時瀏覽器還沒拿到第一下的結果（bw-select 還是舊的，
+    # 這裡是 None），按鈕也還沒停用。伺服器要自己認得同一份資料（同一次轉換、切批、確認）的計算還在算，不開第二個（多算一次）；
+    # 而且 dash 對同一個 callback 只採用最新那次請求的結果、上一下的回應會被丟掉，所以這一下要接手那一次的計算（回同一個 token、
+    # 開輪詢、不寫紅字）——只寫紅字時，畫面停在舊的成績、紅字也不清（畫面走查實測）
+    _press(monkeypatch, 'bw-sel-run')
+    n_before = len(bw._SELECT)
+    twice = _named('_bw_sel_start', callback('_bw_sel_start')(1, 0, job, tok, store, [], None))
+    assert twice['bw-select.data'] == stok and len(bw._SELECT) == n_before  # 沒開第二個計算
+    assert twice['bw-sel-poll.disabled'] is False and twice['bw-sel-msg.children'] == ''
+    assert '計算中' in _text(twice['bw-sel-prog.children'])
+    _press(monkeypatch, 'bw-sel-run')
     assert '計算中' in _text(start['bw-sel-prog.children'])
     assert start['bw-sel-run.disabled'] is True and start['bw-sel-rescore.disabled'] is True
     assert start['bw-fit-out.children'] == bw.FIT_AFTER_TABLE  # 建模區寫下一步（F11）
@@ -1452,6 +1671,10 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     assert 2 <= len(tstore['split']['train_ids']) < 10  # 前提
     tsel, (_p, _o, _r, tsc, _opts, tvalue) = _select(monkeypatch, tjob, ttok, tstore)
     assert '才算得出成績' in _text(tsc)
+    # AF5a 留下的小字（交接 README §2.2a「之後」）：沒有成績時，建模區與頁尾的提示不能寫「看過成績後…」
+    tpoll = _named('_bw_sel_poll', callback('_bw_sel_poll')(4, tsel))
+    assert '看過成績後' not in _text(tpoll['bw-fit-out.children']) and '算不出成績' in _text(tpoll['bw-fit-out.children'])
+    assert '看過成績後' not in callback('_bw_panels')(7, None, None, tsel)[-1]
     tmodel, tmessage = callback('_bw_fit')(1, tjob, ttok, [], [], [], '', tstore, tsel, tvalue)
     thead = _outside_details(tmessage)
     assert tmodel in bw._MODELS and '上面的成績' not in thead and '算不出依時間的成績' in thead, thead
@@ -1469,60 +1692,211 @@ def test_step7_views_pick_each_sentence_from_the_numbers():
     AF5a 修正回合（畫面走查）：F10 批數不足、說明寫「下表只看全期的等級相關」時，表裡不能還列著前半、後半、扣段平均後與穩定，
     一致度與前 10 名重疊也不列；F12 k ≤ M 但表裡有標「是」的列時，要說這些在完全無關的資料上也常出現；前 10 名重疊旁寫純碰運氣
     會重疊幾個（10×10÷指標數：12 個指標時隨便排也約 8 個）。"""
+    # 期望值改變（AF5b，設計 §2.6「AF5b 擇定」，主代理經統計、現場 2 位獨立審查擇定）：整體結論改看「最穩定的那個指標」有沒有高過
+    # 完全無關時 19 次平移裡的最高值（T0）；個數 k、M、m 只當參考列出；「穩定」改叫「前後期同向」（同一個流程裡已有「穩定生產的
+    # 期間」「曲線平穩」與 AF5b 的「穩定度」）。兩段以上時前後半兩欄標「扣各段平均後」、正負號照段內寫、和全期相反時標出來（照全期寫
+    # 會把段內的負相關寫成正，report.md:445 記過這種錯）；結論句不誤導（沒有高過 T0 時一定接「這不代表參數都和品質無關」、表裡的
+    # 「是」寫「不能只憑這張表就當成和化驗值有關」、只框一段而判「有」時提醒先分開框）。意圖不變：句子照後端的數字換。
     row = {'column': 'P01__mean', 'n': 30, 'rho': 0.5, 'rho_first': 0.4, 'rho_second': 0.45, 'rho_demeaned': 0.3,
-           'stable': True}
-    rel = {'rows': [row], 'n': 30, 'n_first': 15, 'n_second': 15, 'n_segments': 2, 'available': True, 'k': 1,
-           'null': {'shifts': [1, 2], 'counts': [0, 0], 'max': 0, 'mean': 0.0}, 'exceeds_null': True,
+           'stable': True, 'strength': 0.3}
+    rel = {'rows': [row], 'n': 30, 'n_first': 15, 'n_second': 15, 'n_segments': 2, 'within': True, 'available': True,
+           'k': 1, 'null': {'shifts': [1, 2], 'counts': [0, 0], 'max': 0, 'mean': 0.0, 'strengths': [0.1, 0.25],
+                            't0': 0.25},
+           'exceeds_null': True, 't0': 0.25, 'max_strength': 0.3, 'strong': ['P01__mean'], 'beats_t0': True,
            'agreement': None, 'top_n': 1, 'top_overlap': 1, 'min_abs_rho': 0.2}
-    st = {'relation': rel, 'pre': {'kept': ['P01__mean'], 'dropped': {'P02__cv': 'nonfinite'}}, 'descriptions': {}}
-    yes = _text(bw.relation_view(st))
-    assert '可能和化驗值有關' in yes and '沒有任何參數' not in yes
-    # 期望值改變（AF5a 修正回合 F12）：表頭寫明「以指標計」（同一個參數的平均、標準差各算一個）
-    assert '穩定 1 個指標（完全無關時最多約 0 個、平均約 0.0 個）' in yes and 'P02 的變異係數' in yes
-    assert '常出現這麼多' not in yes  # 有超過 M 時不寫「不能當成有關」
-    no = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 0, 'exceeds_null': False,
-                                                    'rows': [{**row, 'stable': False}]}}))
-    assert '沒有任何參數比完全無關的資料更常被判穩定' in no and '可能和化驗值有關' not in no
-    assert '常出現這麼多' not in no  # 表裡沒有標「是」的列
-    # 判斷用 M 不用 m（設計 §2.6，審查 A 複驗 A2-S-null；AF5a 修正回合 F2）：段結構明顯時平均 m 會偏低，用 m 判會常把「沒有」說成
-    # 「有」。k=2 比平均 m=1.0 多、但沒有比最多 M=3 多 → 照樣寫「沒有任何參數…」，而且表裡標「是」的那 2 個不能當成有關（F12）
-    mid = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 2, 'exceeds_null': False,
-                                                     'rows': [row, {**row, 'column': 'P02__mean'}],
-                                                     'null': {'shifts': [1, 2, 3], 'counts': [0, 0, 3], 'max': 3,
-                                                              'mean': 1.0}}}))
-    assert '沒有任何參數比完全無關的資料更常被判穩定' in mid and '可能和化驗值有關' not in mid
-    assert '在完全無關的資料上也常出現這麼多，不能當成有關' in mid
+    st = {'relation': rel, 'pre': {'kept': ['P01__mean'], 'dropped': {'P02__cv': 'nonfinite'}, 'duplicates': {}},
+          'descriptions': {}}
+    yes_view = bw.relation_view(st)
+    yes = _text(yes_view)
+    assert '可能和化驗值有關' in yes and 'P01 的平均' in yes and '0.25' in yes and '目前資料不足' not in yes
+    assert '前後期同向 1 個指標（完全無關時最多約 0 個、平均約 0.0 個；只當參考）' in yes and 'P02 的變異係數' in yes
+    assert '穩定' not in yes  # 改叫「前後期同向」
+    assert '請先在第②關分開框' not in yes  # 兩段以上：不必提醒分開框
+    shown = [c['name'] for c in _table(yes_view).columns]
+    assert {'前半期（扣各段平均後）', '後半期（扣各段平均後）', '前後期同向', '同向強度'} <= set(shown), shown
+    assert _table(yes_view).data[0]['stable'] == '是' and '正負號（段內）' in shown
+    flip ={**row, 'column': 'P03__mean', 'rho': 0.6, 'rho_first': -0.4, 'rho_second': -0.5, 'rho_demeaned': -0.45,
+            'strength': 0.4}
+    # AF5b 修正回合 F12（畫面走查 v2 建議 5）：「（全期方向相反）」只標全期與段內（扣段平均後）的 |等級相關| 都至少 0.2 的列——很弱的
+    # 兩個數字（走查的 P02 標準差：全期 0.051、段內 −0.048）正負號不同只是雜訊，標出來會被讀成「方向被段蓋掉」；正負號那一格照畫面的
+    # 位數（3 位）四捨五入後是 0 時寫「—」（走查的 P08 標準差：段內 −0.0003 顯示成 0，卻寫「負」）
+    faint = {**row, 'column': 'P02__std', 'rho': 0.051, 'rho_first': -0.05, 'rho_second': -0.06, 'rho_demeaned': -0.048,
+             'stable': False, 'strength': 0.048}
+    zero = {**row, 'column': 'P08__std', 'rho': 0.02, 'rho_first': 0.01, 'rho_second': -0.03, 'rho_demeaned': -0.0003,
+            'stable': False, 'strength': 0.0}
+    only_full = {**row, 'column': 'P04__mean', 'rho': 0.6, 'rho_demeaned': -0.05, 'stable': False, 'strength': 0.0}  # 只有全期夠強
+    only_seg = {**row, 'column': 'P05__mean', 'rho': 0.05, 'rho_demeaned': -0.6, 'stable': False, 'strength': 0.0}  # 只有段內夠強
+    opp_view = bw.relation_view({**st, 'relation': {**rel, 'rows': [row, flip, faint, zero, only_full, only_seg], 'k': 2,
+                                                    'strong': ['P03__mean', 'P01__mean']}})
+    signs = {r['name']: r['sign'] for r in _table(opp_view).data}
+    assert signs['P03 的平均'] == '負（全期方向相反）' and '全期方向相反' in _text(opp_view) and '段內' in _text(opp_view)
+    assert signs['P02 的標準差'] == '負' and signs['P08 的標準差'] == '—' and signs['P01 的平均'] == '正', signs
+    assert signs['P04 的平均'] == '負' and signs['P05 的平均'] == '負', signs  # 兩邊都要至少 0.2 才標
+    one = _text(bw.relation_view({**st, 'relation': {**rel, 'n_segments': 1, 'within': False}}))
+    assert '請先在第②關分開框' in one and '前半期（扣各段平均後）' not in one          # 只框一段而判「有」：提醒
+    # 期望值改變（AF5b 修正回合 F13，畫面走查 v2 建議 6：同一件事最多講一次、說明要照實）：結論已經接了「…請先在第②關分開框，再算
+    # 一次（沒有分段時，無關的參數也比較容易被判前後期同向）」，下面「只有一段」那句不再重複後半句（原本這裡要它出現）；那一句也不寫
+    # 「或只框了一段」——框了兩段以上、建模用的批卻全落在其中一段（其他段都在分割點以後）時也只有一段
+    assert one.count('無關的參數也比較容易被判前後期同向') == 1
+    assert '建模用的批只落在一段建模區間裡（第②關沒有框、只框了一段，或其他段都在分割點以後）' in one and '（或只框了一段）' not in one
+    # 有空檔提示時，結論不接「請先在第②關分開框」：空檔提示已經講了要分開框，而且有日期；這時「只有一段」那句照舊寫後半句（只講一次）。
+    # 第②關完全沒框時，空檔提示不寫「只有一段建模區間」（使用者其實沒框）
+    gapped = {'days': 9.0, 'start': '2025-01-20 04:00', 'end': '2025-01-29 04:00', 'framed': False}
+    one_gap = _text(bw.relation_view({**st, 'gap': gapped, 'relation': {**rel, 'n_segments': 1, 'within': False}}))
+    assert '請先在第②關分開框' not in one_gap and '回第②關把每一段運轉期分開框' in one_gap and '可能和化驗值有關' in one_gap
+    assert one_gap.count('沒有照操作期分段框時，無關的參數也比較容易被判前後期同向') == 1
+    assert '第②關沒有框建模區間（整份資料算一段），但建模用的批中間有相隔 9 天的空檔' in one_gap and '只有一段建模區間' not in one_gap
+    boxed = _text(bw.relation_view({**st, 'gap': {**gapped, 'framed': True},
+                                    'relation': {**rel, 'n_segments': 1, 'within': False}}))
+    # 期望值改變（AF5b 修正回合 1b 第 2 點）：有框的那一版也不寫「只有一段建模區間」——框了兩段以上、建模用的批卻只落在其中一段時不對；
+    # 改寫「建模用的批只落在一段建模區間裡」（只框一段時也對）
+    assert '建模用的批只落在一段建模區間裡，但中間有相隔 9 天的空檔' in boxed
+    assert '只有一段建模區間' not in boxed and '第②關沒有框建模區間（整份' not in boxed
+    # AF5b 修正回合 F4：這一例改成前後半不同號、同向強度 0，才是「沒有任何指標…高過」那一句。原本沿用上面那列（三個等級相關都同號
+    # 而且至少 0.2、同向強度 0.3）卻標成不同向——實際不會出現這種組合（三個都同號而且至少 0.2 就是同向）；不是「高過 T0 卻不到 0.2」
+    # 的情況（修正回合 2 第 3 點更正這段註解）
+    no = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 0, 'exceeds_null': False, 'strong': [], 'beats_t0': False,
+                                                    'max_strength': 0.0,
+                                                    'rows': [{**row, 'stable': False, 'rho_first': -0.4, 'strength': 0.0}]}}))
+    assert no.count('目前資料不足以指出哪些參數決定品質') == 1 and '這不代表參數都和品質無關' in no
+    assert '沒有任何指標前後期同向的程度，高過完全無關的資料裡最高的那一個（0.25）' in no
+    assert '批數少' in no and '前後批相關' in no and '可能和化驗值有關' not in no
+    assert '不能只憑這張表' not in no  # 表裡沒有標「是」的列
+    # AF5b 修正回合 F4（程式與統計驗證者 v1 必修 4）：最強的同向強度高過 T0、卻不到 0.2（不算前後期同向）時，結論不能寫「沒有任何指標
+    # …高過完全無關的資料裡最高的那一個」——上一行才寫「最強的同向強度 0.18；完全無關時…最高的是 0.15」，字面上互相矛盾（指標少、批多
+    # 時 T0 常不到 0.2，v1 量到 1%～17.5% 的資料會這樣）。改寫那個指標為什麼還不算；後面照樣接「這不代表參數都和品質無關」
+    weak_row = {**row, 'rho_first': 0.18, 'rho_second': 0.3, 'rho_demeaned': 0.25, 'stable': False, 'strength': 0.18}
+    weak = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 0, 'exceeds_null': False, 'strong': [], 'beats_t0': False,
+                                                      'rows': [weak_row], 't0': 0.15, 'max_strength': 0.18,
+                                                      'null': {**rel['null'], 'strengths': [0.1, 0.15], 't0': 0.15}}}))
+    assert '最強的同向強度 0.18；完全無關時 2 次裡最高的是 0.15' in weak
+    assert ('最強的那個指標雖然高過完全無關時的最高值（0.15），但前半、後半或全期扣段平均後，有一個等級相關不到 0.2（關係太弱），'
+            '不算前後期同向') in weak
+    assert '沒有任何指標前後期同向的程度，高過' not in weak and weak.count('目前資料不足以指出哪些參數決定品質') == 1
+    assert '這不代表參數都和品質無關' in weak and '批數少' in weak and '可能和化驗值有關' not in weak
+    # AF5b 修正回合 2 第 1 點（程式複驗找到；既有測試沒有覆蓋）：最強的和 T0 數學上相等、浮點只差最後一位時（重現資料：10 批、60 個
+    # 指標，0.9 對 0.8999999999999999），後端不算高過，畫面也不能說它「雖然高過」——結論用 REL_NONE，不是 REL_NONE_WEAK（兩邊同一個
+    # 容許 fs.RHO_TOL；驗證者的變異 N01「F4 的 > 改成 ≥」原本存活）
+    rr = np.random.default_rng(383)
+    Xr = fx.ar1(rr, 10, 0.66, (60,))
+    yr = fx.ar1(rr, 10, 0.66) + 0.3 * Xr[:, 0]
+    rep = bw.fs.univariate_table(Xr, yr, [f'P{j:02d}__mean' for j in range(60)])
+    assert 0 < rep['max_strength'] - rep['t0'] < 1e-12 and rep['beats_t0'] is False, rep['t0']  # 前提：只差浮點誤差
+    even = _text(bw.relation_view({**st, 'relation': rep}))
+    assert '沒有任何指標前後期同向的程度，高過完全無關的資料裡最高的那一個（0.90）' in even
+    assert '最強的那個指標雖然高過' not in even and '可能和化驗值有關' not in even
+    # k=2 比平均 m 多、也比最多 M 多（參考的個數會說「有」），但最強的指標沒有高過 T0 → 結論照樣寫「目前資料不足…」，表裡標「是」的
+    # 那 2 個要寫「不能只憑這張表就當成和化驗值有關」（現場審查：不寫「不能當成有關」）。AF5b 修正回合 F4：T0 改成 0.35（比這兩列的
+    # 同向強度 0.3 高；原本 0.25 時這兩列其實高過 T0），才是「沒有指標高過 T0」
+    mid = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 2, 'exceeds_null': True, 'strong': [], 'beats_t0': False,
+                                                     'rows': [row, {**row, 'column': 'P02__mean'}], 't0': 0.35,
+                                                     'null': {**rel['null'], 'max': 1, 'mean': 0.5, 't0': 0.35}}}))
+    assert '目前資料不足以指出哪些參數決定品質' in mid and '可能和化驗值有關' not in mid
+    assert '沒有任何指標前後期同向的程度，高過完全無關的資料裡最高的那一個（0.35）' in mid
+    assert '表裡標「是」的這 2 個，不能只憑這張表就當成和化驗值有關' in mid and '不能當成有關' not in mid
     twelve = [{**row, 'column': f'P{j:02d}__mean'} for j in range(12)]  # 12 個指標兩半都算得出：純碰運氣約 10×10÷12＝8.3 個
     ranked = _text(bw.relation_view({**st, 'relation': {**rel, 'rows': twelve, 'agreement': 0.23, 'top_n': 10,
                                                         'top_overlap': 8}}))
-    assert '前 10 名重疊 8 個（純碰運氣約 8.3 個）' in ranked
+    assert '前 10 名重疊 8 個（純碰運氣約 8.3 個）' in ranked and '前後半排行（扣各段平均後）的一致度 0.23' in ranked
     few_view = bw.relation_view({**st, 'relation': {**rel, 'n': 8, 'available': False, 'k': 0, 'exceeds_null': None,
-                                                    'null': {'shifts': [], 'counts': [], 'max': None, 'mean': None},
+                                                    'null': {'shifts': [], 'counts': [], 'max': None, 'mean': None,
+                                                             'strengths': [], 't0': None},
+                                                    't0': None, 'strong': [], 'beats_t0': None, 'within': False,
                                                     'agreement': -0.15, 'top_n': 1, 'top_overlap': 1, 'n_segments': 1}})
     few = _text(few_view)
-    assert '判不出穩定' in few and '沒有任何參數' not in few and '可能和化驗值有關' not in few
+    assert '判不出前後期同向' in few and '目前資料不足' not in few and '可能和化驗值有關' not in few
     shown = [c['name'] for c in _table(few_view).columns]
-    assert '全期等級相關' in shown and not {'前半期', '後半期', '扣各段平均後', '穩定'} & set(shown), shown
-    assert not [k for r in _table(few_view).data for k in ('first', 'second', 'demeaned', 'stable') if k in r]
+    assert '全期等級相關' in shown and not {'前半期', '後半期', '扣各段平均後', '前後期同向', '同向強度'} & set(shown), shown
+    assert not [k for r in _table(few_view).data for k in ('first', 'second', 'demeaned', 'stable', 'strength') if k in r]
     assert '一致度' not in few and '重疊' not in few and '扣各段平均後' not in few  # 「只有一段」那句也不寫（表裡沒有那一欄）
+    assert '這一半' not in few  # AF5a 留下的小字：表裡沒有前後半時，空白格子的說明不寫「這一半期間」
     model = {'rmse': 1.0, 'r2': 0.10, 'n': 29}
+    blocks = [{'n_eval': 5, 'model': 1.0, 'last_value': 2.0, 'mean': 0.8}] * 5
     s = {'features': ['P01__mean'], 'n_features': 1, 'n_params': 1, 'n_batches': 30, 'folds': 5, 'model_kind': 'gpr',
          'reduce_warn': False, 'available': True, 'reason': None,
          'time': {'model': model, 'last_value': {'rmse': 2.0, 'r2': -1.0, 'n': 29}, 'mean': {'rmse': 0.8, 'r2': 0.0, 'n': 29},
-                  'n_eval': 29, 'purged': 0, 'folds': 5},
+                  'n_eval': 29, 'purged': 0, 'folds': 5, 'blocks': blocks},
          'interleaved': {'model': {'rmse': 0.5, 'r2': 0.35, 'n': 29}, 'n_eval': 29},
          'month': {'model': {'rmse': 0.9, 'r2': 0.05, 'n': 29}, 'n_months': 2, 'n_groups': 2, 'n_eval': 29, 'purged': 0,
                    'unavailable': None},
-         'gap': 0.25, 'gap_warn': True}
-    warn = _text(bw.scores_view({'scores': s}))
+         'gap': 0.25, 'gap_warn': True, 'stability': {'kind': 'fixed', 'wins': 0, 'blocks': 5}}
+    pca = {**s, 'method': 'pca', 'features': ['P02__mean'], 'gap': 0.1, 'gap_warn': False,
+           'detail': {'n_components': 1, 'explained': 0.93},
+           'stability': {'kind': 'selected', 'overlap': 0.6, 'first': ['P02'], 'second': ['P02', 'P05'],
+                         'counts': {'P02': 5, 'P05': 2}}}
+    # 兩個原因照後端 AF5b 修正回合 F7、F9 改過的字寫（手組的輸入；只影響下面「不出現 p 值」那條）
+    step = {'method': 'stepwise', 'features': [], 'order': [], 'n_features': 0, 'n_params': 0, 'n_batches': 30, 'folds': 5,
+            'available': False, 'reason': '沒有一個指標明顯有幫助，逐步迴歸沒有挑出任何指標。',
+            'detail': {'p_values': {}, 'cap': 3}, 'reduce_warn': False}
+    rec = {'group': 'all', 'kind': 'fallback', 'checks': {'all': {'a': False, 'b': False, 'c': True}},
+           'reason': ('依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「全期平均」）好 1 成以上，還不能當成有預測力；選這組是為了'
+                      '讓製程指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。')}
+    state = {'groups': {'all': s, 'pca': pca, 'stepwise': step, 'expert': None}, 'scores': s, 'recommend': rec}
+    warn = _text(bw.scores_view(state))
     assert '差很多：模型可能只認得是哪一段期間' in warn and '小 50%' in warn and '大 25%' in warn and '0.05' in warn
-    assert '指標太多' not in warn and '算不出' not in warn
-    calm = _text(bw.scores_view({'scores': {**s, 'gap': 0.15, 'gap_warn': False, 'reduce_warn': True,
-                                            'month': {**s['month'], 'model': None, 'n_groups': 0,
-                                                      'unavailable': '只有 1 個月的資料，至少要 2 個月才分得了組。'}}}))
+    assert '全部' in warn and 'PCA 代表參數' in warn and '逐步迴歸' in warn and '專家' in warn
+    assert '沒有挑出任何指標' in warn                                                     # 算不出的組寫原因
+    assert '推薦：全部' in warn and '為了讓製程指標偏移檢查和下鑽能用' in warn
+    # 期望值改變（AF5b 修正回合 F7，畫面走查 v2 必修 2；主代理擇定）：主畫面不出現「p 值」（專門用語只放工程細節，使用者偏好）——逐步
+    # 迴歸那句改白話；進出門檻與 p 值的白話放工程細節（原本這裡要「p 值假設批與批獨立，相鄰批相依時會偏樂觀」出現在主畫面）
+    assert '不看化驗值' in warn and '明顯有幫助才加' in warn                                # 兩種挑法的白話
+    assert '它判斷「明顯」的方法假設批與批互不相關，相鄰的批相關時會讓太多指標進來，所以只用依時間的成績裁判' in warn
+    main = _outside_details(bw.scores_view(state))
+    assert 'p 值' not in main, main
+    assert '逐步迴歸：進入 p < 0.05、移出 p > 0.1（暫定）；p 值＝如果這個指標其實和化驗值無關，還會看到這麼大幫助的機會' in warn
+    assert '前後半挑到的參數 60% 相同' in warn and 'P02 5 次' in warn and '5 塊裡 0 塊贏過' in warn  # 穩定度
+    assert '每一輪只看其他 4 塊重挑' in warn
+    assert '指標太多' not in warn and '算不出依時間' not in warn and '只當對照：不能直接採用' not in warn
+    # AF5b 修正回合 F10（畫面走查 v2 建議 3）：「…挑了：…」那幾行在這句的上面，不能寫「下面列的指標」
+    assert '各組那一行「…挑了：…」列的指標，是用全部建模用的批挑的' in warn and '下面列的指標' not in warn
+    # AF5b 修正回合 F15（畫面走查 v2 建議 8）：逐步迴歸最多幾個只講一次（原本「最多 3 個（不超過 10 個，也不超過建模用批數的
+    # 1/10）」）；建模用的批太少、一個都挑不了時不寫「最多 0 個」
+    assert '最多 3 個（10 個與建模用批數的 1/10，取小的）' in warn and '不超過 10 個' not in warn
+    no_cap = _text(bw.scores_view({**state, 'groups': {**state['groups'],
+                                                       'stepwise': {**step, 'detail': {'p_values': {}, 'cap': 0}}}}))
+    assert '建模用的批太少，逐步迴歸挑不了指標' in no_cap and '最多 0 個' not in no_cap
+    # AF5b 修正回合 F16（畫面走查 v2 建議 9、10，v1「沒標暫定」）：PCA 用了幾個主成分要連規則一起寫（只寫「累積變異 81%」時，和
+    # 「保留到 90%」對不上——是上限 15 個先到）；給使用者看的字不寫「欄序」
+    assert '用了 1 個主成分（累積變異 93%；規則：保留到累積變異 90%、最多 15 個，先到先停，暫定）' in warn
+    # 期望值改變（AF5b 修正回合 1b 第 1 點）：「全部」那句也不寫「表裡排在前面的那個」（關係表的排序和留下哪一個無關）
+    assert '（幾乎一樣的每一對只留一個，見關係表）' in warn and '表裡排在前面' not in warn
+    assert '欄序' not in warn and '疑似重複' not in warn
+    # 走查（AF5b）：每一組一個「差很多」警告時一連三、四個；改成一個警告、列出各組的兩個 R²
+    two = _text(bw.scores_view({**state, 'groups': {**state['groups'], 'pca': {**pca, 'gap': 0.4, 'gap_warn': True}}}))
+    assert two.count('差很多') == 1 and '全部：交錯切 0.35、依時間 0.10' in two and 'PCA 代表參數（不看化驗值）：交錯切' in two
+    # 疑似重複很多時（走查：60 個參數，變異係數常和標準差幾乎一樣），結論上面那一句只列前幾對，其餘看表裡那一欄
+    many = {f'P{j:02d}__cv': {'of': f'P{j:02d}__std', 'r': 0.9995} for j in range(1, 9)}
+    dup_view = bw.relation_view({**st, 'pre': {**st['pre'], 'duplicates': many}})
+    dup_text = _text(dup_view)
+    assert '等 8 個' in dup_text and 'P07 的變異係數' not in dup_text.split('等 8 個')[0]
+    # 期望值改變（AF5b 修正回合 F17、F16；畫面走查 v2「不屬 AF5b」第 1 點）：「疑似重複」會讓人以為是點位接重複了（走查 big60：420 個
+    # 指標裡 215 個被標，多半是不同參數的標準差、全距一起被批內短暫停機拉大）——改寫「幾乎一模一樣的指標」並說兩種可能；欄名改
+    # 「幾乎一樣」（也避開 D6 的「疑似重複訊號」同名）；門檻標暫定；不寫「欄序」。門檻與規則不變
+    assert '幾乎一模一樣的指標（兩兩相關至少 0.999，暫定）' in dup_text and '也可能是同一件事讓它們一起變' in dup_text
+    # 期望值改變（AF5b 修正回合 1b 第 1 點）：不寫「表裡排在前面的那個」——關係表照同向、強度排序，兩個幾乎一樣的指標誰排上面不一定。
+    # 每一對寫成「X和Y（±r）」：X 是自動挑的組拿掉的（表裡標「和Y幾乎一樣」的那一列）、Y 是留下的
+    assert 'P01 的變異係數和P01 的標準差（+0.9995）' in dup_text  # 順序：拿掉的在「和」前面、留下的在後面
+    assert '每一對只用「和」後面那個（表裡沒有標「幾乎一樣」的那個）' in dup_text and '（全部寫在表裡「幾乎一樣」那一欄）' in dup_text
+    assert '表裡排在前面' not in dup_text and '疑似重複' not in dup_text and '欄序' not in dup_text
+    names = [c['name'] for c in _table(dup_view).columns]
+    assert '幾乎一樣' in names and '疑似重複' not in names, names
+    calm = _text(bw.scores_view({**state, 'groups': {**state['groups'], 'all': {
+        **s, 'gap': 0.15, 'gap_warn': False, 'reduce_warn': True,
+        'month': {**s['month'], 'model': None, 'n_groups': 0, 'unavailable': '只有 1 個月的資料，至少要 2 個月才分得了組。'}}}}))
     assert '差很多' not in calm and '指標太多' in calm and '只有 1 個月' in calm
-    short = bw.scores_view({'scores': {**s, 'available': False, 'reason': '建模用的批只有 9 批：…'}})
+    short = bw.scores_view({**state, 'groups': {'all': {**s, 'available': False, 'reason': '建模用的批只有 9 批：…'},
+                                                'pca': {**pca, 'available': False, 'reason': '建模用的批只有 9 批：…'},
+                                                'stepwise': step, 'expert': None},
+                            'recommend': {'group': None, 'kind': 'none', 'checks': {}, 'reason': '沒有一組算得出依時間的成績。'}})
     assert '只有 9 批' in _text(short) and not [c for c in _walk(short) if c.__class__.__name__ == 'Table']
+    # 專家組評過以後一起列（四組並列）；再評一次時保留上一次的成績（交接 README §2.2a AF5b：重新評分後保留上一組成績）
+    expert = {**s, 'features': ['P01__mean', 'P02__mean'], 'n_features': 2, 'n_params': 2, 'gap_warn': False}
+    both = _text(bw.scores_view({**state, 'groups': {**state['groups'], 'expert': expert}, 'prev_expert': s}))
+    assert '專家（你調的）' in both and '專家（上一次）' in both and '2 個指標（2 個參數）' in both
+    assert '成績會偏樂觀' in both  # 專家照關係表或逐步迴歸挑的指標，挑的時候看過全部建模用批的化驗值
+    # AF5b 修正回合 F11（畫面走查 v2 建議 4）：「專家（上一次）」那一列看得到、卻不能採用（「推薦的三條」那格寫「—」）——要說為什麼、
+    # 怎麼用它
+    assert '專家（上一次）只當對照：不能直接採用、也不列入推薦；要用它，請把那些指標勾回來再按「重新評分」。' in both
 
 
 LINE_DAYS = 150   # 「像這條線」格點版：150 天、6 段操作點（每段 25 天）
@@ -1585,8 +1959,13 @@ def test_step7_on_line_like_data_warns_that_interleaved_scores_flatter_and_finds
         assert s['interleaved']['model']['r2'] > 0.3                                        # 交錯切看起來不錯
         assert s['time']['model']['rmse'] > 0.9 * s['time']['last_value']['rmse']          # 依時間：沒贏前一批化驗值 10%
         assert s['gap_warn'] is True and '差很多：模型可能只認得是哪一段期間' in _text(sc)
-        assert r['exceeds_null'] is False and '沒有任何參數比完全無關的資料更常被判穩定' in _text(rel)
-        assert '目前資料不足以指出哪些參數決定品質' in _text(rel)
+        # 期望值改變（AF5b，設計 §2.6「AF5b 擇定」第 2、3 點）：整體結論看最強的指標有沒有高過 T0；兩段以上時前後半各半自扣。結論句
+        # 改成「目前資料不足以指出哪些參數決定品質」後一定接「這不代表參數都和品質無關」。系統另算的三組都預測不了，推薦的組照「都預測
+        # 不了時」的規則選（K4），理由寫出來
+        assert r['within'] is True and r['beats_t0'] is False and '目前資料不足以指出哪些參數決定品質' in _text(rel)
+        assert '這不代表參數都和品質無關' in _text(rel)
+        recd = st['recommend']
+        assert recd['kind'] == 'fallback' and '為了讓製程指標偏移檢查和下鑽能用' in _text(sc), recd
         month = s['month']['model']['r2']
         assert f'{month:.2f}' in _text(sc)  # 依月份分組的成績寫在成績表上（只當對照）
     finally:

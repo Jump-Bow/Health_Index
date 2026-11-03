@@ -136,6 +136,17 @@ class Config:
     batch_interleave_gap_warn: float = 0.2  # 交錯切的 R² 比依時間 5 塊高出這麼多就警告「模型可能只認得是哪一段期間」（K10）
     rank_stable_min_abs_rho: float = 0.2    # 「穩定」：前後兩半、扣各段平均後的 |等級相關| 都要 ≥ 這個值（審查 A S5）
     rank_null_shifts: int = 19              # 「完全無關時」：化驗值整串循環平移幾次（每次多移 n/(這個值+1) 批）
+    # --- 精靈第⑦關挑特徵完整版（2026-11 AF5b；設計 §2.6；全部暫定，畫面標「暫定」）---
+    select_dup_min_abs_r: float = 0.999     # 前處理：兩兩 |相關| ≥ 這個值標「疑似重複」，自動挑選只留欄序在前的
+    select_pca_max: int = 15                # PCA 代表參數最多幾個（主成分保留到累積變異 pca_var_explained）
+    select_step_enter_p: float = 0.05       # 逐步迴歸：p 值小於這個才進來
+    select_step_remove_p: float = 0.10      # 逐步迴歸：p 值大於這個就拿掉
+    select_step_max: int = 10               # 逐步迴歸最多 min(這個值, 建模批數 ÷ select_step_batches_per_feature) 個
+    select_step_batches_per_feature: int = 10
+    recommend_rmse_frac: float = 0.9        # 推薦 (a)：依時間的 RMSE ≤ 兩個基準中較好者的這個倍數（K4）
+    recommend_overlap_min: float = 0.5      # 推薦 (b)：資料驅動的組前後半挑到的參數重疊度至少這麼多
+    recommend_block_wins_min: int = 4       # 推薦 (b)：固定組依時間 5 塊裡至少這麼多塊贏過兩個基準中較好的那個
+    select_gap_days_warn: float = 7.0       # 第⑦關：只有一段建模區間、建模用的批中間空檔 ≥ 這麼多天就提醒分開框（AF5b 擇定）
 
 
 DEFAULT = Config()

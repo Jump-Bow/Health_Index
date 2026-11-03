@@ -6,8 +6,9 @@
 一改就重算每段幾批）→ ③挑製程參數 → ④切批結果（每一筆化驗一列：用或不用、為什麼；疊圖）→ ⑤每批特徵（中文勾 8 種
 統計量，筆數預設不勾；惰性計算+進度；小倍數圖同一參數同一刻度）→ ⑥合格基準（Gold）與依時間分割（分割點在 Gold 之前定；
 化驗值走勢圖、框選排除、依化驗值篩選、資料檢查、確認依據與確認人）→ ⑦挑特徵（2026-11 AF5a，設計 §2.6 最小版：參數與化驗值
-的關係表、依時間 5 塊的成績與兩個基準、交錯切與依月份分組對照、專家調整；背景計算＋輪詢）＋建模（只用分割點以前的 Gold 批、
-最後評分的那一組指標）→ ⑧選測試時間區間 → ⑨映射與監控結果（GSI/可信度 CP-band/隱性飄移，點擊下鑽粗→細）。
+的關係表、依時間 5 塊的成績與兩個基準、交錯切與依月份分組對照、專家調整；背景計算＋輪詢。AF5b 完整版：「前後期同向」判法與最強
+指標 vs T0、疑似重複、全部／PCA 代表參數／逐步迴歸／專家四組並列、穩定度與推薦、從任一組出發）＋建模（只用分割點以前的 Gold 批、
+「採用哪一組建模」選的那一組指標）→ ⑧選測試時間區間 → ⑨映射與監控結果（GSI/可信度 CP-band/隱性飄移，點擊下鑽粗→細）。
 
 架構：本檔為**呈現殼**——計算全在已單元測試的 batch_avm/*（selection/quality/mapping/lab_batches/recipe）與
 preprocess/batch_features；callback 為薄殼、核心為本檔可直呼的純函數（tests/test_batch_wizard.py、
@@ -218,6 +219,9 @@ DELAY_HELP = ("可能差 4～8 小時（待確認），可在這裡調整。設�
 BOX_NOTE = ("框選框的是每一批的時窗（化驗前那一段製程資料），不是化驗點：一批的時窗要整段落在建模區間裡才用，碰到排除區間"
             "就不用；設了延遲時，框的迄之後延遲那麼久以內取樣的化驗也會用到。排除一段時間會影響時窗碰到它的每一批，例如每批 "
             "24 小時時，排除一整天會影響 2 批（那天取樣的，和隔天時窗涵蓋那天的）。沒有框建模區間時，整份資料都算建模區間。")
+# AF5b 擇定（設計 §2.6 第 3 點；現場審查）：第⑦關把一段建模區間當成一種操作條件（扣各段平均、前後半各半自扣都以段為準）
+BOX_SEGMENT_NOTE = ("每一段建模區間請框操作條件相同的期間，例如開機穩定後到下次停機前；中間調過設定值或換過產品，就分成兩段框。只用排除"
+                    "區間挖掉停機時，前後仍算同一段。")
 BETWEEN_PREV_TEXT = "這一段從上一筆例行化驗（{prev}）算起，那一筆帶{name}記號；若那時選錯例行，這一段的起點也會差幾十分鐘。"
 EARLIER_TEXT = "這筆例行之前 {close}內還有別筆化驗（重量可能在前面，選到的是後面那筆）。"
 KIND_ZH = {"routine": "例行", "extra": "加測", "invalid": "無效值代碼", "unclassified": "判斷不出"}
@@ -1425,22 +1429,29 @@ def fit_from_job(job_tok: int, cut_tok: int, golden_batches: list, *, stable_bat
     return tok
 
 
-# ---------- 第⑦關：挑特徵（2026-11 AF5a；設計 §2.6 的最小版） ----------
-# 只用建模用的批（第⑥關確認的合格基準裡、分割點以前、扣掉和驗證批共用製程資料的；伺服器從確認結果重算，不信瀏覽器）：前處理、
-# 參數與化驗值的關係表、使用者那一組的成績（依時間 5 塊＋兩個基準、交錯切、依月份分組）。計算在 batch_avm.feature_select；這裡只切
-# 出建模用的那幾列、放背景執行緒算、畫成白話。驗證用的批（分割點以後）的化驗值與製程資料都不進這一關。「建立模型」先留在這一關
-# （主代理擇定；設計把建模搬到第⑧關是 AF6），用最後評分的那一組。PCA／逐步迴歸（AF5b）之後加。
+# ---------- 第⑦關：挑特徵（2026-11 AF5a 最小版、AF5b 完整版；設計 §2.6） ----------
+# 只用建模用的批（第⑥關確認的合格基準裡、分割點以前、扣掉和驗證批共用製程資料的；伺服器從確認結果重算，不信瀏覽器）：前處理（含
+# 疑似重複）、參數與化驗值的關係表（「前後期同向」與最強的指標 vs 完全無關時的 T0）、四組的成績（全部、PCA 代表參數、逐步迴歸、專家；
+# 依時間 5 塊＋兩個基準、交錯切、依月份分組；資料驅動的兩組每一輪只看其他塊重挑）、穩定度與推薦。計算在 batch_avm.feature_select；
+# 這裡只切出建模用的那幾列、放背景執行緒算、畫成白話。驗證用的批（分割點以後）的化驗值與製程資料都不進這一關。「建立模型」先留在
+# 這一關（主代理擇定；設計把建模搬到第⑧關是 AF6），用「採用哪一組建模」選的那一組。
 SELECT_INTRO = ("只用建模用的批（第⑥關確認的合格基準裡、分割點以前的批；和驗證批共用製程資料的除外）：先看每個指標和化驗值的關係，"
-                "再看這一組指標依時間考出來的成績；可以取消勾選不要的指標、按「重新評分」；最後用評分過的那一組建立模型。驗證用的批"
-                "（分割點以後）這一關完全不看，留給之後的驗證。")
+                "再看系統挑的三組（全部、PCA 代表參數、逐步迴歸）和你調的那一組依時間考出來的成績與推薦；可以從任一組出發勾選、按"
+                "「重新評分」；最後選一組建立模型。驗證用的批（分割點以後）這一關完全不看，留給之後的驗證。")
 SELECT_PROMPT = "請按「計算關係表與成績」。"
-FIT_PROMPT = "請先按「計算關係表與成績」看過成績，再按「建立模型」（用評分過的那一組指標）。"
+FIT_PROMPT = "請先按「計算關係表與成績」看過成績，再選一組、按「建立模型」。"
 # AF5a 修正回合 F11：按了「計算關係表與成績」或「重新評分」之後，模型清掉（bw-select 的失效鏈），建模區改寫下一步；重新評分後不再
-# 叫人按「計算關係表與成績」（原本一律寫 FIT_PROMPT）
-FIT_AFTER_TABLE = "看過成績後，請按「建立模型」（用評分過的那一組指標）。"
-FIT_RESCORED = "成績改了：看過新的成績，請再按「建立模型」（用最後評分的那一組指標）。"
-EXPERT_HELP = ("從全部的指標出發：取消勾選不要的、或勾回來，再按「重新評分」，用同一套方法重算成績（上面的關係表不會變：它只跟建模用"
-               "的批有關）。「建立模型」用的是最後評分的那一組。")
+# 叫人按「計算關係表與成績」（原本一律寫 FIT_PROMPT）。AF5b：建模用「採用哪一組建模」選的那一組
+# AF5b 修正回合 1b 第 3 點：和 default_group 一致。它只在「全部」也沒有指標時回 None：算完時前處理後第一個指標一定是代表，「全部」一定
+# 有指標；算不完（例如每個指標都幾乎不變）時輪詢不改預設、狀態列寫原因。所以這句不必寫那種情況
+FIT_AFTER_TABLE = "看過成績後，在「採用哪一組建模」選一組（預設推薦的那一組；沒有推薦時是「全部」），再按「建立模型」。"
+# AF5b 修正回合 F6 跟著改（說明照實）：你剛評的那一組不列入推薦、又有推薦的組時，預設改成推薦的那一組（default_group）
+FIT_RESCORED = ("成績改了：看過新的成績，在「採用哪一組建模」選一組（預設你剛評的那一組；它不列入推薦、又有推薦的組時，預設推薦的那一組），"
+                "再按「建立模型」。")
+# AF5b（AF5a 留下的小字）：建模用的批太少、算不出成績時，不能寫「看過成績後…」
+FIT_NO_SCORES = "這次算不出成績（建模用的批太少，見上面的說明）：仍可以按「建立模型」，用下面選的那一組指標建模。"
+EXPERT_HELP = ("預設從「全部」出發：取消勾選不要的、或勾回來，也可以選一組帶入當起點，再按「重新評分」，用同一套方法重算成績、和上面"
+               "三組並列（上面的關係表不會變：它只跟建模用的批有關）。")
 SELECT_FIRST = "請先按「計算關係表與成績」，看過成績再按「建立模型」。"
 SELECT_RUNNING = "成績還在算：請等算完、看過成績，再按「建立模型」。"
 SELECT_STALE = "第⑥關的合格基準或第⑤關的每批特徵改過了，這次的成績已經不適用：請重新按「計算關係表與成績」。"
@@ -1449,36 +1460,109 @@ SELECT_STALE = "第⑥關的合格基準或第⑤關的每批特徵改過了，�
 SELECT_BUSY = "上一次的評分還在算，請等算完再按。"
 SELECT_NO_TABLE = "上一次的「計算關係表與成績」沒有算完：請重新按「計算關係表與成績」。"
 SELECT_DIRTY = "勾選的指標改過了、還沒重新評分：請先按「重新評分」看過成績，再按「建立模型」（模型要用看過成績的那一組）。"
+GROUP_NO_EXPERT = "你調的那一組還沒評分：請勾選指標後按「重新評分」，或在「採用哪一組建模」改選其他組。"
+GROUP_EMPTY = "「{name}」沒有挑出任何指標，不能用它建模：請在「採用哪一組建模」改選其他組。"
 NO_KEPT_TEXT = "建模用的批裡，每一個指標都算不出來（有缺值）或幾乎不變：請回第③關換參數、或回第⑤關換統計量。"
-REL_NONE = "沒有任何參數比完全無關的資料更常被判穩定；目前資料不足以指出哪些參數決定品質。"
-REL_SOME = ("有 {k} 個指標判為穩定，比完全無關時最多的 {M} 個還多：這些指標可能和化驗值有關。但化驗值和參數跟著同一組操作點一起換段"
-            "時，完全無關時的最多個數也可能偏低，所以要和下面依時間的成績一起看；也可以在第②關把各段操作期分開框成建模區間，"
-            "再算一次。")
-# AF5a 修正回合 F12：k ≤ M、表裡卻有標「是」的列時（畫面走查：穩定 12 個、完全無關時最多 17 個），不加這句會被當成「這幾個有關」
-REL_NOT_REAL = "表裡標「是」的這 {k} 個，在完全無關的資料上也常出現這麼多，不能當成有關。"
-REL_HOW = ("「穩定」三條都要符合（暫定）：依時間前一半、後一半各算一次等級相關，正負號相同、兩次都至少 {thr:g}；扣掉各段（第②關框"
-           "的建模區間）的平均後再算一次，仍同號而且至少 {thr:g}。以指標計：同一個參數的平均、標準差各算一個。「完全無關時」：把化驗值"
-           "整串依時間錯開 {times} 次（保留化驗值前後批的相關，只打亂它和參數的對應），每次照同樣的判法數一次；判斷看最多的那一次，"
-           "不看平均。")
+# AF5b 擇定（設計 §2.6 第 1 點「各半自扣」、第 2 點「最穩定的那個指標」、第 3 點畫面；主代理經統計、現場 2 位獨立審查擇定）：「穩定」改叫
+# 「前後期同向」（同一個流程裡已有「穩定生產的期間」「曲線平穩」與 AF5b 的「穩定度」）；整體結論看最強的指標有沒有高過 T0，個數當參考
+REL_COUNT = "前後期同向 {k} 個指標（完全無關時最多約 {M} 個、平均約 {m:.1f} 個；只當參考）"
+REL_TOP = "最強的同向強度 {best:.2f}；完全無關時 {times} 次裡最高的是 {t0:.2f}。"
+REL_YES = ("有 {count} 個指標前後期同向，而且同向強度高過完全無關時的最高值（{t0:.2f}）：{names}。這幾個可能和化驗值有關，要和下面依時間"
+           "的成績一起看。")
+REL_YES_ONE_SEG = "這段期間裡如果停過機或換過操作條件，請先在第②關分開框，再算一次（沒有分段時，無關的參數也比較容易被判前後期同向）。"
+REL_NONE = ("目前資料不足以指出哪些參數決定品質：沒有任何指標前後期同向的程度，高過完全無關的資料裡最高的那一個（{t0:.2f}）。這不代表參數"
+            "都和品質無關：批數少、化驗值前後批相關時，真的有關也常看不出來。")
+# AF5b 修正回合 F4（主代理擇定）：最強的同向強度高過 T0、卻有一個等級相關不到門檻（不算前後期同向）時，REL_NONE 和上一行 REL_TOP 字面上
+# 互相矛盾（指標少、批多時 T0 常不到 0.2）
+REL_NONE_WEAK = ("目前資料不足以指出哪些參數決定品質：最強的那個指標雖然高過完全無關時的最高值（{t0:.2f}），但前半、後半或全期扣段平均"
+                 "後，有一個等級相關不到 {thr:g}（關係太弱），不算前後期同向。這不代表參數都和品質無關：批數少、化驗值前後批相關時，真的"
+                 "有關也常看不出來。")
+# AF5a 修正回合 F12、AF5b 擇定第 3 點：沒有高過 T0、表裡卻有標「是」的列時，不加這句會被當成「這幾個有關」；字照現場審查寫
+REL_NOT_REAL = "表裡標「是」的這 {k} 個，不能只憑這張表就當成和化驗值有關（完全無關的資料上也常出現這麼強的）。"
+REL_NOT_REAL_REST = "其他標「是」的 {k} 個沒有高過完全無關時的最高值，不能只憑這張表就當成和化驗值有關。"
+REL_HOW = ("「前後期同向」三條都要符合（暫定）：依時間前一半、後一半各算一次等級相關，正負號相同、兩次都至少 {thr:g}；扣掉各段（第②關框"
+           "的建模區間）的平均後全期再算一次，仍同號而且至少 {thr:g}。以指標計：同一個參數的平均、標準差各算一個。「同向強度」＝這三個"
+           "等級相關裡最小的絕對值（三個不同號時算 0）。「完全無關時」：把化驗值整串依時間錯開 {times} 次（保留化驗值前後批的相關，只打亂"
+           "它和參數的對應），每次記下所有指標裡最高的同向強度；整體結論看最強的那個指標有沒有高過這 {times} 次裡最高的那一次。")
+REL_WITHIN = "第②關框了兩段以上：前一半、後一半各自扣掉每一段在那一半裡的平均再算（段與段之間的水準差，不會蓋掉段內的關係）。"
+REL_OPPOSITE = ("正負號照段內寫（扣掉各段平均後的方向）。標「（全期方向相反）」的：不扣段平均時（全期）的方向剛好相反——段與段之間的水準差"
+                "和段內的關係方向不同，只看全期會把方向看反。")
 REL_RHO_HELP = "等級相關＝照大小排名後算的相關，在 −1～1 之間：0＝沒有關係，正的＝同向（參數大時化驗值也大），負的＝反向。"
-REL_ONE_SEG = "第②關沒有框建模區間（或只框了一段），整份資料算一段：「扣各段平均後」和全期一樣。"
+# AF5b 修正回合 F13：框了兩段以上、建模用的批卻全落在其中一段（其他段都在分割點以後）時也是一段，不寫「只框了一段」；後半句
+# （REL_ONE_SEG_RISK）在結論已經接了 REL_YES_ONE_SEG 時不再重複（那句的括號裡有）
+REL_ONE_SEG = "建模用的批只落在一段建模區間裡（第②關沒有框、只框了一段，或其他段都在分割點以後）：「扣各段平均後」和全期一樣。"
+REL_ONE_SEG_RISK = "沒有照操作期分段框時，無關的參數也比較容易被判前後期同向。"
 # 修正回合 F10：批數不足時，表裡只列全期（原本寫「下表只看全期」，表裡卻照列前半、後半、扣段平均後，一致度與重疊也照列）
-REL_FEW = "建模用的批只有 {n} 批：前後兩半各不到 {m} 批，判不出穩定與否，也不比前後兩半的排行（下表只列全期的等級相關）。"
+REL_FEW = "建模用的批只有 {n} 批：前後兩半各不到 {m} 批，判不出前後期同向與否，也不比前後兩半的排行（下表只列全期的等級相關）。"
+# AF5b 擇定第 3 點：只有一段、但建模用的批中間有長空檔（暫定 7 天）時，建議回第②關分開框
+_REL_GAP_TAIL = ("中間有相隔 {days:.0f} 天的空檔（{a}～{b}，當地時間）：如果那段期間停過機或換過操作條件，建議回第②關把每一段運轉期"
+                 "分開框成建模區間，再算一次（暫定：相隔 {warn:g} 天以上就提醒）。")
+# AF5b 修正回合 1b 第 2 點：有框的那一版也不寫「只有一段建模區間」——框了兩段以上、建模用的批卻只落在其中一段時不對
+REL_GAP = "建模用的批只落在一段建模區間裡，但" + _REL_GAP_TAIL
+REL_GAP_UNFRAMED = "第②關沒有框建模區間（整份資料算一段），但建模用的批" + _REL_GAP_TAIL  # AF5b 修正回合 F13：完全沒框時
+# AF5b 修正回合 F17、F16（主代理擇定：只改字，不改門檻與規則）：「疑似重複」會讓人以為是點位接重複了（走查 big60：420 個指標裡 215 個
+# 被標，多半是不同參數的標準差、全距互相相關 0.999，推測是批內短暫停機）；也避開 D6 的「疑似重複訊號」同名。門檻標暫定、不寫「欄序」
+# AF5b 修正回合 1b 第 1 點：不寫「表裡排在前面的那個」（關係表照同向、強度排序，和留下哪一個無關）。每一對寫成「X和Y（±r）」：X＝前處理
+# duplicates 的鍵（自動挑的組拿掉的，表裡標「和Y幾乎一樣」），Y＝它的 of（留下的代表，表裡不標）——見 relation_view 的 pairs
+REL_DUP = ("幾乎一模一樣的指標（兩兩相關至少 {thr:g}，暫定）：{pairs}。可能是同一個訊號接了兩個點位，也可能是同一件事讓它們一起變（例如"
+           "批內有短暫停機，好幾個參數的標準差、全距會一起變大）。自動挑的組（全部、PCA 代表參數、逐步迴歸）每一對只用「和」後面那個（表裡"
+           "沒有標「幾乎一樣」的那個）；專家可以勾回來。")
+DUP_SHOWN = 6  # 幾乎一樣的那一句最多列幾對（其餘在表裡「幾乎一樣」欄）
+REL_BLANK = "表裡空白的格子＝算不出來（例如這一半期間這個指標整段同值）。點欄名可以排序。"
+REL_BLANK_FULL = "表裡空白的格子＝算不出來（例如這個指標整段同值）。點欄名可以排序。"  # 批數不足、表裡沒有前後半時（AF5a 留下的小字）
 REL_FOOT = "相關不等於因果，排行也不等於「調這個就能改品質」。"
 REL_COLUMNS = (("name", "指標"), ("desc", "點位描述"), ("rho", "全期等級相關"), ("sign", "正負號"), ("n", "樣本數"),
-               ("first", "前半期"), ("second", "後半期"), ("demeaned", "扣各段平均後"), ("stable", "穩定"))
-_REL_NUMERIC = ("rho", "n", "first", "second", "demeaned")
-_REL_HALVES = ("first", "second", "demeaned", "stable")  # 批數不足（判不出穩定）時不列的欄
-SCORE_HEAD = ("哪一組", "指標數（參數數）", "依時間 5 塊 RMSE", "依時間 5 塊 R²", "前一批化驗值 RMSE", "前一批化驗值 R²",
-              "全期平均 RMSE", "全期平均 R²", "交錯切 R²", "依月份分組 R²")
+               ("first", "前半期"), ("second", "後半期"), ("demeaned", "扣各段平均後"), ("strength", "同向強度"),
+               ("stable", "前後期同向"), ("dup", "幾乎一樣"))  # AF5b 修正回合 F17：欄名不寫「疑似重複」
+REL_WITHIN_NAMES = {"sign": "正負號（段內）", "first": "前半期（扣各段平均後）", "second": "後半期（扣各段平均後）",
+                    "demeaned": "全期扣各段平均後"}  # 兩段以上（各半自扣）時的欄名
+_REL_NUMERIC = ("rho", "n", "first", "second", "demeaned", "strength")
+_REL_HALVES = ("first", "second", "demeaned", "strength", "stable")  # 批數不足（判不出前後期同向）時不列的欄
+# AF5b：四組並列（設計 §2.6 第 2 點）。兩個基準每一組都一樣，寫在表上面一次
+GROUP_NAMES = {"all": "全部", "pca": "PCA 代表參數（不看化驗值）", "stepwise": "逐步迴歸", "expert": "專家（你調的）",
+               "prev": "專家（上一次）"}
+SCORE_HEAD = ("哪一組", "指標數（參數數）", "依時間 5 塊 RMSE", "依時間 5 塊 R²", "比前一批化驗值", "比全期平均", "交錯切 R²",
+              "依月份分組 R²", "穩定度", "推薦的三條")
+BASELINE_TEXT = ("兩個最簡單的猜法（每一組都一樣，用同一組 {folds} 塊算）：前一批化驗值 RMSE {lr}、R² {l2}；全期平均 RMSE {mr}、R² {m2}。"
+                 "建模用 {n} 批，最早那一批沒有上一批，都不算它（共評 {ne} 批）。")
 SCORE_HELP = ("RMSE＝平均猜錯多少（化驗值的單位，越小越好）；R²＝比「猜被評估那些批的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）。"
-              "前一批化驗值＝每一批猜上一批的實測值；全期平均＝猜其他塊的平均。交錯切＝第 1、6、11…批放同一折再考一次（相鄰幾批同時"
-              "出現在建模與考題裡，類似隨機切）；依月份分組＝同一個月的批放同一組輪流當考題。這兩欄都只當對照，上線後要預測的是沒看過"
-              "的期間，請看依時間的成績。")
-GAP_TEXT = ("差很多：模型可能只認得是哪一段期間。交錯切（第 1、6、11…批放同一折，相鄰幾批同時出現在建模與考題裡，類似隨機切）的 R² "
-            "是 {inter}，比依時間 5 塊的 {time} 高 {gap}（高出 {warn:g} 以上就提醒，暫定）；上線後要預測的是沒看過的期間，請看依時間的"
-            "成績。")
-REDUCE_TEXT = "指標太多，製程指標偏移檢查會先降維，下鑽時指不出是哪個參數（建模用 {n} 批，少於指標數 {p} 的 {k:g} 倍）。"
+              "前一批化驗值＝每一批猜上一批的實測值；全期平均＝猜其他塊的平均。「比前一批化驗值」「比全期平均」＝這一組的 RMSE 比它小"
+              "（或大）幾 %。交錯切＝第 1、6、11…批放同一折再考一次（相鄰幾批同時出現在建模與考題裡，類似隨機切）；依月份分組＝同一個月"
+              "的批放同一組輪流當考題。這兩欄都只當對照，上線後要預測的是沒看過的期間，請看依時間的成績。")
+# AF5b 修正回合 F7（主代理擇定：主畫面不出現「p 值」，專門用語只放工程細節）、F15（{cap}＝「最多 N 個（…）」或批太少時的那句）、
+# F16、F17（不寫「欄序」「疑似重複」）
+GROUPS_HELP = ("全部＝前處理後全部的指標（幾乎一樣的每一對只留一個，見關係表）。PCA 代表參數＝把指標的變化整理成幾個主要方向，每個方向挑一個"
+               "最有代表性的參數；不看化驗值，所以比較不會挑出「看起來很準」的組合，可以當對照。逐步迴歸＝一次加一個最有幫助的指標，明顯有"
+               "幫助才加，加進來後變得沒幫助的拿掉，{cap}；它判斷「明顯」的方法假設批與批互不相關，相鄰的批相關時會讓太多指標進來，所以只用"
+               "依時間的成績裁判。")
+STEP_TECH = ("逐步迴歸：進入 p < {enter:g}、移出 p > {remove:g}（暫定）；p 值＝如果這個指標其實和化驗值無關，還會看到這麼大幫助的機會，"
+             "越小越不像碰巧。巢狀每一輪的上限照那一輪的批數算。")  # 工程細節（F7）
+# AF5b 修正回合 F10：「…挑了：…」那幾行在這句的上面（原本寫「下面列的指標」）
+NESTED_HELP = ("PCA 代表參數與逐步迴歸的成績，是每一輪只看其他 4 塊重挑一次、再考這一塊算的（考題那一塊不參與挑參數）；交錯切、依月份分組"
+               "也一樣每一輪重挑。各組那一行「…挑了：…」列的指標，是用全部建模用的批挑的，也就是用這一組建模時會用的那幾個。")
+EXPERT_NOTE = ("專家組的成績是固定這一組指標考的：如果這一組是照上面的關係表或逐步迴歸挑的，挑的時候已經看過全部建模用批的化驗值，成績"
+               "會偏樂觀。")
+EXPERT_PENDING = "專家（你調的）：還沒評分——在下面勾選指標、按「重新評分」，會和上面幾組並列。"
+_EXPERT_SKIPPED_WHY = ("你調的那一組是從「逐步迴歸」挑的指標出發的：逐步迴歸挑指標時看過全部建模用批的化驗值，固定這一組考出來的成績會"
+                       "偏樂觀（「逐步迴歸」那一列才是每一輪只看其他塊重挑、再考的），所以不列入推薦；")
+EXPERT_SKIPPED = _EXPERT_SKIPPED_WHY + "仍可以在「採用哪一組建模」選它。"
+# AF5b 修正回合 F6：沒有推薦的組時，「採用哪一組建模」照舊預設這一組（default_group），句尾照實寫。修正回合 2 第 2 點：這句只在算完時
+# 畫一次，使用者改選以後「目前」就不對了，寫「預設選的是它」
+EXPERT_SKIPPED_ALONE = _EXPERT_SKIPPED_WHY + "「採用哪一組建模」預設選的是它（要用它建模，請先看清楚上面的原因）。"
+# AF5b 修正回合 F11：「專家（上一次）」那一列看得到、卻不能採用（「推薦的三條」那格寫「—」），說為什麼、怎麼用它
+PREV_EXPERT_NOTE = "專家（上一次）只當對照：不能直接採用、也不列入推薦；要用它，請把那些指標勾回來再按「重新評分」。"
+STAB_SELECTED = "前後半挑到的參數 {pct:.0%} 相同"
+STAB_SELECTED_NONE = "前後半都沒挑出參數，算不出"
+STAB_FIXED = "5 塊裡 {w} 塊贏過兩個基準中較好的那個"
+RECOMMEND_TEXT = "推薦：{name}。{reason}"
+RECOMMEND_NONE = "不推薦任何一組：{reason}"
+RECOMMEND_RULE = ("推薦規則（暫定）：三條都要符合——(a) 成績：依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上；(b) 穩定：PCA 代表"
+                  "參數、逐步迴歸前後半挑到的參數至少一半相同，全部、專家 5 塊裡至少 4 塊贏過；(c) 不必降維：建模用的批至少是指標數的 2 倍"
+                  "（下鑽指得出參數）。符合的組裡取誤差最小的，同分取參數少的。都不符合時，在 (c) 成立的組裡推薦依時間成績最好的。")
+REDUCE_TEXT ="指標太多，製程指標偏移檢查會先降維，下鑽時指不出是哪個參數（建模用 {n} 批，少於指標數 {p} 的 {k:g} 倍）。"
+# AF5b：四組並列時「差很多」寫成一個警告、列出各組（走查：一組一個時一連三、四個）
+GAP_GROUPS_TEXT = ("差很多：模型可能只認得是哪一段期間。交錯切（第 1、6、11…批放同一折，相鄰幾批同時出現在建模與考題裡，類似隨機切）的 R² "
+                   "比依時間 5 塊高很多（高出 {warn:g} 以上就提醒，暫定）——{pairs}。上線後要預測的是沒看過的期間，請看依時間的成績。")
 MODEL_KIND_TEXT = {"pls": "線性模型（指標多於 30 個、或批數多於 1000 時用；彼此很像的指標也能一起用）",
                    "gpr": "能抓曲線關係的模型（指標 30 個以內、批數 1000 以內時用）"}
 MODEL_KIND_TECH = {"pls": "PLS（偏最小平方迴歸，最多 5 個成分）", "gpr": "GPR（高斯過程迴歸）"}
@@ -1498,6 +1582,9 @@ SPE_ZERO_REDUCED = ("建模用的批相對指標太少，檢查新批時先把�
                     "與品質預測照常。")
 # 修正回合 F14：建好模型之後又改勾選（模型用的是評分時那一組，改勾選不會改模型）
 SELECT_MODEL_DIFF = "勾選和目前的模型不同，要用新的勾選請重新評分後再建立模型。"
+# AF5b 修正回合 F8：建好模型之後又改選「採用哪一組建模」（模型不會跟著換）。修正回合 2 第 5 點：寫在選項正下方的 bw-sel-group-dirty，
+# 和 SELECT_MODEL_DIFF（勾選清單下面的 bw-sel-dirty）各自一個元件
+SELECT_GROUP_DIFF = "目前的模型是用「{name}」建的；改選組以後，要再按一次「建立模型」才會換。"
 # 修正回合 F13：指標多時的整批勾選（420 個指標時，要減到 30 個原本得點 390 下）
 BULK_HELP = "指標很多時：先按「全不選」，再選「平均」按「勾選這種統計量」，就只留每個參數的平均。"
 
@@ -1526,7 +1613,8 @@ def select_inputs(job_tok, cut_tok, gold) -> dict:
     年月（依月份分組）。
 
     Returns:
-        dict：X、y、columns、spans、segments、months、ids、descriptions、context（``_select_context``）。
+        dict：X、y、columns、spans、segments、months、ids、times（每批取樣時間，UTC）、timezone、descriptions、context
+        （``_select_context``）、framed（第②關有沒有框建模區間；沒框時 segments 全是 0，和「只框一段」分不出來，AF5b 修正回合 F13）。
 
     Raises:
         ValueError、CacheMiss：照 ``_select_rows``。
@@ -1536,26 +1624,70 @@ def select_inputs(job_tok, cut_tok, gold) -> dict:
     ids = [str(c["batch_ids"][i]) for i in rows]
     br = c["batch_rows"].set_index("sample_id")
     times = pd.DatetimeIndex(br.loc[ids, "sample_time"])
+    zone = str(c["rule"]["timezone"])
     return {"X": j["xs"][cols].to_numpy(dtype=float)[rows], "y": np.asarray(c["y"], dtype=float)[rows], "columns": cols,
             "spans": [(int(c["spans"][i][0]), int(c["spans"][i][1])) for i in rows],
             "segments": [-1 if pd.isna(k) else int(k) for k in br.loc[ids, "interval"]],
-            "months": list(bo.local_index(times, str(c["rule"]["timezone"])).strftime("%Y-%m")), "ids": ids,
-            "descriptions": dict(j.get("descriptions") or {}), "context": _select_context(job_tok, cut_tok, split)}
+            "months": list(bo.local_index(times, zone).strftime("%Y-%m")), "ids": ids, "times": times, "timezone": zone,
+            "descriptions": dict(j.get("descriptions") or {}), "context": _select_context(job_tok, cut_tok, split),
+            "framed": bool((c.get("intervals") or {}).get("modeling"))}
 
 
-def start_select_job(job_tok, cut_tok, gold, features=None, *, base=None) -> int:
-    """第⑦關的背景計算（設計 §2.6「成本」：背景執行緒＋輪詢，沿用第⑤關）。``base`` 是 None：「計算關係表與成績」——前處理、
-    關係表、全部指標的成績；``base`` 是上一次的 token：「重新評分」——關係表沿用（只跟建模用的批有關），只重算 ``features``
-    那一組的成績。輸入在這裡（請求的執行緒）先切好；執行緒只算數字、直接寫這份工作的狀態，不回頭查快取（快取有上限，算到一半
-    被擠掉時不能在執行緒裡丟例外；比照 start_convert_job）。回 token（``_SELECT``）。
+def _long_gap(inputs: dict) -> dict | None:
+    """第⑦關的分段提示（設計 §2.6 AF5b 擇定第 3 點，暫定 ``config.select_gap_days_warn``＝7 天）：建模用的批只在一段建模區間裡
+    （沒框或只框一段），但相鄰兩批的取樣時間相隔這麼多天以上時，回最長的那一段空檔（天數、前後兩批的當地時間、第②關有沒有框建模
+    區間 framed：AF5b 修正回合 F13，沒框時提示不寫「只有一段建模區間」）；否則 None。
+    判法把一段當成一種操作條件：中間停過機、只用排除區間挖掉時前後仍算同一段。"""
+    if len(set(inputs["segments"])) > 1 or len(inputs["times"]) < 2:
+        return None
+    t = pd.DatetimeIndex(inputs["times"])
+    days = np.diff(t.asi8) / 86_400e9
+    i = int(np.argmax(days))
+    if days[i] < float(DEFAULT.select_gap_days_warn) - 1e-9:
+        return None
+    local = bo.local_index(t[[i, i + 1]], inputs["timezone"]).strftime("%Y-%m-%d %H:%M")
+    return {"days": float(days[i]), "start": str(local[0]), "end": str(local[1]), "framed": bool(inputs.get("framed"))}
+
+
+# AF5a 已知限制（交接 README §2.2a「之後」）：150 毫秒內連按兩下時，第二下送出時瀏覽器還沒拿到第一下的結果、鈕也還沒停用，兩下都會
+# 開計算。所以伺服器記住同一份資料（同一次轉換、切批、確認的分割）最近一次的計算，那一次還在算就不開新的（鎖住查與記）
+_SELECT_START = threading.Lock()
+_SELECT_LATEST: MutableMapping = _Lru(20, SELECT_MISSING)
+
+
+class _SelectRunning(ValueError):
+    """同一份資料最近一次的第⑦關計算還在算（SELECT_BUSY）；``tok``＝那一次的 token。畫面遇到連按兩下時改接那一次（見 _bw_sel_start）。"""
+
+    def __init__(self, tok):
+        super().__init__(SELECT_BUSY)
+        self.tok = tok
+
+
+def _expert_order(kept: list, features) -> list:
+    want = {str(f) for f in features or []}
+    if not want:
+        raise ValueError("請至少勾一個指標，再按「重新評分」。")
+    if not want <= set(kept):
+        raise ValueError("勾選的指標裡有不在清單上的：請重新整理這一關再勾。")
+    return [col for col in kept if col in want]
+
+
+def start_select_job(job_tok, cut_tok, gold, features=None, *, base=None, start=None) -> int:
+    """第⑦關的背景計算（設計 §2.6「成本」：背景執行緒＋輪詢，沿用第⑤關）。``base`` 是 None：「計算關係表與成績」——前處理（含疑似
+    重複）、關係表、系統的三組（全部、PCA 代表參數、逐步迴歸，``fs.score_groups``）與推薦；勾選框預設「全部」那一組（AF5a：從全部
+    出發），``scores``＝那一組。``base`` 是上一次的 token：「重新評分」——關係表與系統的三組沿用（只跟建模用的批有關），只重算
+    ``features``（專家那一組）的成績，上一次的專家組留在 ``prev_expert``（四組並列、保留上一組），推薦連專家組一起重算；``start``＝
+    專家這一組從哪一組出發（「帶入這一組」記下的，預設全部）。輸入在這裡（請求的執行緒）先切好；執行緒只算數字、直接寫這份工作的
+    狀態，不回頭查快取（快取有上限，算到一半被擠掉時不能在執行緒裡丟例外；比照 start_convert_job）。回 token（``_SELECT``）。
 
     Raises:
-        ValueError、CacheMiss：照 ``select_inputs``；重新評分時上一次還在算（SELECT_BUSY）、上一次的關係表沒算完
+        ValueError、CacheMiss：照 ``select_inputs``；同一份資料的上一次計算還在算（SELECT_BUSY，含連按兩下）、上一次的關係表沒算完
         （SELECT_NO_TABLE）、用的是別次的確認（SELECT_STALE）；沒勾、或勾了清單外的指標（白話）。
     """
     inputs = select_inputs(job_tok, cut_tok, gold)
     state: dict = {"progress": 0, "done": False, "error": None, "context": inputs["context"],
-                   "descriptions": inputs["descriptions"], "kind": "table" if base is None else "rescore", "history": []}
+                   "descriptions": inputs["descriptions"], "kind": "table" if base is None else "rescore", "history": [],
+                   "gap": _long_gap(inputs)}
     chosen = None
     if base is not None:
         prev = _SELECT[base]
@@ -1566,33 +1698,50 @@ def start_select_job(job_tok, cut_tok, gold, features=None, *, base=None) -> int
         if prev.get("context") != inputs["context"]:
             raise ValueError(SELECT_STALE)
         kept = list(prev["kept"])
-        want = {str(f) for f in features or []}
-        if not want:
-            raise ValueError("請至少勾一個指標，再按「重新評分」。")
-        if not want <= set(kept):
-            raise ValueError("勾選的指標裡有不在清單上的：請重新整理這一關再勾。")
-        chosen = [col for col in kept if col in want]
-        state.update(pre=prev["pre"], kept=kept, relation=prev["relation"],
+        chosen = _expert_order(kept, features)
+        groups = dict(prev.get("groups") or {})
+        # AF5b 修正回合 F11：勾選和目前的專家組相同時（例如只換了出發點再評一次），「上一次」照留原來那組，不被一模一樣的這一次擠掉
+        old = groups.get("expert")
+        same = old is not None and set(chosen) == {str(col) for col in old.get("features") or []}
+        state.update(pre=prev["pre"], kept=kept, relation=prev["relation"], groups=groups,
+                     prev_expert=prev.get("prev_expert") if same else old, recommend=prev.get("recommend"),
+                     expert_start=str(start or prev.get("expert_start") or "all"),
                      history=list(prev.get("history") or []) + ([prev["scores"]] if prev.get("scores") else []))
-    tok = next(_token)
-    _SELECT[tok] = state
+    key = (job_tok, cut_tok, inputs["context"]["fingerprint"])
+    with _SELECT_START:
+        last = _SELECT_LATEST.get(key)
+        running = _SELECT.get(last) if last is not None else None
+        if running is not None and not running.get("done"):
+            raise _SelectRunning(last)
+        tok = next(_token)
+        _SELECT[tok] = state
+        _SELECT_LATEST[key] = tok
     pos = {col: i for i, col in enumerate(inputs["columns"])}
 
     def _run():
         try:
             X, y = inputs["X"], inputs["y"]
-            use = chosen
-            if use is None:
+            tick = lambda f: state.__setitem__("progress", 5 + int(95 * f))  # noqa: E731
+            if chosen is None:
                 pre = fs.preprocess(X, inputs["columns"])
                 if not pre["kept"]:
                     raise ValueError(NO_KEPT_TEXT)
-                rel = fs.univariate_table(X[:, [pos[col] for col in pre["kept"]]], y, pre["kept"],
-                                          segments=inputs["segments"])
-                state.update(pre=pre, kept=list(pre["kept"]), relation=rel, progress=5)
-                use = list(pre["kept"])
-            state["scores"] = fs.score_feature_set(X[:, [pos[col] for col in use]], y, use, spans=inputs["spans"],
-                                                   months=inputs["months"],
-                                                   progress=lambda f: state.__setitem__("progress", 5 + int(95 * f)))
+                kept_cols = list(pre["kept"])
+                Xk = X[:, [pos[col] for col in kept_cols]]
+                rel = fs.univariate_table(Xk, y, kept_cols, segments=inputs["segments"])
+                state.update(pre=pre, kept=kept_cols, relation=rel, progress=5, expert_start="all")
+                groups = fs.score_groups(Xk, y, kept_cols, auto=pre["auto"], spans=inputs["spans"],
+                                         months=inputs["months"], progress=tick)
+                groups["expert"] = None
+                state.update(groups=groups, scores=groups["all"], recommend=fs.recommend(groups))
+            else:
+                expert = fs.score_feature_set(X[:, [pos[col] for col in chosen]], y, chosen, spans=inputs["spans"],
+                                              months=inputs["months"], progress=tick)
+                groups = {**state["groups"], "expert": expert}
+                # 實作者擇定（待主代理確認）：從逐步迴歸挑的指標出發時，挑的時候看過全部建模用批的化驗值，固定這一組考出來的成績
+                # 偏樂觀（走查：逐步迴歸每一輪重挑 R² −0.37，同一組固定考 0.51），不列入推薦；仍可以手動採用
+                skip = ("expert",) if state.get("expert_start") == "stepwise" else ()
+                state.update(groups=groups, scores=expert, recommend=fs.recommend(groups, skip=skip))
             state["done"] = True
         except Exception as e:  # 呈現層：錯誤進面板、不炸 server
             state["error"] = str(e) if isinstance(e, (ValueError, CacheMiss)) else f"{type(e).__name__}: {e}"
@@ -1611,65 +1760,128 @@ def _r(v, digits: int = 3):
     return None if v is None else round(float(v), digits)
 
 
+def _sign_text(r: dict, within: bool, thr: float) -> str:
+    """關係表的正負號：一段時照全期；兩段以上照段內（扣段平均後）寫，和全期方向相反時標出來（AF5b 擇定第 3 點；照全期寫會把段內的
+    負相關寫成正，report.md:445 記過這種錯）。AF5b 修正回合 F12（主代理擇定）：那一格照畫面的位數（``_r``，3 位）四捨五入後是 0 時
+    寫「—」（顯示 0 卻寫「負」會讓人看錯）；「（全期方向相反）」只標全期和段內的 |等級相關| 都至少 ``thr``（關係表的 0.2）的列——
+    兩個都很弱時正負號不同只是雜訊。"""
+    v = r["rho_demeaned"] if within else r["rho"]
+    if v is None or _r(v) == 0:
+        return "—"
+    word = "正" if v > 0 else "負"
+    full = r["rho"]
+    lo = float(thr) - fs.RHO_TOL
+    if within and full and (full > 0) != (v > 0) and abs(full) >= lo and abs(v) >= lo:
+        return word + "（全期方向相反）"
+    return word
+
+
 def relation_view(state: dict) -> html.Div:
-    """參數與化驗值的關係表（設計 §2.6 第 1 點）：表頭「穩定 k 個指標（完全無關時最多約 M 個、平均約 m 個）」、白話結論（k ≤ M 時照
-    report.md:484 的說法；表裡仍有標「是」的列時加一句不能當成有關）、判法、前後半排行的一致度與前 10 名重疊（旁寫純碰運氣約幾個）、
-    每個指標一列（穩定的排前面，再依全期 |等級相關|）、表尾那一句。前後兩半批數不夠時只列全期的等級相關（不列前半、後半、扣段平均
-    後、穩定、一致度與重疊；AF5a 修正回合 F10）。資料品質旗標（運轉期缺值率、卡值、疑似重複訊號）要等 D6，這一版不顯示。"""
+    """參數與化驗值的關係表（設計 §2.6 第 1 點；AF5b 擇定第 2、3 點）：表頭「前後期同向 k 個指標（完全無關時最多約 M 個、平均約 m
+    個；只當參考）」與最強的同向強度 vs T0、白話結論（有指標同向而且高過 T0 才說「可能有關」並列出是哪幾個，只框一段時提醒先分開框；
+    否則「目前資料不足以指出哪些參數決定品質」後一定接「這不代表參數都和品質無關」；表裡仍有標「是」的列時加一句不能只憑這張表就當成
+    有關）、判法（兩段以上另寫前後半各半自扣）、長空檔提示、疑似重複、前後半排行的一致度與前 10 名重疊（旁寫純碰運氣約幾個）、每個指標
+    一列（同向的排前面，再依同向強度、全期 |等級相關|）、表尾那一句。兩段以上時前後半兩欄標「扣各段平均後」，正負號照段內寫、和全期
+    相反時標出。前後兩半批數不夠時只列全期的等級相關（AF5a 修正回合 F10）。資料品質旗標（運轉期缺值率、卡值）要等 D6，這一版不顯示。"""
     rel = state.get("relation")
     if rel is None:
         return html.Div()
     null, desc = rel["null"], state.get("descriptions") or {}
+    within = bool(rel.get("within"))
     lines = [html.P(f"只用建模用的 {rel['n']} 批（第⑥關確認的合格基準裡、分割點以前的批）；驗證用的批不看。",
                     className="pg-help")]
-    halves = bool(rel["available"])  # 前後兩半各夠批：判穩定、比前後半排行（不夠時只列全期，修正回合 F10）
+    halves = bool(rel["available"])  # 前後兩半各夠批：判前後期同向、比前後半排行（不夠時只列全期，修正回合 F10）
+    times = len(null["shifts"]) or DEFAULT.rank_null_shifts
+    gap = state.get("gap")
+    told_risk = False  # 結論已經接了 REL_YES_ONE_SEG（括號裡講了「沒有分段時，無關的參數也比較容易…」；AF5b 修正回合 F13）
     if halves:
-        lines.append(html.P(f"穩定 {rel['k']} 個指標（完全無關時最多約 {null['max']} 個、平均約 {null['mean']:.1f} 個）",
+        lines.append(html.P(REL_COUNT.format(k=rel["k"], M=null["max"], m=null["mean"]),
                             style={"fontWeight": 600, "margin": "4px 0"}))
-        beats = bool(rel["exceeds_null"])  # 判斷用 M（後端算好的，畫面不另判一次）
-        lines.append(wb.notice("結論", REL_SOME.format(k=rel["k"], M=null["max"]) if beats else REL_NONE,
-                               "warning" if beats else "info"))
-        if not beats and rel["k"] > 0:  # 修正回合 F12
-            lines.append(html.P(REL_NOT_REAL.format(k=rel["k"]), className="pg-help"))
+        lines.append(html.P(REL_TOP.format(best=float(rel.get("max_strength") or 0.0), times=times, t0=float(rel["t0"])),
+                            className="pg-help"))
+        strong = list(rel.get("strong") or [])
+        beats = bool(rel.get("beats_t0"))  # 後端算好的（最強的指標高過 T0），畫面不另判一次
+        if beats:
+            text = REL_YES.format(count=len(strong), t0=float(rel["t0"]), names="、".join(_indicator_name(c, desc) for c in strong))
+            # AF5b 修正回合 F13：有空檔提示時不接——空檔提示已經講了要分開框，而且有日期（同一件事最多講一次）
+            if rel["n_segments"] == 1 and not gap:
+                text += REL_YES_ONE_SEG
+                told_risk = True
+            lines.append(wb.notice("結論", text, "warning"))
+            if rel["k"] > len(strong):
+                lines.append(html.P(REL_NOT_REAL_REST.format(k=rel["k"] - len(strong)), className="pg-help"))
+        else:
+            # AF5b 修正回合 F4（主代理擇定）：最強的同向強度高過 T0 卻不算前後期同向（有一個等級相關不到門檻）時另寫一句，不能說「沒有
+            # 任何指標…高過」（上一行 REL_TOP 才寫了它高過）；比法和後端的 strong 相同：嚴格大於、容許 fs.RHO_TOL 的浮點誤差（修正回合 2：
+            # 數學上相等、浮點差最後一位時不算高過）
+            weak = (rel.get("max_strength") is not None
+                    and float(rel["max_strength"]) > float(rel["t0"]) + fs.RHO_TOL)
+            lines.append(wb.notice("結論", REL_NONE_WEAK.format(t0=float(rel["t0"]), thr=rel["min_abs_rho"]) if weak
+                                   else REL_NONE.format(t0=float(rel["t0"])), "info"))
+            if rel["k"] > 0:  # 修正回合 F12
+                lines.append(html.P(REL_NOT_REAL.format(k=rel["k"]), className="pg-help"))
     else:
         lines.append(html.P(REL_FEW.format(n=rel["n"], m=fs.MIN_HALF), style={"fontWeight": 600}))
-    lines.append(html.P(REL_HOW.format(thr=rel["min_abs_rho"], times=len(null["shifts"]) or DEFAULT.rank_null_shifts),
-                        className="pg-help"))
+    lines.append(html.P(REL_HOW.format(thr=rel["min_abs_rho"], times=times), className="pg-help"))
+    if halves and within:
+        lines.append(html.P(REL_WITHIN, className="pg-help"))
     if halves and rel["n_segments"] == 1:  # 批數不足時表裡沒有「扣各段平均後」那一欄
-        lines.append(html.P(REL_ONE_SEG, className="pg-help"))
+        lines.append(html.P(REL_ONE_SEG + ("" if told_risk else REL_ONE_SEG_RISK), className="pg-help"))
+    if gap:
+        lines.append(wb.notice("請留意", (REL_GAP if gap.get("framed") else REL_GAP_UNFRAMED).format(
+            days=gap["days"], a=gap["start"], b=gap["end"], warn=DEFAULT.select_gap_days_warn), "warning"))
     rows = rel["rows"]
     if halves and rel["agreement"] is None:
         lines.append(html.P("前後半排行的一致度算不出來（兩半都算得出等級相關的指標不到 3 個）。", className="pg-help"))
     elif halves:
         # 前 N 名重疊：兩半的排名毫無關係時，平均也會重疊 N×N÷（兩半都算得出的指標數）個（修正回合 F12）
         ranked = sum(1 for r in rows if r["rho_first"] is not None and r["rho_second"] is not None)
-        lines.append(html.P(f"前後半排行的一致度 {rel['agreement']:.2f}（1＝前後兩半的排名一樣，0＝毫無關係，負的＝相反）；"
-                            f"前 {rel['top_n']} 名重疊 {rel['top_overlap']} 個（純碰運氣約 "
+        lines.append(html.P(f"前後半排行{'（扣各段平均後）' if within else ''}的一致度 {rel['agreement']:.2f}（1＝前後兩半的排名"
+                            f"一樣，0＝毫無關係，負的＝相反）；前 {rel['top_n']} 名重疊 {rel['top_overlap']} 個（純碰運氣約 "
                             f"{rel['top_n'] * rel['top_n'] / max(ranked, 1):.1f} 個）。", className="pg-help"))
-    dropped = (state.get("pre") or {}).get("dropped") or {}
+    pre = state.get("pre") or {}
+    dropped = pre.get("dropped") or {}
     if dropped:
         lines.append(html.P("這些指標在建模用的批裡算不出來（有缺值，例如變異係數遇到平均接近 0）或幾乎不變，不列入關係表、也不能"
                             "勾來評分：" + "、".join(_indicator_name(col, desc) for col in dropped) + "。", className="pg-help"))
+    dups = pre.get("duplicates") or {}
+    if dups:  # 走查：60 個參數時變異係數常和標準差幾乎一樣（平均遠離 0、變動小），一列寫完全部會很長，只列前幾對
+        items = list(dups.items())
+        pairs = "、".join(f"{_indicator_name(col, desc)}和{_indicator_name(d['of'], desc)}（{d['r']:+.4f}）"
+                         for col, d in items[:DUP_SHOWN])
+        if len(items) > DUP_SHOWN:
+            pairs += f"…等 {len(items)} 個（全部寫在表裡「幾乎一樣」那一欄）"
+        lines.append(html.P(REL_DUP.format(thr=DEFAULT.select_dup_min_abs_r, pairs=pairs), className="pg-help"))
+    opposite = False
     order = sorted(range(len(rows)), key=lambda i: (not rows[i]["stable"],
+                                                    -(rows[i].get("strength") or 0.0) if halves else 0.0,
                                                     -abs(rows[i]["rho"]) if rows[i]["rho"] is not None else 1.0, i))
     data = []
     for i in order:
         r = rows[i]
         param = str(r["column"]).rpartition("__")[0]
-        sign = "—" if not r["rho"] else ("正" if r["rho"] > 0 else "負")
+        sign = _sign_text(r, within and halves, rel["min_abs_rho"])
+        opposite = opposite or sign.endswith("（全期方向相反）")
         item = {"name": _indicator_name(r["column"]), "desc": desc.get(param, ""), "rho": _r(r["rho"]), "sign": sign,
                 "n": r["n"]}
         if halves:
             item.update(first=_r(r["rho_first"]), second=_r(r["rho_second"]), demeaned=_r(r["rho_demeaned"]),
-                        stable="是" if r["stable"] else "否")
+                        strength=_r(r.get("strength")), stable="是" if r["stable"] else "否")
+        if dups:
+            d = dups.get(str(r["column"]))
+            item["dup"] = f"和{_indicator_name(d['of'], desc)}幾乎一樣" if d else ""
         data.append(item)
+    names = REL_WITHIN_NAMES if within and halves else {}
     table = dash_table.DataTable(
-        data=data, columns=[{"name": label, "id": key, **({"type": "numeric"} if key in _REL_NUMERIC else {})}
-                            for key, label in REL_COLUMNS if halves or key not in _REL_HALVES],
+        data=data, columns=[{"name": names.get(key, label), "id": key, **({"type": "numeric"} if key in _REL_NUMERIC else {})}
+                            for key, label in REL_COLUMNS
+                            if (halves or key not in _REL_HALVES) and (dups or key != "dup")],
         page_size=20, sort_action="native", style_table={"overflowX": "auto"},
         style_cell={"textAlign": "left", "whiteSpace": "normal", "height": "auto", "fontSize": "12px", "minWidth": "56px"})
-    return html.Div([*lines, html.P(REL_RHO_HELP, className="pg-help"), table,
-                     html.P("表裡空白的格子＝算不出來（例如這一半期間這個指標整段同值）。點欄名可以排序。", className="pg-help"),
+    notes = [html.P(REL_RHO_HELP, className="pg-help")]
+    if within and halves:
+        notes.append(html.P(REL_OPPOSITE if opposite else REL_OPPOSITE.split("。")[0] + "。", className="pg-help"))
+    return html.Div([*lines, *notes, table, html.P(REL_BLANK if halves else REL_BLANK_FULL, className="pg-help"),
                      html.P(REL_FOOT, style={"fontWeight": 600, "marginTop": "6px"})])
 
 
@@ -1687,59 +1899,187 @@ def _cell(v, fmt: str) -> str:
     return "—" if v is None else format(float(v), fmt)
 
 
+def _score_rows(state: dict) -> list:
+    """成績表的列（設計 §2.6 第 2 點：四組並列）：(哪一組的代碼, 顯示名稱, 成績)。系統的三組、專家組（評過才有）、上一次的專家組
+    （再評一次時保留，交接 README §2.2a AF5b）。"""
+    groups = state.get("groups") or {}
+    rows = [(g, GROUP_NAMES[g], groups[g]) for g in ("all", "pca", "stepwise", "expert") if groups.get(g) is not None]
+    if state.get("prev_expert") is not None:
+        rows.append(("prev", GROUP_NAMES["prev"], state["prev_expert"]))
+    return rows
+
+
+def _stability_text(s: dict) -> str:
+    st = s.get("stability") or {}
+    if st.get("kind") == "selected":
+        return STAB_SELECTED_NONE if st.get("overlap") is None else STAB_SELECTED.format(pct=float(st["overlap"]))
+    if st.get("kind") == "fixed":
+        return STAB_FIXED.format(w=int(st.get("wins") or 0))
+    return "—"
+
+
+def _checks_text(c: dict | None) -> str:
+    if not c:
+        return "—"
+    mark = {True: "✓", False: "✗"}
+    return f"成績 {mark[bool(c['a'])]}、穩定 {mark[bool(c['b'])]}、不必降維 {mark[bool(c['c'])]}"
+
+
+def _pick_counts_text(counts: dict) -> str:
+    """每個參數在依時間 5 輪裡被挑中幾次：多的排前面、同次數依參數名，最多列 10 個。"""
+    items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = "、".join(f"{p} {c} 次" for p, c in items[:10])
+    return shown + (f"…等 {len(items)} 個參數" if len(items) > 10 else "")
+
+
 def scores_view(state: dict) -> html.Div:
-    """成績表（設計 §2.6 第 2 點；最小版只有使用者那一組）：指標數與參數數、依時間 5 塊的 RMSE、R² 與兩個基準、交錯切的 R²（差超過
-    0.2 時寫「差很多…」）、依月份分組的 R²、降維提醒。只是挑參數用的成績，不下「有沒有預測力」的結論（那要看驗證批，AF6）。"""
-    s = state.get("scores")
-    if s is None:
+    """成績表（設計 §2.6 第 2 點；AF5b 起四組並列）：每一組一列——指標數與參數數、依時間 5 塊的 RMSE、R²、和兩個基準比小（大）幾 %、
+    交錯切的 R²、依月份分組的 R²、穩定度、推薦的三條；兩個基準（每一組都一樣）寫在表上面一次。下面寫推薦哪一組與理由、推薦規則、
+    「差很多」與降維提醒（照各組的數字）、資料驅動的兩組挑了哪些指標與每個參數被挑中幾次、算不出成績的組的原因、專家組還沒評時的
+    提示、兩種挑法的白話（逐步迴歸的 p 值假設批與批獨立，照實寫）。只是挑參數用的成績，不下「有沒有預測力」的結論（那要看驗證批，
+    AF6）。"""
+    rows = _score_rows(state)
+    if not rows:
         return html.Div()
-    count = f"{s['n_features']} 個指標（{s['n_params']} 個參數）"
-    if not s["available"]:
-        return html.Div([html.P(f"{count}：{s['reason']}")])
-    t, inter, month = s["time"], s["interleaved"], s["month"]
-    mr2 = None if month["model"] is None else month["model"]["r2"]
-    cells = ["你選的這一組", f"{s['n_features']}（{s['n_params']}）", _cell(t["model"]["rmse"], ".4g"),
-             _cell(t["model"]["r2"], ".2f"), _cell(t["last_value"]["rmse"], ".4g"), _cell(t["last_value"]["r2"], ".2f"),
-             _cell(t["mean"]["rmse"], ".4g"), _cell(t["mean"]["r2"], ".2f"), _cell(inter["model"]["r2"], ".2f"),
-             _cell(mr2, ".2f")]
-    style = {"border": "1px solid #cbd5e1", "padding": "4px 6px", "fontSize": "12px"}
-    table = html.Table([html.Thead(html.Tr([html.Th(h, style=style) for h in SCORE_HEAD])),
-                        html.Tbody(html.Tr([html.Td(v, style=style) for v in cells]))],
-                       style={"borderCollapse": "collapse", "margin": "6px 0"})
-    out = [html.P(f"{count}、建模用 {s['n_batches']} 批：依時間分 {s['folds']} 塊，每一塊輪流當考題、用其他塊建模；兩個最簡單的"
-                  f"猜法用同一組 {s['folds']} 塊算。最早那一批沒有上一批，三者都不算它（共評 {t['n_eval']} 批）。"),
-           html.Div(table, style={"overflowX": "auto"}), html.P(SCORE_HELP, className="pg-help"),
-           html.P(f"依時間 {s['folds']} 塊：模型的誤差（RMSE）比「前一批化驗值」{_vs(t['model']['rmse'], t['last_value']['rmse'])}"
-                  f"、比「全期平均」{_vs(t['model']['rmse'], t['mean']['rmse'])}。")]
-    if s["gap_warn"]:  # 交錯切自己也是負的時後端不警告（修正回合 F9）
-        out.append(wb.notice("請留意", GAP_TEXT.format(inter=_cell(inter["model"]["r2"], ".2f"),
-                                                      time=_cell(t["model"]["r2"], ".2f"), gap=f"{s['gap']:.2f}",
-                                                      warn=DEFAULT.batch_interleave_gap_warn), "warning"))
-    if month["model"] is None:
-        out.append(html.P(f"依月份分組：{month['unavailable']}", className="pg-help"))
-    else:
-        out.append(html.P(f"依月份分組（同一個月的批放同一組，{month['n_groups']} 組輪流當考題）R² {_cell(mr2, '.2f')}，只當對照。",
-                          className="pg-help"))
-    if s["reduce_warn"]:
-        out.append(wb.notice("請留意", REDUCE_TEXT.format(n=s["n_batches"], p=s["n_features"],
-                                                        k=DEFAULT.hd_min_n_over_p), "warning"))
+    desc = state.get("descriptions") or {}
+    rec = state.get("recommend") or {}
+    checks = rec.get("checks") or {}
+    ok = [(g, name, s) for g, name, s in rows if s.get("available")]
+    out: list = []
+    if ok:
+        t0 = ok[0][2]["time"]
+        out.append(html.P(BASELINE_TEXT.format(folds=ok[0][2]["folds"], lr=_cell(t0["last_value"]["rmse"], ".4g"),
+                                               l2=_cell(t0["last_value"]["r2"], ".2f"), mr=_cell(t0["mean"]["rmse"], ".4g"),
+                                               m2=_cell(t0["mean"]["r2"], ".2f"), n=ok[0][2]["n_batches"],
+                                               ne=t0["n_eval"])))
+        style = {"border": "1px solid #cbd5e1", "padding": "4px 6px", "fontSize": "12px"}
+        body = []
+        for g, name, s in ok:
+            t, inter, month = s["time"], s["interleaved"], s["month"]
+            mr2 = None if month["model"] is None else month["model"]["r2"]
+            cells = [name + ("（推薦）" if g == rec.get("group") else ""),
+                     f"{s['n_features']} 個指標（{s['n_params']} 個參數）", _cell(t["model"]["rmse"], ".4g"),
+                     _cell(t["model"]["r2"], ".2f"), _vs(t["model"]["rmse"], t["last_value"]["rmse"]),
+                     _vs(t["model"]["rmse"], t["mean"]["rmse"]), _cell(inter["model"]["r2"], ".2f"), _cell(mr2, ".2f"),
+                     _stability_text(s),
+                     _checks_text(checks.get(g)) + ("（不列入推薦）" if g in (rec.get("skipped") or []) else "")]
+            body.append(html.Tr([html.Td(v, style=style) for v in cells]))
+        table = html.Table([html.Thead(html.Tr([html.Th(h, style=style) for h in SCORE_HEAD])), html.Tbody(body)],
+                           style={"borderCollapse": "collapse", "margin": "6px 0"})
+        out += [html.Div(table, style={"overflowX": "auto"}), html.P(SCORE_HELP, className="pg-help")]
+    if state.get("prev_expert") is not None:  # AF5b 修正回合 F11
+        out.append(html.P(PREV_EXPERT_NOTE, className="pg-help"))
+    for _g, name, s in rows:
+        if not s.get("available"):
+            out.append(html.P(f"{name}（{s['n_features']} 個指標）：{s['reason']}", className="pg-help"))
+    if (state.get("groups") or {}).get("expert") is None and state.get("groups") is not None:
+        out.append(html.P(EXPERT_PENDING, className="pg-help"))
+    if rec:
+        name = GROUP_NAMES.get(rec.get("group") or "", "")
+        text = (RECOMMEND_TEXT.format(name=name, reason=rec["reason"]) if rec.get("group")
+                else RECOMMEND_NONE.format(reason=rec["reason"]))
+        out.append(wb.notice("推薦", text, "info" if rec.get("kind") == "predictive" else "warning"))
+        if "expert" in (rec.get("skipped") or []):
+            # AF5b 修正回合 F6：有推薦的組時「採用哪一組建模」預設推薦的那一組；沒有時照舊預設這一組（見 default_group）
+            out.append(html.P(EXPERT_SKIPPED if rec.get("group") else EXPERT_SKIPPED_ALONE, className="pg-help"))
+        out.append(html.P(RECOMMEND_RULE, className="pg-help"))
+    gaps = [(name, s) for _g, name, s in ok if s["gap_warn"]]  # 交錯切自己也是負的時後端不警告（修正回合 F9）
+    if gaps:  # 走查：每一組一個警告時一連三、四個，改成一個警告列出各組
+        pairs = "；".join(f"{name}：交錯切 {_cell(s['interleaved']['model']['r2'], '.2f')}、依時間 "
+                         f"{_cell(s['time']['model']['r2'], '.2f')}（高 {s['gap']:.2f}）" for name, s in gaps)
+        out.append(wb.notice("請留意", GAP_GROUPS_TEXT.format(pairs=pairs, warn=DEFAULT.batch_interleave_gap_warn), "warning"))
+    for _g, name, s in ok:
+        if s["reduce_warn"]:
+            out.append(wb.notice("請留意", f"{name}：" + REDUCE_TEXT.format(n=s["n_batches"], p=s["n_features"],
+                                                                         k=DEFAULT.hd_min_n_over_p), "warning"))
+    month_note = next((s["month"] for _g, _n, s in ok), None)
+    if month_note is not None and month_note["model"] is None:
+        out.append(html.P(f"依月份分組：{month_note['unavailable']}", className="pg-help"))
+    elif month_note is not None:
+        out.append(html.P(f"依月份分組：同一個月的批放同一組，{month_note['n_groups']} 組輪流當考題，只當對照。", className="pg-help"))
+    for g, name, s in rows:
+        if g in fs.SELECTED_GROUPS and s.get("features"):
+            line = f"{name}挑了：" + "、".join(_indicator_name(c, desc) for c in s["features"]) + "。"
+            counts = (s.get("stability") or {}).get("counts")
+            if counts:
+                line += f"依時間 {s['folds']} 輪各重挑一次，每個參數被挑中：" + _pick_counts_text(counts) + "。"
+            out.append(html.P(line, className="pg-help"))
+    step = (state.get("groups") or {}).get("stepwise") or {}
+    cap = (step.get("detail") or {}).get("cap")
+    # AF5b 修正回合 F15：上限只講一次；建模用的批太少、一個都挑不了時不寫「最多 0 個」
+    cap_text = (f"最多 {DEFAULT.select_step_max} 個" if cap is None
+                else "建模用的批太少，逐步迴歸挑不了指標" if int(cap) < 1
+                else (f"最多 {cap} 個（{DEFAULT.select_step_max} 個與建模用批數的 1/{DEFAULT.select_step_batches_per_feature}"
+                      "，取小的）"))
+    out.append(html.P(GROUPS_HELP.format(cap=cap_text), className="pg-help"))
+    out.append(html.P(NESTED_HELP, className="pg-help"))
+    if any(g in ("expert", "prev") for g, _n, _s in rows):
+        out.append(html.P(EXPERT_NOTE, className="pg-help"))
     out.append(html.P("這是挑參數用的成績，只用建模用的批；驗證用的批（分割點以後）留給之後的驗證，這一關不看。", className="pg-help"))
-    kind = s.get("model_kind")
-    out.append(html.Details([
-        html.Summary("工程細節"),
-        html.P("R²＝1 − Σ(實測−預測)² ÷ Σ(實測−被評估批的平均)²：模型與兩個基準用同一組被評估的批、同一個分母。"),
-        html.P(f"依時間 {s['folds']} 塊與依月份分組時，其他塊裡和考題共用製程資料的批不拿來建模（依時間 {s['folds']} 輪合計拿掉 "
-               f"{t['purged']} 批）；"
-               "交錯切不拿（就是要重現隨機切的成績）。全期平均＝其他塊的平均（不扣共用製程資料的批）。"),
-        html.P(f"模型：{MODEL_KIND_TECH.get(kind, kind)}，和之後建立的模型同一種（照建模用的批數與指標數選）。")],
-        className="pg-optional-tools pg-help"))
+    tech = [html.Summary("工程細節"),
+            html.P("R²＝1 − Σ(實測−預測)² ÷ Σ(實測−被評估批的平均)²：模型與兩個基準用同一組被評估的批、同一個分母。")]
+    if ok:
+        t0 = ok[0][2]["time"]
+        tech.append(html.P(f"依時間 {ok[0][2]['folds']} 塊與依月份分組時，其他塊裡和考題共用製程資料的批不拿來建模、也不拿來挑參數"
+                           f"（依時間 {ok[0][2]['folds']} 輪合計拿掉 {t0['purged']} 批）；交錯切不拿（就是要重現隨機切的成績）。"
+                           "全期平均＝其他塊的平均（不扣共用製程資料的批）。"))
+    for g, name, s in rows:
+        kind = s.get("model_kind")
+        bits = [f"{name}：模型 {MODEL_KIND_TECH.get(kind, kind) if kind else '—'}（照建模用的批數與指標數選，和用這一組建的模型同一種）"]
+        detail = s.get("detail") or {}
+        if g == "pca" and detail.get("n_components"):  # AF5b 修正回合 F16：連規則一起寫（上限先到時，累積變異會不到 90%）
+            bits.append(f"用了 {detail['n_components']} 個主成分（累積變異 {float(detail['explained']):.0%}；規則：保留到累積變異 "
+                        f"{DEFAULT.pca_var_explained:.0%}、最多 {DEFAULT.select_pca_max} 個，先到先停，暫定）")
+        if g == "stepwise" and detail.get("p_values"):
+            bits.append("p 值：" + "、".join(f"{_indicator_name(c, desc)} {p:.2g}" for c, p in detail["p_values"].items()))
+        tech.append(html.P("；".join(bits) + "。"))
+    tech.append(html.P(STEP_TECH.format(enter=DEFAULT.select_step_enter_p, remove=DEFAULT.select_step_remove_p)))  # F7
+    tech.append(html.P("推薦的 (c) 不保證適用範圍的 leverage 檢查有效：它的界限是 3 ×（秩＋1）÷ 批數，指標數超過建模批數約 1/3 時就大於 1、"
+                       "檢查失效。"))
+    out.append(html.Details(tech, className="pg-optional-tools pg-help"))
     return html.Div(out)
 
 
 def feature_options(state: dict) -> list:
-    """「專家調整」的勾選框：前處理後留下的每個指標，「P12 的平均（點位描述）」。"""
+    """「專家調整」的勾選框：前處理後留下的每個指標，「P12 的平均（點位描述）」；疑似重複的標出是和哪一個重複（AF5b：只標示、不刪，
+    專家可以勾回來）。"""
     desc = state.get("descriptions") or {}
-    return [{"label": " " + _indicator_name(col, desc), "value": col} for col in state.get("kept") or []]
+    dups = (state.get("pre") or {}).get("duplicates") or {}
+    return [{"label": " " + _indicator_name(col, desc)  # AF5b 修正回合 F17：不寫「疑似重複」
+             + (f"（和{_indicator_name(dups[col]['of'], desc)}幾乎一樣）" if col in dups else ""), "value": col}
+            for col in state.get("kept") or []]
+
+
+def group_options(state: dict) -> list:
+    """「採用哪一組建模」的選項（AF5b）：有挑出指標的組（全部、PCA 代表參數、逐步迴歸、評過的專家組），推薦的那一組標出來。"""
+    groups = state.get("groups") or {}
+    rec = (state.get("recommend") or {}).get("group")
+    return [{"label": f" {GROUP_NAMES[g]}（{groups[g]['n_features']} 個指標）" + ("　← 推薦" if g == rec else ""), "value": g}
+            for g in ("all", "pca", "stepwise", "expert") if groups.get(g) is not None and groups[g].get("features")]
+
+
+def start_options(state: dict) -> list:
+    """「從哪一組出發」的選項（設計 §2.6 第 3 點：從任一組出發勾選加入或移除）：系統的三組裡有挑出指標的。"""
+    groups = state.get("groups") or {}
+    return [{"label": GROUP_NAMES[g], "value": g} for g in ("all", "pca", "stepwise")
+            if groups.get(g) is not None and groups[g].get("features")]
+
+
+def default_group(state: dict) -> str | None:
+    """「採用哪一組建模」的預設（實作者擇定，待主代理確認）：「計算關係表與成績」後是推薦的那一組（沒有推薦時「全部」）；「重新評分」
+    後是剛評的專家組（AF5a：用最後評分的那一組）。AF5b 修正回合 F6（主代理擇定，Rule 7）：專家組不列入推薦（``recommend['skipped']``，
+    從逐步迴歸出發）而且有推薦的組時，預設推薦的那一組——排除規則就是用來擋「挑的時候看過全部化驗值、成績偏樂觀」的組，預設勾它等於
+    把擋下來的又送回去；沒有推薦時照舊預設專家組（畫面那句改寫 EXPERT_SKIPPED_ALONE）。"""
+    groups = state.get("groups") or {}
+    recommend = state.get("recommend") or {}
+    rec = recommend.get("group")
+    has_rec = bool(rec and (groups.get(rec) or {}).get("features"))
+    if state.get("kind") == "rescore" and (groups.get("expert") or {}).get("features"):
+        if not ("expert" in (recommend.get("skipped") or []) and has_rec):
+            return "expert"
+    if has_rec:
+        return rec
+    return "all" if (groups.get("all") or {}).get("features") else None
 
 
 def stat_options(state: dict) -> list:
@@ -1763,14 +2103,17 @@ def bulk_choice(action: str, stat, value, options) -> list:
     return [v for v in every if v in keep]
 
 
-def adopted_features(select_tok, chosen, job_tok, cut_tok, gold) -> tuple:
-    """「建立模型」用的指標＝第⑦關最後評分的那一組（主代理擇定：第⑦關的「建立模型」先留著）。先查第⑤、⑥關（訊息照舊寫
-    「第⑥關」），再查評分：要有、算完、用的是同一次轉換與同一批建模用的批、勾選和評分的那一組相同（先後不算）。回 (那一組指標,
-    模型設定要記的第⑦關摘要 ``select_summary``)：摘要在這裡就取好（AF5a 修正回合 F7：建模要好幾秒，建完再回頭拿，這段時間第⑦關
-    的計算可能已被擠掉，模型建好了畫面卻說沒建）。
+def adopted_features(select_tok, chosen, job_tok, cut_tok, gold, group=None) -> tuple:
+    """「建立模型」用的指標＝「採用哪一組建模」選的那一組（主代理擇定：第⑦關的「建立模型」先留著；AF5b：用最後採用的那一組）。先查
+    第⑤、⑥關（訊息照舊寫「第⑥關」），再查評分：要有、算完、用的是同一次轉換與同一批建模用的批。``group``：
+    - "all"／"pca"／"stepwise"：系統算的那一組（全部建模用的批挑出的指標；勾選框不影響）；沒有挑出指標時白話擋下；
+    - "expert"：專家那一組，要評過，而且勾選和評分的那一組相同（先後不算，AF5a）；
+    - None（舊的呼叫方式）：勾選框評分過的那一組（還沒重新評分時就是「全部」）。
+    回 (那一組指標, 模型設定要記的第⑦關摘要 ``select_summary``)：摘要在這裡就取好（AF5a 修正回合 F7：建模要好幾秒，建完再回頭拿，
+    這段時間第⑦關的計算可能已被擠掉，模型建好了畫面卻說沒建）。
 
     Raises:
-        ValueError、CacheMiss：白話（SELECT_FIRST、SELECT_RUNNING、SELECT_STALE、SELECT_DIRTY 等）。
+        ValueError、CacheMiss：白話（SELECT_FIRST、SELECT_RUNNING、SELECT_STALE、SELECT_DIRTY、GROUP_NO_EXPERT、GROUP_EMPTY 等）。
     """
     _j, _c, _rows, split = _select_rows(job_tok, cut_tok, gold)
     if select_tok is None:
@@ -1783,20 +2126,44 @@ def adopted_features(select_tok, chosen, job_tok, cut_tok, gold) -> tuple:
     if st.get("error") or st.get("scores") is None:  # 關係表也沒算完時，「重新評分」用不了（SELECT_NO_TABLE）
         again = "按「重新評分」" if st.get("relation") is not None else "重新按「計算關係表與成績」"
         raise ValueError(f"上一次的評分沒有完成（{st.get('error') or '沒有成績'}）：請{again}。")
+    groups = st.get("groups") or {}
+    if group in ("all", "pca", "stepwise"):
+        s = groups.get(group)
+        if not s or not s.get("features"):
+            raise ValueError(GROUP_EMPTY.format(name=GROUP_NAMES[group]))
+        return [str(col) for col in s["features"]], select_summary(st, adopted=group)
+    if group == "expert" and groups.get("expert") is None:
+        raise ValueError(GROUP_NO_EXPERT)
+    if group not in (None, "expert"):
+        raise ValueError(f"不認得的組：{group}。請在「採用哪一組建模」重新選一組。")
     scored = [str(col) for col in st["scores"]["features"]]
     if {str(col) for col in chosen or []} != set(scored):
         raise ValueError(SELECT_DIRTY)
     return scored, select_summary(st)
 
 
-def select_summary(state: dict) -> dict:
-    """模型的設定裡記第⑦關做了什麼（設計 §2.6「資料與存檔」；AF6 寫進配方）：從全部出發、最後採用的那一組、拿掉了哪些、評過的
-    每一組的成績、關係表的穩定數與完全無關時的 M、m。"""
-    s, rel = state["scores"], state["relation"]
+def select_summary(state: dict, adopted: str | None = None) -> dict:
+    """模型的設定裡記第⑦關做了什麼（設計 §2.6「資料與存檔」；AF6 寫進配方）：最後採用哪一組（``adopted``；None＝勾選框評分過的
+    那一組：評過專家組時是專家，否則是全部）與它的指標、拿掉了哪些、評過的每一組的成績（勾選框評過的歷次、系統的三組與專家組）、
+    推薦與理由、專家從哪一組出發又改了哪些、疑似重複、關係表的同向數、完全無關時的 M、m、T0 與高過 T0 的指標。"""
+    groups = state.get("groups") or {}
+    adopted = adopted or ("expert" if groups.get("expert") is not None else "all")
+    s = groups[adopted] if adopted in ("all", "pca", "stepwise") and groups.get(adopted) is not None else state["scores"]
+    rel = state["relation"]
     selected = list(s["features"])
-    return {"start": "all", "selected": selected, "removed": [col for col in state["kept"] if col not in set(selected)],
-            "scores": s, "evaluated": list(state.get("history") or []) + [s],
-            "relation": {"n": rel["n"], "k": rel["k"], "null_max": rel["null"]["max"], "null_mean": rel["null"]["mean"]}}
+    start = str(state.get("expert_start") or "all")
+    base = list((groups.get(start) or {}).get("features") or [])
+    expert = groups.get("expert")
+    changes = (None if expert is None else
+               {"start": start, "added": [c for c in expert["features"] if c not in set(base)],
+                "removed": [c for c in base if c not in set(expert["features"])]})
+    return {"start": start, "selected": selected, "removed": [col for col in state["kept"] if col not in set(selected)],
+            "scores": s, "evaluated": list(state.get("history") or []) + [state["scores"]],
+            "relation": {"n": rel["n"], "k": rel["k"], "null_max": rel["null"]["max"], "null_mean": rel["null"]["mean"],
+                         "t0": rel.get("t0"), "strong": list(rel.get("strong") or []), "beats_t0": rel.get("beats_t0"),
+                         "within": rel.get("within")},
+            "adopted": adopted, "groups": dict(groups), "recommend": state.get("recommend"), "expert_changes": changes,
+            "duplicates": dict((state.get("pre") or {}).get("duplicates") or {})}
 
 
 def attribute_batch(model_tok: int, xstar_row) -> dict:
@@ -1937,8 +2304,8 @@ _STEP_HELP = ("選資料來源、機台與化驗項目，填線別、產品別�
               "將每批曲線整理成平均值、波動等特徵，讓模型可以學習。按「轉換計算」後等待完成。",
               "分割點已依時間定好；第④關的可用批先全部帶進來當合格基準。看化驗值走勢、檢查資料，排除不合格或不正常的批，"
               "再填確認依據與確認人並確認。",
-              "只用建模用的批：按「計算關係表與成績」，看每個參數和化驗值的關係表與依時間的成績；可以取消勾選不要的指標再按"
-              "「重新評分」；最後用評分過的那一組建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
+              "只用建模用的批：按「計算關係表與成績」，看每個參數和化驗值的關係表，與全部、PCA 代表參數、逐步迴歸、你調的那一組"
+              "依時間的成績和推薦；可以從任一組出發勾選再按「重新評分」；最後選一組建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
               "用模型沒學過的較晚資料，檢查品質預測與偏移；沿用訓練時的資料處理設定。", "先查看需確認的批次與模型限制，再按「保存分析並完成」保留報告。")
 
 
@@ -2047,6 +2414,7 @@ def layout() -> list:
             html.P("在圖上左右拖曳框出一段時間，起訖會填進下面兩格（當地時間，可手改）；再按「加入建模區間」或「加入排除區間」。"
                    "可以加好幾段。", className="pg-help"),
             html.P(BOX_NOTE, className="pg-help"),
+            html.P(BOX_SEGMENT_NOTE, className="pg-help"),
             html.Div([dcc.Input(id="bw-box-start", type="text", placeholder="起：YYYY-MM-DD HH:MM（當地）"),
                       dcc.Input(id="bw-box-end", type="text", placeholder="迄：YYYY-MM-DD HH:MM（當地，不含）"),
                       _bbtn("加入建模區間", "bw-add-model"), _bbtn("加入排除區間", "bw-add-exclude")], className="pg-toolbar"),
@@ -2151,6 +2519,11 @@ def layout() -> list:
             html.Div(id="bw-sel-scores"),
             html.H5("專家調整：勾選要用的指標", style={"marginTop": "16px"}),
             html.P(EXPERT_HELP, className="pg-help"),
+            # AF5b（設計 §2.6 第 3 點）：從任一組出發
+            html.Div([html.Span("從哪一組出發：", style={"fontSize": "13px"}),
+                      dcc.Dropdown(id="bw-sel-from", options=[], value=None, clearable=False, searchable=False,
+                                   placeholder="選一組"),
+                      _bbtn("帶入這一組的指標", "bw-sel-from-btn")], className="pg-toolbar"),
             # 修正回合 F13：整批勾選（全選、全不選、依統計量勾或取消）
             html.Div([_bbtn("全選", "bw-sel-all"), _bbtn("全不選", "bw-sel-none"),
                       html.Span("依統計量：", style={"fontSize": "13px", "marginLeft": "8px"}),
@@ -2164,8 +2537,14 @@ def layout() -> list:
             html.Div(id="bw-sel-dirty", className="pg-help", role="status"),  # 建好模型後又改勾選（修正回合 F14）
             _bbtn("重新評分", "bw-sel-rescore"),
             html.H5("建立模型", style={"marginTop": "16px"}),
-            html.Div("用最後評分的那一組指標、只用建模用的批建模（第⑥關確認過的合格基準裡、分割點以前的批；和驗證批共用製程資料"
-                     "的除外）。", style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
+            # AF5b 修正回合 F6 跟著改（說明照實）：不列入推薦的專家組不預設勾它；修正回合 2 第 4 點：沒有推薦時是「全部」（default_group）
+            html.Div("用下面選的那一組指標、只用建模用的批建模（第⑥關確認過的合格基準裡、分割點以前的批；和驗證批共用製程資料"
+                     "的除外）。按「計算關係表與成績」後預設推薦的那一組（沒有推薦時是「全部」），按「重新評分」後預設你剛評的那一組（它"
+                     "不列入推薦、又有推薦的組時，預設推薦的那一組）。",
+                     style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
+            _labeled("採用哪一組建模", dcc.RadioItems(id="bw-sel-group", options=[], value=None, style={"fontSize": "13px"})),
+            # 建好模型後又改選組（AF5b 修正回合 F8）：放在選項正下方（修正回合 2 第 5 點；勾選那條 bw-sel-dirty 留在勾選清單下面）
+            html.Div(id="bw-sel-group-dirty", className="pg-help", role="status"),
             _bbtn("建立模型", "bw-fit", primary=True),
             html.Div(id="bw-fit-pending", className="pg-help", role="status"),
             dcc.Loading(html.Div(id="bw-fit-out", role="status", style={"marginTop": "8px", "fontSize": "13px"}), delay_show=0),
@@ -2202,6 +2581,7 @@ def layout() -> list:
         dcc.Store(id="bw-line-auto"),
         dcc.Store(id="bw-gold"), dcc.Store(id="bw-gold-why", data={}),  # 第⑥關：確認結果；排除的批 → 原因（AF4）
         dcc.Store(id="bw-select"),  # 第⑦關：關係表與成績的背景計算 token（AF5a）
+        dcc.Store(id="bw-sel-start"),  # 第⑦關：專家那一組從哪一組出發（AF5b，「帶入這一組的指標」記下）
         html.Div(style={"display": "flex", "justifyContent": "space-between", "alignItems": "center"}, children=[
             html.Div([html.H2("訓練批次品質模型 · 逐步設定"),
                       html.P("每一筆例行化驗值配它之前一段製程資料當一批，挑合格批次、整理每批特徵，再建立品質預測模型與驗證。",
@@ -2605,13 +2985,14 @@ def register(app) -> None:
                   Output("bw-sel-rescore", "disabled"), Output("bw-fit-out", "children", allow_duplicate=True),
                   Input("bw-sel-run", "n_clicks"), Input("bw-sel-rescore", "n_clicks"),
                   State("bw-job", "data"), State("bw-cut-token", "data"), State("bw-gold", "data"),
-                  State("bw-sel-features", "value"), State("bw-select", "data"),
+                  State("bw-sel-features", "value"), State("bw-select", "data"), State("bw-sel-start", "data"),
                   prevent_initial_call=True, running=wb.busy_controls("bw_select"))  # 只鎖按下那一下（背景計算照 bw-sel-prog）
-    def _bw_sel_start(_run, _rescore, job, tok, gold, chosen, sel):
-        """「計算關係表與成績」（前處理、關係表、全部指標的成績）或「重新評分」（勾選的那一組；關係表沿用）。只用建模用的批（伺服器
-        從第⑥關的確認重算）。錯誤才紅字、不換掉上一次的結果。重新掛上的按鈕（值 0）不是點擊。AF5a 修正回合 F5：按下當下狀態列就寫
-        「計算中…」、兩顆鈕停用到算完（_bw_sel_poll 恢復）；上一次還在算時（例如連按兩下）只說還在算、不開新的計算。F11：建模區寫
-        下一步（重新評分時「成績改了，請再按「建立模型」」；模型由 bw-select 的失效鏈清掉）。"""
+    def _bw_sel_start(_run, _rescore, job, tok, gold, chosen, sel, start=None):
+        """「計算關係表與成績」（前處理、關係表、系統的三組與推薦）或「重新評分」（勾選的那一組＝專家組；關係表與系統的三組沿用；
+        ``start``＝這一組從哪一組出發，AF5b）。只用建模用的批（伺服器從第⑥關的確認重算）。錯誤才紅字、不換掉上一次的結果。重新掛上的
+        按鈕（值 0）不是點擊。AF5a 修正回合 F5：按下當下狀態列就寫「計算中…」、兩顆鈕停用到算完（_bw_sel_poll 恢復）；上一次還在算時
+        （例如連按兩下）只說還在算、不開新的計算——AF5b 起伺服器也記住同一份資料最近一次的計算（150 毫秒內連按兩下時，第二下帶的
+        bw-select 還是舊的）。F11：建模區寫下一步（重新評分時「成績改了，請再按「建立模型」」；模型由 bw-select 的失效鏈清掉）。"""
         if not ctx.triggered or not ctx.triggered[0].get("value"):
             return (no_update,) * 7
         rescore = ctx.triggered_id == "bw-sel-rescore"
@@ -2622,9 +3003,16 @@ def register(app) -> None:
             if rescore:
                 if sel is None:  # 還沒算過關係表：不能默默改成「全部重算」（勾選框也還是空的）
                     raise ValueError("請先按「計算關係表與成績」，再勾選、重新評分。")
-                stok = start_select_job(job, tok, gold, chosen, base=sel)
+                stok = start_select_job(job, tok, gold, chosen, base=sel, start=start)
             else:
                 stok = start_select_job(job, tok, gold)
+        except _SelectRunning as e:
+            # 連按兩下：這一下帶的 bw-select 還是舊的，伺服器上同一份資料的計算是上一下開的、還在算。dash 對同一個 callback 只採用
+            # 最新那次請求的結果，上一下的回應會被丟掉——所以這一下要接手那一次的計算（回它的 token、開輪詢），不能只寫紅字：只寫紅字
+            # 時畫面停在舊的成績、紅字也不會清（畫面走查實測）
+            st = _SELECT.get(e.tok) or {}
+            return (e.tok, False, "", f"計算中… {st.get('progress', 0)}%", True, True,
+                    FIT_RESCORED if st.get("kind") == "rescore" else FIT_AFTER_TABLE)
         except (ValueError, CacheMiss) as e:
             return (no_update, no_update, html.Span(str(e), className="pg-inline-feedback")) + (no_update,) * 4
         return stok, False, "", "計算中… 0%", True, True, FIT_RESCORED if rescore else FIT_AFTER_TABLE
@@ -2636,25 +3024,54 @@ def register(app) -> None:
                   Output("bw-sel-rescore", "disabled", allow_duplicate=True),
                   Output("bw-sel-msg", "children", allow_duplicate=True),
                   Output("bw-sel-stat", "options"), Output("bw-sel-stat", "value"),
+                  Output("bw-sel-group", "options"), Output("bw-sel-group", "value"),
+                  Output("bw-sel-from", "options"), Output("bw-sel-from", "value"),
+                  Output("bw-fit-out", "children", allow_duplicate=True),
+                  Output("bw-sel-start", "data", allow_duplicate=True),
                   Input("bw-sel-poll", "n_intervals"), State("bw-select", "data"), prevent_initial_call=True)
     def _bw_sel_poll(_n, sel):
-        """輪詢第⑦關的背景計算：算的時候寫進度；算完畫關係表與成績。「計算關係表與成績」算完時，勾選框列出全部指標、預設全勾
-        （整批勾選的統計量下拉也跟著換）；「重新評分」不動勾選（不能把分析師的勾選蓋回全部）。找不到（被擠掉）時停止輪詢並說明。
-        算完（或找不到）時兩顆鈕恢復、「還在算」之類的紅字清掉（AF5a 修正回合 F5）。"""
+        """輪詢第⑦關的背景計算：算的時候寫進度；算完畫關係表與成績。「計算關係表與成績」算完時，勾選框列出全部指標（疑似重複的
+        標出來）、預設勾「全部」那一組（整批勾選的統計量下拉、「從哪一組出發」也跟著換）；「重新評分」不動勾選（不能把分析師的勾選蓋回
+        全部）。「採用哪一組建模」列出有指標的組，預設見 ``default_group``（AF5b）。沒有成績（批數太少）時建模區改寫 FIT_NO_SCORES
+        （不寫「看過成績後」）。找不到（被擠掉）時停止輪詢並說明。算完（或找不到）時兩顆鈕恢復、「還在算」之類的紅字清掉（AF5a 修正
+        回合 F5）。"""
         st = _SELECT.get(sel) if sel is not None else None
         if st is None:
             if sel is None:
-                return (no_update, True) + (no_update,) * 9
-            return (SELECT_MISSING, True) + (no_update,) * 4 + (False, False, "", no_update, no_update)
+                return (no_update, True) + (no_update,) * 15
+            return (SELECT_MISSING, True) + (no_update,) * 4 + (False, False, "") + (no_update,) * 8
         if not st["done"]:
-            return (f"計算中… {st['progress']}%", False) + (no_update,) * 9
+            return (f"計算中… {st['progress']}%", False) + (no_update,) * 15
         prog: Any = (html.Span(f"沒有算完：{st['error']}", className="pg-inline-feedback") if st["error"]
                      else "✓ 完成（只用建模用的批）")
         fresh = st["kind"] == "table" and st.get("kept") is not None
         stats = stat_options(st) if fresh else no_update
+        groups = st.get("groups") or {}
+        picked = bool(st.get("groups")) and not st["error"]
+        start = groups.get("all") or {}
+        scored = [s for s in groups.values() if s is not None and s.get("available")]
+        fit_note: Any = FIT_NO_SCORES if picked and not scored else no_update
         return (prog, True, relation_view(st), scores_view(st), feature_options(st) if fresh else no_update,
-                list(st["kept"]) if fresh else no_update, False, False, "", stats,
-                (stats[0]["value"] if stats else None) if fresh else no_update)
+                list(start.get("features") or st["kept"]) if fresh else no_update, False, False, "", stats,
+                (stats[0]["value"] if stats else None) if fresh else no_update,
+                group_options(st) if picked else no_update, default_group(st) if picked else no_update,
+                start_options(st) if fresh else no_update, ("all" if start.get("features") else None) if fresh else no_update,
+                fit_note, "all" if fresh else no_update)
+
+    @app.callback(Output("bw-sel-features", "value", allow_duplicate=True), Output("bw-sel-start", "data"),
+                  Input("bw-sel-from-btn", "n_clicks"), State("bw-sel-from", "value"), State("bw-select", "data"),
+                  prevent_initial_call=True)
+    def _bw_sel_from(_n, start, sel):
+        """「帶入這一組的指標」（設計 §2.6 第 3 點：從任一組出發勾選加入或移除；AF5b）：勾選框換成那一組挑出的指標，記下出發點（之後
+        「重新評分」時存進專家組，模型設定記專家從哪一組改了什麼）。只改勾選，要按「重新評分」才算數。重新掛上的按鈕（值 0）不是點擊；
+        找不到這次的計算、或那一組沒有指標時不動。"""
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update, no_update
+        st = _SELECT.get(sel) if sel is not None else None
+        s = ((st or {}).get("groups") or {}).get(start) if start in ("all", "pca", "stepwise") else None
+        if not s or not s.get("features"):
+            return no_update, no_update
+        return list(s["features"]), start
 
     @app.callback(Output("bw-sel-features", "value", allow_duplicate=True),
                   Input("bw-sel-all", "n_clicks"), Input("bw-sel-none", "n_clicks"), Input("bw-sel-add", "n_clicks"),
@@ -2675,28 +3092,50 @@ def register(app) -> None:
                   prevent_initial_call=True)
     def _bw_sel_dirty(chosen, model):
         """建好模型之後又改勾選（AF5a 修正回合 F14）：模型用的是評分時那一組，改勾選不會改模型——要說，免得以為模型跟著換了。
-        先後不算改變；沒有模型時不提示（按「建立模型」時另有 SELECT_DIRTY）。"""
+        先後不算改變；沒有模型時不提示（按「建立模型」時另有 SELECT_DIRTY）。AF5b：模型是用系統的一組（全部、PCA 代表參數、逐步
+        迴歸）建的時，勾選框本來就和模型無關，不提示。改選「採用哪一組建模」的提示在 ``_bw_sel_group_dirty``（各自一個元件）。"""
         hit = _MODELS.get(model) if model is not None else None
         if hit is None or not is_lab_model(model):
             return ""
+        fsel = (_MODEL_META.get(model) or {}).get("feature_select") or {}
+        adopted = fsel.get("adopted")
+        # 模型是用勾選框那一組建的：專家組，或還沒評過專家組時的「全部」（勾選框預設就是它）
+        from_checklist = adopted == "expert" or (adopted == "all" and (fsel.get("groups") or {}).get("expert") is None)
+        if fsel and not from_checklist:
+            return ""
         return "" if {str(c) for c in chosen or []} == {str(c) for c in hit[1]} else SELECT_MODEL_DIFF
+
+    @app.callback(Output("bw-sel-group-dirty", "children"), Input("bw-sel-group", "value"), Input("bw-model", "data"),
+                  prevent_initial_call=True)
+    def _bw_sel_group_dirty(group, model):
+        """建好模型之後又改選「採用哪一組建模」（AF5b 修正回合 F8）：模型不會跟著換——和模型記的 ``adopted`` 不同就提示
+        SELECT_GROUP_DIFF，選回原組就消失；沒有模型時不提示。修正回合 2 第 5 點（畫面複驗）：寫在選項正下方自己的元件
+        （bw-sel-group-dirty），和勾選那條（bw-sel-dirty）各自出現、各自消失，不互相蓋掉。``bw-sel-group`` 的值與意義不變（AF6）。"""
+        hit = _MODELS.get(model) if model is not None else None
+        if hit is None or not is_lab_model(model):
+            return ""
+        adopted = ((_MODEL_META.get(model) or {}).get("feature_select") or {}).get("adopted")
+        if adopted and group is not None and group != adopted:
+            return SELECT_GROUP_DIFF.format(name=GROUP_NAMES.get(adopted, adopted))
+        return ""
 
     @app.callback(Output("bw-model", "data"), Output("bw-fit-out", "children"),
                   Input("bw-fit", "n_clicks"),
                   State("bw-job", "data"), State("bw-cut-token", "data"), State("bw-batches", "value"),
                   State("bw-stable", "value"), State("bw-qualified", "value"), State("bw-review-note", "value"),
                   State("bw-gold", "data"), State("bw-select", "data"), State("bw-sel-features", "value"),
+                  State("bw-sel-group", "value"),
                   prevent_initial_call=True, running=wb.busy_controls("fit") + [
                       (Output('bw-fit-pending', 'children'), '正在建立模型，請稍候…', ''),
                       (Output('bw-fit', 'children'), '建模中…', '建立模型'),
                   ])
-    def _bw_fit(_, job, tok, golden, stable, qualified, note, gold=None, sel=None, chosen=None):
-        """⑦ 建模。以化驗切批時只用第⑥關確認的、分割點以前的 Gold 批（AF4，``gold``＝bw-gold 的確認結果），而且只用第⑦關最後評分
-        的那一組指標（AF5a，``sel``＝bw-select、``chosen``＝目前的勾選；``adopted_features`` 核對）。固定時長切批（只剩測試會走到）
-        照舊用第⑤關的全部特徵。"""
+    def _bw_fit(_, job, tok, golden, stable, qualified, note, gold=None, sel=None, chosen=None, group=None):
+        """⑦ 建模。以化驗切批時只用第⑥關確認的、分割點以前的 Gold 批（AF4，``gold``＝bw-gold 的確認結果），而且只用第⑦關採用的那一組
+        指標（AF5a 最後評分的那一組；AF5b：``group``＝「採用哪一組建模」選的組，``sel``＝bw-select、``chosen``＝目前的勾選；
+        ``adopted_features`` 核對）。固定時長切批（只剩測試會走到）照舊用第⑤關的全部特徵。"""
         try:
             c = _CUT.get(tok) if tok is not None else None
-            features, summary = (adopted_features(sel, chosen, job, tok, gold) if (c or {}).get("cut_kind") == "lab"
+            features, summary = (adopted_features(sel, chosen, job, tok, gold, group) if (c or {}).get("cut_kind") == "lab"
                                  else (None, None))  # 摘要建模前就取好（修正回合 F7）
             mtok = fit_from_job(job, tok, golden or [], stable_batches=stable, qualified_batches=qualified,
                                 review_note=note or "", gold=gold, features=features)
@@ -2866,6 +3305,10 @@ def register(app) -> None:
                  else ('保存分析並完成' if step == 9 else '下一步 →'))
         # 修正回合 F11：已經算過關係表與成績（例如重新評分把模型清掉了）就不再叫人按「計算關係表與成績」
         first = '請先按「計算關係表與成績」看過成績，再按「建立模型」' if sel is None else '看過成績後，請按「建立模型」'
+        st_sel = _SELECT.get(sel) if sel is not None else None
+        if st_sel and st_sel.get("done") and st_sel.get("groups") and not any(
+                s is not None and s.get("available") for s in st_sel["groups"].values()):
+            first = '這次算不出成績（建模用的批太少），可以直接按「建立模型」'  # AF5a 留下的小字：沒有成績時不寫「看過成績後」
         hint = f'{first}，完成後即可繼續。' if step == 7 and not ready else f'步驟 {step} / 9'
         return (*styles, bar, _STEP_HELP[step - 1], step == 1, (step == 9 and not scored) or (step == 7 and not ready), label, hint)
 
@@ -2950,7 +3393,8 @@ def register(app) -> None:
                       ("bw-sel-scores", "children", ""), ("bw-sel-features", "options", []),
                       ("bw-sel-features", "value", []), ("bw-sel-run", "disabled", False),
                       ("bw-sel-rescore", "disabled", False), ("bw-sel-stat", "options", []),
-                      ("bw-sel-stat", "value", None)])
+                      ("bw-sel-stat", "value", None), ("bw-sel-group", "options", []), ("bw-sel-group", "value", None),
+                      ("bw-sel-from", "options", []), ("bw-sel-from", "value", None), ("bw-sel-start", "data", None)])
     invalidate_stage([("bw-select", "data")], [("bw-model", "data", None)])
     # bw-msg8 的提示改由 _bw_msg8_reset 寫（以化驗切批的模型不寫「請按「評分」」；修正回合 F8）
     invalidate_stage([("bw-model", "data"), ("bw-tstart", "value"), ("bw-tend", "value")],

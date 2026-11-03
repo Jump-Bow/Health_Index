@@ -79,18 +79,40 @@ def _sp(a, b):
             return float(spearmanr(a, b).statistic)
 
 
-def _rule(X, y, seg, thr=0.2):
-    """「穩定」的三條（設計 §2.6）用 scipy 獨立再算一次：前後半同號、兩半 |等級相關| 都 ≥ thr、扣各段平均後仍同號且 ≥ thr
-    （剛好等於 thr 也算：容許 1e-12 的浮點誤差，同產品；AF5a 修正回合 F6）。"""
+def _halves(X, y, seg, j):
+    """第 j 個指標的前半、後半、全期扣各段平均後的等級相關（測試自己的寫法）。AF5b 擇定（設計 §2.6 第 1 點）：框了兩段以上時，
+    前半期只用前半期的批、每一段減掉它在前半期裡的平均再算（後半期同理，「各半自扣」）；只有一段時用原值（和 AF5a 相同）。"""
     n = len(y)
     h = n // 2
+    seg = np.asarray(seg)
+    if len(np.unique(seg)) > 1:
+        r1 = _sp(_demean(X[:h, j], seg[:h]), _demean(y[:h], seg[:h]))
+        r2 = _sp(_demean(X[h:, j], seg[h:]), _demean(y[h:], seg[h:]))
+    else:
+        r1, r2 = _sp(X[:h, j], y[:h]), _sp(X[h:, j], y[h:])
+    return r1, r2, _sp(_demean(X[:, j], seg), _demean(y, seg))
+
+
+def _rule(X, y, seg, thr=0.2):
+    """「前後期同向」（AF5a 叫「穩定」）的三條（設計 §2.6）用 scipy 獨立再算一次：前後半同號、兩半 |等級相關| 都 ≥ thr、扣各段平均
+    後仍同號且 ≥ thr（剛好等於 thr 也算：容許 1e-12 的浮點誤差，同產品；AF5a 修正回合 F6）。前後半怎麼算見 ``_halves``。"""
     out = []
     for j in range(X.shape[1]):
-        r1, r2 = _sp(X[:h, j], y[:h]), _sp(X[h:, j], y[h:])
-        rd = _sp(_demean(X[:, j], seg), _demean(y, seg))
+        r1, r2, rd = _halves(X, y, seg, j)
         out.append(bool(np.isfinite([r1, r2, rd]).all() and r1 != 0 and np.sign(r1) == np.sign(r2) == np.sign(rd)
                         and min(abs(r1), abs(r2), abs(rd)) >= thr - 1e-12))
     return out
+
+
+def _strength(X, y, seg):
+    """每個指標的「同向強度」（AF5b 擇定第 2 點）：前半、後半、全期扣段平均後三個等級相關裡最小的絕對值；三個不同號（或有算不出、
+    是 0 的）時算 0。測試自己的寫法。"""
+    out = []
+    for j in range(X.shape[1]):
+        r = np.array(_halves(X, y, seg, j))
+        same = np.isfinite(r).all() and r[0] != 0 and np.sign(r[0]) == np.sign(r[1]) == np.sign(r[2])
+        out.append(float(np.abs(r).min()) if same else 0.0)
+    return np.array(out)
 
 
 def _rule_data(seed=3, n=64):
@@ -117,7 +139,11 @@ def test_relation_table_ranks_like_scipy_and_marks_stable_only_when_all_three_co
     """WHY（設計 §2.6 第 1 點、審查 A S5）：只要求「前後半同號、都夠大」，完全無關的資料也很常被標穩定；所以穩定要三條都符合：
     前後半同號、兩半的等級相關都 ≥ 0.2、扣掉各段（第②關的建模區間）平均後仍同號且 ≥ 0.2。等級相關（Spearman）遇到同值要取
     平均等級；整段同值算不出相關，就不能算穩定。這裡用 scipy 獨立重算每一個數字與判法（含刻意做出來的四個邊界例子），
-    任何一條少判、算錯正負號或同值的等級，這裡就紅。正負號要寫出來：試用回報把負相關寫成「高度正相關」（report.md:445）。"""
+    任何一條少判、算錯正負號或同值的等級，這裡就紅。正負號要寫出來：試用回報把負相關寫成「高度正相關」（report.md:445）。
+    期望值改變（AF5b，設計 §2.6「AF5b 擇定」第 1 點；主代理 2026-11-03 經統計、現場 2 位獨立審查擇定）：框了兩段以上時，前後半
+    「各半自扣」段平均——段與段的水準差很大時，用原值算的前後半會被「是哪一段」主導，蓋掉段內真正的關係。所以這份 4 段的資料，
+    前半、後半改用扣段平均後的值核對；邊界例子 C（段與段同向、段內反向）以前因為前後半用原值是正的、扣段平均後是負的而判不穩定，
+    現在三個都是負的、判前後期同向（方向照段內寫，畫面標「全期方向相反」，見精靈的測試）。"""
     X, y, seg = _rule_data()
     cols = [f'P{j:02d}__mean' for j in range(X.shape[1])]
     out = fs.univariate_table(X, y, cols, segments=seg)
@@ -126,18 +152,18 @@ def test_relation_table_ranks_like_scipy_and_marks_stable_only_when_all_three_co
     assert [r['column'] for r in rows] == cols and [r['stable'] for r in rows] == want
     assert out['k'] == sum(want) and out['n'] == 64 and out['n_first'] == out['n_second'] == 32
     assert all(r['n'] == 64 for r in rows)  # 樣本數（設計：每列附樣本數）
-    h = 32
+    assert out['within'] is True  # 兩段以上：前後半各半自扣
     for j, r in enumerate(rows):
-        for key, value in (('rho', _sp(X[:, j], y)), ('rho_first', _sp(X[:h, j], y[:h])),
-                           ('rho_second', _sp(X[h:, j], y[h:])),
-                           ('rho_demeaned', _sp(_demean(X[:, j], seg), _demean(y, seg)))):
+        r1, r2, rd = _halves(X, y, seg, j)
+        for key, value in (('rho', _sp(X[:, j], y)), ('rho_first', r1), ('rho_second', r2), ('rho_demeaned', rd)):
             if np.isfinite(value):
                 assert r[key] == pytest.approx(value, abs=1e-12), (j, key)
             else:
                 assert r[key] is None, (j, key)  # 算不出來的寫 None（畫面寫「—」），不寫 0
     a, b, c, d = rows[-4:]
-    assert a['stable'] and not b['stable'] and not c['stable'] and not d['stable']
-    assert c['rho_first'] > 0.2 and c['rho_second'] > 0.2 and c['rho_demeaned'] < 0  # C 只在扣段平均後才露餡
+    assert a['stable'] and not b['stable'] and c['stable'] and not d['stable']
+    # C 段內是反向（−1）、全期卻是正的：三個都在段內算時一致是負的，所以判同向；全期的正號只是段與段之間的水準差
+    assert c['rho_first'] < -0.2 and c['rho_second'] < -0.2 and c['rho_demeaned'] < -0.2 and c['rho'] > 0.2
     # 只有一段（第②關沒有框建模區間）時，扣段平均等於全期（等級相關不受整體平移影響）
     one = fs.univariate_table(X, y, cols, segments=np.zeros(64, dtype=int))
     assert one['n_segments'] == 1 and out['n_segments'] == 4
@@ -177,6 +203,50 @@ def test_null_shifts_the_lab_values_in_a_circle_n_over_20_each_time_and_counts_w
     assert fs.stable_null(X[:12], y[:12], segments=seg[:12])['shifts'] == list(range(1, 12))
     out = fs.univariate_table(X, y, [f'c{j}' for j in range(X.shape[1])], segments=seg)
     assert out['null'] == null and out['exceeds_null'] == (out['k'] > null['max'])
+    # AF5b 擇定（設計 §2.6 第 2 點）：整體結論改看「最穩定的那個指標」。每次平移記下所有指標（不只判同向的）裡最高的同向強度，19 次
+    # 裡最高的叫 T0；有指標判同向、而且同向強度高過 T0（嚴格大於）才寫「有」，並列出是哪幾個。平移照舊用化驗值的**原值**（再照同一
+    # 判法各半自扣），不用扣段平均後的值：後者在段內有沒框到的換段時誤判會到 9.5%～33%。這裡逐一獨立重算，換成「只看判同向的」
+    # 「平移扣段平均後的值」「大於等於」或比個數，數字就對不上
+    tops = [float(_strength(X, np.roll(y, s), seg).max()) for s in null['shifts']]
+    assert null['strengths'] == pytest.approx(tops, abs=1e-12) and null['t0'] == pytest.approx(max(tops), abs=1e-12)
+    real = _strength(X, y, seg)
+    assert [r['strength'] for r in out['rows']] == pytest.approx(real.tolist(), abs=1e-12)
+    stab = _rule(X, y, seg)
+    # 「高過」照產品同一個浮點容許（AF5b 修正回合 2 第 1 點；同 AF5a 修正回合 F6 的 0.2 門檻）：數學上相等的兩個數，浮點可能差最後一位
+    # （0.9 對 0.8999999999999999）；這裡重算時不加容許，同一份資料兩邊就會一個說有、一個說沒有，「逐一獨立重算」就不一致
+    strong = [f'c{j}' for j in np.lexsort((np.arange(X.shape[1]), -real)) if stab[j] and real[j] > max(tops) + 1e-12]
+    assert out['t0'] == null['t0'] and out['strong'] == strong and out['beats_t0'] is bool(strong)
+    assert strong and out['beats_t0'] is True  # 前提：這份資料有指標（A：和化驗值一樣）高過 T0
+    # 同分不算高過（嚴格大於）：化驗值每 2 批一循環、40 批時，每次平移都是偶數批（⌊40j/20⌋＝2j），平移後和原樣一模一樣——最高的
+    # 同向強度就是真的那一次，T0 等於最強的指標，不能寫「有」
+    rng = np.random.default_rng(5)
+    yp = np.tile([0.0, 1.0], 20)
+    xp = np.column_stack([yp + 0.3 * rng.normal(size=40), rng.normal(size=40)])
+    per = fs.univariate_table(xp, yp, ['a__mean', 'b__mean'])
+    assert per['null']['shifts'] == list(range(2, 40, 2)) and per['rows'][0]['stable'] is True
+    assert per['t0'] == pytest.approx(per['rows'][0]['strength'], abs=1e-12) and per['beats_t0'] is False
+    assert per['strong'] == []
+    # 數學上相等、浮點只差最後一位時也不算高過（AF5b 修正回合 2 第 1 點，程式複驗找到；既有測試沒有覆蓋：上面那例兩個數逐位相同）：10 批、
+    # 60 個指標時，最強的同向強度 0.9、T0 卻算成 0.8999999999999999，原本判成「有」。設計寫「高過」，相等要判沒有
+    for seed in (383, 449, 654):
+        rr = np.random.default_rng(seed)
+        Xr = fx.ar1(rr, 10, 0.66, (60,))
+        yr = fx.ar1(rr, 10, 0.66) + 0.3 * Xr[:, 0]
+        rep = fs.univariate_table(Xr, yr, [f'P{j:02d}__mean' for j in range(60)])
+        top = max(r['strength'] for r in rep['rows'] if r['stable'])
+        assert 0 < top - rep['t0'] < 1e-12, (seed, top, rep['t0'])  # 前提：只差浮點誤差
+        assert rep['beats_t0'] is False and rep['strong'] == [], seed
+    # T0 看所有指標、不只判同向的：200 批、3 個完全無關的指標時沒有一次平移判出同向，T0 仍是平移後最高的同向強度（> 0、< 0.2）
+    calm = fs.univariate_table(rng.normal(size=(200, 3)), rng.normal(size=200), ['a__mean', 'b__mean', 'c__mean'])
+    assert calm['null']['max'] == 0 and 0 < calm['t0'] < 0.2 and calm['beats_t0'] is False
+    # 「有」要兩件都成立：判同向（三個都 ≥ 0.2）而且高過 T0。600 批時 T0 很小；一個弱關係的指標同向強度高過 T0、卻沒到 0.2——
+    # 它不算同向，不能寫「有」（只看「高過 T0」的寫法會說有）
+    yw = rng.normal(size=600)
+    weak = fs.univariate_table(np.column_stack([0.13 * yw + rng.normal(size=600), rng.normal(size=600)]), yw,
+                               ['a__mean', 'b__mean'])
+    w0 = weak['rows'][0]
+    assert weak['t0'] < w0['strength'] < 0.2 and w0['stable'] is False, (weak['t0'], w0)  # 前提
+    assert weak['beats_t0'] is False and weak['strong'] == []
     # k＝M 不是「比完全無關時多」（設計 §2.6：k ≤ M 時寫「沒有任何參數…」；AF5a 修正回合 F1）：最常見的就是兩邊都是 0——判成「有」
     # 時，畫面會寫「有 0 個指標判為穩定，比完全無關時最多的 0 個還多」。200 批、3 個完全無關的指標，k＝M＝0
     rng = np.random.default_rng(7)
@@ -194,22 +264,31 @@ def test_unrelated_line_like_data_rarely_beats_the_null_max_but_real_relations_d
     0 個、沒有框段時 6 個＝12%）——畫面才會照實寫「沒有任何參數比完全無關的資料更常被判穩定」。判斷用 M 不用 m：同一份資料
     用平均 m 判，沒有框段時 50 個種子有 39 個（78%）會被說成「有」（設計模擬 50%～75%）。反過來，真的有關的「可預測」夾具
     3 個真參數至少 2 個判穩定、而且 k 超過 M——否則這把尺連真的關係都抓不到（例如平移時指標跟著動，M 就永遠等於 k）。"""
+    # 期望值改變（AF5b，設計 §2.6「AF5b 擇定」第 2 點；主代理經統計、現場 2 位獨立審查擇定）：整體結論改看「最穩定的那個指標」——
+    # 有指標前後期同向、而且同向強度高過完全無關時 19 次平移裡最高的那一次（T0）才寫「有」（beats_t0）；「同向 k 個、完全無關時最多
+    # M 個」照樣列出當參考（exceeds_null）。理由：真的有關的只有一兩個時，個數幾乎贏不了完全無關時 19 次裡最多的那一次。完全無關時
+    # 結論寫「有」的種子要少：本批 50 個種子量到框對 2 個、沒框 6 個（設計：框對 1%～6.5%、沒框 6%～25.5%）；門檻框對 10%、沒框 20%。
+    # 拿掉 T0、改成「有任何指標判同向就寫有」時，同樣 50 個種子框對 12 個、沒框 49 個（本批量測），這裡就紅
     over = {True: 0, False: 0}
+    count = {True: 0, False: 0}
     over_mean = 0
     for seed in range(50):
         X, y, seg = fx.line_like_batches(seed)
         cols = [f'P{j:02d}__mean' for j in range(X.shape[1])]
         for framed in (True, False):
             out = fs.univariate_table(X, y, cols, segments=seg if framed else np.zeros(len(y), dtype=int))
-            over[framed] += bool(out['exceeds_null'])
+            over[framed] += bool(out['beats_t0'])
+            count[framed] += bool(out['exceeds_null'])
             if not framed:
                 over_mean += out['k'] > out['null']['mean']
-    assert over[True] <= 10 and over[False] <= 10, over  # 50 個種子的 20%
-    assert over_mean >= 25, over_mean  # 前提：這份夾具分得出「用 M」和「用 m」（用 m 判會超過一半）
+    assert over[True] <= 5 and over[False] <= 10, over
+    assert count[True] <= 10 and count[False] <= 10, count  # 參考的個數：照舊用最多 M 比、不超過 20%
+    assert over_mean >= 25, over_mean  # 前提：這份夾具分得出「用 M」和「用 m」（用 m 判會超過一半），參考那行才寫 M
     for seed in range(5):
         X, y, seg = fx.predictable_batches(seed)
         out = fs.univariate_table(X, y, [f'P{j:02d}__mean' for j in range(X.shape[1])], segments=seg)
-        assert sum(r['stable'] for r in out['rows'][:3]) >= 2 and out['exceeds_null'] is True, seed
+        assert sum(r['stable'] for r in out['rows'][:3]) >= 2 and out['beats_t0'] is True, seed
+        assert len({'P00__mean', 'P01__mean', 'P02__mean'} & set(out['strong'])) >= 2, (seed, out['strong'])
 
 
 class _Rec:
@@ -416,3 +495,440 @@ def test_preprocess_drops_indicators_that_are_not_finite_or_hardly_change():
     X[:, 3] = 5.0 + 1e-12 * rng.normal(size=20)
     out = fs.preprocess(X, ['a', 'b', 'c', 'd'])
     assert out['kept'] == ['a'] and out['dropped'] == {'b': 'nonfinite', 'c': 'constant', 'd': 'constant'}
+
+
+# ================================================================ AF5b：第⑦關挑特徵（完整版）
+# 設計 design_v1.md 第四版 §2.6（「AF5b 擇定」、「計算」的 AF5b 三組、穩定度、推薦規則 K4、前處理）、§4.2 和 §2.6 有關的各列。
+# 新函式、新鍵只在測試裡取（fs.xxx）：未改的程式上各自紅在「沒有這個函式／鍵」；判法的改動紅在數字。
+
+
+def test_preprocess_marks_near_copies_and_automatic_groups_keep_only_the_earlier_one():
+    """WHY（設計 §2.6「前處理」；交接 README §2.2a「AF5a 留給後面的批」AF5b 項）：兩兩相關 ≥ 0.999 的指標標「疑似重複」，自動挑選
+    （全部、PCA 代表參數、逐步迴歸）只留欄序在前的那個；使用者可以加回（專家組照樣能評，R-07 原則：只標示、不自動刪）。同一個訊號
+    放兩次，「全部」的指標數會膨脹（降維提醒、推薦規則的 (c) 跟著錯），PCA 會把同一個方向算兩次，逐步迴歸會在兩個幾乎一樣的指標間
+    亂選。反過來的複本（負相關）也是同一個訊號。依欄序和前面「留下來的」比（前面那個本身是重複的，就不拿它當代表）。既有測試沒有
+    覆蓋（AF5a 沒做這一條）。"""
+    rng = np.random.default_rng(6)
+    n = 80
+    a, b, c = rng.normal(size=(3, n))
+    X = np.column_stack([a, b, 2 * a + 3 + 1e-4 * rng.normal(size=n), c, -b + 1e-4 * rng.normal(size=n),
+                         a + 0.1 * rng.normal(size=n)])
+    cols = ['P01__mean', 'P02__mean', 'P03__mean', 'P04__mean', 'P05__mean', 'P06__mean']
+    out = fs.preprocess(X, cols)
+    assert out['kept'] == cols and out['dropped'] == {}
+    dup = out['duplicates']
+    assert sorted(dup) == ['P03__mean', 'P05__mean'], dup                      # P06 和 P01 相關約 0.995：不算
+    assert dup['P03__mean']['of'] == 'P01__mean' and dup['P03__mean']['r'] > 0.999
+    assert dup['P05__mean']['of'] == 'P02__mean' and dup['P05__mean']['r'] < -0.999
+    assert out['auto'] == ['P01__mean', 'P02__mean', 'P04__mean', 'P06__mean']
+    y = a + b + rng.normal(size=n)
+    groups = fs.score_groups(X, y, cols, auto=out['auto'])
+    assert groups['all']['features'] == out['auto']
+    for g in ('pca', 'stepwise'):
+        assert set(groups[g]['features']) <= set(out['auto']), (g, groups[g]['features'])
+    expert = fs.score_feature_set(X, y, cols)  # 專家可以加回疑似重複的指標，照樣評分
+    assert expert['available'] and expert['features'] == cols
+    # 一串很像的：a～b、b～c 都 ≥ 0.999，a～c 卻不到。b 是 a 的複本；c 只和前面「留下來當代表的」（a）比，不到 0.999 就留著——
+    # 不能因為像一個已經被當成複本的指標，就把它也丟掉（一路丟下去，最後會丟掉和代表其實不一樣的訊號）
+    m = 4000
+    base = rng.normal(size=m)
+    b2 = base + 0.04 * rng.normal(size=m)
+    c2 = b2 + 0.04 * rng.normal(size=m)
+    chain = fs.preprocess(np.column_stack([base, b2, c2]), ['A__mean', 'B__mean', 'C__mean'])
+    C = np.corrcoef(np.column_stack([base, b2, c2]).T)
+    assert C[0, 1] >= 0.999 and C[1, 2] >= 0.999 and C[0, 2] < 0.999, C  # 前提
+    assert chain['duplicates'] == {'B__mean': {'of': 'A__mean', 'r': pytest.approx(C[0, 1])}}
+    assert chain['auto'] == ['A__mean', 'C__mean']
+
+
+def test_one_segment_keeps_the_af5a_halves_exactly_instead_of_subtracting_a_constant():
+    """WHY（設計 §2.6「AF5b 擇定」第 1 點：只框一段或沒框時，算法和以前逐位相同，程式另寫分支、不靠減常數）：減掉一個常數在數學上
+    不改等級，浮點數卻會——數值範圍很大時，減完常數，相近的值會變成同一個數，等級就跟著變。前 20 批有一個 1e20 的離群值時，前半的
+    平均約 5e18，減掉它以後 1～19 全部變成同一個數；只有一段時前後半要照原值算（和 AF5a 相同）。既有測試沒有覆蓋（新分支）。"""
+    n = 40
+    x = np.arange(n, dtype=float)
+    x[0] = 1e20
+    y = np.arange(n, dtype=float) + np.random.default_rng(9).normal(scale=3, size=n)
+    assert abs(_sp(x[:20] - x[:20].mean(), y[:20]) - _sp(x[:20], y[:20])) > 0.1  # 前提：減常數真的會改等級
+    for seg in (None, np.zeros(n, dtype=int)):
+        out = fs.univariate_table(x[:, None], y, ['P01__mean'], segments=seg)
+        row = out['rows'][0]
+        assert out['within'] is False and out['n_segments'] == 1
+        assert row['rho_first'] == pytest.approx(_sp(x[:20], y[:20]), abs=1e-12)
+        assert row['rho_second'] == pytest.approx(_sp(x[20:], y[20:]), abs=1e-12)
+
+
+def _demean_cols(A, seg):
+    return np.column_stack([_demean(A[:, j], seg) for j in range(A.shape[1])])
+
+
+def _within(seed, beta, n_true):
+    """「像這條線」加上段內真的有關：化驗值多加 beta × 前 n_true 個指標扣各段平均後的值（段的水準照舊和化驗值無關）。統計審查的
+    候選夾具（af5bprop\\stat\\test_probe_proposed.py 的 within）。"""
+    X, y, seg = fx.line_like_batches(seed)
+    return X, y + beta * _demean_cols(X[:, :n_true], seg).sum(axis=1), seg
+
+
+def test_halves_subtract_each_segments_own_mean_so_a_within_segment_relation_is_not_hidden():
+    """WHY（設計 §2.6「AF5b 擇定」第 1 點；AF5a 走查的 P02：扣段平均後等級相關 0.73，前半卻只有 −0.07，沒被判穩定）：段與段的水準差
+    很大、而且和化驗值的段水準方向相反時，用原值算的前後半被「是哪一段」主導，段內真正的關係就被蓋掉。框了兩段以上時，前半期只用
+    前半期的批、每一段減掉它在前半期裡的平均再算（後半期同理），段內的關係才看得到：
+    - 手做的 P02 型例子（統計審查的探針 (b)）：用原值算的前後半都是負的，各半自扣後三個都是正的、判前後期同向；
+    - 統計審查的候選夾具（「像這條線」＋段內 β＝0.5 的 1 個真參數，50 個種子）：真參數判同向 ≥ 90%（本批量到 98%，舊判法 34%），
+      結論寫「有」≥ 35 個種子（本批 43 個）；
+    - 只在前半期有關、後來消失（β＝1、3 個真參數）：判同向 ≤ 8%（本批 2.7%，舊判法 24.7%）——前後期都同向才算；
+    - 不是「先扣全期段平均再切兩半」（現場審查偏好、主代理沒採用）：中間那一段跨過前後半的分界、段內有漂移時，那種做法的前半用到
+      後半的批（整段的平均），兩半不再是兩次獨立的檢查——這個例子它會判同向、各半自扣不會。
+    既有測試沒有覆蓋（新判法）。"""
+    rng = np.random.default_rng(11)
+    n = 120
+    seg = np.repeat(np.arange(6), n // 6)
+    ylev = np.array([0.0, 3.0, -3.0, 2.0, -2.0, 1.0])
+    xlev = np.array([0.0, -9.0, 9.0, -6.0, 6.0, -3.0])  # 段的水準和化驗值的段水準方向相反
+    dev = rng.normal(size=n)
+    y = ylev[seg] + dev
+    x = xlev[seg] + dev + 0.5 * rng.normal(size=n)        # 段內跟著化驗值走
+    row = fs.univariate_table(x[:, None], y, ['P02__mean'], segments=seg)['rows'][0]
+    assert _sp(x[:60], y[:60]) < -0.2 and _sp(x[60:], y[60:]) < -0.2  # 前提：用原值算的前後半是負的（舊判法判不同向）
+    assert row['rho_first'] > 0.8 and row['rho_second'] > 0.8 and row['rho_demeaned'] > 0.8 and row['stable'] is True
+    yes = 0
+    hit = 0
+    for seed in range(50):
+        X, yw, sg = _within(seed, 0.5, 1)
+        out = fs.univariate_table(X, yw, [f'P{j:02d}__mean' for j in range(X.shape[1])], segments=sg)
+        hit += out['rows'][0]['stable']
+        yes += bool(out['beats_t0'])
+    assert hit >= 45 and yes >= 35, (hit, yes)
+    gone = 0
+    for seed in range(50):
+        X, yl, sg = fx.line_like_batches(seed)
+        slope = np.where(np.arange(len(yl)) < len(yl) // 2, 1.0, 0.0)
+        yl = yl + slope * _demean_cols(X[:, :3], sg).sum(axis=1)
+        out = fs.univariate_table(X, yl, [f'P{j:02d}__mean' for j in range(X.shape[1])], segments=sg)
+        gone += sum(r['stable'] for r in out['rows'][:3])
+    assert gone <= 12, gone  # 150 次（50 個種子 × 3 個參數）的 8%
+    m = 40
+    sg = np.repeat([0, 1, 2], [10, 20, 10])                 # 第 2 段跨過前後半的分界（第 20 批）
+    t = np.arange(m, dtype=float)
+    drift = np.where(sg == 1, (t - 20) / 10.0, 0.0)          # 這一段裡化驗值和參數一起漂移
+    ys = rng.normal(size=m) + 2.0 * drift
+    xs = rng.normal(size=m) + 2.0 * drift
+    row = fs.univariate_table(xs[:, None], ys, ['P03__mean'], segments=sg)['rows'][0]
+    r1, r2, _rd = _halves(xs[:, None], ys, sg, 0)
+    assert row['rho_first'] == pytest.approx(r1, abs=1e-12) and row['rho_second'] == pytest.approx(r2, abs=1e-12)
+    a1 = _sp(_demean(xs, sg)[:20], _demean(ys, sg)[:20])     # 先扣全期段平均再切兩半
+    a2 = _sp(_demean(xs, sg)[20:], _demean(ys, sg)[20:])
+    assert min(a1, a2) >= 0.2 and row['stable'] is False, (a1, a2, r1, r2)  # 那種做法判同向；各半自扣不判
+    # 剛好框兩段也要各半自扣（既有測試沒有覆蓋（AF5b 驗證者 v1 的變異 Y04 存活）：上面都是 3、4、6 段，「3 段以上才各半自扣」時
+    # 照樣綠）。第 1 段跨過前後半的分界（第 30 批），段的水準和化驗值的段水準方向相反
+    g2 = np.random.default_rng(3)
+    sg2 = np.repeat([0, 1], [20, 40])
+    d2 = g2.normal(size=60)
+    y2 = np.where(sg2 == 0, 0.0, 3.0) + d2
+    x2 = np.where(sg2 == 0, 0.0, -9.0) + d2 + 0.5 * g2.normal(size=60)
+    two = fs.univariate_table(x2[:, None], y2, ['P04__mean'], segments=sg2)
+    w1 = _halves(x2[:, None], y2, sg2, 0)[0]
+    assert abs(w1 - _sp(x2[:30], y2[:30])) > 0.2  # 前提：各半自扣和原值算出來不一樣
+    assert two['within'] is True and two['rows'][0]['rho_first'] == pytest.approx(w1, abs=1e-12)
+
+
+def test_pca_picks_one_representative_indicator_per_main_direction_without_looking_at_lab_values():
+    """WHY（設計 §2.6「AF5b 加的三組」PCA 代表參數）：標準化後做主成分，保留到累積變異 90%（config.pca_var_explained）、最多 15 個；
+    每個主成分依序挑「載荷絕對值最大、還沒被挑過」的指標——白話「每個主要的變化方向挑一個最有代表性的參數」。它不看化驗值（沒有
+    化驗值這個輸入），所以比較不會挑出「看起來很準」的組合，可以當對照。確定性（不用亂數）。既有測試沒有覆蓋（新函式）。"""
+    rng = np.random.default_rng(4)
+    n = 200
+    f = rng.normal(size=(n, 3))
+    e = rng.normal(size=(n, 6))
+    # 3 個方向：A 有 3 個指標（第 1 個雜訊最少）、B 有 2 個（第 0 個雜訊最少）、C 只有 1 個；標準化後變異約 3、2、1
+    X = np.column_stack([f[:, 0] + 0.3 * e[:, 0], f[:, 0] + 0.05 * e[:, 1], f[:, 0] + 0.3 * e[:, 2],
+                         f[:, 1] + 0.05 * e[:, 3], f[:, 1] + 0.3 * e[:, 4], f[:, 2] + 0.05 * e[:, 5]])
+    out = fs.select_pca(X)
+    assert out['n_components'] == 3 and out['picked'] == [1, 3, 5], out  # 2 個方向只到約 83%，要 3 個才過 90%
+    assert out['explained'] >= 0.9 and fs.select_pca(X) == out           # 確定性
+    many = fs.select_pca(rng.normal(size=(300, 40)))                     # 40 個獨立的指標：要 30 幾個方向才到 90%，最多 15 個
+    assert many['n_components'] == 15 and len(set(many['picked'])) == 15
+    few = fs.select_pca(rng.normal(size=(8, 40)))                        # 批比指標少：方向最多 批數 − 1 個
+    assert 1 <= few['n_components'] <= 7 and len(set(few['picked'])) == few['n_components']
+    # 兩個方向的最大載荷落在同一個指標時，第二個方向改挑還沒被挑過、載荷次大的
+    g = rng.normal(size=(n, 2))
+    Y = np.column_stack([g[:, 0] + g[:, 1], g[:, 0] + 0.2 * rng.normal(size=n), g[:, 1] + 0.2 * rng.normal(size=n)])
+    two = fs.select_pca(Y)
+    assert len(two['picked']) == len(set(two['picked'])) == two['n_components']
+    import inspect
+    params = inspect.signature(fs.select_pca).parameters
+    assert list(params)[0] == 'X' and 'y' not in params
+
+
+def _ols_p(X, y, cols):
+    """普通最小平方（含截距、原始尺度）每個係數的雙尾 t 檢定 p 值：測試自己的寫法，和產品分開。"""
+    from scipy import stats
+    A = np.column_stack([np.ones(len(y)), X[:, cols]])
+    beta = np.linalg.lstsq(A, y, rcond=None)[0]
+    resid = y - A @ beta
+    df = len(y) - A.shape[1]
+    cov = (resid @ resid / df) * np.linalg.inv(A.T @ A)
+    t = beta[1:] / np.sqrt(np.diag(cov)[1:])
+    return 2 * stats.t.sf(np.abs(t), df)
+
+
+def test_stepwise_adds_below_p_005_drops_above_p_010_caps_ties_by_column_and_uses_plain_ols_p_values():
+    """WHY（設計 §2.6「逐步迴歸」）：標準化、普通最小平方；雙向逐步，進入 p < 0.05、移出 p > 0.10，最多 min(10, 建模批數 ÷ 10) 個；
+    同分依 p 值再依欄序（確定性）。p 值用 numpy／scipy 算、不引入 statsmodels，要和普通最小平方（含截距）的 t 檢定一樣——算錯了，
+    「看起來很準」的參數就會被放進來或漏掉。雙向：先進來的指標在別的進來之後變得多餘，要拿掉（只會加不會拿的寫法會留下它）。
+    既有測試沒有覆蓋（新函式）。"""
+    rng = np.random.default_rng(8)
+    n = 200
+    x1, x2 = rng.normal(size=(2, n))
+    y = x1 + x2 + 0.1 * rng.normal(size=n)
+    x3 = x1 + x2 + 0.5 * rng.normal(size=n)               # 和化驗值最相關，第一個進來；x1、x2 都進來後變多餘
+    noise = rng.normal(size=(n, 3))
+    X = np.column_stack([noise[:, 0], x3, x1, noise[:, 1], x2, noise[:, 2]])
+    out = fs.select_stepwise(X, y)
+    acts = [s[:2] for s in out['steps']]
+    assert acts[0] == ('add', 1) and ('drop', 1) in acts and sorted(out['picked']) == [2, 4], out['steps']
+    # p 值：中等強度的關係，和獨立的普通最小平方比對（最後的模型、以及每一次加進來時那一個指標的 p 值）
+    w = rng.normal(size=(n, 5))
+    yw = 0.5 * w[:, 1] + 0.5 * w[:, 3] + rng.normal(size=n)
+    got = fs.select_stepwise(w * [1.0, 5.0, 0.1, 30.0, 2.0] + 7.0, yw)   # 尺度、平移不影響 p 值（內部標準化）
+    assert {1, 3} <= set(got['picked'])
+    assert got['p_values'] == pytest.approx(_ols_p(w, yw, got['picked']).tolist(), rel=1e-6)
+    upto: list = []
+    for act, j, p in got['steps']:
+        if act == 'add':
+            upto.append(j)
+            assert p == pytest.approx(_ols_p(w, yw, upto)[-1], rel=1e-6) and p < 0.05
+        else:
+            upto.remove(j)
+    # 最多 min(10, 批數 ÷ 10) 個：35 批 → 3 個（6 個都有關也只挑 3 個）；9 批 → 0 個（不挑）
+    z = rng.normal(size=(35, 6))
+    assert len(fs.select_stepwise(z, z.sum(axis=1) + 0.1 * rng.normal(size=35))['picked']) == 3
+    tiny = fs.select_stepwise(z[:9], z[:9].sum(axis=1))
+    assert tiny['picked'] == [] and tiny['cap'] == 0
+    # AF5b 修正回合 F7（主代理擇定：主畫面不出現「p 值」，專門用語只放工程細節）：一個都沒挑出時，成績表下面那一行的原因直接顯示在
+    # 主畫面，要寫白話（既有測試沒有覆蓋這句）。化驗值整段一樣：沒有一個指標幫得上忙
+    flat = fs.score_selection(z, np.full(35, 2.0), [f'P{j:02d}__mean' for j in range(6)], 'stepwise')
+    assert flat['available'] is False and '逐步迴歸沒有挑出任何指標' in flat['reason'] and 'p 值' not in flat['reason']
+    # AF5b 修正回合 1b 第 4 點：建模用的批不到 10 批時，原因和成績表下面那句（修正回合 F15）同一個意思，不寫「最多只能挑 0 個指標」
+    few = fs.score_selection(z[:9], z[:9].sum(axis=1), [f'P{j:02d}__mean' for j in range(6)], 'stepwise')
+    assert few['available'] is False and few['reason'] == '建模用的批太少，逐步迴歸挑不了指標。', few['reason']
+    # 同分依欄序：兩個一模一樣的指標，挑欄序在前的（後面那個和它完全共線，之後也不會進來）
+    u = rng.normal(size=n)
+    twin = fs.select_stepwise(np.column_stack([rng.normal(size=n), u, u]), u + 0.5 * rng.normal(size=n))
+    assert 1 in twin['picked'] and 2 not in twin['picked']
+    assert fs.select_stepwise(X, y) == out  # 確定性
+    import inspect
+    assert 'statsmodels' not in inspect.getsource(fs)
+
+
+class _Spy:
+    """記下每一次挑參數時拿到的批（X 第 0 欄放批的位置）；挑第 1 欄。"""
+
+    def __init__(self, log):
+        self.log = log
+
+    def __call__(self, Xs, ys):
+        self.log.append(sorted(int(v) for v in Xs[:, 0]))
+        return [1]
+
+
+def test_nested_selection_sees_only_the_other_blocks_so_the_test_block_lab_values_cannot_leak():
+    """WHY（設計 §2.6「評分」：資料驅動的挑法在每一輪只看其他 4 塊重挑；§4.2「挑特徵：不洩漏」）：挑參數時偷看到考題，是「看起來很準」
+    的主要來源（需求檔 §6 第 2 點）。每一輪挑參數只能拿到那一輪建模用的批：其他塊、而且拿掉和考題塊共用製程列的批（和建模同一組，
+    實作者擇定）。把考題那一塊與被拿掉的批的化驗值換成亂數，那一輪挑出的參數要完全不變。交錯切、依月份分組也一樣每一輪重挑
+    （實作者擇定：兩種對照和依時間的差距才只來自折法，不是來自挑參數偷看）。既有測試沒有覆蓋（新功能）。"""
+    n = 60
+    X, y, _seg = fx.predictable_batches(0, n=n, p=8)
+    X = np.column_stack([np.arange(n), X])
+    spans = [(10 * i, 10 * i + 12) for i in range(n)]       # 相鄰兩批共用 2 列
+    folds = np.repeat(np.arange(5), 12)
+    log: list = []
+    out = fs.nested_time_cv(X, y, _Spy(log), spans=spans)
+    for f in range(5):
+        test = set(np.flatnonzero(folds == f))
+        purged = {i for i in range(n) if i not in test and any(abs(i - t) == 1 for t in test)}
+        assert log[f] == sorted(set(range(n)) - test - purged), f
+    assert out['picks'] == [[1]] * 5 and out['purged'] == 8
+    log.clear()
+    fs.interleaved_cv(X, y, select=_Spy(log))
+    assert log == [[i for i in range(n) if i % 5 != f] for f in range(5)]
+    log.clear()
+    months = [f'2025-{1 + i // 12:02d}' for i in range(n)]
+    fs.month_group_cv(X, y, months, select=_Spy(log))
+    assert log == [[i for i in range(n) if i // 12 != g] for g in range(5)]
+    step = lambda Xs, ys: fs.select_stepwise(Xs[:, 1:], ys)['picked']  # noqa: E731
+    base = fs.nested_time_cv(X, y, step, spans=spans)['picks']
+    for f in range(5):
+        test = set(np.flatnonzero(folds == f))
+        hidden = sorted(test | {i for i in range(n) if i not in test and any(abs(i - t) == 1 for t in test)})
+        y2 = y.copy()
+        y2[hidden] = np.random.default_rng(f).normal(scale=50.0, size=len(hidden))
+        assert fs.nested_time_cv(X, y2, step, spans=spans)['picks'][f] == base[f], f
+    # 每一輪的模型只用那一輪挑到的欄（既有測試沒有覆蓋（AF5b 驗證者 v1 的變異 M10 存活）：每一輪挑了參數、模型卻照樣用全部的欄時，
+    # 上面每一條照樣綠，資料驅動那兩組列出來的其實是「全部」的成績）。挑法固定回第 2 欄，假模型只猜「拿到的矩陣」的第 0 欄：拿到的是
+    # 挑過的欄時猜的就是第 2 欄；拿到全部的欄時猜的是第 0 欄（批的位置，差很遠）
+    fixed = fs.nested_time_cv(X, y, lambda Xs, ys: [2], make=_Copy)
+    ev = np.arange(1, n)
+    want = float(np.sqrt(np.mean((y[ev] - X[ev, 2]) ** 2)))
+    assert abs(want - float(np.sqrt(np.mean((y[ev] - X[ev, 0]) ** 2)))) > 1.0  # 前提：猜錯欄時成績差很多
+    assert fixed['model']['rmse'] == pytest.approx(want) and fixed['picks'] == [[2]] * 5
+
+
+def test_stability_counts_parameters_not_indicators_and_fixed_groups_count_blocks_beating_the_better_baseline():
+    """WHY（設計 §2.6「穩定度」；審查 A S6）：資料驅動的組在**參數層級**看穩定——「P12 的平均」「P12 的標準差」都算 P12（同一個參數
+    換一種統計量被挑，不算不穩定）。重疊度＝前一半和後一半各挑一次，挑到的參數交集 ÷ 聯集；另列每個參數在 5 輪裡被挑中幾次（同一輪
+    挑到同一個參數的兩個指標只算一次）。固定組（全部、專家）看「5 塊裡有幾塊贏過兩個基準中較好的那個」：每一塊用那一塊被評估的批
+    算三個 RMSE。既有測試沒有覆蓋（新功能）。"""
+    cols = ['P01__mean', 'P01__std', 'P02__mean', 'P03__max']
+    st = fs.selection_stability([0, 2], [1, 3], [[0], [1], [0, 2], [3], [0, 1]], cols)
+    assert st['first'] == ['P01', 'P02'] and st['second'] == ['P01', 'P03'] and st['overlap'] == pytest.approx(1 / 3)
+    assert st['counts'] == {'P01': 4, 'P02': 1, 'P03': 1}
+    assert fs.selection_stability([], [], [[], [], [], [], []], cols)['overlap'] is None  # 前後半都沒挑出：算不出
+    assert fs.selection_stability([0], [1], [[0]] * 5, cols)['overlap'] == 1.0             # 平均、標準差都是 P01
+    n = 20
+    rng = np.random.default_rng(3)
+    y = rng.normal(size=n)
+    noise = rng.normal(size=n) * np.repeat([0.2, 1.2, 0.8, 0.5, 2.5], 4)  # 每一塊猜得準的程度不同（第 2 塊只贏前一批化驗值、輸給全期平均）
+    X = np.column_stack([y + noise, rng.normal(size=n)])
+    t = fs.time_cv(X, y, make=_Copy)
+    pred = X[:, 0]
+    last = np.r_[np.nan, y[:-1]]
+    wins = wins_max = 0
+    for f in range(5):
+        b = range(4 * f, 4 * f + 4)
+        ev = [i for i in b if i >= 1]
+        mean = y[[i for i in range(n) if i not in b]].mean()
+        want = [float(np.sqrt(np.mean((y[ev] - v) ** 2))) for v in (pred[ev], last[ev], np.full(len(ev), mean))]
+        got = t['blocks'][f]
+        assert [got['model'], got['last_value'], got['mean']] == pytest.approx(want) and got['n_eval'] == len(ev)
+        wins += want[0] < min(want[1], want[2])
+        wins_max += want[0] < max(want[1], want[2])
+    assert fs.block_wins(t) == wins and 0 < wins < 5 and wins_max != wins  # 前提：有贏、有輸，而且有一塊只贏其中一個基準
+    s = fs.score_feature_set(X, y, ['P01__mean', 'P02__mean'], make=_Copy)
+    assert s['stability'] == {'kind': 'fixed', 'wins': wins, 'blocks': 5}
+    # 資料驅動的組，前一半、後一半真的各挑一次（既有測試沒有覆蓋（AF5b 驗證者 v1 的變異 M13 存活）：後一半也拿前一半的批挑時，
+    # 重疊度永遠是 1，推薦的 (b)「穩定」永遠過）。前一半化驗值跟著 P01、後一半跟著 P04：前一半要挑到 P01、後一半要挑到 P04，
+    # 重疊度不到 0.5（只看挑參數，模型用不學的 _Copy）
+    r2 = np.random.default_rng(2)
+    m = 200
+    Xh = r2.normal(size=(m, 6))
+    yh = np.where(np.arange(m) < m // 2, Xh[:, 1], Xh[:, 4]) + 0.3 * r2.normal(size=m)
+    sel = fs.score_selection(Xh, yh, [f'P{j:02d}__mean' for j in range(6)], 'stepwise', make=_Copy)
+    assert 'P01__mean' in sel['halves']['first'] and 'P04__mean' in sel['halves']['second'], sel['halves']
+    assert sel['stability']['overlap'] < 0.5, sel['stability']
+
+
+class _Copy:
+    """猜第 0 欄（不學）：讓每一塊的成績照第 0 欄的雜訊大小變。"""
+
+    def fit(self, X, y):
+        return self
+
+    def predict(self, X):
+        return np.asarray(X[:, 0], dtype=float)
+
+
+def _group(rmse, *, last=1.0, mean=1.2, n_features=4, n_params=4, reduce=False, overlap=None, wins=None):
+    stab = ({'kind': 'fixed', 'wins': wins, 'blocks': 5} if overlap is None
+            else {'kind': 'selected', 'overlap': overlap})
+    return {'available': True, 'n_features': n_features, 'n_params': n_params, 'reduce_warn': reduce,
+            'time': {'model': {'rmse': rmse}, 'last_value': {'rmse': last}, 'mean': {'rmse': mean}}, 'stability': stab}
+
+
+def test_recommendation_needs_all_three_conditions_breaks_ties_and_says_why_when_nothing_predicts():
+    """WHY（設計 §2.6「推薦規則」K4，暫定）：候選要同時符合 (a) 依時間的 RMSE ≤ 兩個基準中較好者的 0.9 倍、(b) 穩定（資料驅動的組參數
+    層級重疊度 ≥ 0.5；固定組 5 塊至少 4 塊贏基準）、(c) 建模批數 ≥ 2 × 指標數（不必降維、下鑽指得出參數）；符合的裡面取 RMSE 最小的，
+    同分取參數少的，再依「PCA、逐步、專家、全部」。都預測不了時在符合 (c) 的組裡推薦依時間成績最好的，理由寫「依時間的成績沒有比兩個
+    最簡單的猜法中較好的那個（這次是「…」）好 1 成以上，還不能當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用」（AF5b 修正
+    回合 F9 改字，原本寫「這些參數預測不了化驗值」）；「全部」只在它本身不需要降維時才推薦。邊界值（剛好 0.9 倍、剛好 0.5、剛好 4 塊）都
+    算符合。只看一種情況的測試，在規則寫反或漏一條時也會綠。既有測試沒有覆蓋（新功能）。"""
+    rec = fs.recommend({'all': _group(0.80, wins=5), 'pca': _group(0.85, overlap=0.6), 'stepwise': _group(0.70, overlap=0.4),
+                        'expert': None})
+    assert rec['group'] == 'all' and rec['kind'] == 'predictive'           # 逐步迴歸最準但不穩定（0.4 < 0.5）
+    assert rec['checks']['stepwise'] == {'a': True, 'b': False, 'c': True}
+    tie = fs.recommend({'all': _group(0.80, wins=5, n_params=3), 'pca': _group(0.80, overlap=0.5, n_params=3),
+                        'stepwise': _group(0.80, overlap=0.9, n_params=2), 'expert': _group(0.80, wins=4, n_params=3)})
+    assert tie['group'] == 'stepwise'                                       # 同分取參數少的
+    tie2 = fs.recommend({'all': _group(0.80, wins=5), 'pca': _group(0.80, overlap=0.5), 'stepwise': _group(0.80, overlap=0.5),
+                         'expert': _group(0.80, wins=4)})
+    assert tie2['group'] == 'pca'                                           # 再依 PCA、逐步、專家、全部
+    tie3 = fs.recommend({'pca': _group(0.80, overlap=0.6, n_params=3, n_features=6),
+                         'stepwise': _group(0.80, overlap=0.6, n_params=3, n_features=3)})
+    assert tie3['group'] == 'pca'  # 設計只寫「同分取參數少的，再依順序」：指標數不另外比（同一個參數的兩個統計量算同一個參數）
+    assert fs.recommend({'all': _group(0.80, wins=5), 'expert': _group(0.80, wins=4)})['group'] == 'expert'
+    edge = fs.recommend({'all': _group(0.9, wins=4), 'pca': _group(0.90001, overlap=1.0)})
+    assert edge['group'] == 'all' and edge['kind'] == 'predictive'          # 剛好 0.9 倍、剛好 4 塊算符合
+    assert edge['checks']['all']['a'] is True and edge['checks']['pca']['a'] is False  # 多一點就不算
+    assert fs.recommend({'all': _group(0.5, wins=3)})['kind'] != 'predictive'          # 5 塊只贏 3 塊：不穩定
+    big = fs.recommend({'all': _group(0.5, wins=5, reduce=True), 'pca': _group(1.3, overlap=0.2),
+                        'stepwise': _group(1.1, overlap=0.0)})
+    assert big['group'] == 'stepwise' and big['kind'] == 'fallback'         # 「全部」要降維：不推薦；其餘都預測不了
+    # 期望值改變（AF5b 修正回合 F9，畫面走查 v2 建議 2）：原本寫「這些參數預測不了化驗值」——講得太重（走查：R² 0.45、比全期平均好
+    # 34%，只是沒贏前一批化驗值 1 成）。改說依時間的成績沒有比兩個最簡單的猜法中較好的那個好 1 成以上，並寫出這次較好的是哪一個
+    # （那一組自己的兩個基準裡 RMSE 較小的；同分寫「前一批化驗值」）；後半句照舊
+    assert '依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「前一批化驗值」）好 1 成以上，還不能當成有預測力' in big['reason']
+    assert '選這組是為了讓製程指標偏移檢查和下鑽能用' in big['reason'] and '預測不了化驗值' not in big['reason']
+    for last, mean, name in ((1.3, 1.0, '全期平均'), (1.0, 1.0, '前一批化驗值')):  # 全期平均較好；同分
+        weak = fs.recommend({'all': _group(1.5, wins=0, last=last, mean=mean)})
+        assert weak['kind'] == 'fallback' and f'（這次是「{name}」）' in weak['reason'], (last, mean, weak['reason'])
+    none = fs.recommend({'all': _group(0.5, wins=5, reduce=True), 'pca': _group(0.5, overlap=1.0, reduce=True)})
+    assert none['group'] is None and none['kind'] == 'none' and none['reason']
+    skip = fs.recommend({'all': _group(1.1, wins=0), 'stepwise': {'available': False, 'reason': '沒有挑出任何指標'}})
+    assert skip['group'] == 'all' and 'stepwise' not in skip['checks']
+    # 一組都算不出成績（建模用的批太少）：不推薦，理由要說是算不出成績，不能說成「指標太多要降維」
+    empty = fs.recommend({'all': {'available': False, 'reason': '建模用的批只有 9 批'}, 'pca': None})
+    assert empty['group'] is None and empty['kind'] == 'none' and '算不出' in empty['reason'] and '降維' not in empty['reason']
+    # 期望值改變（AF5b 修正回合 F14，畫面走查 v2 建議 7）：理由的句尾不再寫「不推薦任何一組」——畫面在前面已經加了「不推薦任何
+    # 一組：」，原本同一句講兩次
+    assert '不推薦任何一組' not in empty['reason']
+    # 不列入推薦的組（實作者擇定：專家組從逐步迴歸挑的指標出發時，固定那一組考出來的成績看過全部建模用批的化驗值、會偏樂觀）：
+    # 照樣算三條給畫面看，但不能被推薦，就算它最準
+    leaky = fs.recommend({'all': _group(1.1, wins=0), 'pca': _group(1.2, overlap=0.2), 'expert': _group(0.5, wins=5)},
+                         skip=('expert',))
+    assert leaky['group'] == 'all' and leaky['skipped'] == ['expert'] and leaky['checks']['expert'] == {
+        'a': True, 'b': True, 'c': True}
+
+
+def test_on_predictable_data_stepwise_and_the_recommendation_find_the_real_parameters():
+    """WHY（設計 §2.6、§4.2「挑特徵：找得到真的參數」）：「可預測」多種子：逐步迴歸與推薦組至少含 3 個真參數中的 2 個；推薦組不是
+    「全部」（審查 A N14）；推薦組依時間的成績贏過兩個基準 10% 以上。只測「排序有輸出」的測試，在永遠挑錯參數時也會綠（比照
+    batch_avm_design.md:65 的 precision@1 教訓）。資料驅動的組：前後半各挑一次的參數重疊 ≥ 0.5、真參數 5 輪都被挑中。背景計算要
+    回報進度（設計 §2.6「成本」）。既有測試沒有覆蓋（新功能）。"""
+    true = {'P00__mean', 'P01__mean', 'P02__mean'}
+    for seed in range(3):
+        X, y, _seg = fx.predictable_batches(seed)
+        cols = [f'P{j:02d}__mean' for j in range(X.shape[1])]
+        seen: list = []
+        groups = fs.score_groups(X, y, cols, months=[f'm{i // 30}' for i in range(len(y))], progress=seen.append)
+        assert seen == sorted(seen) and seen[-1] == pytest.approx(1.0), seed
+        step = groups['stepwise']
+        assert len(true & set(step['features'])) >= 2, (seed, step['features'])
+        assert step['stability']['overlap'] >= 0.5 and all(step['stability']['counts'][c[:3]] == 5 for c in true), seed
+        rec = fs.recommend(groups)
+        assert rec['kind'] == 'predictive' and rec['group'] not in (None, 'all'), (seed, rec)
+        best = groups[rec['group']]
+        assert len(true & set(best['features'])) >= 2, (seed, rec['group'], best['features'])
+        t = best['time']
+        assert t['model']['rmse'] <= 0.9 * min(t['last_value']['rmse'], t['mean']['rmse']), seed
+
+
+def test_on_line_like_data_nothing_predicts_and_the_recommendation_keeps_drill_down_usable():
+    """WHY（設計 §2.6「都預測不了時」、§4.2 同名列，K4）：化驗值和參數都跟著操作點換段、彼此無關時（「像這條線」），沒有一組依時間
+    的成績贏得了兩個基準 10%；這時推薦的組要符合「建模批數 ≥ 2 × 指標數」（不必降維，製程指標偏移檢查與下鑽才指得出參數），理由寫
+    「為了讓製程指標偏移檢查和下鑽能用」。推薦「全部」會讓下鑽指不出參數（K4）：指標多到要降維時（200 個指標、300 批）「全部」
+    不能被推薦。既有測試沒有覆蓋（新功能）。"""
+    months = [f'm{i // 30}' for i in range(300)]
+    for seed, p in ((0, 60), (1, 60), (2, 200)):
+        X, y, _seg = fx.line_like_batches(seed, p=p)
+        cols = [f'P{j:02d}__mean' for j in range(p)]
+        groups = fs.score_groups(X, y, cols, months=months)
+        for g, s in groups.items():
+            if s and s.get('available'):
+                t = s['time']
+                assert t['model']['rmse'] > 0.9 * min(t['last_value']['rmse'], t['mean']['rmse']), (seed, g)
+        rec = fs.recommend(groups)
+        best = groups[rec['group']]
+        assert rec['kind'] == 'fallback' and best['n_batches'] >= 2 * best['n_features'], (seed, rec)
+        assert '為了讓製程指標偏移檢查和下鑽能用' in rec['reason']
+        if p == 200:
+            assert groups['all']['reduce_warn'] is True and rec['group'] != 'all'

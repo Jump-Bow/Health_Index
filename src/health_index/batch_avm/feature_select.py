@@ -2,8 +2,11 @@
 
 AF1 先做兩個基準（``baselines``）。AF5a 加第⑦關最小版：前處理（``preprocess``）、參數與化驗值的關係表
 （``univariate_table``、``stable_null``）、統一的 RMSE／R²（``rmse_r2``）、依時間 5 塊／交錯／依月份分組的成績
-（``time_cv``、``interleaved_cv``、``month_group_cv``）與一組指標的成績表（``score_feature_set``）。PCA／逐步迴歸
-（AF5b）之後加在本檔。依時間的折一律用 ``validation/time_folds.py``（不寫第三套切法）；兩批共不共用製程列用
+（``time_cv``、``interleaved_cv``、``month_group_cv``）與一組指標的成績表（``score_feature_set``）。AF5b 加完整版：
+前處理標「疑似重複」、「前後期同向」判法改成框兩段以上時前後半各半自扣、整體結論看最強的指標有沒有高過完全無關時的
+T0（設計 §2.6「AF5b 擇定」）；PCA 代表參數（``select_pca``）、逐步迴歸（``select_stepwise``）、每一輪只看其他塊重挑的
+巢狀評分（``nested_time_cv``、``score_selection``、``score_groups``）、穩定度（``selection_stability``、``block_wins``）
+與推薦（``recommend``）。依時間的折一律用 ``validation/time_folds.py``（不寫第三套切法）；兩批共不共用製程列用
 ``lab_batches.shares_rows``（和分割點同一個函式）。
 
 **呼叫端只能給「建模用的批」**（設計 §2.6：前處理、關係表、評分都只用建模用的批；驗證批的化驗值流進任何一步，第⑧關的
@@ -16,8 +19,9 @@ AF1 先做兩個基準（``baselines``）。AF5a 加第⑦關最小版：前處�
 為何兩個都要比：化驗值前後批相關 ρ₁ < 0.5 時，「前一批」的均方誤差 2(1−ρ₁)σ² 比全期平均的 σ² 還大，
 只贏它不代表模型有用；ρ₁ 大時反過來（審查 A 複驗 A2-S-Ŷ）。
 
-確定性（Rule 5）：numpy／scipy（等級）與既有的軟測量，無亂數（「完全無關時」用循環平移，不抽樣）。隔離：本模組屬 batch_avm
-套件——主告警路徑不得 import。
+確定性（Rule 5）：numpy／scipy（等級、t 分布）與既有的軟測量，無亂數（「完全無關時」用循環平移，不抽樣；PCA 用 SVD、逐步
+迴歸用最小平方，同分依 p 值再依欄序）。逐步迴歸的 p 值自己用 numpy／scipy 算（設計 §2.6：不引入額外的統計套件），假設批與批
+獨立——相鄰批相依時會偏樂觀，所以只用依時間的成績裁判。隔離：本模組屬 batch_avm 套件——主告警路徑不得 import。
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from typing import Any, Callable
 
 import numpy as np
 from scipy.stats import rankdata
+from scipy.stats import t as t_dist
 
 from ..config import DEFAULT, Config
 from ..detectors.soft_sensor import make_soft_sensor
@@ -41,8 +46,13 @@ MIN_HALF = 5              # 關係表：前後兩半各至少幾批才判「穩�
 TOP_N = 10                # 前後半排行的「前 10 名重疊」（設計 §2.6）
 K_FOLDS = 5               # 依時間 5 塊、交錯 5 折、依月份 5 組（設計 §2.6）
 MIN_PER_FOLD = 2          # 每一塊至少幾批：依時間 5 塊時至少 10 批才算成績（實作者擇定，待主代理確認）
+# 逐步迴歸：候選指標和已選的指標幾乎共線（扣掉已選的之後剩下的平方和不到原本的這個比例）就不能進來（係數算不準；AF5b 實作者擇定）
+STEP_COLLINEAR = 1e-10
+GROUP_ORDER = ("pca", "stepwise", "expert", "all")  # 推薦同分時的順序（設計 §2.6 K4：PCA、逐步、專家、全部）
+SELECTED_GROUPS = ("pca", "stepwise")              # 資料驅動的組（巢狀評分、參數層級的穩定度）；其餘是固定組
 
 Factory = Callable[[], Any]  # 無參數 → 還沒 fit 的模型（有 fit(X, y)、predict(X)），每一折一個新的
+Selector = Callable[[np.ndarray, np.ndarray], Any]  # (建模批的指標, 化驗值) → 挑到的欄位置（巢狀評分每一輪呼叫一次）
 
 
 def _positions(name: str, idx, n: int) -> np.ndarray:
@@ -129,15 +139,18 @@ def _segment_index(segments, n: int) -> np.ndarray:
 # ---------------------------------------------------------------- AF5a：前處理
 
 
-def preprocess(X, columns) -> dict:
+def preprocess(X, columns, *, config: Config = DEFAULT) -> dict:
     """前處理（設計 §2.6「計算」第 1 點；只給建模用的批）：去掉含非有限值的指標（例如變異係數遇到平均接近 0）與幾乎不變的
     指標（標準差 < ``NEAR_CONSTANT_STD``）。兩者都算不出等級相關，也沒有資訊可以進模型（PLS 遇到全常數還會丟錯）。
 
-    「兩兩相關 ≥ 0.999 標疑似重複、自動挑選時只留欄序在前的那個」只影響自動挑選，留給 AF5b（最小版沒有自動挑選；資料品質旗標
-    的「疑似重複訊號」要等 D6，設計 §2.6 第 1 點）。
+    AF5b：留下的指標兩兩 |相關|（Pearson）≥ ``config.select_dup_min_abs_r``（0.999）的標「疑似重複」：依欄序，和前面**留下來
+    當代表的**任一個指標相關到這麼高，就記成那一個的複本（反過來的複本、負相關也算：同一個訊號）。自動挑選（全部、PCA 代表參數、
+    逐步迴歸）只用 ``auto``（欄序在前的代表）；疑似重複只標示、不刪，使用者可以在專家組加回（R-07 原則，設計 §2.6 第 3 點）。
+    資料品質旗標的「疑似重複訊號」（原始點位層級）要等 D6，和這裡分開。
 
     Returns:
-        ``{"kept": 留下的欄名（原順序）, "dropped": {欄名: "nonfinite" | "constant"}}``。
+        ``{"kept": 留下的欄名（原順序）, "dropped": {欄名: "nonfinite" | "constant"}, "duplicates": {欄名: {"of": 代表的欄名,
+        "r": 相關}}, "auto": kept 裡不是疑似重複的（原順序）}``。
     """
     Xa = _matrix(X, columns)
     cols = list(columns)
@@ -151,7 +164,22 @@ def preprocess(X, columns) -> dict:
             dropped[col] = "constant"
         else:
             kept.append(col)
-    return {"kept": kept, "dropped": dropped}
+    duplicates: dict = {}
+    if len(kept) > 1:
+        pos = [cols.index(c) for c in kept]
+        Z = Xa[:, pos] - Xa[:, pos].mean(axis=0)
+        Z = Z / np.sqrt((Z * Z).sum(axis=0))
+        C = np.clip(Z.T @ Z, -1.0, 1.0)
+        thr = float(config.select_dup_min_abs_r)
+        reps: list = []  # 留下來當代表的（在 kept 裡的位置）
+        for j in range(len(kept)):
+            hit = next((i for i in reps if abs(C[i, j]) >= thr), None)
+            if hit is None:
+                reps.append(j)
+            else:
+                duplicates[kept[j]] = {"of": kept[hit], "r": float(C[hit, j])}
+    return {"kept": kept, "dropped": dropped, "duplicates": duplicates,
+            "auto": [c for c in kept if c not in duplicates]}
 
 
 # ---------------------------------------------------------------- AF5a：關係表（等級相關與「穩定」）
@@ -187,19 +215,32 @@ def _demean(V: np.ndarray, seg: np.ndarray) -> np.ndarray:
 
 
 def _parts(X: np.ndarray, seg: np.ndarray) -> tuple:
-    """「穩定」判法裡跟化驗值無關的部分先算好（平移化驗值時指標與段都不動）：前半、後半、扣各段平均後的指標等級。"""
+    """「前後期同向」（AF5a 叫「穩定」）判法裡跟化驗值無關的部分先算好（平移化驗值時指標與段都不動）：前半、後半、扣各段平均後
+    的指標等級。
+
+    AF5b 擇定（設計 §2.6 第 1 點）：兩段以上時「各半自扣」——前半期只用前半期的批、每一段減掉它在前半期裡的平均（後半期同理）；
+    段與段的水準差很大時，用原值算的前後半會被「是哪一段」主導，蓋掉段內真正的關係。不採「先扣全期段平均再切兩半」：中間那一段
+    有漂移時，前半會用到後半的批（整段的平均），兩半不再是兩次獨立的檢查。只有一段（沒框或只框一段）時照 AF5a 用原值，**另寫
+    分支、不靠減常數**：減常數在數學上不改等級，浮點數卻可能把相近的值變成同一個數。"""
     h = X.shape[0] // 2
-    return h, seg, _rank_unit(X[:h]), _rank_unit(X[h:]), _rank_unit(_demean(X, seg))
+    within = bool(seg.size) and int(seg.max()) >= 1
+    if within:
+        z1, z2 = _rank_unit(_demean(X[:h], seg[:h])), _rank_unit(_demean(X[h:], seg[h:]))
+    else:
+        z1, z2 = _rank_unit(X[:h]), _rank_unit(X[h:])
+    return h, seg, within, z1, z2, _rank_unit(_demean(X, seg))
 
 
 def _three(parts: tuple, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    h, seg, z1, z2, zd = parts
+    h, seg, within, z1, z2, zd = parts
+    if within:
+        return _rho(z1, _demean(y[:h], seg[:h])), _rho(z2, _demean(y[h:], seg[h:])), _rho(zd, _demean(y, seg))
     return _rho(z1, y[:h]), _rho(z2, y[h:]), _rho(zd, _demean(y, seg))
 
 
 def _stable(r1: np.ndarray, r2: np.ndarray, rd: np.ndarray, thr: float) -> np.ndarray:
-    """「穩定」三條都要符合（設計 §2.6，審查 A S5）：前後半同號、兩半的 |等級相關| 都 ≥ thr、扣各段平均後仍同號而且 ≥ thr。
-    算不出來的（NaN）一律不穩定。剛好等於 thr 也算（容許 ``RHO_TOL`` 的浮點誤差）。"""
+    """「前後期同向」三條都要符合（設計 §2.6，審查 A S5）：前後半同號、兩半的 |等級相關| 都 ≥ thr、扣各段平均後仍同號而且 ≥ thr。
+    算不出來的（NaN）一律不同向。剛好等於 thr 也算（容許 ``RHO_TOL`` 的浮點誤差）。"""
     s = np.sign(r1)
     ok = np.isfinite(r1) & np.isfinite(r2) & np.isfinite(rd) & (s != 0)
     lo = thr - RHO_TOL
@@ -207,18 +248,30 @@ def _stable(r1: np.ndarray, r2: np.ndarray, rd: np.ndarray, thr: float) -> np.nd
         return ok & (np.sign(r2) == s) & (np.sign(rd) == s) & (np.abs(r1) >= lo) & (np.abs(r2) >= lo) & (np.abs(rd) >= lo)
 
 
+def _strength(r1: np.ndarray, r2: np.ndarray, rd: np.ndarray) -> np.ndarray:
+    """「同向強度」（設計 §2.6 AF5b 擇定第 2 點）：前半、後半、全期扣段平均後三個等級相關裡最小的絕對值；三個不同號（或有算不出、
+    是 0 的）時算 0。"""
+    s = np.sign(r1)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(r1) & np.isfinite(r2) & np.isfinite(rd) & (s != 0) & (np.sign(r2) == s) & (np.sign(rd) == s)
+        low = np.minimum(np.minimum(np.abs(r1), np.abs(r2)), np.abs(rd))
+    return np.where(ok, low, 0.0)
+
+
 def _num(v) -> float | None:
     return float(v) if np.isfinite(v) else None
 
 
 def stable_null(X, y, *, segments=None, config: Config = DEFAULT) -> dict:
-    """「完全無關時」會有幾個指標被判穩定（設計 §2.6，審查 A 複驗 A2-S-null）：把化驗值整串循環平移
-    ``config.rank_null_shifts`` 次（第 j 次移 ⌊j × n ÷ (次數+1)⌋ 批；19 次時每次多移 n/20 批），每次照同一判法數一次。
-    平移保留化驗值前後批的相關、只打斷它和指標的對應；指標與段不動。確定性、不用亂數。批數少時不重複、不為 0 的平移
-    不到那麼多種，只用有的那幾種。
+    """「完全無關時」的對照（設計 §2.6，審查 A 複驗 A2-S-null；AF5b 擇定第 2 點）：把化驗值的**原值**整串循環平移
+    ``config.rank_null_shifts`` 次（第 j 次移 ⌊j × n ÷ (次數+1)⌋ 批；19 次時每次多移 n/20 批），每次照同一判法（兩段以上時
+    同樣各半自扣）數一次判同向的個數，並記下所有指標（不只判同向的）裡最高的同向強度。平移保留化驗值前後批的相關、只打斷它和
+    指標的對應；指標與段不動。平移用原值、不用扣段平均後的值：後者在段內有沒框到的換段時誤判會到 9.5%～33%。確定性、不用亂數。
+    批數少時不重複、不為 0 的平移不到那麼多種，只用有的那幾種。
 
     Returns:
-        ``{"shifts": 平移幾批, "counts": 每次判穩定的個數, "max": M（判斷用這個）, "mean": m}``；沒有平移時 max、mean 為 None。
+        ``{"shifts": 平移幾批, "counts": 每次判同向的個數, "max": M, "mean": m（個數只當參考）, "strengths": 每次最高的同向
+        強度, "t0": T0＝其中最高的（整體結論看這個）}``；沒有平移時 max、mean、t0 為 None。
     """
     Xa = np.asarray(X, dtype=float)
     yv = _labs(y, Xa.shape[0])
@@ -227,9 +280,14 @@ def stable_null(X, y, *, segments=None, config: Config = DEFAULT) -> dict:
     shifts = sorted({(j * n) // (times + 1) for j in range(1, times + 1)} - {0})
     parts = _parts(Xa, _segment_index(segments, n))
     thr = float(config.rank_stable_min_abs_rho)
-    counts = [int(_stable(*_three(parts, np.roll(yv, s)), thr).sum()) for s in shifts]
+    counts: list = []
+    tops: list = []
+    for s in shifts:
+        r = _three(parts, np.roll(yv, s))
+        counts.append(int(_stable(*r, thr).sum()))
+        tops.append(float(_strength(*r).max()) if Xa.shape[1] else 0.0)
     return {"shifts": shifts, "counts": counts, "max": max(counts) if counts else None,
-            "mean": float(np.mean(counts)) if counts else None}
+            "mean": float(np.mean(counts)) if counts else None, "strengths": tops, "t0": max(tops) if tops else None}
 
 
 def _agreement(r1: np.ndarray, r2: np.ndarray) -> tuple:
@@ -249,7 +307,12 @@ def _agreement(r1: np.ndarray, r2: np.ndarray) -> tuple:
 
 def univariate_table(X, y, columns, *, segments=None, config: Config = DEFAULT) -> dict:
     """參數與化驗值的關係表（設計 §2.6 第 1 點；試用回報 R-22 的 1、2、5 項）：每個指標的等級相關（全期、前半、後半、扣各段
-    平均後）與「穩定」，加上「完全無關時」的虛無分布（``stable_null``）與前後半排行的一致度、前 10 名重疊。
+    平均後）、「前後期同向」（AF5a 叫「穩定」）與同向強度，加上「完全無關時」的對照（``stable_null``）與前後半排行的一致度、
+    前 10 名重疊（兩段以上時用各半自扣後的前後半）。
+
+    整體結論（AF5b 擇定第 2 點）：有指標判同向、而且同向強度**高過** T0（嚴格大於，容許 ``RHO_TOL`` 的浮點誤差：相等不算；AF5b
+    修正回合 2）才算「有」（``beats_t0``），列出是哪幾個（``strong``，同向強度由大到小、同分依欄序）。「同向 k 個、完全無關時最多
+    M 個」照樣回（``exceeds_null``＝k > M），只當參考。
 
     Args:
         X: (n, p) 建模用的批的指標（依取樣時間排序；先過 ``preprocess``）。
@@ -258,9 +321,10 @@ def univariate_table(X, y, columns, *, segments=None, config: Config = DEFAULT) 
         segments: (n,) 每批屬於哪一段（第②關的建模區間）；None＝整份一段（扣段平均就等於全期）。
 
     Returns:
-        dict：rows（每個指標一列：column、n、rho、rho_first、rho_second、rho_demeaned〔算不出的為 None〕、stable）、n、
-        n_first、n_second、n_segments、available（前後兩半各至少 ``MIN_HALF`` 批才判穩定）、k（穩定幾個）、null
-        （``stable_null``）、exceeds_null（k > M；判斷用 M 不用 m；不判時 None）、agreement、top_n、top_overlap、min_abs_rho。
+        dict：rows（每個指標一列：column、n、rho、rho_first、rho_second、rho_demeaned〔算不出的為 None〕、stable、strength）、
+        n、n_first、n_second、n_segments、within（兩段以上、前後半各半自扣）、available（前後兩半各至少 ``MIN_HALF`` 批才判）、
+        k（同向幾個）、null（``stable_null``）、exceeds_null（k > M，參考；不判時 None）、t0、max_strength、strong、beats_t0
+        （不判時 None）、agreement、top_n、top_overlap、min_abs_rho。
     """
     Xa = _matrix(X, columns)
     n = Xa.shape[0]
@@ -273,15 +337,26 @@ def univariate_table(X, y, columns, *, segments=None, config: Config = DEFAULT) 
     h = parts[0]
     available = h >= MIN_HALF and n - h >= MIN_HALF
     stable = _stable(r1, r2, rd, thr) if available else np.zeros(Xa.shape[1], dtype=bool)
+    strength = _strength(r1, r2, rd)
     rows = [{"column": str(c), "n": int(n), "rho": _num(full[j]), "rho_first": _num(r1[j]), "rho_second": _num(r2[j]),
-             "rho_demeaned": _num(rd[j]), "stable": bool(stable[j])} for j, c in enumerate(columns)]
+             "rho_demeaned": _num(rd[j]), "stable": bool(stable[j]), "strength": float(strength[j])}
+            for j, c in enumerate(columns)]
     null = (stable_null(Xa, yv, segments=seg, config=config) if available
-            else {"shifts": [], "counts": [], "max": None, "mean": None})
+            else {"shifts": [], "counts": [], "max": None, "mean": None, "strengths": [], "t0": None})
     k = int(stable.sum())
+    t0 = null["t0"]
+    strong: list = []
+    if t0 is not None:
+        order = np.lexsort((np.arange(Xa.shape[1]), -strength))
+        # 「高過」容許 RHO_TOL（AF5b 修正回合 2，同 AF5a 修正回合 F6 的 0.2 門檻）：數學上相等的兩個數，浮點可能差最後一位（程式複驗：
+        # 10 批、60 個指標時最強的 0.9、T0 0.8999999999999999），相等不算高過
+        strong = [str(columns[j]) for j in order if stable[j] and strength[j] > t0 + RHO_TOL]
     agree, top, overlap = _agreement(r1, r2)
     return {"rows": rows, "n": int(n), "n_first": int(h), "n_second": int(n - h), "n_segments": int(seg.max()) + 1,
-            "available": bool(available), "k": k, "null": null,
+            "within": bool(parts[2]), "available": bool(available), "k": k, "null": null,
             "exceeds_null": None if null["max"] is None else bool(k > null["max"]),
+            "t0": t0, "max_strength": float(strength.max()) if strength.size else None, "strong": strong,
+            "beats_t0": None if t0 is None else bool(strong),
             "agreement": agree, "top_n": int(top), "top_overlap": overlap, "min_abs_rho": thr}
 
 
@@ -327,9 +402,14 @@ class _FoldTooSmall(ValueError):
     """有一折能用來建模的批不到 2 批（依月份分組時某個月幾乎包下全部的批，就會這樣）。"""
 
 
-def _fold_predictions(X, y, folds, *, spans, make: Factory, on_fit) -> tuple:
+def _fold_predictions(X, y, folds, *, spans, make: Factory, on_fit, select: Selector | None = None,
+                      picks: list | None = None) -> tuple:
     """每一折輪流當考題、用其他折建模猜它；給了 ``spans``（每批的製程列範圍 [起, 迄)）時，建模的批裡和考題共用製程列的拿掉
-    （考題不動；設計 §2.5、§2.6 的交界規則，與 ``time_split`` 同一個 ``shares_rows``）。回 (每批的預測值, 拿掉幾批次)。"""
+    （考題不動；設計 §2.5、§2.6 的交界規則，與 ``time_split`` 同一個 ``shares_rows``）。回 (每批的預測值, 拿掉幾批次)。
+
+    ``select``（AF5b 巢狀評分）：每一折先用**那一折建模用的批**（其他折、拿掉共用製程列的之後）重挑一次指標，再只用挑到的指標建模
+    猜考題；考題那一折（以及被拿掉的批）完全不參與挑參數。挑到的欄位置依折的順序附在 ``picks``。挑不出任何指標時，那一折猜建模批
+    的平均（只有截距的模型：這個挑法在這一輪產生的就是它）。"""
     n = y.size
     pred = np.full(n, np.nan)
     purged = 0
@@ -342,8 +422,18 @@ def _fold_predictions(X, y, folds, *, spans, make: Factory, on_fit) -> tuple:
             train = np.asarray(keep, dtype=int)
         if train.size < 2:
             raise _FoldTooSmall("有一折能用來建模的批不到 2 批")
-        model = make().fit(X[train], y[train])
-        pred[test] = np.asarray(model.predict(X[test]), dtype=float).ravel()
+        if select is None:
+            model = make().fit(X[train], y[train])
+            pred[test] = np.asarray(model.predict(X[test]), dtype=float).ravel()
+        else:
+            cols = [int(c) for c in select(X[train], y[train])]
+            if picks is not None:
+                picks.append(cols)
+            if cols:
+                model = make().fit(X[np.ix_(train, cols)], y[train])
+                pred[test] = np.asarray(model.predict(X[np.ix_(test, cols)]), dtype=float).ravel()
+            else:
+                pred[test] = float(y[train].mean())
         if on_fit is not None:
             on_fit()
     return pred, purged
@@ -361,18 +451,20 @@ def _few_text(n: int, k: int) -> str:
 
 
 def time_cv(X, y, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, config: Config = DEFAULT,
-            on_fit=None) -> dict:
+            on_fit=None, select: Selector | None = None) -> dict:
     """依時間 5 塊的成績與兩個基準（設計 §2.6「依時間 5 塊」「評分」）：切法用 ``time_block_folds``；每一塊輪流當考題，用其他
     4 塊建模（``spans`` 給了就拿掉其他塊裡和考題塊共用製程列的批）。同一組 5 塊上算兩個基準：前一批化驗值（上一批可以在前一
     塊）、全期平均（其他 4 塊的平均，照設計原文不扣共用製程列的批——對模型比較嚴）。最早那一批沒有上一批，模型與基準都不算它；
-    三者用同一組被評估的批算 ``rmse_r2``。
+    三者用同一組被評估的批算 ``rmse_r2``。每一塊另回三者在那一塊的 RMSE（AF5b 固定組的穩定度：5 塊裡有幾塊贏過基準）。
 
     Args:
         make: 無參數工廠（每一折一個新模型）；None＝和正式模型同一種（``_default_make``）。
         on_fit: 每建完一個模型呼叫一次（給背景計算報進度）。
+        select: AF5b 巢狀評分（見 ``nested_time_cv``）；None＝固定用全部的欄。
 
     Returns:
-        ``{"model", "last_value", "mean"}``（各為 ``rmse_r2``）、n_eval、purged（各折拿掉的批次加總）、folds。
+        ``{"model", "last_value", "mean"}``（各為 ``rmse_r2``）、n_eval、purged（各折拿掉的批次加總）、folds、blocks（每一塊
+        ``{"n_eval", "model", "last_value", "mean"}`` 的 RMSE）；給了 ``select`` 時另有 picks（每一塊挑到的欄位置）。
 
     Raises:
         ValueError: 批數少於 ``MIN_PER_FOLD × k``；輸入不合（見 ``_checked``）。
@@ -382,35 +474,60 @@ def time_cv(X, y, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, 
     _need(n, k)
     folds = time_block_folds(n, k)
     factory = make or _default_make(config, n, Xa.shape[1])
-    pred, purged = _fold_predictions(Xa, yv, folds, spans=spans, make=factory, on_fit=on_fit)
+    picks: list = []
+    pred, purged = _fold_predictions(Xa, yv, folds, spans=spans, make=factory, on_fit=on_fit, select=select,
+                                     picks=picks)
     last = np.full(n, np.nan)
     mean = np.full(n, np.nan)
+    blocks = []
     for f in range(k):
         test = np.flatnonzero(folds == f)
         ev = test[test >= 1]
         if ev.size:
             b = baselines(yv, ev, np.flatnonzero(folds != f))
             last[ev], mean[ev] = b["last_value"], b["mean"]
+            blocks.append({"n_eval": int(ev.size), "model": rmse_r2(yv[ev], pred[ev])["rmse"],
+                           "last_value": rmse_r2(yv[ev], last[ev])["rmse"], "mean": rmse_r2(yv[ev], mean[ev])["rmse"]})
     ev = np.arange(1, n)
-    return {"model": rmse_r2(yv[ev], pred[ev]), "last_value": rmse_r2(yv[ev], last[ev]),
-            "mean": rmse_r2(yv[ev], mean[ev]), "n_eval": int(ev.size), "purged": int(purged), "folds": int(k)}
+    out = {"model": rmse_r2(yv[ev], pred[ev]), "last_value": rmse_r2(yv[ev], last[ev]),
+           "mean": rmse_r2(yv[ev], mean[ev]), "n_eval": int(ev.size), "purged": int(purged), "folds": int(k),
+           "blocks": blocks}
+    if select is not None:
+        out["picks"] = picks
+    return out
 
 
-def interleaved_cv(X, y, *, k: int = K_FOLDS, make: Factory | None = None, config: Config = DEFAULT, on_fit=None) -> dict:
+def nested_time_cv(X, y, select: Selector, *, spans=None, k: int = K_FOLDS, make: Factory | None = None,
+                   config: Config = DEFAULT, on_fit=None) -> dict:
+    """資料驅動的挑法的依時間 5 塊成績（設計 §2.6「評分」：資料驅動的挑法在每一輪只看其他 4 塊重挑；§4.2「挑特徵：不洩漏」）：
+    每一塊當考題時，``select(建模批的指標, 化驗值)`` 只拿到那一輪建模用的批——其他塊、而且拿掉和考題塊共用製程列的批（和建模
+    同一組；實作者擇定）——挑出欄位置，再只用那幾欄建模猜考題。挑參數偷看到考題，是「看起來很準」的主要來源（需求檔 §6 第 2 點）。
+    基準、被評估的批、回傳的格式都和 ``time_cv`` 相同，另有 picks。"""
+    return time_cv(X, y, spans=spans, k=k, make=make, config=config, on_fit=on_fit, select=select)
+
+
+def interleaved_cv(X, y, *, k: int = K_FOLDS, make: Factory | None = None, config: Config = DEFAULT, on_fit=None,
+                   select: Selector | None = None) -> dict:
     """交錯切的成績（設計 §2.6「交錯切」K10）：第 i 批放第 i mod k 折，同一種模型再算一次，只當對照。不拿共用製程列的批：它就是
     要重現「隨機切」會看到的成績（試用回報：隨機切 0.47、依時間 −0.35～0.01，report.md:457-463）。被評估的批與依時間 5 塊相同
-    （最早那一批不算）。
+    （最早那一批不算）。``select``（AF5b）：資料驅動的組每一折也只看其他折重挑（實作者擇定：交錯切和依時間的差距才只來自折法，
+    不是來自挑參數時看過考題）。
 
     Returns:
-        ``{"model": rmse_r2, "n_eval"}``。
+        ``{"model": rmse_r2, "n_eval"}``；給了 ``select`` 時另有 picks。
     """
     Xa, yv = _checked(X, y, None)
     n = yv.size
     _need(n, k)
     factory = make or _default_make(config, n, Xa.shape[1])
-    pred, _ = _fold_predictions(Xa, yv, np.arange(n) % k, spans=None, make=factory, on_fit=on_fit)
+    picks: list = []
+    pred, _ = _fold_predictions(Xa, yv, np.arange(n) % k, spans=None, make=factory, on_fit=on_fit, select=select,
+                                picks=picks)
     ev = np.arange(1, n)
-    return {"model": rmse_r2(yv[ev], pred[ev]), "n_eval": int(ev.size)}
+    out = {"model": rmse_r2(yv[ev], pred[ev]), "n_eval": int(ev.size)}
+    if select is not None:
+        out["picks"] = picks
+    return out
 
 
 def _month_groups(months, n: int, k: int) -> tuple:
@@ -426,14 +543,16 @@ def _month_groups(months, n: int, k: int) -> tuple:
 
 
 def month_group_cv(X, y, months, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, config: Config = DEFAULT,
-                   on_fit=None) -> dict:
+                   on_fit=None, select: Selector | None = None) -> dict:
     """依月份分組的成績（設計 §2.6「依月份分組」）：同一曆月的批放同一組（月份＝呼叫端用資料版本的時區算好的標籤，例如
     ``2025-03``），月份依時間（第一次出現的順序）輪流分到 k 組（第 j 個月放第 j mod k 組；月份少於 k 個時一個月一組），每組
     輪流當考題，只當對照。``spans`` 給了就照依時間 5 塊同一個規則拿掉共用製程列的批。只有一個月、或某一組輪到當考題時其他
-    月份能用來建模的批不到 2 批時算不出來（回 unavailable，不丟錯：只是對照，不能讓主要成績跟著算不出來）。
+    月份能用來建模的批不到 2 批時算不出來（回 unavailable，不丟錯：只是對照，不能讓主要成績跟著算不出來）。``select``（AF5b）：
+    資料驅動的組每一組也只看其他月份重挑（同 ``interleaved_cv``）。
 
     Returns:
-        ``{"model": rmse_r2 或 None, "n_months", "n_groups", "n_eval", "purged", "unavailable": 白話原因或 None}``。
+        ``{"model": rmse_r2 或 None, "n_months", "n_groups", "n_eval", "purged", "unavailable": 白話原因或 None}``；給了
+        ``select`` 而且算得出來時另有 picks。
     """
     Xa, yv = _checked(X, y, spans)
     n = yv.size
@@ -442,14 +561,19 @@ def month_group_cv(X, y, months, *, spans=None, k: int = K_FOLDS, make: Factory 
         return {"model": None, "n_months": int(count), "n_groups": 0, "n_eval": 0, "purged": 0,
                 "unavailable": f"只有 {count} 個月的資料，至少要 2 個月才分得了組。"}
     factory = make or _default_make(config, n, Xa.shape[1])
+    picks: list = []
     try:
-        pred, purged = _fold_predictions(Xa, yv, folds, spans=spans, make=factory, on_fit=on_fit)
+        pred, purged = _fold_predictions(Xa, yv, folds, spans=spans, make=factory, on_fit=on_fit, select=select,
+                                         picks=picks)
     except _FoldTooSmall:  # 只是對照：算不出來就說，不能讓依時間 5 塊的主要成績跟著算不出來
         return {"model": None, "n_months": int(count), "n_groups": int(groups), "n_eval": 0, "purged": 0,
                 "unavailable": "有一組月份輪到當考題時，其他月份能用來建模的批不到 2 批，算不出來。"}
     ev = np.arange(1, n)
-    return {"model": rmse_r2(yv[ev], pred[ev]), "n_months": int(count), "n_groups": int(groups), "n_eval": int(ev.size),
-            "purged": int(purged), "unavailable": None}
+    out = {"model": rmse_r2(yv[ev], pred[ev]), "n_months": int(count), "n_groups": int(groups), "n_eval": int(ev.size),
+           "purged": int(purged), "unavailable": None}
+    if select is not None:
+        out["picks"] = picks
+    return out
 
 
 def score_feature_set(X, y, columns, *, spans=None, months=None, k: int = K_FOLDS, make: Factory | None = None,
@@ -468,7 +592,8 @@ def score_feature_set(X, y, columns, *, spans=None, months=None, k: int = K_FOLD
     Returns:
         dict：features、n_features、n_params、n_batches、folds、model_kind（'pls'／'gpr'，和正式模型同一種；自帶 ``make`` 時
         None）、reduce_warn、available、reason（算不出時的白話原因）；available 時另有 time（``time_cv``）、interleaved
-        （``interleaved_cv``）、month（``month_group_cv``）、gap（交錯 R² − 依時間 R²，算不出為 None）、gap_warn。
+        （``interleaved_cv``）、month（``month_group_cv``）、gap（交錯 R² − 依時間 R²，算不出為 None）、gap_warn、stability
+        （AF5b 固定組：``{"kind": "fixed", "wins": 5 塊裡贏過兩個基準中較好者的塊數, "blocks"}``）。
     """
     Xa = _matrix(X, columns)
     n, p = Xa.shape
@@ -484,27 +609,407 @@ def score_feature_set(X, y, columns, *, spans=None, months=None, k: int = K_FOLD
         out.update(available=False, reason=_few_text(n, k))
         return out
     _checked(Xa, yv, spans)
+    out.update(_scored(Xa, yv, spans=spans, months=months, k=k, factory=factory, config=config, progress=progress))
+    out["stability"] = {"kind": "fixed", "wins": block_wins(out["time"]), "blocks": len(out["time"]["blocks"])}
+    return out
+
+
+def _fits(n: int, months, k: int) -> int:
+    """一組指標要建幾個模型：依時間 k 塊＋交錯 k 折＋依月份分組（算得出時，組數）。背景計算的進度用。"""
     month_fits = 0
     if months is not None:
         _f, count, groups = _month_groups(months, n, k)
         month_fits = groups if count >= 2 else 0
-    total = 2 * k + month_fits
+    return 2 * k + month_fits
+
+
+def _scored(Xa, yv, *, spans, months, k: int, factory: Factory, config: Config, progress,
+            select: Selector | None = None) -> dict:
+    """依時間 5 塊、交錯切、依月份分組三種考法與「差很多」警告（AF5a 的 ``score_feature_set`` 本體；AF5b 的巢狀評分給 ``select``）。"""
+    total = _fits(yv.size, months, k)
     done = [0]
 
     def tick() -> None:
         done[0] += 1
         if progress is not None:
             progress(done[0] / total)
-    t = time_cv(Xa, yv, spans=spans, k=k, make=factory, config=config, on_fit=tick)
-    inter = interleaved_cv(Xa, yv, k=k, make=factory, config=config, on_fit=tick)
-    month = (month_group_cv(Xa, yv, months, spans=spans, k=k, make=factory, config=config, on_fit=tick)
+    t = time_cv(Xa, yv, spans=spans, k=k, make=factory, config=config, on_fit=tick, select=select)
+    inter = interleaved_cv(Xa, yv, k=k, make=factory, config=config, on_fit=tick, select=select)
+    month = (month_group_cv(Xa, yv, months, spans=spans, k=k, make=factory, config=config, on_fit=tick, select=select)
              if months is not None else {"model": None, "n_months": 0, "n_groups": 0, "n_eval": 0, "purged": 0,
                                          "unavailable": "沒有月份資料。"})
     r_t, r_i = t["model"]["r2"], inter["model"]["r2"]
     gap = None if r_t is None or r_i is None else float(r_i - r_t)
     # 「差很多：模型可能只認得是哪一段期間」只在交錯切自己猜得比平均好（R² > 0）時成立；交錯切也是負的時，它連混在一起的期間都
     # 猜不準，差再多也不是「只認得段」（AF5a 修正回合 F9）
-    out.update(available=True, reason=None, time=t, interleaved=inter, month=month, gap=gap,
-               gap_warn=bool(gap is not None and gap > float(config.batch_interleave_gap_warn) and r_i is not None
-                             and r_i > 0))
+    return {"available": True, "reason": None, "time": t, "interleaved": inter, "month": month, "gap": gap,
+            "gap_warn": bool(gap is not None and gap > float(config.batch_interleave_gap_warn) and r_i is not None
+                             and r_i > 0)}
+
+
+# ---------------------------------------------------------------- AF5b：PCA 代表參數、逐步迴歸
+
+
+def _standardize(Xa: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """每欄減平均、除以標準差；這幾批裡幾乎不變的欄（巢狀評分時某一輪的建模批裡可能整段同值）設成 0、標成不能挑。"""
+    sd = Xa.std(axis=0)
+    ok = sd >= NEAR_CONSTANT_STD
+    Z = np.zeros_like(Xa, dtype=float)
+    Z[:, ok] = (Xa[:, ok] - Xa[:, ok].mean(axis=0)) / sd[ok]
+    return Z, ok
+
+
+def select_pca(X, *, config: Config = DEFAULT) -> dict:
+    """PCA 代表參數（設計 §2.6「AF5b 加的三組」；**不看化驗值**——沒有化驗值這個輸入）：標準化後做主成分，保留到累積變異
+    ``config.pca_var_explained``（90%）、最多 ``config.select_pca_max``（15）個、也不超過有效方向數（批比指標少時最多 批數 − 1）；
+    每個主成分依序挑「載荷絕對值最大、還沒被挑過」的指標（同分依欄序）。白話：「每個主要的變化方向挑一個最有代表性的參數」。
+    它不看化驗值，所以比較不會挑出「看起來很準」的組合，可以當對照。確定性：SVD，不用亂數；主成分的正負號不影響（看絕對值）。
+
+    Returns:
+        ``{"picked": 挑到的欄位置（挑的順序）, "n_components": 用了幾個主成分, "explained": 這幾個的累積變異比例}``。
+    """
+    Xa = np.asarray(X, dtype=float)
+    if Xa.ndim != 2 or Xa.shape[0] < 2 or Xa.shape[1] < 1 or not np.isfinite(Xa).all():
+        raise ValueError("PCA 代表參數要至少 2 批、1 個有限值的指標")
+    Z, ok = _standardize(Xa)
+    if not ok.any():
+        return {"picked": [], "n_components": 0, "explained": None}
+    _u, s, vt = np.linalg.svd(Z, full_matrices=False)
+    var = s ** 2
+    frac = np.cumsum(var) / var.sum()
+    rank = int((var > config.hd_rank_rtol * var[0]).sum())
+    need = int(np.searchsorted(frac, float(config.pca_var_explained) - 1e-12)) + 1
+    k = max(1, min(need, int(config.select_pca_max), rank))
+    p = Xa.shape[1]
+    taken = np.zeros(p, dtype=bool)
+    picked: list = []
+    for c in range(k):
+        load = np.where(ok & ~taken, np.abs(vt[c]), -1.0)
+        j = int(np.lexsort((np.arange(p), -load))[0])
+        if load[j] < 0:
+            break
+        taken[j] = True
+        picked.append(j)
+    return {"picked": picked, "n_components": len(picked), "explained": float(frac[len(picked) - 1]) if picked else None}
+
+
+def _entry(Z: np.ndarray, yc: np.ndarray, sel: list, ok: np.ndarray) -> tuple:
+    """逐步迴歸往前一步：每個還沒選的指標「加進來後」它自己的係數的 t 值（和含截距、已選指標的普通最小平方相同；一次算全部候選：
+    先把化驗值與候選指標都扣掉已選指標的部分）。回 (t 值陣列〔不能選的為 NaN〕, 自由度)。"""
+    n = Z.shape[0]
+    df = n - len(sel) - 2  # 截距＋已選＋這一個
+    t = np.full(Z.shape[1], np.nan)
+    if df < 1:
+        return t, df
+    if sel:
+        Q, _r = np.linalg.qr(Z[:, sel])
+        ry = yc - Q @ (Q.T @ yc)
+        R = Z - Q @ (Q.T @ Z)
+    else:
+        ry, R = yc, Z
+    sxx = (R * R).sum(axis=0)
+    cand = ok.copy()
+    cand[sel] = False
+    cand &= sxx > STEP_COLLINEAR * n  # 標準化後原本的平方和是 n
+    sxy = R.T @ ry
+    syy = float(ry @ ry)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        b = sxy / sxx
+        sse = np.maximum(syy - sxy * b, 0.0)
+        se = np.sqrt(sse / df / sxx)
+        tt = np.where(se > 0, b / se, np.inf * np.sign(b))
+    t[cand] = tt[cand]
+    return t, df
+
+
+def _model_t(Z: np.ndarray, yc: np.ndarray, sel: list) -> tuple:
+    """已選指標的普通最小平方（含截距；Z 已置中，和截距正交）：每個係數的 t 值與自由度。"""
+    A = Z[:, sel]
+    n = A.shape[0]
+    df = n - len(sel) - 1
+    G = A.T @ A
+    beta = np.linalg.solve(G, A.T @ yc)
+    resid = yc - A @ beta
+    s2 = float(resid @ resid) / df
+    se = np.sqrt(np.maximum(s2 * np.diag(np.linalg.inv(G)), 0.0))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = np.where(se > 0, beta / se, np.inf * np.sign(beta))
+    return t, df
+
+
+def _p_of(t, df) -> np.ndarray:
+    return 2.0 * t_dist.sf(np.abs(np.asarray(t, dtype=float)), df)
+
+
+def select_stepwise(X, y, *, config: Config = DEFAULT) -> dict:
+    """逐步迴歸（設計 §2.6「AF5b 加的三組」）：標準化、普通最小平方（含截距）；雙向逐步——每一步先加 p 值最小、而且 < 進入門檻
+    （``config.select_step_enter_p``＝0.05）的指標，再把 p 值 > 移出門檻（``config.select_step_remove_p``＝0.10）的拿掉（一次一個、
+    p 值最大的先）；最多 min(``config.select_step_max``, 批數 ÷ ``config.select_step_batches_per_feature``) 個。同一步裡每個候選的
+    自由度相同，p 值越小＝|t| 越大，所以照 |t| 排（p 值很小時不會因為浮點下溢變成同分），同分依欄序（加的時候欄序在前的先加，
+    拿的時候欄序在後的先拿）。和已選指標幾乎共線的不能進來。同一組指標第二次出現（來回打轉）就停在那裡。
+
+    p 值用 numpy／scipy 算，假設批與批獨立：相鄰批相依時會偏樂觀、讓更多參數進來（設計 §2.6：畫面照實寫，所以只用依時間的成績
+    裁判）。確定性。
+
+    Returns:
+        ``{"picked": 最後挑到的欄位置（進來的順序）, "p_values": 最後模型裡各自的 p 值（同順序）, "steps": [("add" | "drop",
+        欄位置, 那一步的 p 值)], "cap": 最多幾個}``。
+    """
+    Xa = np.asarray(X, dtype=float)
+    yv = np.asarray(y, dtype=float).ravel()
+    if Xa.ndim != 2 or yv.size != Xa.shape[0] or not (np.isfinite(Xa).all() and np.isfinite(yv).all()):
+        raise ValueError("逐步迴歸的指標與化驗值要對得上、全部是有限值")
+    n, p = Xa.shape
+    cap = min(int(config.select_step_max), n // int(config.select_step_batches_per_feature))
+    out: dict = {"picked": [], "p_values": [], "steps": [], "cap": int(max(cap, 0))}
+    if cap < 1 or p < 1:
+        return out
+    Z, ok = _standardize(Xa)
+    yc = yv - yv.mean()
+    enter, remove = float(config.select_step_enter_p), float(config.select_step_remove_p)
+    sel: list = []
+    seen: set = {frozenset()}
+    for _ in range(4 * p + 10):  # 保險；正常在幾步內就停
+        changed = False
+        if len(sel) < cap:
+            t, df = _entry(Z, yc, sel, ok)
+            a = np.where(np.isfinite(t) | np.isinf(t), np.abs(t), -1.0)
+            j = int(np.lexsort((np.arange(p), -a))[0])
+            if a[j] >= 0:
+                pj = float(_p_of(t[j], df))
+                if pj < enter:
+                    sel.append(j)
+                    out["steps"].append(("add", j, pj))
+                    changed = True
+        while sel:
+            t, df = _model_t(Z, yc, sel)
+            a = np.abs(t)
+            order = np.lexsort((-np.asarray(sel), a))  # |t| 最小（p 最大）的先；同分時欄序在後的先
+            i = int(order[0])
+            pj = float(_p_of(t[i], df))
+            if pj <= remove:
+                break
+            out["steps"].append(("drop", sel[i], pj))
+            del sel[i]
+            changed = True
+        key = frozenset(sel)
+        if not changed or key in seen:
+            break
+        seen.add(key)
+    if sel:
+        t, df = _model_t(Z, yc, sel)
+        out["p_values"] = [float(v) for v in _p_of(t, df)]
+    out["picked"] = [int(j) for j in sel]
     return out
+
+
+def _params(columns: list, idx) -> list:
+    """欄位置 → 參數（去掉統計量，``applicability._param_of``），照第一次出現的順序、不重複。"""
+    seen: dict = {}
+    for j in idx:
+        seen.setdefault(_param_of(str(columns[int(j)])), None)
+    return list(seen)
+
+
+def selection_stability(first, second, fold_picks, columns) -> dict:
+    """資料驅動的組的穩定度（設計 §2.6「穩定度」，審查 A S6），在**參數層級**算（「P12 的平均」「P12 的標準差」都算 P12）：
+    重疊度＝前一半和後一半各挑一次，挑到的參數交集 ÷ 聯集（兩次都沒挑出時算不出：None）；另列每個參數在依時間 5 輪裡被挑中幾次
+    （同一輪挑到同一個參數的兩個指標只算一次）。
+
+    Returns:
+        ``{"first": 前一半挑到的參數, "second": 後一半, "overlap": 重疊度或 None, "counts": {參數: 被挑中幾輪}}``。
+    """
+    cols = list(columns)
+    a, b = _params(cols, first), _params(cols, second)
+    union = set(a) | set(b)
+    counts: dict = {}
+    for pick in fold_picks:
+        for prm in _params(cols, pick):
+            counts[prm] = counts.get(prm, 0) + 1
+    return {"first": a, "second": b, "overlap": (len(set(a) & set(b)) / len(union)) if union else None,
+            "counts": counts}
+
+
+def block_wins(time_result: dict) -> int:
+    """固定組的穩定度（設計 §2.6「穩定度」）：依時間 5 塊裡，模型的 RMSE 比兩個基準中較好（較小）的那個還小的塊數。"""
+    return int(sum(1 for b in time_result.get("blocks") or []
+                   if b["model"] < min(b["last_value"], b["mean"])))
+
+
+def _selector(method: str, config: Config) -> Selector:
+    if method == "pca":
+        return lambda Xs, _ys: select_pca(Xs, config=config)["picked"]
+    if method == "stepwise":
+        return lambda Xs, ys: select_stepwise(Xs, ys, config=config)["picked"]
+    raise ValueError(f"不認得的挑法：{method}")
+
+
+def score_selection(X, y, columns, method: str, *, spans=None, months=None, k: int = K_FOLDS, make: Factory | None = None,
+                    config: Config = DEFAULT, progress=None) -> dict:
+    """資料驅動的一組（``method``＝"pca"／"stepwise"）的成績表（設計 §2.6）：先用全部建模用的批挑一次（這就是之後建模會用的那一組），
+    依時間 5 塊、交錯切、依月份分組三種考法都**每一輪只看那一輪建模用的批重挑**（``nested_time_cv``），穩定度用前一半、後一半
+    各挑一次的參數重疊度與 5 輪被挑中的次數（``selection_stability``）。模型種類照全部建模用的批數與全部批挑到的指標數選
+    （和之後的正式模型同一種；每一輪都用這一種）。
+
+    Returns:
+        和 ``score_feature_set`` 相同的鍵（features 是全部批挑到的指標，照欄序），另有 method、order（挑的順序）、detail（挑法
+        自己的資訊：PCA 的主成分數與累積變異、逐步迴歸的 p 值與最多幾個）、halves（前一半、後一半各挑到的指標）、stability
+        （``{"kind": "selected", "overlap", "first", "second", "counts"}``）。全部批挑不出任何指標時 available＝False。
+    """
+    Xa = _matrix(X, columns)
+    n, p = Xa.shape
+    yv = _labs(y, n)
+    cols = [str(c) for c in columns]
+    pick = _selector(method, config)
+    if method == "pca":
+        info = select_pca(Xa, config=config)
+        detail = {"n_components": info["n_components"], "explained": info["explained"]}
+    else:
+        info = select_stepwise(Xa, yv, config=config)
+        detail = {"p_values": {cols[j]: pv for j, pv in zip(info["picked"], info["p_values"])}, "cap": info["cap"]}
+    order = [cols[j] for j in info["picked"]]
+    feats = [c for c in cols if c in set(order)]
+    h = n // 2
+    first = list(pick(Xa[:h], yv[:h])) if h >= MIN_HALF else []
+    second = list(pick(Xa[h:], yv[h:])) if n - h >= MIN_HALF else []
+    out: dict = {"method": method, "features": feats, "order": order, "detail": detail, "n_features": len(feats),
+                 "n_params": len({_param_of(c) for c in feats}), "n_batches": int(n), "folds": int(k),
+                 "model_kind": None, "reduce_warn": bool(n < config.hd_min_n_over_p * len(feats)),
+                 "halves": {"first": [cols[j] for j in first], "second": [cols[j] for j in second]}}
+    if not feats:
+        # AF5b 修正回合 F7（主代理擇定：主畫面不出現「p 值」，進出門檻寫在工程細節）：這句直接顯示在成績表下面
+        # AF5b 修正回合 1b 第 4 點：批數不夠挑任何一個時（最多 min(10, 批數 ÷ 10) 個是 0），和成績表下面那句（F15）同一個意思
+        reason = ("沒有一個指標明顯有幫助，逐步迴歸沒有挑出任何指標。"
+                  if method == "stepwise" and info["cap"] >= 1
+                  else "建模用的批太少，逐步迴歸挑不了指標。" if method == "stepwise"
+                  else "沒有能挑的指標。")
+        out.update(available=False, reason=reason)
+        if progress is not None:
+            progress(1.0)
+        return out
+    if n < MIN_PER_FOLD * k:
+        out.update(available=False, reason=_few_text(n, k))
+        if progress is not None:
+            progress(1.0)
+        return out
+    _checked(Xa, yv, spans)
+    factory = make or _default_make(config, n, len(feats))
+    if make is None:
+        out["model_kind"] = getattr(factory(), "method", "gpr")
+    out.update(_scored(Xa, yv, spans=spans, months=months, k=k, factory=factory, config=config, progress=progress,
+                       select=pick))
+    stab = selection_stability(first, second, out["time"]["picks"], cols)
+    out["stability"] = {"kind": "selected", **stab}
+    return out
+
+
+def score_groups(X, y, columns, *, auto=None, spans=None, months=None, k: int = K_FOLDS, config: Config = DEFAULT,
+                 progress=None) -> dict:
+    """第⑦關系統算的三組（設計 §2.6「AF5b 加的三組」）：「全部」（前處理後全部，疑似重複只留欄序在前的＝``auto``）、「PCA 代表
+    參數」、「逐步迴歸」（兩者只從 ``auto`` 裡挑）。全部只用呼叫端給的批（建模用）。``progress``：0～1，三組合計（依每組要建的模型數
+    分配；逐步迴歸沒挑出指標時那一段直接跳過）。
+
+    Returns:
+        ``{"all": score_feature_set, "pca": score_selection, "stepwise": score_selection}``。
+    """
+    Xa = _matrix(X, columns)
+    n = Xa.shape[0]
+    yv = _labs(y, n)
+    cols = [str(c) for c in columns]
+    use = [str(c) for c in (auto if auto is not None else cols)]
+    if not use or not set(use) <= set(cols):
+        raise ValueError("自動挑選用的指標是空的，或有不在清單裡的指標")
+    Xu = Xa[:, [cols.index(c) for c in use]]
+    each = _fits(n, months, k) if n >= MIN_PER_FOLD * k else 0
+    weights = [float(each)] * 3 if each else [1.0, 1.0, 1.0]
+    total = sum(weights)
+    base = [0.0]
+
+    def part(i: int):
+        def report(frac: float) -> None:
+            if progress is not None:
+                progress((base[0] + weights[i] * min(max(frac, 0.0), 1.0)) / total)
+        return report
+    groups: dict = {}
+    for i, name in enumerate(("all", "pca", "stepwise")):
+        if name == "all":
+            groups[name] = score_feature_set(Xu, yv, use, spans=spans, months=months, k=k, config=config,
+                                             progress=part(i))
+        else:
+            groups[name] = score_selection(Xu, yv, use, name, spans=spans, months=months, k=k, config=config,
+                                           progress=part(i))
+        base[0] += weights[i]
+        if progress is not None:
+            progress(base[0] / total)
+    return groups
+
+
+def _stable_group(s: dict, config: Config) -> bool:
+    st = s.get("stability") or {}
+    if st.get("kind") == "selected":
+        return st.get("overlap") is not None and float(st["overlap"]) >= float(config.recommend_overlap_min) - RHO_TOL
+    return int(st.get("wins") or 0) >= int(config.recommend_block_wins_min)
+
+
+def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
+    """推薦哪一組（設計 §2.6「推薦規則」K4，暫定）。候選要同時符合三條：
+    (a) 依時間的 RMSE ≤ 兩個基準中較好者的 ``config.recommend_rmse_frac``（0.9）倍；(b) 穩定（資料驅動的組參數層級重疊度
+    ≥ ``config.recommend_overlap_min``（0.5）；固定組 5 塊至少 ``config.recommend_block_wins_min``（4）塊贏兩個基準中較好的那個）；
+    (c) 建模批數 ≥ ``config.hd_min_n_over_p``（2）× 指標數（不必降維、下鑽指得出參數；注意 (c) 不保證 leverage 檢查有效）。
+    符合的裡面取 RMSE 最小的，同分取參數少的，再依「PCA、逐步、專家、全部」（RMSE 照 12 位有效數字比）。都不符合時在符合 (c) 的組裡推薦依時間
+    成績最好的，理由照那一組沒過的條件寫（沒過 (a)：「依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「…」）好 1 成以上，還不能
+    當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用」，AF5b 修正回合 F9）；
+    「全部」只在它本身不需要降維時才推薦（就是 (c)）。沒有一組符合 (c) 時不推薦。算不出成績的組不列入。
+
+    Args:
+        groups: ``{"all"|"pca"|"stepwise"|"expert": 成績表 或 None}``。
+        skip: 照樣算三條、但不列入推薦的組（實作者擇定：專家組從逐步迴歸挑的指標出發時，挑的時候看過全部建模用批的化驗值，固定
+            那一組考出來的成績會偏樂觀，不能拿它和每一輪重挑的組比）。
+
+    Returns:
+        ``{"group": 推薦的組或 None, "kind": "predictive" | "fallback" | "none", "checks": {組: {"a", "b", "c"}}, "skipped": [...],
+        "reason": 白話}``。
+    """
+    checks: dict = {}
+    for g in GROUP_ORDER:
+        s = groups.get(g)
+        if not s or not s.get("available"):
+            continue
+        t = s["time"]
+        best = min(float(t["last_value"]["rmse"]), float(t["mean"]["rmse"]))
+        checks[g] = {"a": bool(float(t["model"]["rmse"]) <= float(config.recommend_rmse_frac) * best * (1 + 1e-12)),
+                     "b": _stable_group(s, config), "c": not bool(s["reduce_warn"])}
+    skipped = [g for g in GROUP_ORDER if g in set(skip) and g in checks]
+    pool = {g: c for g, c in checks.items() if g not in set(skip)}
+
+    def key(g: str) -> tuple:
+        s = groups[g]
+        return (float(f"{float(s['time']['model']['rmse']):.12g}"), int(s["n_params"]), GROUP_ORDER.index(g))
+    base = {"checks": checks, "skipped": skipped}
+    if not pool:
+        # AF5b 修正回合 F14：句尾不寫「不推薦任何一組」——畫面前面已經加了「不推薦任何一組：」
+        return {**base, "group": None, "kind": "none",
+                "reason": "每一組都算不出依時間的成績（建模用的批太少，或沒有指標）。"}
+    cands = [g for g, c in pool.items() if c["a"] and c["b"] and c["c"]]
+    if cands:
+        g = min(cands, key=key)
+        return {**base, "group": g, "kind": "predictive",
+                "reason": ("依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、前後穩定、建模用的批至少是指標數的 2 倍"
+                           "（不必降維，下鑽指得出參數）；三條都符合的組裡誤差最小。")}
+    usable = [g for g, c in pool.items() if c["c"]]
+    if not usable:
+        return {**base, "group": None, "kind": "none",
+                "reason": ("每一組的指標數都超過建模用批數的一半，製程指標偏移檢查都會先降維、下鑽指不出參數：請少勾一些指標"
+                           "（例如只留每個參數的平均），或增加建模用的批。")}
+    g = min(usable, key=key)
+    c = pool[g]
+    tail = "選這組是為了讓製程指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。"
+    if not c["a"]:
+        # AF5b 修正回合 F9：原本寫「這些參數預測不了化驗值」太重（畫面走查：R² 0.45、比全期平均好 34%，只是沒贏前一批化驗值 1 成）；
+        # 寫出這次較好的是哪一個基準（那一組自己的兩個基準裡 RMSE 較小的，同分寫「前一批化驗值」）
+        t = groups[g]["time"]
+        better = "前一批化驗值" if float(t["last_value"]["rmse"]) <= float(t["mean"]["rmse"]) else "全期平均"
+        reason = f"依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「{better}」）好 1 成以上，還不能當成有預測力；" + tail
+    else:
+        reason = "這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；" + tail
+    return {**base, "group": g, "kind": "fallback", "reason": reason}
