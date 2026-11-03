@@ -784,7 +784,7 @@ Q1＝設計 B 建議（SPE 改原特徵空間＋留出界線、leverage 改 PLS 
 | `demo.event_overview()` | 多回 `kpi` | 純加法 | P2-K1 |
 | `timeline_to_csv()` | 開頭 BOM | 程式讀要用 `utf-8-sig` | P2-K1 |
 | 批次 transform | v2：`batch_rule`、`y_rule`；batch_id 時 `batch_minutes=None` | v1 視為 minutes＋mean | P2-B2 |
-| 批次報告 | `schema_version=2`（每批 `label`、`cause`；summary `spe_space`、`spe_note`、`golden_hint`、`spe_limit_excluded`、【二】`spe_limit_info`、`golden_cv_flag_rate`） | 新程式讀 1 與 2；舊程式讀 2 停下明講 | P2-B1、B3 |
+| 批次報告 | `schema_version=2`（每批 `label`、`cause`；summary `spe_space`、`spe_note`、`golden_hint`、`spe_limit_excluded`、【二】`spe_limit_info`、`golden_cv_flag_rate`）。**（2026-11 註，W3b Q7：同一個資料夾的 `schema_version=2` 已給品質模型檔用〔`kind="batch_model"`〕）P2-B1／B3 的新批次報告用 `schema_version=2`＋自己的 `kind`（例如 `batch_report`），或另取版本號；不得用沒有 `kind` 的 2，也不要只多加鍵（本列要求舊程式讀到新批次報告要停下明講）。** | 新程式讀 1 與 2；舊程式讀 2 停下明講 | P2-B1、B3 |
 | `BatchAvmModel`／`ApplicabilityDomain` | 新屬性（§6.3） | `getattr` 預設；舊模型照舊算法 | P2-B1 |
 | `registry` | 新增 `_BATCH_BUILDERS`、`batch_available()`；`available()` 不變 | — | P2-B2 |
 | adapters | `synthetic.generate`／`tep.generate` 加 `n_holdout=0`、`holdout_gap_minutes=120`；`TEPGroundTruth.holdout_pool_rows`；`instrument_drift.generate` 加 `phi=0.0`、`meas_noise=0.0`、【二】`resolution=0.0` | 預設值下輸出逐位元不變（TS-1、TS-11 鎖） | P2-S1 |
