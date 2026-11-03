@@ -132,6 +132,10 @@ class Config:
     lab_min_steady: float = 0.9           # 至少幾成在穩態
     batch_valid_frac: float = 0.2         # 依時間最後幾成當驗證
     batch_valid_min: int = 10             # 驗證批少於這個數就不判斷預測力（設計 §2.5、§2.7、§2.11；2026-11 AF4 加，暫定）
+    # --- 精靈第⑦關挑特徵（2026-11 AF5a；設計 §2.6、§2.11；全部暫定，畫面標「暫定」）---
+    batch_interleave_gap_warn: float = 0.2  # 交錯切的 R² 比依時間 5 塊高出這麼多就警告「模型可能只認得是哪一段期間」（K10）
+    rank_stable_min_abs_rho: float = 0.2    # 「穩定」：前後兩半、扣各段平均後的 |等級相關| 都要 ≥ 這個值（審查 A S5）
+    rank_null_shifts: int = 19              # 「完全無關時」：化驗值整串循環平移幾次（每次多移 n/(這個值+1) 批）
 
 
 DEFAULT = Config()

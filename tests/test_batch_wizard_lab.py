@@ -629,18 +629,20 @@ def _gold_value(d):
 def gold_ws(tmp_path, monkeypatch):
     """第⑥關用的自家資料版本產生器（台灣時區、有運轉狀態欄、2025-01-01 起 60 天、每天 04:00 例行）：第 20 天 04:00 起 24 小時
     P01 加一段 0→10 的斜坡（第 21 天那一批曲線不平穩；自動平穩檢查對一格的階梯不夠敏感，用斜坡）；第 25 天 08:00～09:00 的
-    P02 空 6 格（第 26 天那一批仍完整、可用，但有缺值，自動判斷不了平穩）。``make(title, values=None, spec=None, at=None)``：
-    化驗值、規格上下限、改某天的取樣時刻。"""
+    P02 空 6 格（第 26 天那一批仍完整、可用，但有缺值，自動判斷不了平穩）。``make(title, values=None, spec=None, at=None,
+    edit=None)``：化驗值、規格上下限、改某天的取樣時刻、再改製程格點（``edit(grid)``，AF5a 修正回合 F4）。"""
     from health_index.deploy import workspace_datasets as wsd
     root = tmp_path / 'gold'
     monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(root))
     wsd.clear_cache()
 
-    def make(title, values=None, *, spec=None, at=None):
+    def make(title, values=None, *, spec=None, at=None, edit=None):
         grid = fx.process_grid(days=GOLD_DAYS, start='2025-01-01',
                                holes=[('P02', fx.row_of('2025-01-26 08:00'), fx.row_of('2025-01-26 09:00'))])
         ramp = grid.index[fx.row_of('2025-01-21 04:00'):fx.row_of('2025-01-22 04:00')]
         grid.loc[ramp, 'P01'] = grid.loc[ramp, 'P01'] + np.linspace(0.0, 10.0, len(ramp))
+        if edit is not None:
+            edit(grid)
         values = [_gold_value(d) for d in range(GOLD_DAYS)] if values is None else values
         minutes = [_m(d, (at or {}).get(d, '04:00')) for d in range(GOLD_DAYS)]
         grid, left = fx.place_lab(grid, fx.samples_at(minutes, values=values))
@@ -682,6 +684,13 @@ def _outputs(name):
     from frontend.demo_app import app
     hit = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == name)
     return {f'{o.component_id}.{o.component_property}' for o in hit['output']}
+
+
+def _named(name, values):
+    """callback 的輸出照「元件.屬性」取（輸出很多時不靠位置）。"""
+    from frontend.demo_app import app
+    hit = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == name)
+    return dict(zip((f'{o.component_id}.{o.component_property}' for o in hit['output']), values))
 
 
 def _wait_job(job):
@@ -1143,9 +1152,442 @@ def test_step7_model_is_built_only_from_confirmed_gold_batches_before_the_split(
     meta = bw._MODEL_META[model]
     assert meta['gold']['by'] == '王小明' and meta['gold']['fingerprint'] == store['fingerprint']
     assert meta['review_note'] == store['basis'] and bw.is_lab_model(model)
-    # 第⑦關的字是 AF5a 的範圍；這裡只看完成訊息的批數是真的建模用批數（修正回合 F7：原本寫「golden N 批」）
-    fitted, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store)
+    # 這裡只看完成訊息的批數是真的建模用批數（修正回合 F7：原本寫「golden N 批」）。期望值改變（AF5a，設計 §2.6；主代理擇定第⑦關
+    # 的「建立模型」先留著、用第⑦關最後評分的那一組）：以化驗切批時，按「建立模型」之前要先按「計算關係表與成績」，建模用評分
+    # 過的那一組指標；意圖不變——建模用的批是第⑥關確認的、分割點以前的那幾批
+    stok = _select(monkeypatch, job, tok, store)[0]
+    # AF5a 修正回合 F8：第⑦關自己也不能用和驗證批共用製程資料的那一批（只看模型的批數，抓不到「只有第⑦關的關係表與成績多用了它」）
+    inp = bw.select_inputs(job, tok, store)
+    assert _sid(SPLIT_DAY - 1) not in inp['ids'] and inp['ids'] == train
+    assert bw._SELECT[stok]['relation']['n'] == len(train) == bw._SELECT[stok]['scores']['n_batches']
+    fitted, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, bw._SELECT[stok]['kept'])
     assert fitted in bw._MODELS and bw._MODELS[fitted][0].n_golden_ == len(train)
     assert f"建模用 {len(train)} 批" in _text(message)
-    failed, why = callback('_bw_fit')(1, job, tok, [], [], [], '', None)
+    failed, why = callback('_bw_fit')(1, job, tok, [], [], [], '', None, stok, bw._SELECT[stok]['kept'])
     assert failed is None and '第⑥關' in _text(why)
+
+
+# ================================================================ AF5a：第⑦關挑特徵（最小版）
+# 設計 docs/handoff/designs/analyst_flow/design_v1.md 第四版 §2.6（最小版：關係表、成績表、專家調整；「計算」）、§4.2 第 2.5 列
+# （先定分割點、5 塊交界）與「依時間驗證＋基準＋交錯並列」列；交接 README §2.2a「AF4 留給後面的批」的 AF5a 項（第⑦關其他的字）。
+# 主代理擇定的範圍：第⑦關的「建立模型」先留著、用第⑦關最後評分的那一組；評分放背景執行緒加輪詢；驗證批的化驗值不得流進第⑦關。
+# 第⑦關的新 callback、新函式在未改的程式上不存在，各條紅在「沒有這個 callback／函式」。
+
+
+def _wait_select(stok):
+    import time
+    for _ in range(1200):
+        if bw._SELECT[stok]['done']:
+            return bw._SELECT[stok]
+        time.sleep(0.05)
+    raise AssertionError('第⑦關的背景計算沒有完成')
+
+
+def _select(monkeypatch, job, tok, gold, *, chosen=None, base=None):
+    """按「計算關係表與成績」（給了 base 就是「重新評分」、勾 chosen）、等背景算完、輪詢一次：回 (bw-select, 輪詢的前 6 個輸出：
+    狀態、停止輪詢、關係表、成績、勾選框的選項、勾選)。兩個 callback 的前幾個輸出照位置取（AF5a 修正回合 F5 在後面加了輸出）。"""
+    rescore = base is not None
+    _press(monkeypatch, 'bw-sel-rescore' if rescore else 'bw-sel-run')
+    stok, off, msg = callback('_bw_sel_start')(int(not rescore), int(rescore), job, tok, gold, chosen, base)[:3]
+    assert stok not in (None, no_update) and off is False, _text(msg)
+    st = _wait_select(stok)
+    assert st['error'] is None, st['error']
+    return stok, callback('_bw_sel_poll')(1, stok)[:6]
+
+
+def _ready(monkeypatch, q, *, params=('P01', 'P02', 'P03'), stats=('mean', 'std'), boxes=EMPTY):
+    """切批、轉換（同步算好）、資料檢查並確認合格基準（不排除）：回 (切批, 轉換, 確認結果)。"""
+    tok = _cut(q, _settings(q), list(params), boxes)[0]
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, list(params), list(stats), 0), 'done': True, 'error': None}
+    return tok, job, _confirm(monkeypatch, tok)[0]
+
+
+def _outside_details(node):
+    """畫面上直接看得到的字（摺起來的「工程細節」不算）。"""
+    from dash import html
+    if isinstance(node, html.Details):
+        return ''
+    if isinstance(node, str):
+        return node
+    if isinstance(node, Component):
+        kids = getattr(node, 'children', None)
+        return kids if isinstance(kids, str) else _outside_details(kids)
+    if isinstance(node, (list, tuple)):
+        return ' '.join(_outside_details(c) for c in node)
+    return ''
+
+
+VALID_FROM = '2025-02-18 04:00'  # 第一個驗證批（第 49 天的例行化驗）的時窗起點：從這一列起的製程資料只屬於驗證批
+
+
+def _p03_flat(grid):
+    """P03 整段固定不變（30）。"""
+    grid['P03'] = 30.0
+
+
+def _validation_process_changed(grid):
+    """P03 只在分割點以前固定不變（驗證期照常變動）；驗證期 P01 加 1000、P02 乘 −50。"""
+    r = fx.row_of(VALID_FROM)
+    grid.loc[grid.index[:r], 'P03'] = 30.0
+    grid.loc[grid.index[r:], 'P01'] = grid.loc[grid.index[r:], 'P01'] + 1000.0
+    grid.loc[grid.index[r:], 'P02'] = grid.loc[grid.index[r:], 'P02'] * -50.0
+
+
+def test_step7_uses_only_modeling_batches_and_validation_lab_values_change_nothing(gold_ws, monkeypatch):
+    """WHY（設計 §2.6：前處理、關係表、評分都只用建模用的批；§4.2 第 2.5 列「先定分割點」——把驗證批的 Y 換成極端值，關係表不變；
+    主代理擇定的範圍：驗證批的化驗值不得流進關係表、評分、前處理的任何一步）：分析師在第⑦關看著成績挑參數；驗證批（分割點以後）
+    的化驗值只要有一點流進來，之後的驗證就是拿考過的題目再考一次，成績會偏高。所以兩份資料只差在驗證批的化驗值（換成 ±1e6）時，
+    第⑦關的每一個輸出——前處理、關係表的每個數與穩定、完全無關時的 M 與 m、成績表、可勾的指標、畫面上的字——以及建出來的模型
+    都要一模一樣；用到的批正好是第⑥關確認的建模用的批（伺服器自己重算，不信瀏覽器）。既有測試沒有覆蓋（新功能）。
+    AF5a 修正回合 F4：驗證批的**製程資料**也一樣不能進來——原本只換化驗值，前處理改成看全部可用的批（含驗證批）時照樣綠。所以
+    第二份資料另把驗證期的 P01 加 1000、P02 乘 −50，P03 只在分割點以前固定不變（驗證期照常變動；第一份整段不變）：前處理只看
+    建模用的批，兩份都要把 P03 的平均、標準差當成幾乎不變去掉，其他輸出也都要相同。"""
+    seen = {}
+    for name, changed in (('第⑦關', False), ('驗證批換掉', True)):
+        vals = [_gold_value(d) for d in range(GOLD_DAYS)]
+        if changed:
+            vals = [v if d < SPLIT_DAY else (1e6 if d % 2 else -1e6) for d, v in enumerate(vals)]
+        q = gold_ws(name, vals, edit=_validation_process_changed if changed else _p03_flat)
+        tok, job, store = _ready(monkeypatch, q)
+        stok, (prog, off, rel, sc, opts, value) = _select(monkeypatch, job, tok, store)
+        st = bw._SELECT[stok]
+        assert st['pre']['dropped'] == {'P03__mean': 'constant', 'P03__std': 'constant'}, name
+        model = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value)[0]
+        m, cols, gx, gy = bw._MODELS[model]
+        c = bw._CUT[tok]
+        train = store['split']['train_ids']
+        assert st['relation']['n'] == len(train) == st['scores']['n_batches'] == len(gy)
+        assert gy.tolist() == [float(c['y'][c['batch_ids'].index(s)]) for s in train]
+        assert max(abs(v) for v in gy) < 1e3  # 沒有驗證批
+        seen[name] = dict(pre=st['pre'], relation=st['relation'], scores=st['scores'], text=(_text(rel), _text(sc)),
+                          opts=opts, value=value, cols=cols, gx=gx.tolist(), gy=gy.tolist(),
+                          pred=np.asarray(m.ss_.predict(gx), dtype=float).tolist(), train=train)
+    assert seen['第⑦關'] == seen['驗證批換掉']
+
+
+def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_the_scored_set(gold_ws, monkeypatch):
+    """WHY（設計 §2.6 第 3 點「專家調整」、「依時間 5 塊」與 §2.5「5 塊交界同理」、「依月份分組用資料版本的時區」；主代理擇定：
+    第⑦關的「建立模型」用最後評分的那一組）：分析師從「全部」出發，取消勾選不要的指標、按「重新評分」，用同一套方法算——關係表
+    跟著建模用的批走、不隨勾選變，重新評分也不能把勾選蓋回全部；模型要用看過成績的那一組：勾選改了還沒重新評分、沒評分、或第⑥關
+    的確認換了，照舊建模就是拿沒看過成績的指標或別批資料建模，要白話擋下；全部取消、或送來清單外的指標也要擋。依時間 5 塊的交界
+    要拿掉和考題塊共用製程資料的批（第 31 天提早 10 分鐘取樣，時窗和第 30 天共用 1 列，兩批剛好在第 3、4 塊的交界）；依月份分組
+    用這份資料的時區（建模用的批是當地 1 月 2 日～2 月 18 日，2 個月）。既有測試沒有覆蓋（新功能）。
+    AF5a 修正回合（畫面走查）：F13 指標很多時（60 個參數 × 7 種統計量＝420 個）一個一個點不完，要能全選、全不選、依統計量整批勾或
+    取消；F14 建好模型之後又改勾選時要說「勾選和目前的模型不同」（模型不會跟著換）；F11 重新評分把模型清掉之後，建模區要寫「成績
+    改了，請再按「建立模型」」，不能叫人再按「計算關係表與成績」。"""
+    q = gold_ws('專家調整', at={31: '03:50'})
+    tok, job, store = _ready(monkeypatch, q)
+    stok, (prog, off, rel, sc, opts, value) = _select(monkeypatch, job, tok, store)
+    st = bw._SELECT[stok]
+    kept = st['kept']
+    assert value == kept == st['scores']['features'] and [o['value'] for o in opts] == kept  # 預設全部勾
+    assert 'P01 的平均（主進料流量）' in [o['label'].strip() for o in opts] and not any('__' in o['label'] for o in opts)
+    assert st['scores']['time']['purged'] == 2 and st['scores']['month']['n_months'] == 2
+    assert st['relation']['n_segments'] == 1  # 第②關沒有框建模區間：整份資料一段
+    inp = bw.select_inputs(job, tok, store)  # 當地 2 月 1 日 03:50＝UTC 1 月 31 日 19:50：月份照當地算
+    assert inp['months'][inp['ids'].index(_sid(31, '03:50'))] == '2025-02' and inp['ids'] == store['split']['train_ids']
+    polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))  # 統計量的下拉寫中文、只列這次有的統計量
+    assert polled['bw-sel-stat.options'] == [{'label': '平均', 'value': 'mean'}, {'label': '標準差', 'value': 'std'}]
+    assert polled['bw-sel-stat.value'] == 'mean'
+    bulk = callback('_bw_sel_bulk')
+    means = [c for c in kept if c.endswith('__mean')]
+    for button, stat, before, want in (('bw-sel-none', None, kept, []), ('bw-sel-all', None, [], kept),
+                                       ('bw-sel-add', 'mean', [], means), ('bw-sel-add', 'std', means, kept),
+                                       ('bw-sel-drop', 'std', kept, means)):
+        _press(monkeypatch, button)
+        clicks = [int(button == b) for b in ('bw-sel-all', 'bw-sel-none', 'bw-sel-add', 'bw-sel-drop')]
+        assert bulk(*clicks, stat, before, opts) == want, (button, stat)
+    _press(monkeypatch, 'bw-sel-drop')
+    assert bulk(0, 0, 0, 1, None, kept, opts) is no_update  # 沒選統計量：不動
+    chosen = bulk(0, 0, 0, 1, 'std', kept, opts)  # 只留平均
+    assert chosen == means
+    stok2, (prog2, off2, rel2, sc2, opts2, value2) = _select(monkeypatch, job, tok, store, chosen=chosen, base=stok)
+    st2 = bw._SELECT[stok2]
+    assert st2['scores']['features'] == chosen and st2['relation'] == st['relation'] and st2['kept'] == kept
+    assert opts2 is no_update and value2 is no_update  # 重新評分不會把勾選改回全部
+    assert '3 個指標' in _text(sc2) and _text(rel2) == _text(rel)
+    fit = callback('_bw_fit')
+    model, msg = fit(1, job, tok, [], [], [], '', store, stok2, list(reversed(chosen)))  # 勾選的先後不算改變
+    m, cols, gx, gy = bw._MODELS[model]
+    assert cols == chosen and list(m.columns_) == chosen and m.n_golden_ == len(store['split']['train_ids'])
+    fsel = bw._MODEL_META[model]['feature_select']
+    assert fsel['selected'] == chosen and fsel['removed'] == [c for c in kept if c not in chosen]
+    # 評過的每一組成績都要記下（設計 §2.6「資料與存檔」：評過的組、成績都進配方，AF6 寫；AF5a 修正回合 F8）：先全部、再只留平均
+    assert [e['features'] for e in fsel['evaluated']] == [kept, chosen] and fsel['scores'] == st2['scores']
+    dirty = callback('_bw_sel_dirty')  # 建好模型之後又改勾選（F14）
+    assert dirty(list(reversed(chosen)), model) == '' and dirty(kept, model) == bw.SELECT_MODEL_DIFF
+    assert dirty(kept, None) == ''  # 還沒建模時不提示（按「建立模型」時另有 SELECT_DIRTY）
+    for sel, chk, why in ((stok2, kept, '重新評分'), (None, chosen, '計算關係表與成績'),
+                          (stok2, chosen + ['P09__mean'], '重新評分')):
+        failed, text = fit(1, job, tok, [], [], [], '', store, sel, chk)
+        assert failed is None and why in _text(text), (sel, chk)
+    _press(monkeypatch, 'bw-sel-rescore')  # 重新評分：模型由 bw-select 的失效鏈清掉，建模區寫「成績改了」，失效鏈不能把它蓋回去（F11）
+    again = _named('_bw_sel_start', callback('_bw_sel_start')(0, 1, job, tok, store, chosen, stok2))
+    assert '成績改了' in again['bw-fit-out.children'] and '計算關係表與成績' not in again['bw-fit-out.children']
+    assert 'bw-fit-out' not in _cleared_by('bw-select') and _cleared_by('bw-select').get('bw-model', 'not cleared') is None
+    hint = callback('_bw_panels')(7, None, None, again['bw-select.data'])[-1]  # 頁尾「下一步」旁的提示也一樣
+    assert '建立模型' in hint and '計算關係表與成績' not in hint
+    assert '計算關係表與成績' in callback('_bw_panels')(7, None, None, None)[-1]  # 還沒算過時才叫人按
+    _wait_select(again['bw-select.data'])
+    store2 = _confirm(monkeypatch, tok, [_sid(5)], {_sid(5): 'manual'})[0]  # 第⑥關重新確認（多排除一批）
+    failed, text = fit(1, job, tok, [], [], [], '', store2, stok2, chosen)
+    assert failed is None and '計算關係表與成績' in _text(text)
+    _press(monkeypatch, 'bw-sel-rescore')  # 用舊的關係表重新評分也不行：建模用的批換了，關係表要重算
+    none, still, why = callback('_bw_sel_start')(0, 1, job, tok, store2, chosen, stok2)[:3]
+    assert none is no_update and _red(why) and '計算關係表與成績' in _text(why)
+    for chk, base in (([], stok2), (['P09__mean'], stok2), (chosen, None)):  # 沒勾、勾了清單外的、還沒算過關係表
+        _press(monkeypatch, 'bw-sel-rescore')
+        none, still, why = callback('_bw_sel_start')(0, 1, job, tok, store, chk, base)[:3]
+        assert none is no_update and still is no_update and _red(why), chk
+    # 第⑥關的確認一換（或清掉），第⑦關的關係表、成績與勾選都要清掉，模型也一起清掉（不能拿舊的成績建模）
+    cleared = _cleared_by('bw-gold')
+    assert cleared.get('bw-select', 'not cleared') is None and cleared.get('bw-model', 'not cleared') is None
+    assert cleared.get('bw-sel-features') == [] and _cleared_by('bw-select').get('bw-model', 'not cleared') is None
+    # 算到一半確認被改：輪詢跟著停，停用的兩顆鈕要由這裡恢復（F5）；整批勾選的統計量下拉也清掉（F13）
+    assert cleared.get('bw-sel-run') is False and cleared.get('bw-sel-rescore') is False and cleared.get('bw-sel-stat') is None
+
+
+def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(gold_ws, monkeypatch):
+    """WHY（設計 §2.6「成本」：背景計算、有進度，沿用第⑤關的背景執行緒＋輪詢；交接 README §2.2a「AF4 留給後面的批」的 AF5a 項：
+    第⑦關其他的字——GPR、PLS、CV+ 不足那句的 golden、「請按下方「前往測試區間 →」」一起改白話）：5＋5 次建模與依月份分組在
+    幾百批、幾百個指標時要好幾秒，算的時候畫面不能卡住、要看得到進度；使用者是現場工程師，畫面上直接看到的字不能有 GPR、PLS、
+    golden、Ŷ 這種字（技術名稱只放在摺起來的工程細節）；這一版第⑧關還不能驗證以化驗切批建的模型，第⑦關不能叫人「前往測試
+    區間」，下一步的鈕也不能這樣寫；建模用的批不到 20 批、算不出可信範圍時，要說是建模用的批不夠。既有測試沒有覆蓋（舊的第⑦關
+    只有「建立模型」）。
+    AF5a 修正回合 F5（兩位驗證者在畫面上都遇到）：按下「重新評分」後 1～3 秒狀態列還寫著上一次的「✓ 完成」；這時再按一次，紅字叫人
+    「請先按「計算關係表與成績」（第⑥關的確認或第⑤關的每批特徵改過時要重算）」——第⑤⑥關根本沒改，照做還會把手調的勾選蓋回全部；
+    算完紅字也不消失。所以：按下當下就寫「計算中…」、兩顆鈕停用到算完；還在算時再按（例如連按兩下）只說「上一次的評分還在算」、
+    不開新的計算；算完鈕恢復、紅字清掉。F8：還在算、或評分出錯時按「建立模型」要白話擋下（不能建出沒看過成績的模型，也不能出
+    英文的錯誤字）。"""
+    import threading
+    q = gold_ws('背景計算')
+    tok, job, store = _ready(monkeypatch, q)
+    gate = threading.Event()
+    real = bw.fs.score_feature_set
+    monkeypatch.setattr(bw.fs, 'score_feature_set', lambda *a, **k: (gate.wait(30), real(*a, **k))[1])
+    _press(monkeypatch, 'bw-sel-run')
+    start = _named('_bw_sel_start', callback('_bw_sel_start')(1, 0, job, tok, store, [], None))
+    stok = start['bw-select.data']
+    assert start['bw-sel-poll.disabled'] is False and start['bw-sel-msg.children'] == ''
+    assert '計算中' in _text(start['bw-sel-prog.children'])
+    assert start['bw-sel-run.disabled'] is True and start['bw-sel-rescore.disabled'] is True
+    assert start['bw-fit-out.children'] == bw.FIT_AFTER_TABLE  # 建模區寫下一步（F11）
+    for button, clicks in (('bw-sel-rescore', (0, 1)), ('bw-sel-run', (1, 0))):
+        _press(monkeypatch, button)
+        again = _named('_bw_sel_start', callback('_bw_sel_start')(*clicks, job, tok, store, ['P01__mean'], stok))
+        why = _text(again['bw-sel-msg.children'])
+        assert again['bw-select.data'] is no_update and _red(again['bw-sel-msg.children']), button
+        assert '上一次的評分還在算' in why and '第⑥關' not in why and '第⑤關' not in why, (button, why)
+    with pytest.raises(ValueError, match='上一次的評分還在算'):  # 不經畫面直接拿還在算的那一次重新評分也一樣
+        bw.start_select_job(job, tok, store, ['P01__mean'], base=stok)
+    model, text = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, [])
+    assert model is None and bw.SELECT_RUNNING in _text(text)
+    polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(1, stok))
+    assert '計算中' in _text(polled['bw-sel-prog.children']) and polled['bw-sel-poll.disabled'] is False
+    assert polled['bw-sel-relation.children'] is no_update and polled['bw-sel-features.options'] is no_update
+    gate.set()
+    _wait_select(stok)
+    polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))
+    prog, rel, sc, value = (polled[f'bw-sel-{k}'] for k in ('prog.children', 'relation.children', 'scores.children',
+                                                            'features.value'))
+    assert polled['bw-sel-poll.disabled'] is True and '計算中' not in _text(prog)
+    assert polled['bw-sel-run.disabled'] is False and polled['bw-sel-rescore.disabled'] is False
+    assert polled['bw-sel-msg.children'] == ''  # 剛才的紅字清掉
+    # 評分出錯：輪詢寫「沒有算完」與原因、鈕恢復；這時按「建立模型」白話擋下（F8）
+    monkeypatch.setattr(bw.fs, 'score_feature_set', lambda *a, **k: (_ for _ in ()).throw(ValueError('測試：評分失敗')))
+    _press(monkeypatch, 'bw-sel-run')
+    etok = callback('_bw_sel_start')(1, 0, job, tok, store, [], stok)[0]
+    _wait_select(etok)
+    failed = _named('_bw_sel_poll', callback('_bw_sel_poll')(3, etok))
+    assert '沒有算完' in _text(failed['bw-sel-prog.children']) and '測試：評分失敗' in _text(failed['bw-sel-prog.children'])
+    assert failed['bw-sel-run.disabled'] is False and failed['bw-sel-rescore.disabled'] is False
+    emodel, etext = callback('_bw_fit')(1, job, tok, [], [], [], '', store, etok, value)
+    assert emodel is None and '沒有完成' in _text(etext) and '測試：評分失敗' in _text(etext), _text(etext)
+    assert not [w for w in ('NoneType', 'TypeError', 'KeyError', 'subscriptable') if w in _text(etext)], _text(etext)
+    monkeypatch.setattr(bw.fs, 'score_feature_set', real)
+    # 連關係表都沒算完（例如每個指標都幾乎不變）時，「重新評分」用不了：兩顆鈕都要叫人重按「計算關係表與成績」，不能叫人重新評分
+    real_pre = bw.fs.preprocess
+    monkeypatch.setattr(bw.fs, 'preprocess', lambda *a, **k: (_ for _ in ()).throw(ValueError(bw.NO_KEPT_TEXT)))
+    _press(monkeypatch, 'bw-sel-run')
+    ntok = callback('_bw_sel_start')(1, 0, job, tok, store, [], etok)[0]
+    assert _wait_select(ntok).get('relation') is None
+    _press(monkeypatch, 'bw-sel-rescore')
+    why = _text(callback('_bw_sel_start')(0, 1, job, tok, store, value, ntok)[2])
+    assert why == bw.SELECT_NO_TABLE, why
+    nmodel, ntext = callback('_bw_fit')(1, job, tok, [], [], [], '', store, ntok, value)
+    assert nmodel is None and '重新按「計算關係表與成績」' in _text(ntext) and '按「重新評分」' not in _text(ntext), _text(ntext)
+    monkeypatch.setattr(bw.fs, 'preprocess', real_pre)
+    # 「✓ 可信帶：CV+（誠實最壞覆蓋…）」那一句是 AF1 改好、由 test_batch_review_ui 守的字，不在 AF5a 的範圍（AF6 換掉）
+    bad_words = ('GPR', 'PLS', 'golden', 'Ŷ', 'X*', 'Spearman', '前往測試區間')
+    shown = _outside_details(rel) + _outside_details(sc)
+    assert not [w for w in bad_words + ('CV+',) if w in shown]
+    # 期望值改變（AF5a 修正回合 F14）：設計原文整句外面有「」、裡面才用『』；畫面上整句沒有外引號，裡面那段改用「」
+    assert '相關不等於因果，排行也不等於「調這個就能改品質」。' in _text(rel)
+    model, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value)
+    head = _outside_details(message)
+    assert '模型建立完成' in head and '建模用' in head and not [w for w in bad_words if w in head], head
+    assert '第⑧關' in head  # 寫清楚第⑧關這一版做不到什麼，不叫人去選測試區間
+    assert '上面的成績是只用建模用的批' in head
+    panel = callback('_bw_panels')(7, model)
+    assert panel[-3] is False and panel[-2] == '下一步 →'
+    seventh = _text(next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp7'))
+    assert not [w for w in bad_words + ('映射模型',) if w in seventh]
+    assert '計算關係表與成績' in seventh and '重新評分' in seventh and '建立模型' in seventh
+    assert '關係表' in bw._STEP_HELP[6] and '⑦' in bw._STEP_TITLES[6]
+    # 建模用的批不到 20 批：可信範圍算不出來，要說是建模用的批不夠（原本寫「golden 批的有效 Y 不足 CV+ 門檻——Ŷ 無可信帶」）
+    few = {'modeling': [[_bo().to_utc_iso('2025-01-01 00:00', TZ), _bo().to_utc_iso('2025-01-22 00:00', TZ)]],
+           'excluded': []}
+    ftok, fjob, fstore = _ready(monkeypatch, q, boxes=few)
+    assert 10 <= len(fstore['split']['train_ids']) < 20  # 前提
+    fsel, (_p, _o, _r, _s, _opts, fvalue) = _select(monkeypatch, fjob, ftok, fstore)
+    fmodel, fmessage = callback('_bw_fit')(1, fjob, ftok, [], [], [], '', fstore, fsel, fvalue)
+    fhead = _outside_details(fmessage)
+    assert not bw._MODELS[fmodel][0].cv_.available and '不到 20 批' in fhead and '可信範圍' in fhead
+    assert not [w for w in bad_words if w in fhead], fhead
+    # 建模用的批不到 10 批：算不出依時間的成績，建模完成那句不能說「上面的成績是…依時間 5 塊算的」（AF5a 修正回合 F11）
+    tiny = {'modeling': [[_bo().to_utc_iso('2025-01-01 00:00', TZ), _bo().to_utc_iso('2025-01-12 00:00', TZ)]],
+            'excluded': []}
+    ttok, tjob, tstore = _ready(monkeypatch, q, boxes=tiny)
+    assert 2 <= len(tstore['split']['train_ids']) < 10  # 前提
+    tsel, (_p, _o, _r, tsc, _opts, tvalue) = _select(monkeypatch, tjob, ttok, tstore)
+    assert '才算得出成績' in _text(tsc)
+    tmodel, tmessage = callback('_bw_fit')(1, tjob, ttok, [], [], [], '', tstore, tsel, tvalue)
+    thead = _outside_details(tmessage)
+    assert tmodel in bw._MODELS and '上面的成績' not in thead and '算不出依時間的成績' in thead, thead
+    # 批相對指標太少、先壓維時，殘差檢查用不上是因為批不夠：不能說「這不是資料不夠」（F14；畫面走查：44 個指標、建模用 9 批）
+    tm = bw._MODELS[tmodel][0]
+    assert tm.reduced_ and bw.limit_is_zero(tm.mspc_.spe_lim_), (tm.reduced_, tm.mspc_.spe_lim_)  # 前提
+    assert bw.SPE_ZERO_TITLE in thead and '多一些建模用的批' in thead and '不是資料不夠' not in thead, thead
+
+
+def test_step7_views_pick_each_sentence_from_the_numbers():
+    """WHY（設計 §2.6 第 1、2 點）：畫面上的結論、警告與提醒要照後端算出的數字換句子——穩定數超過完全無關時的最多個數才說「可能
+    有關」，否則照 report.md:484 寫「沒有任何參數…」；前後兩半批數不夠時兩句都不能寫；交錯切高很多才寫「差很多」；建模批數不到
+    指標數 2 倍才提醒降維；只有一個月時寫算不出依月份分組；批數不夠時寫原因、不畫成績表。模型和兩個基準的誤差比較要寫對方向
+    （小幾 %、大幾 %）。只看一種情況的測試，在句子永遠寫同一句時也會綠。既有測試沒有覆蓋（新畫面）。
+    AF5a 修正回合（畫面走查）：F10 批數不足、說明寫「下表只看全期的等級相關」時，表裡不能還列著前半、後半、扣段平均後與穩定，
+    一致度與前 10 名重疊也不列；F12 k ≤ M 但表裡有標「是」的列時，要說這些在完全無關的資料上也常出現；前 10 名重疊旁寫純碰運氣
+    會重疊幾個（10×10÷指標數：12 個指標時隨便排也約 8 個）。"""
+    row = {'column': 'P01__mean', 'n': 30, 'rho': 0.5, 'rho_first': 0.4, 'rho_second': 0.45, 'rho_demeaned': 0.3,
+           'stable': True}
+    rel = {'rows': [row], 'n': 30, 'n_first': 15, 'n_second': 15, 'n_segments': 2, 'available': True, 'k': 1,
+           'null': {'shifts': [1, 2], 'counts': [0, 0], 'max': 0, 'mean': 0.0}, 'exceeds_null': True,
+           'agreement': None, 'top_n': 1, 'top_overlap': 1, 'min_abs_rho': 0.2}
+    st = {'relation': rel, 'pre': {'kept': ['P01__mean'], 'dropped': {'P02__cv': 'nonfinite'}}, 'descriptions': {}}
+    yes = _text(bw.relation_view(st))
+    assert '可能和化驗值有關' in yes and '沒有任何參數' not in yes
+    # 期望值改變（AF5a 修正回合 F12）：表頭寫明「以指標計」（同一個參數的平均、標準差各算一個）
+    assert '穩定 1 個指標（完全無關時最多約 0 個、平均約 0.0 個）' in yes and 'P02 的變異係數' in yes
+    assert '常出現這麼多' not in yes  # 有超過 M 時不寫「不能當成有關」
+    no = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 0, 'exceeds_null': False,
+                                                    'rows': [{**row, 'stable': False}]}}))
+    assert '沒有任何參數比完全無關的資料更常被判穩定' in no and '可能和化驗值有關' not in no
+    assert '常出現這麼多' not in no  # 表裡沒有標「是」的列
+    # 判斷用 M 不用 m（設計 §2.6，審查 A 複驗 A2-S-null；AF5a 修正回合 F2）：段結構明顯時平均 m 會偏低，用 m 判會常把「沒有」說成
+    # 「有」。k=2 比平均 m=1.0 多、但沒有比最多 M=3 多 → 照樣寫「沒有任何參數…」，而且表裡標「是」的那 2 個不能當成有關（F12）
+    mid = _text(bw.relation_view({**st, 'relation': {**rel, 'k': 2, 'exceeds_null': False,
+                                                     'rows': [row, {**row, 'column': 'P02__mean'}],
+                                                     'null': {'shifts': [1, 2, 3], 'counts': [0, 0, 3], 'max': 3,
+                                                              'mean': 1.0}}}))
+    assert '沒有任何參數比完全無關的資料更常被判穩定' in mid and '可能和化驗值有關' not in mid
+    assert '在完全無關的資料上也常出現這麼多，不能當成有關' in mid
+    twelve = [{**row, 'column': f'P{j:02d}__mean'} for j in range(12)]  # 12 個指標兩半都算得出：純碰運氣約 10×10÷12＝8.3 個
+    ranked = _text(bw.relation_view({**st, 'relation': {**rel, 'rows': twelve, 'agreement': 0.23, 'top_n': 10,
+                                                        'top_overlap': 8}}))
+    assert '前 10 名重疊 8 個（純碰運氣約 8.3 個）' in ranked
+    few_view = bw.relation_view({**st, 'relation': {**rel, 'n': 8, 'available': False, 'k': 0, 'exceeds_null': None,
+                                                    'null': {'shifts': [], 'counts': [], 'max': None, 'mean': None},
+                                                    'agreement': -0.15, 'top_n': 1, 'top_overlap': 1, 'n_segments': 1}})
+    few = _text(few_view)
+    assert '判不出穩定' in few and '沒有任何參數' not in few and '可能和化驗值有關' not in few
+    shown = [c['name'] for c in _table(few_view).columns]
+    assert '全期等級相關' in shown and not {'前半期', '後半期', '扣各段平均後', '穩定'} & set(shown), shown
+    assert not [k for r in _table(few_view).data for k in ('first', 'second', 'demeaned', 'stable') if k in r]
+    assert '一致度' not in few and '重疊' not in few and '扣各段平均後' not in few  # 「只有一段」那句也不寫（表裡沒有那一欄）
+    model = {'rmse': 1.0, 'r2': 0.10, 'n': 29}
+    s = {'features': ['P01__mean'], 'n_features': 1, 'n_params': 1, 'n_batches': 30, 'folds': 5, 'model_kind': 'gpr',
+         'reduce_warn': False, 'available': True, 'reason': None,
+         'time': {'model': model, 'last_value': {'rmse': 2.0, 'r2': -1.0, 'n': 29}, 'mean': {'rmse': 0.8, 'r2': 0.0, 'n': 29},
+                  'n_eval': 29, 'purged': 0, 'folds': 5},
+         'interleaved': {'model': {'rmse': 0.5, 'r2': 0.35, 'n': 29}, 'n_eval': 29},
+         'month': {'model': {'rmse': 0.9, 'r2': 0.05, 'n': 29}, 'n_months': 2, 'n_groups': 2, 'n_eval': 29, 'purged': 0,
+                   'unavailable': None},
+         'gap': 0.25, 'gap_warn': True}
+    warn = _text(bw.scores_view({'scores': s}))
+    assert '差很多：模型可能只認得是哪一段期間' in warn and '小 50%' in warn and '大 25%' in warn and '0.05' in warn
+    assert '指標太多' not in warn and '算不出' not in warn
+    calm = _text(bw.scores_view({'scores': {**s, 'gap': 0.15, 'gap_warn': False, 'reduce_warn': True,
+                                            'month': {**s['month'], 'model': None, 'n_groups': 0,
+                                                      'unavailable': '只有 1 個月的資料，至少要 2 個月才分得了組。'}}}))
+    assert '差很多' not in calm and '指標太多' in calm and '只有 1 個月' in calm
+    short = bw.scores_view({'scores': {**s, 'available': False, 'reason': '建模用的批只有 9 批：…'}})
+    assert '只有 9 批' in _text(short) and not [c for c in _walk(short) if c.__class__.__name__ == 'Table']
+
+
+LINE_DAYS = 150   # 「像這條線」格點版：150 天、6 段操作點（每段 25 天）
+LINE_SEG = 25
+LINE_SEED = 0
+LINE_PARAMS = ('P01', 'P02', 'P03', 'P05', 'P06', 'P07', 'P08', 'P09')  # 8 個參數（P04 在 process_grid 是斜坡，不用）
+
+
+def _line_version(root, seed):
+    """「像這條線」（設計 §4.1）的 10 分鐘格點版（自家資料版本，台灣時區）：8 個參數的水準（標準差 2）與化驗值的水準（標準差 1.5）
+    每段（從當地 04:00 換段，和每批的時窗對齊）各自獨立抽——化驗值和參數完全無關；段內每天的參數偏移與化驗值各自是前後天相關
+    0.66 的 AR(1)。每天 04:00 例行，第 d 天的化驗配第 d−1 天 04:00 起的那 24 小時。回 (q1, 第②關照 6 段操作期框的建模區間)。
+    只有 3 個參數、水準標準差 1 時，模型認不太出是哪一段，交錯切的陷阱不明顯（本批用批層級模擬量 5 個種子，交錯 R² −0.01～0.39）；
+    真實資料有 57 個參數（report.md:455），認得出段。"""
+    rng = np.random.default_rng(seed)
+    params = LINE_PARAMS
+    grid = fx.process_grid(days=LINE_DAYS, start='2025-01-01', params=params, seed=seed)
+    day = ((pd.to_datetime(grid['時間']) - pd.Timestamp('2025-01-01 04:00')) // pd.Timedelta(days=1)).clip(lower=0)
+    day = day.to_numpy(dtype=int)
+    n_seg = LINE_DAYS // LINE_SEG
+    seg = np.minimum(day // LINE_SEG, n_seg - 1)
+    level_x, level_y = rng.normal(scale=2.0, size=(n_seg, len(params))), rng.normal(scale=1.5, size=n_seg)
+    daily_x, daily_y = fx.ar1(rng, LINE_DAYS, 0.66, (len(params),)), fx.ar1(rng, LINE_DAYS, 0.66)
+    for j, p in enumerate(params):
+        grid[p] = grid[p] + level_x[seg, j] + daily_x[day, j]
+    days = list(range(1, LINE_DAYS))
+    values = [float(level_y[min((d - 1) // LINE_SEG, n_seg - 1)] + daily_y[d - 1]) for d in days]
+    grid, left = fx.place_lab(grid, fx.samples_at([_m(d) for d in days], values=values))
+    assert left == []
+    rec = fx.own_snapshot(root, grid, descriptions={'P01': '主進料流量'}, title='像這條線')[1]
+    edges = [_bo().to_utc_iso((pd.Timestamp('2025-01-01 04:00') + pd.Timedelta(days=LINE_SEG * k)).strftime('%Y-%m-%d %H:%M'),
+                              TZ) for k in range(n_seg + 1)]
+    boxes = {'modeling': [[a, b] for a, b in zip(edges[:-1], edges[1:])], 'excluded': []}
+    return bw.load_source(f"ws:{rec['id']}", 'L1', '純度'), boxes
+
+
+def test_step7_on_line_like_data_warns_that_interleaved_scores_flatter_and_finds_no_stable_parameter(tmp_path,
+                                                                                                     monkeypatch):
+    """WHY（設計 §2.6、§4.2「依時間驗證＋基準＋交錯並列：這個功能存在的理由」；試用回報 report.md:457-484）：化驗值和參數都跟著
+    操作點換段、彼此無關時（「像這條線」），交錯切看起來不錯、依時間 5 塊卻贏不了「前一批化驗值」——精靈第⑦關要把這件事寫在
+    畫面上：「差很多：模型可能只認得是哪一段期間」；關係表要把第②關框的操作期當成「段」、扣掉各段平均再判穩定，結論寫「沒有任何
+    參數比完全無關的資料更常被判穩定」；依月份分組用這份資料的時區分月。後端的統計性質由 tests/test_feature_select.py 的多種子
+    測試負責（50 個種子）；這裡用一份格點資料確認精靈把段、月份接對，字也真的出現在畫面上。種子 0 是第一個試的種子、沒有挑：
+    實作者量過種子 0～4 都通過（交錯切 R² 0.44～0.68、依時間 −0.28～0.19、依月份 −0.43～0.34、前一批化驗值 0.55～0.81；穩定
+    0～1 個、完全無關時最多 1～3 個）。"""
+    from health_index.deploy import workspace_datasets as wsd
+    root = tmp_path / 'line'
+    monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(root))
+    wsd.clear_cache()
+    try:
+        q, boxes = _line_version(root, LINE_SEED)
+        tok, job, store = _ready(monkeypatch, q, params=LINE_PARAMS, boxes=boxes)
+        stok, (prog, off, rel, sc, opts, value) = _select(monkeypatch, job, tok, store)
+        st = bw._SELECT[stok]
+        s, r = st['scores'], st['relation']
+        n_train = len(store['split']['train_ids'])
+        assert r['n'] == n_train and r['n_segments'] == len({int(k) for k in bw._CUT[tok]['batch_rows'].set_index(
+            'sample_id').loc[store['split']['train_ids'], 'interval']})  # 段＝第②關框的建模區間
+        assert r['n_segments'] >= 4 and s['month']['n_months'] >= 4  # 前提：建模用的批跨好幾段、好幾個月
+        assert s['interleaved']['model']['r2'] > 0.3                                        # 交錯切看起來不錯
+        assert s['time']['model']['rmse'] > 0.9 * s['time']['last_value']['rmse']          # 依時間：沒贏前一批化驗值 10%
+        assert s['gap_warn'] is True and '差很多：模型可能只認得是哪一段期間' in _text(sc)
+        assert r['exceeds_null'] is False and '沒有任何參數比完全無關的資料更常被判穩定' in _text(rel)
+        assert '目前資料不足以指出哪些參數決定品質' in _text(rel)
+        month = s['month']['model']['r2']
+        assert f'{month:.2f}' in _text(sc)  # 依月份分組的成績寫在成績表上（只當對照）
+    finally:
+        wsd.clear_cache()

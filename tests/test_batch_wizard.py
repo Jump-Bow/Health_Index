@@ -153,6 +153,30 @@ def _callback(name):
                 if c.get('callback') and c['callback'].__name__ == name)
 
 
+def _named(name, values):
+    """callback 的輸出照「元件.屬性」取（輸出很多時不靠位置）。"""
+    from frontend.demo_app import app
+    hit = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == name)
+    return dict(zip((f'{o.component_id}.{o.component_property}' for o in hit['output']), values))
+
+
+def _lab_step7():
+    """示範資料 tep_tp 以化驗切批（1 個參數的平均）、轉換、資料檢查並確認合格基準（不排除），再按一次「計算關係表與成績」等它算完：
+    回 (切批, 轉換, 確認結果, 第⑦關的 token)。第⑦關的快取要接在真的第⑤、⑥關後面，才走得到「找第⑦關的計算」那一步。"""
+    q1 = bw.load_source('tep_tp', 'M0', 'Y')
+    tok = bw.do_lab_cut(q1, bw.settings_defaults(q1), {'modeling': [], 'excluded': []}, ['xmeas01'])
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, ['xmeas01'], ['mean'], 0), 'done': True, 'error': None}
+    gold = bw.confirm_gold(tok, [], {}, 'Synthetic fixture review', '王小明', bw.data_check(tok, ['mean'])['reviewed'])
+    stok = bw.start_select_job(job, tok, gold)
+    for _ in range(600):
+        if bw._SELECT[stok]['done']:
+            break
+        time.sleep(0.05)
+    assert bw._SELECT[stok]['done'] and bw._SELECT[stok]['error'] is None, bw._SELECT[stok]
+    return tok, job, gold, stok
+
+
 def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(monkeypatch):
     """WHY（設計 §2.11，審查 A S15、審查 B S20；主代理 2026-11-01 擇定 e）：精靈的快取原本不設上限，10 條線、長資料時記憶體
     會一直長；改成最近最少用的先擠掉，含整段資料的切批結果與評分少留（4 份），轉換計算與模型多留（20 份），模型的設定跟著
@@ -221,6 +245,27 @@ def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(mo
         scores.append(next(bw._token))
         bw._SCORES[scores[-1]] = {"batches": []}
     assert scores[0] not in bw._SCORES and all(t in bw._SCORES for t in scores[1:])
+    # AF5a 修正回合 F3：第⑦關的關係表與成績（_SELECT，只放建模用的批的小東西）也有上限，多留 20 份。被擠掉後輪詢要停下來說明（不能
+    # 一直顯示上一次的狀態）；「重新評分」「建立模型」要寫白話、不丟例外，也不能叫人回第⑤⑥關（那兩關沒改）
+    from dash import no_update
+    sels = []
+    for i in range(21):
+        sels.append(next(bw._token))
+        bw._SELECT[sels[-1]] = {"progress": 100, "done": True, "error": None}
+    assert sels[0] not in bw._SELECT and all(t in bw._SELECT for t in sels[1:])
+    polled = _named('_bw_sel_poll', _callback('_bw_sel_poll')(1, sels[0]))
+    assert polled['bw-sel-prog.children'] == bw.SELECT_MISSING and polled['bw-sel-poll.disabled'] is True
+    assert polled['bw-sel-run.disabled'] is False and polled['bw-sel-rescore.disabled'] is False  # 停用的鈕要恢復（F5）
+    ctok, cjob, gold, stok = _lab_step7()
+    kept = list(bw._SELECT[stok]['kept'])
+    for _ in range(20):
+        bw._SELECT[next(bw._token)] = {"progress": 100, "done": True, "error": None}
+    assert stok not in bw._SELECT
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-sel-rescore', triggered=[{'value': 1}]))
+    started = _named('_bw_sel_start', _callback('_bw_sel_start')(0, 1, cjob, ctok, gold, kept, stok))
+    assert started['bw-select.data'] is no_update and bw.SELECT_MISSING in str(started['bw-sel-msg.children'])
+    model, text = _callback('_bw_fit')(1, cjob, ctok, [], [], [], '', gold, stok, kept)
+    assert model is None and bw.SELECT_MISSING in str(text) and 'KeyError' not in str(text)
     calls = []
     monkeypatch.setattr(registry, 'build', lambda name, **kw: calls.append(name) or ("ds", "gt"))
     before = dict(bw._DS)
@@ -247,9 +292,25 @@ class _GoneBetweenCheckAndUse(dict):
 
 def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkeypatch):
     """WHY（修正回合 F14）：快取有上限之後，別的分頁可能在「查在不在」和「拿出來」之間把它擠掉；先 in 再 [] 的寫法會丟出沒人
-    接的例外，畫面只會停住、什麼都不說。每個用到快取的第④～⑨關畫面 callback 都要不丟例外、寫白話（或照舊留空）。"""
+    接的例外，畫面只會停住、什麼都不說。每個用到快取的第④～⑨關畫面 callback 都要不丟例外、寫白話（或照舊留空）。
+    AF5a 修正回合 F7：「建立模型」查過第⑦關的計算之後要建好幾秒（兩年資料約 8 秒）；這段時間第⑦關的計算被擠掉時，原本建完模型
+    才回頭再拿一次 → 回「建模未完成」，模型其實已經建好（畫面說沒有、快取裡卻多一個）。要在建模前就把要記的東西取好。"""
+    ctok, cjob, gold, stok = _lab_step7()
+    kept = list(bw._SELECT[stok]['kept'])
+    real_fit = bw.fit_from_job
+
+    def fit_then_evict(*a, **k):
+        out = real_fit(*a, **k)
+        for _ in range(21):
+            bw._SELECT[next(bw._token)] = {"progress": 100, "done": True, "error": None}
+        return out
+    monkeypatch.setattr(bw, 'fit_from_job', fit_then_evict)
+    model, text = _callback('_bw_fit')(1, cjob, ctok, [], [], [], '', gold, stok, kept)
+    assert stok not in bw._SELECT and model in bw._MODELS and '模型建立完成' in str(text), str(text)
+    assert bw._MODEL_META[model]['feature_select']['selected'] == kept
+    monkeypatch.setattr(bw, 'fit_from_job', real_fit)
     for name, missing in (('_CUT', bw.CUT_MISSING), ('_SCORES', bw.SCORE_MISSING), ('_MODELS', bw.MODEL_MISSING),
-                          ('_MODEL_META', bw.MODEL_MISSING)):
+                          ('_MODEL_META', bw.MODEL_MISSING), ('_SELECT', bw.SELECT_MISSING)):
         monkeypatch.setattr(bw, name, _GoneBetweenCheckAndUse(missing))
     # 期望值改變（AF4）：第⑥關的 callback 換成新的（見上一條）；意圖不變——先查後取之間被擠掉也不丟例外、寫白話
     q1 = {'timezone': 'UTC', 'kind': 'demo', 'source': 'tep_tp', 'item': 'Y'}
@@ -273,6 +334,14 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
     assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(1, 0, 0, 0, 5, {'points': []}, [], {}, None, q1)[2])
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))
     assert bw.CUT_MISSING in str(_callback('_bw_gold_confirm')(1, 5, [], {}, '依據', '王小明', {'cut': 5})[1])
+    # AF5a 修正回合 F3：第⑦關的輪詢與「計算關係表與成績」「重新評分」也不丟例外：找不到這次的計算時停止輪詢並說明
+    polled = _named('_bw_sel_poll', _callback('_bw_sel_poll')(1, 5))
+    assert polled['bw-sel-prog.children'] == bw.SELECT_MISSING and polled['bw-sel-poll.disabled'] is True
+    assert polled['bw-sel-run.disabled'] is False and polled['bw-sel-rescore.disabled'] is False
+    for button, clicks in (('bw-sel-run', (1, 0)), ('bw-sel-rescore', (0, 1))):
+        monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id=button, triggered=[{'value': 1}]))
+        started = _named('_bw_sel_start', _callback('_bw_sel_start')(*clicks, 5, 5, {'cut': 5}, ['a__mean'], 5))
+        assert started['bw-select.data'] is no_update and 'pg-inline-feedback' in str(started['bw-sel-msg.children'])
 
 
 def test_tokens_from_a_restarted_program_do_not_reuse_old_numbers(tmp_path):

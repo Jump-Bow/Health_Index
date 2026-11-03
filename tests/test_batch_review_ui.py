@@ -107,7 +107,9 @@ def test_zero_spe_limit_is_recognised_despite_floating_point_noise():
     model, message = callback('_bw_fit')(1, job, tok, golden, golden, golden, 'Synthetic fixture review')
     m = bw._MODELS[model][0]
     assert 0 < m.mspc_.spe_lim_ < 1e-20 and not m.reduced_  # 前提：控制限只剩浮點誤差（不是剛好 0）
-    assert 'SPE 殘差監控限制' in str(message)
+    # 期望值改變（AF5a 修正回合 F14）：提示改白話、原因寫對（原本「SPE 控制限為零…請增加基準資料及確認特徵變異」：只用 1 個指標、
+    # 或像這裡 5 個彼此無關的特徵時就會出現，是指標本身的結構、不是批不夠）；意圖不變——控制限只剩浮點誤差時要提示
+    assert bw.SPE_ZERO_TITLE in str(message) and '不是資料不夠' in str(message)
     res = bw.score_batches(m, xs.to_numpy()[:10] + 3)
     fig = bw.score_figure(res)
     assert all(v is None for v in fig.data[1].y) and 'SPE' in str(fig.layout.annotations)

@@ -524,7 +524,8 @@ BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "d
                    "auto_golden", "upload", "parse", "save_snapshot", "source_bind", "bw_convert",
                    "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview",
                    "line_evidence",  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
-                   "report_window")  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
+                   "report_window",  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
+                   "bw_select")  # 2026-11 AF5a：批次精靈第⑦關「計算關係表與成績」「重新評分」（只鎖按下那一下，背景計算照進度）
 # 2026-11 AF4：批次精靈第⑥關改版，舊的 bw-quality-param、bw-review-batch 拿掉，換成排除清單 bw-gold-excluded
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-gold-excluded", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
 
@@ -566,6 +567,7 @@ BUSY_LABELS = {
     "dataset_preview": ("載入資料預覽", None, False),
     "line_evidence": ("載入這個參數的趨勢與證據", None, True),
     "report_window": ("計算這個時段是哪些參數偏了", "通常 1 秒內", True),  # 出處：G4b 設計 §7 實測（冷約 0.5 秒以內、暖 0.1–0.2 秒）
+    "bw_select": ("開始計算關係表與成績", None, True),
 }
 
 

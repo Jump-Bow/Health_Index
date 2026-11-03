@@ -7,7 +7,8 @@
 - 確定性：亂數一律 ``np.random.default_rng(seed)``；``lab_schedule`` 的呼叫順序照 W3a §6.1 逐行寫（第 3.5 節每種子的參考數字
   靠它，改了順序參考值就對不上）。
 - 不 import ``frontend.demo_app``；新模組（``health_index.batch_avm.lab_batches``）只在函式裡取，未改的程式上收集不會失敗。
-- 「可預測」「像這條線」「兩條線」「X→Y 斷裂」的化驗值模型由第一個用到的批（AF5a、AF6、AF7）加在本檔（W3a Q8）。
+- 「可預測」「像這條線」「兩條線」「X→Y 斷裂」的化驗值模型由第一個用到的批（AF5a、AF6、AF7）加在本檔（W3a Q8）。AF5a 加了
+  前兩個的批層級版（``predictable_batches``、``line_like_batches``，檔尾）；10 分鐘格點版由要走精靈的測試自己組。
 - 只在 pytest 裡用（batch_protocol §2）：本檔在 ``tests/`` 底下，pytest 以外不得 import。
 """
 from __future__ import annotations
@@ -248,3 +249,51 @@ def source_from_grid(grid, samples, *, tz='Asia/Taipei', params=PARAMS, mode_col
     return direct_source(t, grid[list(params)].to_numpy(dtype=float), params=params, samples=samples,
                          mode=grid['模式'].to_numpy(dtype=object) if mode_column else None,
                          product=grid['產品'].to_numpy(dtype=object), **kw)
+
+
+# ---------------------------------------------------------------- AF5a：化驗值模型（設計 §4.1）的批層級版
+# 第⑦關的計算只吃「建模用的批」的每批指標（X*）與化驗值（y），統計性質（「穩定」判法、依時間與交錯的成績）用批層級直接
+# 生成就能測，不必每次都從 10 分鐘格點切批（50 個種子時太慢）。格點版留給要走精靈的測試。
+
+def ar1(rng, n, phi, size=()) -> np.ndarray:
+    """前後批相關 ``phi`` 的 AR(1)（邊際變異數 1）：第一批 N(0, 1)，之後 phi × 上一批 ＋ √(1−phi²) × N(0, 1)。
+    ``size``＝每批幾欄（各欄獨立）。"""
+    shape = (int(n),) + tuple(size)
+    e = rng.normal(size=shape) * np.sqrt(1.0 - phi ** 2)
+    out = np.empty(shape)
+    out[0] = rng.normal(size=tuple(size))
+    for i in range(1, int(n)):
+        out[i] = phi * out[i - 1] + e[i]
+    return out
+
+
+def line_like_batches(seed, *, n=300, p=60, n_segments=6, phi=0.66, phi_x=0.66, seg_x=1.0, seg_y=1.5):
+    """「像這條線」（設計 §4.1；試用回報 report.md:65、:463、:466）的批層級版：製程指標與化驗值都跟著一個慢慢換段的操作點走
+    （``n_segments`` 段、各段等長），兩邊的段水準各自獨立抽——**化驗值和每個製程指標都完全無關**，模型只能靠「認得是哪一段」
+    猜得準。段內化驗值與每個指標各自是前後批相關 ``phi``／``phi_x`` 的 AR(1)（段內 Y 前後批相關約 0.66，對齊 report.md:463）。
+    ``seg_y``＝化驗值段水準的標準差（段內變動的標準差是 1）：1.5 時約 7 成變異在段與段之間，交錯切的 R² 在 0.3 以上（本批量測，
+    10 個種子 0.38～0.81；設計 §4.2「夾具要調到交錯切時 R² > 0.3，證明陷阱存在」）。
+
+    Returns:
+        (X (n, p), y (n,), segments (n,)：每批屬於第幾段，0 起算)。
+    """
+    rng = np.random.default_rng(seed)
+    segments = np.minimum(np.arange(n) * n_segments // n, n_segments - 1)
+    level_x = rng.normal(scale=seg_x, size=(n_segments, p))
+    level_y = rng.normal(scale=seg_y, size=n_segments)
+    X = level_x[segments] + ar1(rng, n, phi_x, (p,))
+    y = level_y[segments] + ar1(rng, n, phi)
+    return X, y, segments
+
+
+def predictable_batches(seed, *, n=300, p=30, coef=(1.0, 0.8, 0.6), noise=0.7):
+    """「可預測」（設計 §4.1）的批層級版：``p`` 個指標彼此獨立、批與批之間也獨立；化驗值＝前 ``len(coef)`` 個指標的線性組合
+    ＋雜訊（標準差 ``noise``），所以化驗值前後批幾乎不相關。真正有關的指標是第 0、1、2 欄。
+
+    Returns:
+        (X (n, p), y (n,), segments (n,)：全部 0，只有一段)。
+    """
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, p))
+    y = X[:, :len(coef)] @ np.asarray(coef, dtype=float) + rng.normal(scale=noise, size=n)
+    return X, y, np.zeros(n, dtype=int)
