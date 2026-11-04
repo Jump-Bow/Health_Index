@@ -4180,7 +4180,7 @@ app.clientside_callback(_label_js("    var a = (actor || [])[0];\n"
 
 
 app.layout = wb.shell(app.layout)
-_bw.register(app)  # batch-AVM 9 步精靈 callbacks（INC-5；與 5 步精靈並存）
+_bw.register(app, val_log_dir=os.path.join(_MODELS_DIR, 'batch_validation_logs'))  # batch-AVM 9 步精靈 callbacks（INC-5；與 5 步精靈並存；AF6：第⑧關的驗證紀錄放在 batch_analyses 旁邊）
 _bq.register(app, os.path.join(_MODELS_DIR, 'batch_analyses'))
 _dw.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR)
 _fleet.register(app, registry_path=_REGISTRY, models_dir=_MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)  # #4 產線總覽

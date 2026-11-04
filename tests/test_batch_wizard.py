@@ -38,6 +38,9 @@ def test_guard_next_blocks_missing_prereq():
     assert bw.guard_next(4, {"cut": True, "cut_batches": True}) == (5, "")
     step, msg = bw.guard_next(5, {"converted": False})
     assert step == 5 and "轉換" in msg
+    # AF6（W3b §6 第 11 條）：第⑧關改成「驗證」，第 8 步的字跟著改（交接 AF3 _STEP_HELP[7] 那一組）；守門的意圖不變
+    step, msg = bw.guard_next(8, {"scored": False})
+    assert step == 8 and "驗證" in msg
     step, msg = bw.guard_next(9, {})
     assert step == 9  # 頂步不再前進
 
@@ -213,8 +216,8 @@ def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(mo
     # 修正回合 F7：第⑤關以後按「下一步」時切批已被擠掉，要直接說找不到切批結果（原本寫「請分別確認穩態、品質合格…」，
     # 畫面上還留著舊的可納入批數）
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
-    for step in (5, 6):
-        assert _callback('_bw_nav')(1, 0, 0, step, {'name': 'x'}, 'A', ['a'], gone, None, None, None, [0, 1], [0, 1],
+    for step in (5, 6):  # 呼叫方式改變（AF6，W3b §6 第 7 條）：_bw_nav 少第 3 個位置參數（「返回基準選取」鈕拿掉）
+        assert _callback('_bw_nav')(1, 0, step, {'name': 'x'}, 'A', ['a'], gone, None, None, None, [0, 1], [0, 1],
                                     'reviewed', {'cut': gone}, [0, 1], 'L1', 'A', 'P-1', {'ok': True}) == (step, bw.CUT_MISSING)
     jobs = []
     for i in range(21):
@@ -329,7 +332,14 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
     from types import SimpleNamespace
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-inspect', triggered=[{'value': 0}]))
     assert _callback('_bw_detail')(None, 0, 8) == ''
-    assert _callback('_test_start')(7)[1] == bw.MODEL_MISSING
+    # 期望值改變（AF6，W3b §6 第 8 條）：舊的「第⑧關開始驗證」callback 刪掉；意圖（先查後取之間被擠掉不丟例外、寫白話）不變，改由第⑧⑨關新的
+    # callback 承擔（審查 A 建議 10：新 callback 也要涵蓋）
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-val-run', triggered=[{'value': 1}]))
+    vtok, vout = _callback('_bw_validate')(1, 7, 5, 5, {'cut': 5}, '王小明')
+    assert vtok is None and bw.MODEL_MISSING in str(vout)
+    view, fig = _callback('_bw_result_view')(8)
+    assert view == bw.SCORE_MISSING and len(fig.data) == 0
+    assert _callback('_bw_model_name')(8, 'L1', 'A', 'P-1', '', None) == (no_update, no_update)
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-gold-box-out', triggered=[{'value': 1}]))
     assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(1, 0, 0, 0, 5, {'points': []}, [], {}, None, q1)[2])
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))

@@ -932,3 +932,138 @@ def test_on_line_like_data_nothing_predicts_and_the_recommendation_keeps_drill_d
         assert '為了讓製程指標偏移檢查和下鑽能用' in rec['reason']
         if p == 200:
             assert groups['all']['reduce_warn'] is True and rec['group'] != 'all'
+
+
+# ================================================================ AF6：第⑧關依時間驗證的判斷（施工圖 W3b §3.2、§5.1）
+# 新函式（skill_verdict、holdout_sequence、holdout_skill、band_coverage、deviation_rank）在未改的程式上不存在，各條紅在
+# AttributeError。W3b §3.1：AF5b 已 commit config.recommend_rmse_frac（＝0.9，「依時間的 RMSE ≤ 兩個基準中較好者的這個倍數」），
+# 所以「贏 10%」讀它、不另加 batch_skill_margin（一個判斷值只留一個欄位）。
+
+
+def _rr(rmse, r2=None, n=25):
+    return {'rmse': float(rmse), 'r2': r2, 'n': n}
+
+
+def test_skill_verdict_needs_both_baselines_beaten_by_ten_percent_before_showing_predictions():
+    """T-W3b-1 WHY（設計 §2.7 K5「兩件事分開判」、§4.2 同名列）：門檻寫反或漏判，畫面就會把雜訊說成預測力；化驗值前後不相關時
+    「前一批化驗值」比全期平均還差，只贏它不算數，所以預測值要兩個基準都贏 10% 才顯示，「製程與品質的關係有沒有變」只看有沒有贏
+    全期平均。驗證批 10～19 批時「沒有真實關係卻被判成顯示預測值」的比例 6%～8%，要寫「只能當參考」（W3b §1.3 第 24 點）。「贏」
+    剛好 10% 算贏、不加浮點容許（W3b §3.2）。既有測試沒有覆蓋（新函式）。"""
+    from health_index.config import Config
+    sv = fs.skill_verdict
+    a = sv(_rr(0.9, 0.6), _rr(1.0), _rr(1.0), n_valid=25)                              # (a) 剛好贏 10%
+    assert (a['status'], a['show_prediction'], a['do_g2'], a['few']) == ('skill', True, True, False)
+    assert a['beats_last'] is True and a['beats_mean'] is True and a['n_valid'] == 25
+    assert a['margin'] == pytest.approx(0.1) and a['min_r2'] == 0.5 and a['valid_min'] == 10 and a['valid_few'] == 20
+    b = sv(_rr(0.9, 0.4), _rr(1.0), _rr(1.0), n_valid=25)                              # (b) R² 不到 0.5
+    assert (b['status'], b['show_prediction'], b['do_g2']) == ('some_skill', True, True)
+    assert sv(_rr(0.9, 0.5), _rr(1.0), _rr(1.0), n_valid=25)['status'] == 'skill'      # (c) R² 剛好 0.5
+    d = sv(_rr(0.901, 0.6), _rr(1.0), _rr(1.0), n_valid=25)                            # (d) 只贏 9.9%
+    assert (d['status'], d['show_prediction'], d['do_g2']) == ('none', False, False)
+    e = sv(_rr(0.9, 0.6), _rr(0.95), _rr(1.0), n_valid=25)                             # (e) 只贏全期平均
+    assert (e['status'], e['show_prediction'], e['do_g2']) == ('below_last', False, True)
+    f = sv(_rr(0.9, 0.6), _rr(1.0), _rr(0.95), n_valid=25)                             # (f) 只贏前一批化驗值
+    assert (f['status'], f['show_prediction'], f['do_g2']) == ('below_mean', False, False)
+    g = sv(_rr(0.9, 0.6), _rr(1.0), _rr(1.0), n_valid=9)                               # (g) 驗證批太少
+    assert (g['status'], g['show_prediction'], g['do_g2'], g['few']) == ('too_few', False, False, False)
+    assert g['beats_last'] is True and g['beats_mean'] is True                         # 照算、只當紀錄
+    h = sv(_rr(0.0, 0.6), _rr(0.0), _rr(1.0), n_valid=25)                              # (h) 基準的誤差是 0：不算贏
+    assert h['beats_last'] is False and h['beats_mean'] is True and h['status'] == 'below_last'
+    assert sv(_rr(0.9, None), _rr(1.0), _rr(1.0), n_valid=25)['status'] == 'some_skill'  # (i) R² 算不出來
+    tight = Config(recommend_rmse_frac=0.8)                                            # (j) 判斷值讀 config
+    j = sv(_rr(0.85, 0.6), _rr(1.0), _rr(1.0), n_valid=25, config=tight)
+    assert j['beats_last'] is False and j['beats_mean'] is False and j['status'] == 'none'
+    assert j['margin'] == pytest.approx(0.2)
+    assert sv(_rr(0.85, 0.6), _rr(1.0), _rr(1.0), n_valid=25)['status'] == 'skill'     # 預設 0.9：同一組數字算贏
+    k15 = sv(_rr(0.9, 0.6), _rr(1.0), _rr(1.0), n_valid=15)                            # (k) 10～19 批：只能當參考
+    assert k15['status'] == 'skill' and k15['few'] is True
+    assert sv(_rr(0.9, 0.6), _rr(1.0), _rr(1.0), n_valid=20)['few'] is False
+
+
+def test_holdout_baseline_sequence_keeps_gold_purged_at_the_boundary_but_not_excluded_batches():
+    """T-W3b-2 WHY（W3b Q4 (a′)，主代理 2026-11-03 擇定；設計 §2.7「計算」）：交界那批因為和第一個驗證批共用製程列而沒拿去建模時，
+    第一個驗證批的「上一批」不能因此變成兩批前（基準誤差會變大 1.3%～3.9%，再加驗證期排除時到 12.8%，大於 10% 的判斷值本身）；
+    Gold 排除的批化驗值可能是錯值，不能當下一批的基準；指標算不出來的驗證批不評，但它的化驗值仍是下一批的「上一批」；全期平均
+    只用建模用的批（含驗證批＝看到答案）；R² 的分母是被評的驗證批自己的平均（K5）。既有
+    test_last_value_is_previous_batch_across_split… 測的是 baselines 本身，沒測第⑧關怎麼組序列；非有限值與空輸入由既有
+    test_baselines_fail_loud_on_leaky_or_invalid_input 測（不重複）。"""
+    order = ['b1', 'b2', 'b3', 'b4', 'v1', 'x', 'v2', 'v3']
+    y_of = {'b1': 1.0, 'b2': 2.0, 'b3': 3.0, 'b4': 4.0, 'v1': 10.0, 'x': 99.0, 'v2': 12.0, 'v3': 14.0}
+    kw = dict(train_ids=['b1', 'b2', 'b3'], dropped_ids=['b4'], valid_ids=['v1', 'v2', 'v3'])
+    seq = fs.holdout_sequence(order, evaluated_ids=['v1', 'v2', 'v3'], **kw)            # (a)
+    assert seq['ids'] == ['b1', 'b2', 'b3', 'b4', 'v1', 'v2', 'v3']
+    assert seq['eval_idx'] == [4, 5, 6] and seq['mean_idx'] == [0, 1, 2]
+    y_seq = [y_of[s] for s in seq['ids']]
+    hold = fs.holdout_skill(y_seq, seq['eval_idx'], seq['mean_idx'], [11.0, 12.0, 13.0])  # (b)
+    assert hold['model']['rmse'] == pytest.approx(np.sqrt(2 / 3)) and hold['model']['r2'] == pytest.approx(0.75)
+    # 前一批化驗值猜 [4, 10, 12]（v1 的上一批是交界被拿掉的 b4、v2 的上一批是 v1 不是 x）
+    assert hold['last_value']['rmse'] == pytest.approx(np.sqrt(44 / 3))
+    assert hold['last_value']['r2'] == pytest.approx(1 - 44 / 8)
+    # 全期平均猜 2.0（只用 b1～b3）
+    assert hold['mean']['rmse'] == pytest.approx(np.sqrt(308 / 3)) and hold['mean']['r2'] == pytest.approx(1 - 308 / 8)
+    assert hold['n_train'] == 3 and hold['n_valid'] == 3 and hold['verdict']['n_valid'] == 3
+    assert hold['verdict']['status'] == 'too_few'
+    part = fs.holdout_sequence(order, evaluated_ids=['v1', 'v3'], **kw)                 # (c) v2 的指標算不出來
+    assert part['ids'] == seq['ids'] and part['eval_idx'] == [4, 6]
+    hold_c = fs.holdout_skill(y_seq, part['eval_idx'], part['mean_idx'], [11.0, 13.0])
+    assert hold_c['last_value']['rmse'] == pytest.approx(np.sqrt((36 + 4) / 2))           # 猜 [4, 12]：v3 的上一批仍是 v2
+    for bad in (dict(kw, evaluated_ids=['v1', 'b1']),                                    # (d) 要評的批不是驗證批
+                dict(kw, valid_ids=['v1', 'v2', 'zz'], evaluated_ids=['v1']),            # 批號不在 order 裡
+                dict(train_ids=['b1', 'b2', 'v1'], dropped_ids=['b4'], valid_ids=['v1', 'v2'],
+                     evaluated_ids=['v2'])):                                             # 建模用與驗證用重疊
+        with pytest.raises(ValueError):
+            fs.holdout_sequence(order, **bad)
+
+
+def test_band_coverage_counts_batches_inside_the_band_including_the_edges():
+    """T-W3b-3 WHY（設計 §2.7 K6）：可信範圍要顯示驗證批上「實際蓋住幾成」；邊上不算在內或 None 當成 0，數字就不對。沒有預測力的
+    模型範圍寬到接近整個化驗值的分布，覆蓋照樣高，所以要寫範圍有多寬（審查 B）；寬度的分母用建模用的批的化驗值：驗證期只有幾十批，
+    驗證期比較平穩時好模型也會看起來很寬（審查 B 複核）。既有測試沒有覆蓋（新函式）。"""
+    out = fs.band_coverage([1, 2, 3, 4], [0, 2, 3.5, 3], [2, 2, 4, 3.9], y_ref=[0, 2])
+    assert out['available'] is True and out['k'] == 2 and out['n'] == 4 and out['frac'] == pytest.approx(0.5)
+    assert out['mean_width'] == pytest.approx(0.85)
+    assert out['width_over_sd'] == pytest.approx(0.85)          # 分母是 y_ref 的標準差 1，不是 y 的 √1.25
+    none = fs.band_coverage([1, 2], [None, 1], [2, 3], y_ref=[0, 2])
+    assert none['available'] is False and none['k'] is None and none['frac'] is None
+    assert none['mean_width'] is None and none['width_over_sd'] is None
+    assert fs.band_coverage([1, 2], [0, 1], [2, 3], y_ref=[5, 5, 5])['width_over_sd'] is None
+    with pytest.raises(ValueError):
+        fs.band_coverage([1, 2, 3], [0, 1], [2, 3], y_ref=[0, 2])
+    with pytest.raises(ValueError):
+        fs.band_coverage([1, 2], [0, 1], [2, 3], y_ref=[])
+
+
+def test_deviation_rank_orders_indicators_by_standard_deviations_not_raw_units():
+    """T-W3b-4 WHY（設計 §2.8「各 X 指標偏離建模資料多少」排行；試用回報 R-23 的呈現原則）：用原單位排，數值大的參數永遠排前面，
+    分析師會去看錯的參數；標準差只用建模用的批（ddof=0）；幾乎不變的指標算不出幾個標準差，排最後。既有測試沒有覆蓋（新函式）。"""
+    X_train = np.array([[-1.0, 90.0, 5.0], [1.0, 110.0, 5.0]])     # a：平均 0、標準差 1；b：平均 100、標準差 10；c：全是 5
+    out = fs.deviation_rank([0.5, 130.0, 5.0], X_train, ['a', 'b', 'c'])
+    assert [r['column'] for r in out] == ['b', 'a', 'c']
+    b, a, c = out
+    assert b['sigma'] == pytest.approx(3.0) and b['diff'] == pytest.approx(30.0) and b['rel'] == pytest.approx(0.3)
+    assert b['value'] == pytest.approx(130.0) and b['mean'] == pytest.approx(100.0)
+    assert a['sigma'] == pytest.approx(0.5) and a['rel'] is None    # 平均是 0：相對差算不出來
+    assert c['sigma'] is None and c['diff'] == pytest.approx(0.0)
+    assert [r['column'] for r in fs.deviation_rank([0.5, 130.0, 5.0], X_train, ['a', 'b', 'c'], top=1)] == ['b']
+    # 實作者補（變異 M12 在上面那一批存活：原單位差與幾個標準差排出來剛好同序）：a 偏 2 個標準差（差 2）、b 偏 1.5 個（差 15），
+    # 依標準差 a 在前；依原單位排會變成 b 在前——正是「數值大的參數永遠排前面」
+    assert [r['column'] for r in fs.deviation_rank([2.0, 115.0, 5.0], X_train, ['a', 'b', 'c'])] == ['a', 'b', 'c']
+
+
+def test_line_like_lines_never_earn_predictions_when_validated_in_time_order():
+    """T-W3b-18 WHY（設計 §4.2「依時間驗證＋基準＋交錯並列：這個功能存在的理由」列；審查 B 必修 6）：化驗值和每個製程指標都無關、
+    模型只能靠認得是哪一段猜得準時（「像這條線」），依時間的驗證不能說它有預測力。前提：交錯切時 R² 在 0.3 以上（陷阱存在；和既有
+    AF5a 測試同一個量法，夾具被改掉時這條會紅、不會空過）。審查 B 模擬 p=60 時 80／80 次在允許的結論內（複核實跑種子 0～9 是 7 個
+    none、3 個 below_last）。AF5a 只測了第⑦關；T-W3b-11 的「只跟自己相關」是純 AR，沒有換段結構。"""
+    from health_index.batch_avm.mapping import fit_batch_model, score_batches
+    ids = [f'b{i:03d}' for i in range(300)]
+    for seed in range(10):
+        X, y, _seg = fx.line_like_batches(seed)
+        assert fs.interleaved_cv(X, y)['model']['r2'] > 0.3, seed                       # 前提：陷阱存在
+        m = fit_batch_model(X[:240], y[:240], cv_fold_mode='time_block')
+        yhat = [b['yhat'] for b in score_batches(m, X[240:])['batches']]
+        seq = fs.holdout_sequence(ids, train_ids=ids[:240], dropped_ids=[], valid_ids=ids[240:],
+                                  evaluated_ids=ids[240:])
+        hold = fs.holdout_skill(y, seq['eval_idx'], seq['mean_idx'], yhat)
+        v = hold['verdict']
+        assert v['status'] in ('none', 'below_last') and v['show_prediction'] is False, (seed, v)

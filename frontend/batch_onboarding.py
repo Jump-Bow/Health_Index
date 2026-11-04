@@ -19,11 +19,20 @@ _SOURCES = ('tep_fleet', 'tep', 'tep_tp')
 # 的第幾關，這一頁沒有那些關，改指回這一頁的按鈕。
 _WIZARD_MISSING = (bw.CUT_MISSING, bw.JOB_MISSING, bw.MODEL_MISSING, bw.SCORE_MISSING)
 _RELEASED = '找不到剛才{what}（可能同時開了太多份分析、較早的已被釋放，或程式重新啟動過）。請{again}。'
+# 精靈第⑨關那一支：模型或它的驗證結果被擠掉時（CacheMiss）。不寫「結果仍保留在此頁」（交接 AF3；W3b §3.10）
+SAVE_RELEASED_TEXT = ("找不到這個模型或它的驗證結果（可能同時開了太多份分析、較早的已被釋放，或程式重新啟動過）：請回第⑦關重新建立模型、"
+                      "到第⑧關按「驗證」，再保存。")
 
 
 def _released(what, demo):
     again = '再按一次「用示範資料體驗訓練」' if demo else '重新按「準備基準與時間預覽」'
     return _RELEASED.format(what=what, again=again)
+
+
+def _local_date(created_at) -> str:
+    """歷史分析清單的日期（AF6 修正回合 F10）：照 wb.shown_time 換成台灣時間再取日期（存檔時間記 UTC，直接取前 10 個字時台灣
+    00:00～08:00 存的會寫成前一天）；沒標時區的照原樣（shown_time 不猜時區）。"""
+    return str(wb.shown_time(created_at) or created_at)[:10]
 
 
 def prepare(name, machine, minutes):
@@ -238,8 +247,13 @@ def register(app, folder):
         except bw.CacheMiss:  # 被擠掉時「建立模型並驗證」會寫原因
             return go.Figure()
 
+    # AF6 修正回合 F11、F12（V2 建議 5、6）：精靈那一支多寫兩處——存好時清掉歷史分析頁上一次的保存訊息（切過去的那一下就清掉，
+    # 不先顯示上一次的；新的由 _batch_history 寫），失敗時同一句也寫進頁尾上方的 bw-navmsg（頁尾是固定的，捲到下面按「保存模型」時
+    # 看不到上方的紅字）。簡易設定那一支兩處都不動（W3b §9）
     @app.callback(Output('screen', 'data', allow_duplicate=True), Output('batch-saved-id', 'data'),
                   Output('bq-save-message', 'children'), Output('bw-finish-message', 'children'),
+                  Output('batch-saved-message', 'children', allow_duplicate=True),
+                  Output('bw-navmsg', 'children', allow_duplicate=True),
                   Input('bq-save', 'n_clicks'), Input('bw-next', 'n_clicks'),
                   State('bq-result', 'data'), State('bq-name', 'value'), State('bq-source', 'value'),
                   State('bq-machine', 'value'), State('bq-minutes', 'value'), State('bq-confirm', 'value'), State('bq-note', 'value'),
@@ -250,9 +264,7 @@ def register(app, folder):
                       step, model, score, advanced_title, *values):
         quick = ctx.triggered_id == 'bq-save'
         if not quick and step != 9:
-            return (no_update,) * 4
-        if not quick and bw.is_lab_model(model):  # AF3：第⑧關這一版不能驗證以化驗切批建的模型，所以不能保存（AF6 改）
-            return no_update, no_update, no_update, bw.LAB_SAVE_TEXT
+            return (no_update,) * 6
         try:
             if quick:
                 if not result or result['settings'] != [name, machine, minutes]:
@@ -260,16 +272,24 @@ def register(app, folder):
                 if not result['demo'] and (result['confirmed'] != confirmed or result['note'] != note):
                     raise ValueError('基準確認已變更，請重新建立與驗證。')
                 model, score = result['model'], result['score']
-            else:
-                archive.validate_current(model, score, advanced_snapshot(values))
-                title = advanced_title
-            saved = archive.save_analysis(folder, model, score, title)
-            return 'analysis', saved, '', ''
+                saved = archive.save_analysis(folder, model, score, title)
+                return 'analysis', saved, '', '', no_update, no_update
+            # AF6（W3b §3.10；審查 A 必修 1）：精靈那一支不先用 is_lab_model 擋，直接交給 save_lab_model——它比對畫面上的設定和
+            # 模型的配方、要有對上這個模型的驗證；模型被擠掉時丟 CacheMiss（先擋會把原因說錯）
+            saved = archive.save_lab_model(folder, model, score, advanced_snapshot(values), title=advanced_title,
+                                           log_dir=bw.VAL_LOG_DIR)
+            return 'analysis', saved, '', '', '', ''
         except Exception as e:
             if quick and result and (result['model'] not in bw._MODELS or result['score'] not in bw._SCORES):
-                return no_update, no_update, '保存未完成：' + _released('的計算結果', result.get('demo')), no_update
-            msg = f'保存未完成：{e}。結果仍保留在此頁，可修正後重試。'
-            return no_update, no_update, msg if quick else no_update, no_update if quick else msg
+                return (no_update, no_update, '保存未完成：' + _released('的計算結果', result.get('demo')), no_update,
+                        no_update, no_update)
+            if quick:
+                return no_update, no_update, f'保存未完成：{e}。結果仍保留在此頁，可修正後重試。', no_update, no_update, no_update
+            if isinstance(e, bw.CacheMiss):  # 模型或驗證結果被擠掉：結果已經不在這頁了
+                msg = '保存未完成：' + SAVE_RELEASED_TEXT
+            else:  # 交接 AF3：訊息自己以句號結尾時不再變成「。。」
+                msg = f'保存未完成：{str(e).rstrip("。")}。結果仍保留在此頁，可修正後重試。'
+            return no_update, no_update, no_update, msg, no_update, msg
 
     @app.callback(Output('batch-history', 'options'), Output('batch-history', 'value'),
                   Output('batch-saved-message', 'children'), Input('screen', 'data'), Input('batch-saved-id', 'data'),
@@ -280,10 +300,18 @@ def register(app, folder):
         try:
             errors = []
             reports = archive.list_reports(folder, errors=errors)
-            options = [{'label': f"{r['title']} · {r['created_at'][:10]} · {r['metadata']['transform']['machine']}", 'value': r['id']} for r in reports]
+            # AF6（W3b §3.10）：v2 品質模型寫名稱與版本；v1（含沒有 schema_version 的）照舊，後面標「固定分鐘數切批」。
+            # 修正回合 F10（V2 建議 4）：日期照台灣時間（和報告裡「保存時間 …（台灣時間）」同一套 wb.shown_time），兩種列都改
+            options = [{'label': (f"{r['labels']['name']} · v{r['version']} · {_local_date(r['created_at'])}"
+                                  if r.get('schema_version') == 2 else
+                                  f"{r['title']} · {_local_date(r['created_at'])} · {r['metadata']['transform']['machine']}"
+                                  f" · {archive.LEGACY_TAG}"), 'value': r['id']} for r in reports]
             ids = [o['value'] for o in options]
             value = saved if saved in ids else selected if selected in ids else None
-            message = ('已保存模型與驗證結果。可在下方重新查看；尚未上線。' if saved in ids else
+            just = next((r for r in reports if r['id'] == saved), None)
+            message = (f"已保存模型 v{just['version']}：{just['labels']['name']}。可在下方重新查看；還沒有接到現場監控。"
+                       if just is not None and just.get('schema_version') == 2 else
+                       '已保存模型與驗證結果。可在下方重新查看；尚未上線。' if saved in ids else
                        '尚無分析。按上方「訓練批次品質模型」即可開始。' if not ids else '')
             if errors:
                 message += ' 部分保存檔無法讀取，其他分析仍可使用：' + '；'.join(errors)
@@ -296,21 +324,23 @@ def register(app, folder):
         if not analysis_id:
             return '', ''
         try:
-            return archive.report_view(archive.read_report(folder, analysis_id)), ''
+            return archive.report_view(archive.read_report(folder, analysis_id), saved=True), ''
         except Exception as e:
             return '', f'無法開啟分析：{e}'
 
 
-# 精靈第⑨關那一支讀的元件（AF3：第①關的「起訖」與第④關的「每批分鐘數」拿掉了，只讀還留在畫面上的；設計 §2.0）。
-_ADVANCED_STATES = [(id, 'value') for id in ('bw-dataset', 'bw-params', 'bw-stats', 'bw-trim', 'bw-tstart', 'bw-tend',
-                                             'bw-batches', 'bw-stable', 'bw-qualified', 'bw-review-note')]
-_ADVANCED_STATES.append(('bw-machine', 'data'))
+# 精靈第⑨關那一支讀的元件（AF6：比對配方；W3b §3.10）。(snapshot 的鍵, 元件, 屬性)；_ADVANCED_STATES 照這個順序。
+# 不讀第⑦關的勾選框（bw-sel-features）與 AF5b 的 bw-sel-group：模型的指標在第⑧關已核對（W3b §3.7 recipe_differences）。
+_ADVANCED = (('dataset', 'bw-dataset', 'value'), ('machine', 'bw-machine-radio', 'value'), ('item', 'bw-item', 'value'),
+             ('q1', 'bw-q1', 'data'), ('cadence', 'bw-cadence', 'value'), ('extent', 'bw-extent', 'value'),
+             ('window', 'bw-window', 'value'), ('delay', 'bw-delay', 'value'), ('tol', 'bw-tol', 'value'),
+             ('perparam', 'bw-perparam', 'value'), ('intervals', 'bw-intervals', 'data'), ('params', 'bw-params', 'value'),
+             ('stats', 'bw-stats', 'value'), ('cut', 'bw-cut-token', 'data'), ('job', 'bw-job', 'data'),
+             ('gold', 'bw-gold', 'data'), ('line', 'bw-line', 'value'), ('product', 'bw-product', 'value'),
+             ('part', 'bw-part', 'value'), ('save_by', 'bw-save-by', 'value'))
+_ADVANCED_STATES = [(cid, prop) for _key, cid, prop in _ADVANCED]
 
 
-def advanced_snapshot(values):
-    """精靈畫面目前的設定（要和模型記的一致才保存）。AF3 起精靈只以化驗切批，第⑨關那一支遇到這種模型已先白話擋下
-    （bw.LAB_SAVE_TEXT）；畫面上已沒有「每批分鐘數」與「起訖」，其他模型比對不上就照舊擋下。AF6 改成比對配方。"""
-    name, params, stats, trim, ts, te, selected, stable, qualified, note, machine = values
-    return dict(version=1, dataset=name, machine=machine, params=params, stats=stats, trim_pct=float(trim or 0),
-                test_start=ts or None, test_end=te or None, selected=selected, stable=stable, qualified=qualified,
-                review_note=(note or '').strip())
+def advanced_snapshot(values) -> dict:
+    """精靈畫面目前的設定（AF6：保存前和模型的配方比對，batch_analysis.check_lab_current）。"""
+    return {key: value for (key, _cid, _prop), value in zip(_ADVANCED, values)}

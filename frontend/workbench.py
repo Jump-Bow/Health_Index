@@ -543,7 +543,7 @@ BUSY_LABELS = {
     "cut": ("切分批次", None, True),
     "dqi": ("檢查資料品質", None, True),
     "fit": ("建立批次模型", None, True),
-    "score": ("評分批次", None, True),
+    "score": ("用驗證用的批驗證模型", None, True),  # 2026-11 AF6：批次精靈第⑧關「驗證」（op 名不變，_bw_validate 接手）
     "quick": ("建立批次品質模型", None, True),
     "save_batch": ("保存批次分析", None, True),
     "data_check": ("檢查這份資料", "2.8 萬～10 萬列的檔約 2～4 分鐘", False),  # 出處：檢查點 1 實測 114～216 秒（checkpoints/A4_result.md §6）；A4b D9：超過 1 分鐘只鎖自己的工具
@@ -587,7 +587,8 @@ USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶
 # 表單（type 名稱）。T-N3 以 id 規則掃版面與動態畫面核對這兩份名單，漏一欄就紅。
 PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
                   "wiz-api-by", "dm-api-by",
-                  "bw-confirm-by")  # 2026-11 AF4：批次精靈第⑥關「確認人」
+                  "bw-confirm-by",  # 2026-11 AF4：批次精靈第⑥關「確認人」
+                  "bw-save-by")  # 2026-11 AF6：批次精靈第⑨關「保存人」
 PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
                    "del-proc-actor", "restore-proc-actor", "rollback-actor", "exempt-actor")
 

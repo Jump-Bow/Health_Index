@@ -10,6 +10,7 @@ WHY 總述（Rule 9）：每一筆例行化驗值配它之前一段製程資料�
 callback 照 tests/test_batch_onboarding.py 的寫法從 demo_app 取本體直接呼叫。畫面互動與外觀另標 NOT VERIFIED-visual。
 """
 import importlib
+import json
 import re
 from types import SimpleNamespace
 
@@ -222,13 +223,14 @@ def test_step1_labels_are_required_and_the_data_sets_the_step2_defaults(ws, monk
     assert line('L1', '我自己打的', 'M0') == (no_update, no_update)
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
     nav = callback('_bw_nav')
-    base = [1, 0, 0, 1, q1, 'L1', [], None, None, None, None, [], [], '', None, []]
+    # 呼叫方式改變（AF6，W3b §6 第 7 條）：「返回基準選取」鈕拿掉，_bw_nav 少第 3 個位置參數（切片跟著移一格）；期望不變
+    base = [1, 0, 1, q1, 'L1', [], None, None, None, None, [], [], '', None, []]
     step, message = nav(*base, '', 'A', 'P-1', None)
     assert step == 1 and '線別' in message
     step, message = nav(*base, 'L1', 'A' * 41, 'P-1', None)
     assert step == 1 and '40' in message
     assert nav(*base, 'L1', 'A', 'P-1', None)[0] == 2
-    assert nav(*[*base[:4], None, *base[5:]], 'L1', 'A', 'P-1', None)[0] == 1  # 還沒載入
+    assert nav(*[*base[:3], None, *base[4:]], 'L1', 'A', 'P-1', None)[0] == 1  # 還沒載入
     assert bw.labels_ok('L1', 'A', 'P-1') and not bw.labels_ok('L1', ' ', 'P-1')
     # AF4（AF3 留給 AF4）：換了資料來源、機台或化驗項目就要重新載入；舊的「已載入：…」要一起清掉，畫面不能還寫著已載入上一份
     assert _stage_values('bw-q1') == {'bw-q1': None, 'bw-msg1': ''}
@@ -280,13 +282,14 @@ def test_step2_counts_follow_the_settings_and_the_boxes_and_say_what_a_box_cover
     bad, _f, _h, why, _l = _draft(q1, _settings(q1, tol=12.0))
     assert bad['ok'] is False and '例行間隔的一半' in _text(why)
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
-    step, message = callback('_bw_nav')(1, 0, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
+    # 呼叫方式改變（AF6，W3b §6 第 7 條）：_bw_nav 少第 3 個位置參數（「返回基準選取」鈕拿掉）；期望不變
+    step, message = callback('_bw_nav')(1, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
                                         'L1', 'A', 'P-1', bad)
     assert step == 2 and message
-    assert callback('_bw_nav')(1, 0, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
+    assert callback('_bw_nav')(1, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
                                'L1', 'A', 'P-1', draft)[0] == 3
     other = {**draft, 'name': 'ws-' + 'b' * 32 + '-m1'}  # 試算是別份資料的（剛換了資料、還沒重算完）：不放行
-    assert callback('_bw_nav')(1, 0, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
+    assert callback('_bw_nav')(1, 0, 2, q1, 'L1', [], None, None, None, None, [], [], '', None, [],
                                'L1', 'A', 'P-1', other)[0] == 2
     demo = bw.load_source('tep_tp', 'M0', 'Y')
     demo_text = _text(_draft(demo, _settings(demo), trend=('xmeas01',))[3])
@@ -491,10 +494,13 @@ def test_step4_between_routines_marks_the_segment_after_a_flagged_routine(ws):
 
 
 # ---------------------------------------------------------------- 第⑤～⑧關接上切批結果
-def test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting(ws, monkeypatch):
+def test_lab_cut_feeds_steps_5_to_8_and_step_8_validates(ws, monkeypatch, val_logs):
     """WHY（W3a §2.3；主代理擇定 (1)）：第⑤～⑦關讀 _CUT 的鍵，以化驗切批的結果要能直接接著轉換、資料檢查、建模；第⑥關手打的
-    起訖沒寫時差時要照這份資料的時區解讀（照 UTC 解讀會差 8 小時、丟 TypeError 出英文）；第⑧關原本用固定時長重切測試區間
-    ——示範資料出錯、自家資料的測試批一筆化驗值都沒有——這一版改成白話擋下、不重切、不丟例外。"""
+    起訖沒寫時差時要照這份資料的時區解讀（照 UTC 解讀會差 8 小時、丟 TypeError 出英文）。
+    期望值改變（AF6，施工圖 W3b §6 第 4 條；設計 §2.7、F-65）：第⑧關從「白話擋下」變成「依時間驗證」——按「驗證」回驗證結果；
+    固定分鐘數重切那條舊路遇到這種模型要白話擋下、叫人回第⑧關按「驗證」；還沒驗證時「下一步」停在第⑧關、驗證後才到第⑨關；
+    示範資料的模型驗證也不丟例外（舊程式在時區丟 TypeError 的那一處）。「不重切」由 T-W3b-10 測（不重複）。改名：原名
+    test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting。"""
     q1 = _q1(ws)
     params = ['P01', 'P03']
     assert bw._CUT[bw.do_lab_cut(q1, _settings(q1), EMPTY, ['P03', 'P01'])]['params'] == params  # 勾選先後不影響配方
@@ -519,34 +525,33 @@ def test_lab_cut_feeds_steps_5_to_7_and_step_8_refuses_instead_of_recutting(ws, 
     assert bw.is_lab_model(model)
     trim = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bw-trim')
     assert trim.value == 0  # 第⑤⑥關照舊讀這個值：化驗批不修剪頭尾（LabRule.trim_frac＝0），否則特徵和配方算的不同
-    monkeypatch.setattr(bw, 'do_cut', lambda *a, **k: (_ for _ in ()).throw(AssertionError('第⑧關不得用固定時長重切')))
-    # 修正回合 F8：這種模型在第⑧關只留 LAB_TEST_TEXT、「評分」鈕停用；「下一步」也寫同一句；不出現「請按「評分」」
-    value, help_text, score_off = callback('_test_start')(model)
-    assert value is None and help_text == bw.LAB_TEST_TEXT and score_off is True
-    assert callback('_bw_msg8_reset')(model, None, None) == ''
-    fixed = next(bw._token)
-    bw._MODEL_META[fixed] = {'transform': {'batch_minutes': 20}}  # 固定時長切批的模型：照舊提示
-    assert callback('_bw_msg8_reset')(fixed, None, None) == '測試設定已更新，請按「評分」。'
-    assert '之後的版本會改成自動用依時間最後 2 成的批驗證' in bw.LAB_TEST_TEXT and '下一批' not in bw.LAB_TEST_TEXT
-    stok, message, summary, fig = callback('_bw_score')(1, q1, 'L1', rows[-1]['start'], None, model, params,
-                                                        ['mean', 'std'], 0)
-    assert stok is None and bw.LAB_TEST_TEXT in message and len(fig.data) == 0
-    with pytest.raises(ValueError, match='最後 2 成'):
+    # 這條的模型直接由 fit_from_job 建（沒經過第⑦關的「建立模型」）：第⑦關交給第⑧關的介面（W3b §2.5）由測試自己給
+    bw._MODEL_META[model]['feature_select'] = {'selected': list(bw._MODELS[model][1]), 'scores': None}
+    _press(monkeypatch, 'bw-val-run')
+    stok, shown = callback('_bw_validate')(1, model, tok, job, gold, '王小明')
+    assert stok is not None and bw._SCORES[stok]['kind'] == 'lab_validation', _text(shown)
+    with pytest.raises(ValueError, match='第⑧關按「驗證」'):  # 舊的固定分鐘數重切那條路：白話擋下
         bw.score_test_interval(q1['name'], 'L1', None, None, None, model, params, ['mean', 'std'], 0)
     nav = callback('_bw_nav')
     args = [q1, 'L1', params, tok, job, model, None, golden, golden, '合成夾具', None, golden, 'L1', 'A', 'P-1', None]
-    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next', triggered=[{'value': 1}]))
-    assert nav(1, 0, 0, 8, *args) == (8, bw.LAB_TEST_TEXT)
-    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-back-golden', triggered=[{'value': 1}]))
-    back_step, back_msg = nav(0, 0, 1, 8, *args)
-    assert back_step == 4 and '基準候選' not in back_msg and back_msg
+    _press(monkeypatch, 'bw-next')
+    step, message = nav(1, 0, 8, *args)
+    assert step == 8 and '請先按「驗證」' in message
+    args[6] = stok
+    assert nav(1, 0, 8, *args) == (9, '')
+    # 修正回合 F12（V2 建議 6）：第⑨關的「下一步」就是「保存模型」，失敗訊息由保存那一支也寫進 bw-navmsg；換頁這一支同一下點擊
+    # 不能把它清掉（兩個 callback 誰先回來不一定）
+    assert nav(1, 0, 9, *args) == (no_update, no_update)
     demo = bw.load_source('tep_tp', 'M0', 'Y')
     dtok = bw.do_lab_cut(demo, bw.settings_defaults(demo), EMPTY, ['xmeas01'])
     djob = next(bw._token)
     bw._JOBS[djob] = {**bw.convert_cells(dtok, ['xmeas01'], ['mean'], 0), 'done': True, 'error': None}
     dgold = bw.confirm_gold(dtok, [], {}, '示範', '王小明', bw.data_check(dtok, ['mean'])['reviewed'])  # AF4（同上）
     dmodel = bw.fit_from_job(djob, dtok, [], gold=dgold)
-    assert callback('_test_start')(dmodel) == (None, bw.LAB_TEST_TEXT, True)  # 舊程式在這裡丟 TypeError（時區）
+    bw._MODEL_META[dmodel]['feature_select'] = {'selected': list(bw._MODELS[dmodel][1]), 'scores': None}
+    _press(monkeypatch, 'bw-val-run')
+    dstok, dshown = callback('_bw_validate')(1, dmodel, dtok, djob, dgold, '王小明')  # 舊程式在時區丟 TypeError 的那一處
+    assert dstok is not None and bw._SCORES[dstok]['kind'] == 'lab_validation', _text(dshown)
     # 修正回合 F15：第⑥關的說明不再提已拿掉的「基準候選」「第四步」
     sixth = _text(next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp6'))
     assert '基準候選' not in sixth and '第四步' not in sixth
@@ -1095,8 +1100,9 @@ def test_step6_confirmation_needs_basis_and_confirmer_and_reports_both_sides_and
     _press(monkeypatch, 'bw-next')
     nav = callback('_bw_nav')
     args = [q1, 'L1', ['P01'], tok, None, None, None, [], [], '', None, [], 'L1', 'A', 'P-1', None]
-    assert nav(1, 0, 0, 6, *args, None)[0] == 6 and '確認合格基準' in nav(1, 0, 0, 6, *args, None)[1]
-    assert nav(1, 0, 0, 6, *args, store) == (7, '')
+    # 呼叫方式改變（AF6，W3b §6 第 7 條）：_bw_nav 少第 3 個位置參數（「返回基準選取」鈕拿掉）；期望不變
+    assert nav(1, 0, 6, *args, None)[0] == 6 and '確認合格基準' in nav(1, 0, 6, *args, None)[1]
+    assert nav(1, 0, 6, *args, store) == (7, '')
     for field in ('bw-gold-excluded', 'bw-review-note', 'bw-reviewed'):
         assert _cleared_by(field).get('bw-gold', 'not cleared') is None, field
     assert _cleared_by('bw-gold').get('bw-model', 'not cleared') is None
@@ -1152,6 +1158,15 @@ def test_step7_model_is_built_only_from_confirmed_gold_batches_before_the_split(
     meta = bw._MODEL_META[model]
     assert meta['gold']['by'] == '王小明' and meta['gold']['fingerprint'] == store['fingerprint']
     assert meta['review_note'] == store['basis'] and bw.is_lab_model(model)
+    # AF6（W3b §6 第 5 條；交接 AF4）：以化驗切批的模型可信範圍改用依時間分塊（設計 §2.7）；selection 與 review 會寫進存檔，
+    # 不能互相矛盾——建模用的批＝選了的批＝review 的 eligible，穩定與合格＝全部 Gold；驗證用的 Gold 只剩「沒選」一個原因
+    assert m.cv_fold_mode_ == 'time_block'
+    gold_idx = sorted(c['batch_ids'].index(s) for s in store['gold'])
+    assert meta['selection']['selected'] == rows == meta['review']['eligible']
+    assert set(meta['selection']['stable']) == set(gold_idx) == set(meta['selection']['qualified'])
+    per = {r['batch']: r for r in meta['review']['per_batch']}
+    for s in store['split']['valid_ids']:
+        assert per[c['batch_ids'].index(s)]['reasons'] == ['not_selected'], s
     # 這裡只看完成訊息的批數是真的建模用批數（修正回合 F7：原本寫「golden N 批」）。期望值改變（AF5a，設計 §2.6；主代理擇定第⑦關
     # 的「建立模型」先留著、用第⑦關最後評分的那一組）：以化驗切批時，按「建立模型」之前要先按「計算關係表與成績」，建模用評分
     # 過的那一組指標；意圖不變——建模用的批是第⑥關確認的、分割點以前的那幾批
@@ -1172,6 +1187,27 @@ def test_step7_model_is_built_only_from_confirmed_gold_batches_before_the_split(
 # （先定分割點、5 塊交界）與「依時間驗證＋基準＋交錯並列」列；交接 README §2.2a「AF4 留給後面的批」的 AF5a 項（第⑦關其他的字）。
 # 主代理擇定的範圍：第⑦關的「建立模型」先留著、用第⑦關最後評分的那一組；評分放背景執行緒加輪詢；驗證批的化驗值不得流進第⑦關。
 # 第⑦關的新 callback、新函式在未改的程式上不存在，各條紅在「沒有這個 callback／函式」。
+
+
+def test_step7_model_reads_the_batch_list_once_per_model(gold_ws, monkeypatch):
+    """AF6 修正回合 F16（AF5b 留給 AF6：「建立模型」同步、整頁鎖住，508 批 × 420 個指標要 9～12 秒）WHY：fit_from_job 記 baseline
+    時，每一批都重算一次整份 batch_review_rows（O(n²)）；兩年規模 564 批時光這一行就約 10.9 秒，fit_batch_model 本身只要 0.07～
+    0.09 秒（P2-B1 施工圖撰寫者量的）。改成算一次、再取建模用的那幾列，記下來的內容逐值相同。不寫計時的斷言（會不穩），改數
+    呼叫次數。簡易設定那一支（固定時長）用的是同一行，一起變快、內容不變。"""
+    q = gold_ws('只算一次')
+    params, stats = ['P01', 'P02', 'P03'], ['mean', 'std']
+    tok = _cut(q, _settings(q), params)[0]
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, params, stats, 0), 'done': True, 'error': None}
+    store = _confirm(monkeypatch, tok)[0]
+    real = bw.batch_review_rows
+    calls: list = []
+    monkeypatch.setattr(bw, 'batch_review_rows', lambda *a: calls.append(a) or real(*a))
+    model = bw.fit_from_job(job, tok, [], gold=store)
+    rows = bw._MODEL_META[model]['gold']['train_rows']
+    assert len(rows) > 1 and len(calls) == 1, (len(rows), len(calls))
+    trim = bw._JOBS[job]['transform']['trim_pct']
+    assert bw._MODEL_META[model]['baseline'] == [real(tok, trim)[i] for i in rows]   # 和改之前的算法逐值相同
 
 
 def _wait_select(stok):
@@ -1560,7 +1596,7 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     """WHY（設計 §2.6「成本」：背景計算、有進度，沿用第⑤關的背景執行緒＋輪詢；交接 README §2.2a「AF4 留給後面的批」的 AF5a 項：
     第⑦關其他的字——GPR、PLS、CV+ 不足那句的 golden、「請按下方「前往測試區間 →」」一起改白話）：5＋5 次建模與依月份分組在
     幾百批、幾百個指標時要好幾秒，算的時候畫面不能卡住、要看得到進度；使用者是現場工程師，畫面上直接看到的字不能有 GPR、PLS、
-    golden、Ŷ 這種字（技術名稱只放在摺起來的工程細節）；這一版第⑧關還不能驗證以化驗切批建的模型，第⑦關不能叫人「前往測試
+    golden、Ŷ 這種字（技術名稱只放在摺起來的工程細節）；以化驗切批建的模型要到第⑧關依時間驗證（AF6），第⑦關不能叫人「前往測試
     區間」，下一步的鈕也不能這樣寫；建模用的批不到 20 批、算不出可信範圍時，要說是建模用的批不夠。既有測試沒有覆蓋（舊的第⑦關
     只有「建立模型」）。
     AF5a 修正回合 F5（兩位驗證者在畫面上都遇到）：按下「重新評分」後 1～3 秒狀態列還寫著上一次的「✓ 完成」；這時再按一次，紅字叫人
@@ -1637,7 +1673,6 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     nmodel, ntext = callback('_bw_fit')(1, job, tok, [], [], [], '', store, ntok, value)
     assert nmodel is None and '重新按「計算關係表與成績」' in _text(ntext) and '按「重新評分」' not in _text(ntext), _text(ntext)
     monkeypatch.setattr(bw.fs, 'preprocess', real_pre)
-    # 「✓ 可信帶：CV+（誠實最壞覆蓋…）」那一句是 AF1 改好、由 test_batch_review_ui 守的字，不在 AF5a 的範圍（AF6 換掉）
     bad_words = ('GPR', 'PLS', 'golden', 'Ŷ', 'X*', 'Spearman', '前往測試區間')
     shown = _outside_details(rel) + _outside_details(sc)
     assert not [w for w in bad_words + ('CV+',) if w in shown]
@@ -1646,7 +1681,11 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     model, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value)
     head = _outside_details(message)
     assert '模型建立完成' in head and '建模用' in head and not [w for w in bad_words if w in head], head
-    assert '第⑧關' in head  # 寫清楚第⑧關這一版做不到什麼，不叫人去選測試區間
+    assert '第⑧關' in head  # 下一步是到第⑧關驗證，不叫人去選測試區間
+    # 期望值改變（AF6，W3b §6 第 6 條；交接 AF5a；設計 §2.7 K6）：K 折 CV+ 的理論底線在時間相依的資料上不成立，不顯示；可信範圍
+    # 改用依時間分塊，主畫面寫白話與「沒有理論保證」
+    assert not [w for w in ('CV+', '誠實最壞覆蓋', '≥80%') if w in head], head
+    assert '依時間分 5 塊' in head and '沒有理論保證' in head, head
     assert '上面的成績是只用建模用的批' in head
     panel = callback('_bw_panels')(7, model)
     assert panel[-3] is False and panel[-2] == '下一步 →'
@@ -1681,7 +1720,24 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     # 批相對指標太少、先壓維時，殘差檢查用不上是因為批不夠：不能說「這不是資料不夠」（F14；畫面走查：44 個指標、建模用 9 批）
     tm = bw._MODELS[tmodel][0]
     assert tm.reduced_ and bw.limit_is_zero(tm.mspc_.spe_lim_), (tm.reduced_, tm.mspc_.spe_lim_)  # 前提
-    assert bw.SPE_ZERO_TITLE in thead and '多一些建模用的批' in thead and '不是資料不夠' not in thead, thead
+    # 期望值改變（修正回合 F13，V2 建議 7）：以化驗切批的模型改用新的字——AF6 之後第⑨關沒有 SPE 一欄了，主畫面也不出現 SPE、T²
+    # （術語放工程細節）；意思和 W3b §1.3 第 12 點一致（第⑧關不會因為這一項把批標出）。固定時長的舊路照舊（第⑨關還有 SPE 欄，
+    # tests/test_batch_review_ui.py 那條不改）
+    assert bw.LAB_SPE_ZERO_TITLE in thead and '多一些建模用的批' in thead and '不是資料不夠' not in thead, thead
+    assert not [w for w in ('SPE', 'T²', '第⑨關') if w in thead] and '第⑧關不會因為這一項把批標出' in thead, thead
+    assert 'SPE' in _text(tmessage)                                                    # 術語在工程細節
+    # 沒有先壓維、只是指標太少（只用 1 個指標）：照樣不是資料不夠；「指標之間的關係變了」由「指標整體離中心多遠」那一項照樣抓得到。
+    # 期望值改變（修正回合 2 R2-3，V2 建議 1）：那一項的名稱照工程細節的 CHECK_NAMES（T² 那一項）寫；原本的「離建模範圍多遠」和
+    # leverage 的「離建模資料太遠」只差兩個字，容易被讀成 leverage
+    otok, ojob, ostore = _ready(monkeypatch, q, params=('P01',), stats=('mean',))
+    osel, (_p, _o, _r, _s, _opts, ovalue) = _select(monkeypatch, ojob, otok, ostore)
+    omodel, omessage = callback('_bw_fit')(1, ojob, otok, [], [], [], '', ostore, osel, ovalue)
+    om = bw._MODELS[omodel][0]
+    assert not om.reduced_ and bw.limit_is_zero(om.mspc_.spe_lim_)                      # 前提
+    ohead = _outside_details(omessage)
+    assert bw.LAB_SPE_ZERO_TITLE in ohead and '不是資料不夠' in ohead and '「指標整體離中心多遠」那一項' in ohead, ohead
+    assert '離建模範圍多遠' not in ohead and '指標整體離中心多遠' in bw.CHECK_NAMES['t2'], ohead
+    assert not [w for w in ('SPE', 'T²', '第⑨關') if w in ohead], ohead
 
 
 def test_step7_views_pick_each_sentence_from_the_numbers():
@@ -1970,3 +2026,921 @@ def test_step7_on_line_like_data_warns_that_interleaved_scores_flatter_and_finds
         assert f'{month:.2f}' in _text(sc)  # 依月份分組的成績寫在成績表上（只當對照）
     finally:
         wsd.clear_cache()
+
+
+# ================================================================ AF6：第⑧關依時間驗證、第⑨關結果與保存模型（施工圖 W3b 第 2.1 版 §5）
+# 設計 docs/handoff/designs/analyst_flow/design_v1.md 第四版 §2.7、§2.8、§0.1 第 4 題；主代理擇定 Q1～Q7（W3b §1.4）。新 callback
+# （_bw_validate、_bw_result_view、_bw_model_name）與新函式（validate_lab_model、process_flags、g2_status…）在未改的程式上不存在，
+# 各條紅在「沒有這個 callback／函式」（StopIteration／AttributeError）；新模組 batch_avm.store 在測試裡用 importlib 取。
+# 會按「驗證」的測試一律用 val_logs 把伺服器上的驗證紀錄換到 tmp_path/logs（W3b §5.0）。
+
+@pytest.fixture
+def val_logs(tmp_path, monkeypatch):
+    """驗證紀錄隔離（W3b §5.0）：紀錄依資料累計、存在伺服器上；共用 conftest 的資料夾時，示範資料 tep_tp（名稱固定）的次數會跨
+    測試累加。先載入 demo_app：它載入時 register 會把 VAL_LOG_DIR 設成 conftest 的資料夾，要在那之後才換（這條是第一個載入
+    demo_app 的測試時，換了也會被蓋回去）。"""
+    import frontend.demo_app  # noqa: F401
+    folder = tmp_path / 'logs'
+    monkeypatch.setattr(bw, 'VAL_LOG_DIR', str(folder))
+    return folder
+
+
+def _store():
+    return importlib.import_module('health_index.batch_avm.store')
+
+
+PRED_DAYS = 120
+
+
+def _predictable_version(root, seed, *, related=True):
+    """「可預測」（related=True）／「化驗值只跟自己前後相關」（related=False）的 10 分鐘格點版自家資料版本（台灣時區、每天 04:00
+    例行，第 1～119 天各一筆）。參數 P01～P03（process_grid 的 params=('P01','P02','P03')）。P01 每個「化驗前 24 小時」（當地
+    04:00 到隔天 04:00，day＝⌊(當地時間 − 04:00)／1 天⌋，照 _line_version）加一個 N(0, 1) 的偏移（rng.normal(size=PRED_DAYS)）。
+    related=True：第 d 天的化驗值＝50 ＋ 2 ×（第 d−1 天 04:00 起那 24 小時 P01 的平均 − 10）＋ N(0, 0.5)；related=False：化驗值＝
+    50 ＋ fx.ar1(rng, PRED_DAYS − 1, 0.9)（和參數無關）。回 (q1, rec)。撰寫者在 LabSource 層試過同一組式子 5 個種子（W3b §2.7）。"""
+    rng = np.random.default_rng(seed)
+    grid = fx.process_grid(days=PRED_DAYS, start='2025-01-01', params=('P01', 'P02', 'P03'), seed=seed)
+    raw = ((pd.to_datetime(grid['時間']) - pd.Timestamp('2025-01-01 04:00')) // pd.Timedelta(days=1)).to_numpy(dtype=int)
+    shift = rng.normal(size=PRED_DAYS)
+    grid['P01'] = grid['P01'] + shift[np.clip(raw, 0, None)]
+    days = list(range(1, PRED_DAYS))
+    if related:
+        p01 = grid['P01'].to_numpy(dtype=float)
+        noise = rng.normal(scale=0.5, size=len(days))
+        values = [50.0 + 2.0 * (float(p01[raw == d - 1].mean()) - 10.0) + float(e) for d, e in zip(days, noise)]
+    else:
+        values = [50.0 + float(v) for v in fx.ar1(rng, PRED_DAYS - 1, 0.9)]
+    grid, left = fx.place_lab(grid, fx.samples_at([_m(d) for d in days], values=values))
+    assert left == []
+    rec = fx.own_snapshot(root, grid, descriptions={'P01': '主進料流量'},
+                          title=f"{'可預測' if related else '只跟自己相關'} {seed}")[1]
+    return bw.load_source(f"ws:{rec['id']}", 'L1', '純度'), rec
+
+
+@pytest.fixture
+def pred_root(tmp_path, monkeypatch):
+    """「可預測」格點版用的資料夾（環境變數指到這次測試的資料夾，照 gold_ws）。"""
+    from health_index.deploy import workspace_datasets as wsd
+    root = tmp_path / 'pred'
+    monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(root))
+    wsd.clear_cache()
+    yield root
+    wsd.clear_cache()
+
+
+def _modeled(monkeypatch, q, *, tok=None, params=('P01', 'P02', 'P03'), stats=('mean', 'std'), boxes=EMPTY,
+             excluded=(), why=None):
+    """照畫面走到第⑦關建好模型：切批（給了 tok 就沿用）、轉換、資料檢查並確認合格基準（排除 excluded）、「計算關係表與成績」、
+    「建立模型」（勾選框評分過的那一組＝全部）。回 (切批, 轉換, 確認結果, 模型)。"""
+    tok = _cut(q, _settings(q), list(params), boxes)[0] if tok is None else tok
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, list(params), list(stats), 0), 'done': True, 'error': None}
+    store = _confirm(monkeypatch, tok, excluded, why)[0]
+    stok, (_p, _o, _r, _s, _opts, value) = _select(monkeypatch, job, tok, store)
+    model, msg = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value)
+    assert model in bw._MODELS, _text(msg)
+    return tok, job, store, model
+
+
+def _direct_model(monkeypatch, q, *, tok=None, params=('P01', 'P02', 'P03'), stats=('mean', 'std'), boxes=EMPTY,
+                  excluded=(), why=None):
+    """和 _modeled 一樣走到建好模型，只是第⑦關直接用 fit_from_job（第⑤關全部的指標）建、自己補上第⑦關交給第⑧關的介面
+    （W3b §2.5 的 feature_select.selected／scores）：少等第⑦關的背景評分（T-W3b-12 要建 7 個模型）。"""
+    tok = _cut(q, _settings(q), list(params), boxes)[0] if tok is None else tok
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, list(params), list(stats), 0), 'done': True, 'error': None}
+    store = _confirm(monkeypatch, tok, excluded, why)[0]
+    model = bw.fit_from_job(job, tok, [], gold=store)
+    bw._MODEL_META[model]['feature_select'] = {'selected': list(bw._MODELS[model][1]), 'scores': None}
+    return tok, job, store, model
+
+
+def _validate(monkeypatch, model, tok, job, store, user='王小明'):
+    """按第⑧關「驗證」（頁首目前使用者＝user）：回 (bw-score-token, 第⑧關的畫面)。"""
+    _press(monkeypatch, 'bw-val-run')
+    return callback('_bw_validate')(1, model, tok, job, store, user)
+
+
+def _screen(q, tok, job, store, *, params=('P01', 'P02', 'P03'), stats=('mean', 'std'), boxes=EMPTY, line='L1',
+            product='A', part='P-1', save_by='王小明', **changes):
+    """第⑨關按「保存模型」時 _batch_finish 讀的元件值（照 batch_onboarding._ADVANCED 的順序；W3b §3.10）。"""
+    from frontend import batch_onboarding as quick
+    s = _settings(q)
+    values = dict(dataset=q['source'], machine=q['machine'], item=q['item'], q1=q, cadence=s['cadence'],
+                  extent=s['extent'], window=s['window'], delay=s['delay'], tol=s['tol'], perparam=s['perparam'],
+                  intervals=boxes, params=list(params), stats=list(stats), cut=tok, job=job, gold=store, line=line,
+                  product=product, part=part, save_by=save_by)
+    values.update(changes)
+    return [values[key] for key, _cid, _prop in quick._ADVANCED]
+
+
+def _to_folder(monkeypatch, folder):
+    """_batch_finish、_batch_history、_batch_open 綁的是 conftest 的暫存資料夾：照既有 save_analysis 的做法換成 folder。"""
+    from frontend import batch_analysis as archive
+    for name in ('save_lab_model', 'list_reports', 'read_report'):
+        real = getattr(archive, name)
+        monkeypatch.setattr(archive, name, lambda _folder, *a, _real=real, **k: _real(folder, *a, **k))
+
+
+def _finish(monkeypatch, model, score, values, title=''):
+    """頁尾「保存模型」（第⑨關，_batch_finish 精靈那一支）。"""
+    from frontend import batch_onboarding as quick
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bw-next'))
+    return callback('_batch_finish')(0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, model, score, title, *values)
+
+
+def _cards(view):
+    """三張摘要卡（pg-channel）照順序。"""
+    return [c for c in _walk(view) if str(getattr(c, 'className', '') or '').startswith('pg-channel ')]
+
+
+def test_step8_validates_once_on_the_batches_after_the_split_without_recutting_or_refitting(gold_ws, monkeypatch,
+                                                                                            val_logs):
+    """T-W3b-10 WHY（設計 §2.5、§2.7「只考一次」）：第⑧關只能用分割點以後、建模完全沒用到的批考一次；拿瀏覽器送回的清單、重切
+    （舊第⑧關配不到化驗值）、或驗證時重建模型，驗證批就可能混進建模、或考的不是存下來的那個模型。驗證期人工排除的批（框選 a 批、
+    Gold b 批）要寫出來、寫占驗證期幾成。既有 test_lab_cut_feeds… 只測「接得上」；「不重切」只在這條測（W3b §6 第 4 條不重複）。"""
+    lb, st = _lb(), _store()
+    utc = _bo().to_utc_iso
+    q = gold_ws('驗證一次')
+    boxes = {'modeling': [], 'excluded': [[utc(_local(56, '00:00'), TZ), utc(_local(57, '00:00'), TZ)]]}
+    tok, job, store, model = _modeled(monkeypatch, q, boxes=boxes, excluded=[_sid(55)], why={_sid(55): 'manual'})
+    c = bw._CUT[tok]
+    entry = bw._MODELS[model]
+    n_golden = entry[0].n_golden_
+    monkeypatch.setattr(bw, 'do_cut', lambda *a, **k: (_ for _ in ()).throw(AssertionError('第⑧關不得重切')))
+    monkeypatch.setattr(bw, 'fit_batch_model',
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError('第⑧關不得重建模型')))
+    vtok, res = bw.validate_lab_model(model, tok, job, store, by='王小明')
+    assert res is bw._SCORES[vtok] and res['kind'] == 'lab_validation'
+    logs = list(val_logs.glob('*.json'))                                     # 先記進伺服器上的驗證紀錄
+    assert len(logs) == 1
+    entries = json.loads(logs[0].read_text(encoding='utf-8'))['entries']
+    assert len(entries) == 1 and entries[0]['by'] == '王小明' and entries[0]['id'] == res['_val_entry_id']
+    split = lb.time_split(c, gold=store['gold'])                              # 伺服器重算的分割
+    assert res['sample_ids'] == split['valid_ids'] and len(split['valid_ids']) == 10
+    assert split['valid_side_box_excluded_ids'] == [_sid(56), _sid(57)] and split['valid_side_excluded_ids'] == [_sid(55)]
+    forged = {**store, 'split': {**store['split'], 'valid_ids': store['split']['valid_ids'][:3]}}
+    again = bw.validate_lab_model(model, tok, job, forged, by='王小明')[1]   # 瀏覽器送回的分割一律不讀
+    assert again['sample_ids'] == res['sample_ids'] and again['holdout'] == res['holdout']
+    m, cols, _gx, _gy = entry
+    pos = [c['batch_ids'].index(s) for s in split['valid_ids']]
+    X_valid = bw._JOBS[job]['xs'][cols].to_numpy(dtype=float)[pos]
+    yhat = [b['yhat'] for b in bw.score_batches(m, X_valid)['batches']]
+    assert [b['yhat'] for b in res['batches']] == yhat
+    seq = bw.fs.holdout_sequence(c['batch_ids'], train_ids=split['train_ids'], dropped_ids=split['train_dropped_shared_ids'],
+                                 valid_ids=split['valid_ids'], evaluated_ids=split['valid_ids'])
+    y_seq = np.asarray(c['y'], dtype=float)[[c['batch_ids'].index(s) for s in seq['ids']]]
+    assert res['holdout'] == bw.fs.holdout_skill(y_seq, seq['eval_idx'], seq['mean_idx'], yhat)
+    assert _sid(55) not in seq['ids']                                         # Gold 排除的批不當基準
+    assert bw._MODELS[model] is entry and entry[0].n_golden_ == n_golden      # 沒有重建模型
+    vtok2, shown = _validate(monkeypatch, model, tok, job, store)
+    assert vtok2 is not None, _text(shown)
+    assert '驗證期人工排除 3 批（框選 2 批、Gold 1 批），占驗證期 13 批的 23%' in _text(shown)
+    less = {**store, 'gold': [s for s in store['gold'] if s != split['valid_ids'][0]]}  # 確認結果少一個驗證批
+    none_tok, stale = _validate(monkeypatch, model, tok, job, less)
+    assert none_tok is None and _red(stale) and bw.MODEL_STALE_TEXT in _text(stale)
+    none_tok, first = _validate(monkeypatch, None, tok, job, store)
+    assert none_tok is None and bw.FIT_FIRST_TEXT in _text(first)
+    assert len(st.read_validations(val_logs, res['log_key'])) == 3            # 擋下的兩次沒有記
+
+
+def test_step8_call_site_keeps_the_boundary_batch_skips_batches_it_cannot_score_and_names_new_segments(gold_ws, monkeypatch,
+                                                                                                   val_logs):
+    """修正回合 F6 (a)(b)(e)（V1 S-3）WHY：第⑧關呼叫端的三條關鍵路徑原本只有函式的單元測試，精靈路徑上沒人測（V1 的變異 V39、V40、
+    V19、V18 都存活）：
+    (a) 每批 48 小時時，建模側最後一批和第一個驗證批共用製程列、沒拿去建模（W3b Q4 (a′)）。它要留在「前一批化驗值」的序列裡，
+        否則第一個驗證批的「上一批」變成兩批前；全期平均只用建模用的批。原本所有精靈測試都是 24 小時批長，交界從來沒有被拿掉的批。
+    (b) 驗證用的批有指標算不出來時（勾了「變異係數」、那一天 P03 整天是 0），跳過那一批、畫面寫出來，它的化驗值仍當下一批的「前一批
+        化驗值」；不跳過時偵測器遇到空值會丟技術錯，整次驗證失敗（W3b §1.3 第 13 點）。
+    (e) 框兩段、第二段的批全部是驗證用的批（建模資料裡沒有那一段）時，要寫出成績差是正常的（VALID_ONLY_TEXT）。"""
+    lb = _lb()
+    utc = _bo().to_utc_iso
+    q = gold_ws('呼叫端')
+    tok, job, store, model = _direct_model(monkeypatch, q, tok=_cut(q, _settings(q, window=48), ['P01', 'P02', 'P03'])[0])
+    res = bw.validate_lab_model(model, tok, job, store, by='王小明')[1]       # (a)
+    c = bw._CUT[tok]
+    split = lb.time_split(c, gold=store['gold'])
+    assert len(split['train_dropped_shared_ids']) == 1                        # 前提（V1 在可預測夾具上量過同樣是 1 批）
+    shared = split['train_dropped_shared_ids'][0]
+    order = res['holdout_ids']
+    assert shared in order and order[order.index(shared) + 1] == split['valid_ids'][0]
+    y_of = dict(zip(c['batch_ids'], np.asarray(c['y'], dtype=float)))
+    mean_train = float(np.mean([y_of[s] for s in split['train_ids']]))
+    assert y_of[shared] != pytest.approx(mean_train)                          # 前提：算進全期平均就抓得到
+    assert res['holdout']['mean']['rmse'] == pytest.approx(float(np.sqrt(np.mean((np.array(res['y']) - mean_train) ** 2))))
+
+    def p03_zero(grid):
+        grid.loc[grid.index[fx.row_of(_local(51)):fx.row_of(_local(52))], 'P03'] = 0.0   # 第 52 天那一批的 24 小時
+    q_cv = gold_ws('變異係數', edit=p03_zero)                                   # (b)
+    tok_cv, job_cv, store_cv, model_cv = _direct_model(monkeypatch, q_cv, stats=('mean', 'cv'))
+    vtok_cv, shown_cv = _validate(monkeypatch, model_cv, tok_cv, job_cv, store_cv)
+    assert vtok_cv is not None, _text(shown_cv)
+    res_cv = bw._SCORES[vtok_cv]
+    assert res_cv['skipped_nonfinite'] == [_sid(52)] and _sid(52) not in res_cv['sample_ids']
+    assert _sid(52) in res_cv['holdout_ids'] and '驗證用的批裡有 1 批的指標算不出來' in _text(shown_cv)
+    two = {'modeling': [[utc('2025-01-01 00:00', TZ), utc('2025-02-11 00:00', TZ)],      # (e) 第 1～40 天
+                        [utc('2025-02-19 00:00', TZ), utc('2025-03-02 00:00', TZ)]],     #     第 50～59 天
+           'excluded': []}
+    tok2, job2, store2, model2 = _direct_model(monkeypatch, q, boxes=two)
+    split2 = lb.time_split(bw._CUT[tok2], gold=store2['gold'])
+    assert split2['valid_only_intervals'] == [1] and len(split2['valid_ids']) == 10     # 前提：第二段全是驗證用的批
+    vtok2, shown2 = _validate(monkeypatch, model2, tok2, job2, store2)
+    assert vtok2 is not None and bw.VALID_ONLY_TEXT in _text(shown2), _text(shown2)
+
+
+def test_step8_shows_predictions_only_when_both_baselines_are_beaten_and_keeps_g1_in_engineering_details(
+        pred_root, monkeypatch, val_logs):
+    """T-W3b-11 WHY（設計 §2.7、§0.1 第 4 題、§4.2「第⑧關主畫面不含 G1」列）：「兩件事分開判」是這一關存在的理由：預測不了還顯示
+    預測值，現場會照著錯的數字判斷；G1 未校準時放主畫面，會把誤報講成模型或製程的問題；K 折 CV+ 的理論底線在時間相依時不成立，
+    不能寫（K6）；正常的驗證批常被標出時，警語要說出已知原因，不讓分析師去找不存在的製程問題（審查 B 必修 1）。種子 0 是 W3b
+    指定的種子（NOT VERIFIED 第 2 點：實作者先量了種子 0～4，見 devlog）。既有測試沒有覆蓋。"""
+    utc = _bo().to_utc_iso
+    q_rel, _r1 = _predictable_version(pred_root, 0)
+    q_ar, _r2 = _predictable_version(pred_root, 0, related=False)
+    short = {'modeling': [[utc('2025-01-01 00:00', TZ), utc('2025-02-15 00:00', TZ)]], 'excluded': []}
+    views = {}
+    for name, q, boxes in (('rel', q_rel, EMPTY), ('ar', q_ar, EMPTY), ('short', q_rel, short)):
+        tok, job, store, model = _modeled(monkeypatch, q, boxes=boxes)
+        vtok, shown = _validate(monkeypatch, model, tok, job, store)
+        assert vtok is not None, (name, _text(shown))
+        views[name] = (bw._SCORES[vtok], shown)
+    rel, rel_view = views['rel']
+    v = rel['holdout']['verdict']
+    assert (v['status'], v['show_prediction'], v['do_g2']) == ('skill', True, True), rel['holdout']
+    main = _outside_details(rel_view)
+    assert '結論：有預測力' in main and '之後審查與即時會顯示預測值' in main and '可判斷' in main, main
+    ar, ar_view = views['ar']
+    assert ar['holdout']['verdict']['status'] in ('none', 'below_last') and not ar['holdout']['verdict']['show_prediction']
+    assert '預測值：不顯示' in _outside_details(ar_view)
+    sh, sh_view = views['short']
+    assert sh['holdout']['verdict']['status'] == 'too_few' and sh['holdout']['n_valid'] == 8
+    main_s = _outside_details(sh_view)
+    assert '驗證批太少，不能判斷' in main_s and '不做——驗證批太少（可判斷 0／8 批）' in main_s, main_s
+    for name, (res, view) in views.items():
+        main = _outside_details(view)
+        bad = [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE', '誠實最壞覆蓋', '≥80%') if w in main]
+        assert not bad, (name, bad)
+        assert '時間前後相依時，這個範圍沒有理論保證' in main, name
+        assert '化驗值本身有沒有偏（未校準，可能常誤報）' in _text(view), name
+        # 實作者補（變異 M30 存活：G1 那一句整句搬到主畫面時，句子裡沒有「G1」兩個字，上面的詞表抓不到）：只在工程細節
+        assert '化驗值本身有沒有偏' not in main, name
+        vf = res['valid_flagged']
+        assert vf['warn'] is (vf['frac'] > 0.2) and ('正常的驗證批也常被標出' in _text(view)) is vf['warn'], (name, vf)
+    rec = bw.validation_record(rel, rel['_history'])
+    calm = {**rel, 'valid_flagged': {**rel['valid_flagged'], 'frac': 0.1, 'warn': False}}
+    assert '正常的驗證批也常被標出' not in _text(bw.validation_view(calm, rec))
+    warned = {**rel, 'valid_flagged': {**rel['valid_flagged'], 'frac': 0.3, 'warn': True}}
+    text = _text(bw.validation_view(warned, rec))
+    assert '正常的驗證批也常被標出' in text and '這一版的界限只用建模用的批自己算' in text
+    # 修正回合 F6 (c)、(d)（V1 S-3：V38、V20）：呼叫端的可信範圍寬度要除以「建模用的批」化驗值的標準差；第⑦關的兩個 R² 不能對調
+    m, _cols, _gx, gy = bw._MODELS[rel['_model_tok']]
+    width = float(np.mean([b['band_hi'] - b['band_lo'] for b in rel['batches']]))
+    assert rel['coverage']['width_over_sd'] == pytest.approx(width / float(np.std(gy)))
+    assert float(np.std(gy)) != pytest.approx(float(np.std(rel['y'])), rel=1e-3)       # 前提：兩個分母不同，換掉抓得到
+    scores = bw._MODEL_META[rel['_model_tok']]['feature_select']['scores']
+    assert rel['interleaved']['time_r2'] == scores['time']['model']['r2']
+    assert rel['interleaved']['interleaved_r2'] == scores['interleaved']['model']['r2']
+    assert scores['time']['model']['r2'] != scores['interleaved']['model']['r2']           # 前提：對調抓得到
+    # 修正回合 F2（V2 必修 1）：這個模型 6 個指標、主成分留 5 個，殘差空間只剩 1 維，每個指標的 SPE 重建貢獻都一樣
+    assert len(m.kept_idx_) - m.mspc_.k_ == 1                                                # 前提（V2 量過）
+    spe_rows = [i for i, f in enumerate(rel['flags']) if f['spe']]
+    assert spe_rows and all(bw.push_param(rel, i) == bw.PUSH_MULTI for i in spe_rows), spe_rows
+    assert rel['rbc_clear'] == bw.rbc_clear(m, rel['_xstar']) == [False] * len(rel['sample_ids'])  # 第⑧關有算、有存
+
+
+def test_step8_counts_settings_changed_after_seeing_validation_per_data_on_the_server(gold_ws, monkeypatch, val_logs,
+                                                                                      tmp_path):
+    """T-W3b-12 WHY（設計 §2.5、§2.8「驗證後改動」、§4.2 同名列；W3b Q6 (c)）：反覆看驗證結果再調設定，驗證就變成調參，成績會偏高；
+    只看 time_split 的指紋會漏掉 Gold、統計量、指標的改動（W3a §4.8）；記在分頁或記憶體裡，開新分頁、程式重開就從 0 數，存進模型的
+    紀錄會說得比它知道的多（審查 B 必修 5）；沒記到的驗證不能讓人看到成績；只記到保存那一刻的次數，審查頁會把它讀成「這個模型是改了
+    4 次才得到的」，所以另記算到這次驗證為止的次數，試過幾組設定才是跟挑選偏差有關的數（審查 A、B 複核）。既有測試沒有覆蓋。"""
+    st = _store()
+    from frontend import batch_analysis as archive
+    from health_index.deploy.filelock import LockBusy
+    folder = tmp_path / 'batch_analyses'
+    _to_folder(monkeypatch, folder)
+    q = gold_ws('次數')
+
+    def hist(vtok):
+        return bw._SCORES[vtok]['_history']
+    tok, job_a, gold_a, model_a = _direct_model(monkeypatch, q)                                  # A
+    a_tok, a_view = _validate(monkeypatch, model_a, tok, job_a, gold_a, '王小明')
+    a_id = bw._SCORES[a_tok]['_val_entry_id']
+    assert hist(a_tok)['n_changes'] == 0 and hist(a_tok)['n_validations'] == 1
+    assert '看過驗證成績後改設定：0 次（這份資料在這台伺服器上共驗證 1 次' in _text(a_view)
+    _t, job_b, gold_b, model_b = _direct_model(monkeypatch, q, tok=tok, excluded=[_sid(10)],
+                                               why={_sid(10): 'outlier'})                       # B：多排除一個建模用的批
+    b_tok, _v = _validate(monkeypatch, model_b, tok, job_b, gold_b)
+    assert hist(b_tok)['n_changes'] == 1 and hist(b_tok)['changes'][-1]['what'] == ['gold']
+    _t, job_c, gold_c, model_c = _direct_model(monkeypatch, q, tok=tok, stats=('mean', 'std', 'max'))  # C：多勾「最大」
+    c_tok, _v = _validate(monkeypatch, model_c, tok, job_c, gold_c)
+    assert hist(c_tok)['n_changes'] == 2 and {'stats', 'features'} <= set(hist(c_tok)['changes'][-1]['what'])
+    _t, job_d, gold_d, model_d = _direct_model(monkeypatch, q, tok=tok)                         # D：改回 A 的設定
+    d_tok, _v = _validate(monkeypatch, model_d, tok, job_d, gold_d)
+    assert hist(d_tok)['n_changes'] == 3
+    e_tok, _v = _validate(monkeypatch, model_d, tok, job_d, gold_d, '李小華')                    # E：同一組設定再按一次
+    assert hist(e_tok)['n_changes'] == 3 and hist(e_tok)['n_validations'] == 5
+    e_id = bw._SCORES[e_tok]['_val_entry_id']
+    _t, job_g, gold_g, model_g = _direct_model(monkeypatch, q, tok=tok, stats=('mean', 'std', 'max'))  # G：另一個分頁、C 的設定
+    g_tok, _v = _validate(monkeypatch, model_g, tok, job_g, gold_g)
+    assert hist(g_tok)['n_changes'] == 4
+    saved = _finish(monkeypatch, model_d, e_tok, _screen(q, tok, job_d, gold_d))               # 用 E 的那次驗證保存
+    assert saved[0] == 'analysis', saved
+    val = archive.read_report(folder, saved[1])['validation']
+    assert val['n_changes'] == 4 and val['n_changes_at_validation'] == 3 and val['n_settings'] == 3
+    assert val['current']['id'] == e_id and val['current']['by'] == '李小華' and val['first_seen']['id'] == a_id
+    assert val['n_validations'] == 6 and [c['what'] for c in val['changes_after_validation']][0] == ['gold']
+    # 程式重開：記憶體裡的模型與驗證結果都不在了，紀錄在伺服器的磁碟上，接著數
+    monkeypatch.setattr(bw, '_SCORES', bw._Lru(4, bw.SCORE_MISSING))
+    monkeypatch.setattr(bw, '_MODEL_META', bw._Lru(20, bw.MODEL_MISSING))
+    monkeypatch.setattr(bw, '_MODELS', bw._Lru(20, bw.MODEL_MISSING, on_evict=lambda key: bw._MODEL_META.pop(key, None)))
+    _t, job_r, gold_r, model_r = _direct_model(monkeypatch, q, tok=tok)
+    r_tok, r_view = _validate(monkeypatch, model_r, tok, job_r, gold_r)
+    hr = hist(r_tok)
+    assert (hr['n_changes'], hr['n_settings'], hr['n_validations']) == (5, 3, 7)
+    text = _text(r_view)
+    # 期望值改變（修正回合 2 R2-4，V2 建議 2）：這句拿掉外層括號、改成分句（原本括號裡又有「（Gold）」「（驗證 R² …）」「（台灣
+    # 時間）」，套到兩三層）；意思不變
+    assert ('看過驗證成績後改設定：5 次、試過 3 組不同設定。這份資料在這台伺服器上共驗證 7 次，誰驗證的都算；改了：'
+            '第⑥關的合格基準（Gold）、第⑤關的統計量、第⑦關的指標；第一次看到的結論是「') in text, text
+    assert '，王小明。看過成績再回頭改' in text and bw.LOG_SCOPE_DEMO not in text
+    changes = next(s for s in _strings(r_view) if s.startswith('看過驗證成績後改設定：'))
+    assert _paren_depth(changes) <= 1, changes
+    # F：另一份資料版本（內容要不同：完全相同的檔與欄位設定，資料管理認得是同一個資料版本，次數接著數）
+    q_f = gold_ws('另一份資料', values=[_gold_value(d) + 0.5 for d in range(GOLD_DAYS)])
+    tok_f, job_f, gold_f, model_f = _direct_model(monkeypatch, q_f)
+    f_tok, f_view = _validate(monkeypatch, model_f, tok_f, job_f, gold_f)
+    assert hist(f_tok)['n_changes'] == 0 and '看過驗證成績後改設定：0 次（這份資料在這台伺服器上共驗證 1 次' in _text(f_view)
+    entries = st.read_validations(val_logs, bw._SCORES[r_tok]['log_key'])
+    assert len(entries) == 7 and all(e.get('by') for e in entries)                              # A 那一份仍是 7 筆
+    assert len(list(val_logs.glob('*.json'))) == 2 and (tmp_path / 'logs.lock').exists()
+    demo = bw.load_source('tep_tp', 'M0', 'Y')                                                  # 示範資料：名稱固定
+    dtok = bw.do_lab_cut(demo, bw.settings_defaults(demo), EMPTY, ['xmeas01'])
+    djob = next(bw._token)
+    bw._JOBS[djob] = {**bw.convert_cells(dtok, ['xmeas01'], ['mean'], 0), 'done': True, 'error': None}
+    dgold = bw.confirm_gold(dtok, [], {}, '示範', '王小明', bw.data_check(dtok, ['mean'])['reviewed'])
+    dmodel = bw.fit_from_job(djob, dtok, [], gold=dgold)
+    bw._MODEL_META[dmodel]['feature_select'] = {'selected': list(bw._MODELS[dmodel][1]), 'scores': None}
+    d_tok2, d_view = _validate(monkeypatch, dmodel, dtok, djob, dgold)
+    assert d_tok2 is not None and bw.LOG_SCOPE_DEMO in _text(d_view)
+    assert bw.LOG_SCOPE_DEMO not in _outside_details(d_view)                                     # 只在工程細節
+    keys = list(bw._SCORES)                                                                     # 紀錄寫不進去
+    monkeypatch.setattr(st, 'append_validation', lambda *a, **k: (_ for _ in ()).throw(LockBusy('忙')))
+    busy_tok, busy = _validate(monkeypatch, model_r, tok, job_r, gold_r)
+    assert busy_tok is None and _red(busy) and '驗證紀錄寫不進去' in _text(busy) and list(bw._SCORES) == keys
+    monkeypatch.setattr(bw, 'VAL_LOG_DIR', None)
+    unset_tok, unset = _validate(monkeypatch, model_r, tok, job_r, gold_r)
+    assert unset_tok is None and bw.VAL_LOG_UNSET_TEXT in _text(unset)
+
+
+def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopens(pred_root, monkeypatch, val_logs,
+                                                                                  tmp_path):
+    """T-W3b-13 WHY（設計 §4.2 第 2.0 列 AF3 更正「精靈第⑨關也能保存」、「照配方重算」列、§2.8 版本與身分）：配方漏記統計量、採用
+    的指標或分割點，之後審查就算出不同的批或特徵；同一組標籤再存一次版本 +1、存過的不覆蓋；同一次驗證連按兩下不多一版，換了保存人
+    才是新的一版（審查 A 建議 1）；簡易設定存的 v1 舊檔仍列得出來、標舊版（審查 A 必修 7 (c)）。既有測試沒有覆蓋（AF3 起精靈那一支
+    一律擋下）。"""
+    from frontend import batch_analysis as archive, batch_onboarding as quick
+    rc = importlib.import_module('health_index.batch_avm.recipe')
+    folder = tmp_path / 'batch_analyses'
+    qm, qs = quick.run_demo()
+    v1_id = archive.save_analysis(folder, qm, qs, '簡易設定那一份')                              # 資料夾裡先有一個 v1 檔
+    _to_folder(monkeypatch, folder)
+    q, _rec = _predictable_version(pred_root, 1)
+    tok, job, store, model = _modeled(monkeypatch, q)
+    vtok, shown = _validate(monkeypatch, model, tok, job, store)
+    assert vtok is not None, _text(shown)
+    res = bw._SCORES[vtok]
+    name, auto = callback('_bw_model_name')(vtok, 'L1', 'A', 'P-1', '', None)
+    assert name == auto and name.startswith('L1／A／P-1／純度／2025-01-02～'), name
+    assert callback('_bw_model_name')(vtok, 'L1', 'A', 'P-2', '我自己取的名字', auto) == (no_update, no_update)
+    values = _screen(q, tok, job, store)
+    saved = _finish(monkeypatch, model, vtok, values, title=name)
+    # 期望值改變（修正回合 F11、F12，V2 建議 5、6）：_batch_finish 多兩個輸出——存好時清掉歷史分析頁上一次的保存訊息（切過去時
+    # 不先顯示上一次的），頁尾上方的 bw-navmsg 也清掉
+    assert saved[0] == 'analysis' and saved[2:] == ('', '', '', ''), saved
+    rid = saved[1]
+    report = archive.read_report(folder, rid)
+    assert (report['schema_version'], report['kind'], report['version']) == (2, 'batch_model', 1)
+    assert {k: report['labels'][k] for k in ('line', 'product', 'part', 'item', 'name', 'created_by')} == dict(
+        line='L1', product='A', part='P-1', item='純度', name=name, created_by='王小明')
+    recipe = rc.recipe_from_dict(report['recipe'])
+    c = bw._CUT[tok]
+    split = _lb().time_split(c, gold=store['gold'])
+    m, cols, gx, _gy = bw._MODELS[model]
+    assert recipe.split == split and recipe.features['stats'] == ['mean', 'std'] and recipe.features['selected'] == cols
+    assert recipe.gold['ids'] == store['gold'] and recipe.model['cv_fold_mode'] == 'time_block'
+    assert recipe.model['alpha'] == m.config.cp_alpha and recipe.validation['n_changes'] == 0
+    again = rc.apply_recipe(bw.lab_source_for(q), recipe)                                     # 照配方重算
+    assert again['batch_ids'] == c['batch_ids']
+    where = {s: i for i, s in enumerate(again['batch_ids'])}
+    xs = again['xs'][recipe.features['selected']].to_numpy(dtype=float)
+    np.testing.assert_array_equal(xs[[where[s] for s in split['train_ids']]], gx)
+    restored = archive.load_analysis(folder, rid)
+    np.testing.assert_array_equal(xs[[where[s] for s in res['sample_ids']]], restored['results']['_xstar'])
+    rescored = bw.score_batches(restored['model'][0], restored['results']['_xstar'])
+    assert [b['yhat'] for b in rescored['batches']] == [b['yhat'] for b in report['results']['batches']]
+    assert _finish(monkeypatch, model, vtok, values, title=name)[1] == rid                    # 連按兩下：同一份
+    other = _finish(monkeypatch, model, vtok, _screen(q, tok, job, store, save_by='李小華'), title=name)
+    assert other[1] != rid and archive.read_report(folder, other[1])['version'] == 2         # 換了保存人：新的一版
+    p2 = _finish(monkeypatch, model, vtok, _screen(q, tok, job, store, part='P-2'), title=name)
+    assert p2[1] not in (rid, other[1]) and archive.read_report(folder, p2[1])['version'] == 1
+    vtok2, _shown2 = _validate(monkeypatch, model, tok, job, store)
+    v3 = _finish(monkeypatch, model, vtok2, values, title=name)
+    assert archive.read_report(folder, v3[1])['version'] == 3
+    options, value, message = callback('_batch_history')('analysis', v3[1], None)
+    labels = {o['value']: o['label'] for o in options}
+    assert value == v3[1] and ' · v3 · ' in labels[v3[1]] and message.startswith(f'已保存模型 v3：{name}。'), message
+    assert labels[v1_id].endswith(' · ' + archive.LEGACY_TAG)
+    view, error = callback('_batch_open')(v1_id)
+    assert error == '' and archive.LEGACY_NOTE in _text(view)
+    # 修正回合 F5（V1 S-2）＋F3（V2 必修 2）：從歷史分析打開存好的 v2 模型，要畫得出驗證結果；這一頁已經存好了，沒有「下一步」、
+    # 也沒有第⑨關，不能叫人去第⑨關保存
+    view3, error3 = callback('_batch_open')(v3[1])
+    text3, main3 = _text(view3), _outside_details(view3)
+    assert error3 == '' and '（v3）' in text3 and '結論：' in main3 and '看過驗證成績後改設定' in main3, text3
+    assert not [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE') if w in main3], main3
+    assert '下一步' not in text3 and '第⑨關' not in text3, text3
+
+
+def _rr(rmse, r2, n):
+    return {'rmse': float(rmse), 'r2': r2, 'n': n}
+
+
+def _entry(i, fp, *, status='skill', r2=0.9, by='王小明'):
+    return {'id': f'{i:032x}', 'at': f'2025-03-{i + 1:02d}T00:00:00+00:00', 'by': by, 'fingerprint': fp,
+            'parts': {'split': 's', 'gold': [fp], 'stats': ['mean'], 'features': ['P01__mean']}, 'status': status,
+            'n_valid': 6, 'min_r2': 0.5, 'model': _rr(0.3, r2, 6), 'last_value': _rr(1.0, -0.4, 6),
+            'mean': _rr(1.5, -2.0, 6)}
+
+
+def _hand_res(n=6, *, status='skill', show=True, do_g2=True, few=False, residual=None, x_out=None, invalid=(),
+              reduced=False, band=True, unused=0, entries=None, current=None):
+    """手組的第⑧關驗證結果（validate_lab_model 的鍵；W3b §3.6 的表）＋假的 _MODELS 項目（給偏離排行的建模用的批）。"""
+    ids = [f'純度@2025-03-{i + 1:02d}T20:00:00+00:00#0' for i in range(n)]
+    local = [f'2025-03-{i + 2:02d} 04:00' for i in range(n)]
+    y = [50.0 + i for i in range(n)]
+    x_out = list(x_out or [False] * n)
+    lev_bad, spe_bad = 'leverage' in invalid, 'spe' in invalid
+    batches = [{'yhat': yi + 0.2, 'band_lo': yi - 1.0 if band else None, 'band_hi': yi + 1.0 if band else None,
+                't2': 9.0 if xo else 1.0, 'spe': 0.5, 'gsi': 0.8, 't2_over': bool(xo), 'spe_over': False,
+                'anomaly': bool(xo), 'yhat_reliable': not xo, 'rbc_top': None, 'leverage': 0.1, 'yhat_in_range': True,
+                'g3_ad_alarm': False, 'g3_ad_top': None, 'g3_ad_reason': '域內'} for yi, xo in zip(y, x_out)]
+    flags = [{'t2': bool(xo), 'spe': False, 'leverage': False, 'any': bool(xo), 'spe_valid': not spe_bad,
+              'lev_valid': not lev_bad} for xo in x_out]
+    lev_limit = 1.25 if lev_bad else 0.3
+    verdict = {'status': status, 'show_prediction': show, 'do_g2': do_g2, 'beats_last': show, 'beats_mean': do_g2,
+               'few': few, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10, 'valid_few': 20, 'n_valid': n}
+    if residual is None:
+        residual = ({'alarm': False, 'n_measured': n, 'n_off_domain': 0, 'null_kind': 'cv_oof'} if do_g2
+                    else {'skipped': 'not_mean'})
+    m = sum(x_out)
+    g1 = {'alarm': False, 'n_measured': n, 'n_flagged': 0}
+    res = {'kind': 'lab_validation', 'sample_ids': ids, 'sample_local': local, 'y': y, 'x_out': x_out,
+           'y_out': [False] * n, 'flags': flags, 'batches': batches,
+           'summary': {'t2_lim': 5.0, 'spe_lim': 1e-30 if spe_bad else 2.0, 'reduced': reduced,
+                       'applicability': {'lev_limit': lev_limit, 'leverage_informative': not lev_bad}},
+           'holdout': {'model': _rr(0.3, 0.9, n), 'last_value': _rr(1.0, -0.4, n), 'mean': _rr(1.5, -2.0, n),
+                       'n_train': 40, 'n_valid': n, 'verdict': verdict},
+           'coverage': {'available': band, 'k': n - 1 if band else None, 'n': n, 'frac': (n - 1) / n if band else None,
+                        'mean_width': 2.0 if band else None, 'width_over_sd': 1.5 if band else None,
+                        'reason': None if band else 'few'},
+           'g1': g1, 'y_monitor': {'residual': residual, 'g1': g1}, 'holdout_ids': ids,
+           'valid_flagged': {'n': m, 'n_valid': n, 'frac': m / n, 'ids': [s for s, xo in zip(ids, x_out) if xo],
+                             'local': [t for t, xo in zip(local, x_out) if xo], 'warn': m / n > 0.2, 'warn_frac': 0.2,
+                             'counted': [k for k in ('t2', 'spe', 'leverage') if k not in invalid],
+                             'invalid': list(invalid), 'raw': {'t2': m, 'spe': 0, 'leverage': 0},
+                             'leverage_informative': not lev_bad, 'lev_limit': lev_limit},
+           'manual_excluded': {'box': [], 'gold': ['x'], 'n': 1, 'side': n + 1, 'frac': 1 / (n + 1)},
+           'unused_after_modeling': {'m': unused, 'end_local': '2025-03-10 00:00' if unused else None},
+           'interleaved': {'available': True, 'folds': 5, 'time_r2': 0.8, 'interleaved_r2': 0.85, 'gap_warn': False},
+           'skipped_nonfinite': [], 'skipped_local': [], 'valid_only_all': False, 'fingerprint': 'f' * 64,
+           'fingerprint_parts': {'split': 's', 'gold': ids, 'stats': ['mean'], 'features': ['P01__mean', 'P02__mean']},
+           'log_key': ['ws-' + 'a' * 32 + '-m1', 'L1', '純度'], 'validated_at': '2025-03-20T00:00:00+00:00',
+           'unit': '%', 'clock': '（當地時間）', 'tz': TZ, 'item': '純度', 'machine': 'L1', 'title': '手組',
+           'train_span_local': ['2025-01-02', '2025-02-20'], 'n_train': 40,
+           'model_info': {'mapping_kind': 'gpr', 'cv_fold_mode': 'time_block', 'cv_folds': 5 if band else None,
+                          'reduced': reduced, 'n_features': 2, 'alpha': 0.1}}
+    mt = next(bw._token)
+    gx = np.array([[10.0 + 0.1 * i, 20.0 + 0.2 * (i % 3)] for i in range(40)])
+    bw._MODELS[mt] = (None, ['P01__mean', 'P02__mean'], gx, np.arange(40.0))
+    res.update(_model_tok=mt, _xstar=np.array([[10.0 + 3.0 * xo, 20.2] for xo in x_out]),
+               _recipe={'features': {'descriptions': {}}}, rbc_clear=[False] * n)  # 修正回合 F2：預設都沒有明確的第一名
+    entries = entries or [_entry(0, 'f' * 64, status=status)]
+    current = current or entries[-1]['id']
+    res['_val_entry_id'] = current
+    res['_history'] = bw.validation_history(entries, current)
+    return res
+
+
+def test_step9_views_hide_what_the_validation_did_not_earn():
+    """T-W3b-14 WHY（設計 §2.8、§2.9「收起與降級」；審查 B 必修 2、S16、建議、複核）：沒有證明能預測還顯示預測值、沒贏全期平均還做
+    關係檢查、沒評到幾批還給綠燈，現場會被誤導；正常批少量被標出用紅色會讓人以為出事；技術詞要收進工程細節；印出的 R² 和「≥／<」
+    要在同一側；化驗值前後相關時白化少判的批被說成「離建模資料」，會和卡 3 互相矛盾；主成分全保留時 T² 已經看得到指標之間的關係，
+    卡上寫「這項檢查無效」等於把核心能力講反。既有 test_step7_views_pick_each_sentence_from_the_numbers 只測第⑦關。"""
+    def card(res, k):
+        return _cards(bw.lab_result_cards(res, bw.validation_record(res, res['_history'])))[k]
+    hidden = _hand_res(status='none', show=False, do_g2=False)                                      # (a)
+    assert '沒有預測力' in _text(card(hidden, 0)) and '預測值收起，這一半不看' in _text(card(hidden, 2))
+    assert len(bw.lab_validation_figure(hidden).data) == 1
+    shown = _hand_res()                                                                            # (b)
+    names = {t.name for t in bw.lab_validation_figure(shown).data}
+    assert '預測值' in names and '可信範圍' in names
+    c2 = card(hidden, 1)                                                                           # (c)
+    assert '不做' in _text(c2) and '可判斷 0／6 批' in _text(c2)
+    cases = [({'alarm': False, 'n_measured': 0, 'n_off_domain': 6}, '資料不足', 'unknown', ['6 批的製程指標和建模資料差太多'],
+              []),                                                                                 # (d)
+             ({'alarm': False, 'n_measured': 3, 'n_off_domain': 0}, '資料不足', 'unknown', [], []),
+             ({'alarm': True, 'n_measured': 3, 'n_off_domain': 0}, '資料不足', 'warning', ['已有偏移跡象'], []),
+             ({'alarm': False, 'n_measured': 6, 'n_off_domain': 0}, '未觸發', 'healthy', ['可判斷 6／6 批'],
+              ['其餘', '差太多', '前後相關'])]
+    for residual, label, tone, have, lack in cases:
+        k = card(_hand_res(residual={**residual, 'null_kind': 'cv_oof'}), 1)
+        text = _text(k)
+        assert label in text and k.className.split()[-1] == tone, (residual, text, k.className)
+        assert all(w in text for w in have) and not any(w in text for w in lack), (residual, text)
+        assert '離建模資料太遠' not in text and (tone != 'healthy' or residual['n_measured'] >= 5)
+        small = _text(next(c for c in _walk(k) if type(c).__name__ == 'Small'))
+        assert label not in small, (label, small)    # 修正回合 F14（V2 建議 8）：小字不再重寫一次大字的狀態
+    assert '不做' not in _text(next(c for c in _walk(c2) if type(c).__name__ == 'Small'))
+    # 修正回合 F3（V2 必修 2、建議 3）：「需確認」那句不叫人去第⑨關（第⑨關沒有逐批的殘差），改寫第一次告警在哪一批、化驗值比預測值
+    # 偏高還是偏低。殘差監控收的是驗證用的批（同順序；離域的批是空值、留著位置），白化不位移，first_alarm_idx 就是第幾批
+    up = card(_hand_res(residual={'alarm': True, 'n_measured': 6, 'n_off_domain': 0, 'first_alarm_idx': 2,
+                                  'direction': 'up', 'null_kind': 'cv_oof'}), 1)
+    assert '第一次告警在 2025-03-04 04:00 那批（化驗值比預測值偏高）' in _text(up) and '第⑨關' not in _text(up), _text(up)
+    down = _hand_res(residual={'alarm': True, 'n_measured': 6, 'n_off_domain': 0, 'first_alarm_idx': 0,
+                               'direction': 'down', 'null_kind': 'cv_oof'})
+    assert '第一次告警在 2025-03-02 04:00 那批（化驗值比預測值偏低）' in bw.g2_status(down)['text']
+    plain = bw.g2_status(_hand_res(residual={'alarm': True, 'n_measured': 6, 'n_off_domain': 0, 'null_kind': 'cv_oof'}))
+    assert plain['label'] == '需確認' and '第一次告警' not in plain['text'] and '第⑨關' not in plain['text']
+    # 修正回合 F4（V1 S-1，主代理擇定 (a)）：主成分全保留、SPE 的控制限是 0 時，殘差監控照它自己的域閘跳過「只有 SPE 超限」的批，
+    # 卡 3 不算那一項；卡 2 要說這批是因為一項目前無效的檢查被跳過，不能說「製程指標和建模資料差太多」，兩卡的批數才兜得起來
+    inv = _hand_res(invalid=('spe',), residual={'alarm': False, 'n_measured': 5, 'n_off_domain': 1, 'null_kind': 'cv_oof'})
+    inv['batches'][2].update(spe_over=True, anomaly=True)
+    k2, s2 = _text(card(inv, 1)), bw.g2_status(inv)
+    assert '1 批只因一項目前無效的檢查被跳過，沒有判斷' in k2 and '製程指標和建模資料差太多' not in k2, k2
+    assert 'SPE' not in k2 and 'T²' not in k2 and '可判斷 5／6 批' in k2
+    assert s2['a'] + s2['off'] + s2['off_invalid'] + s2['other'] == s2['n'] == 6 and s2['off'] == 0
+    assert '製程指標都在建模範圍內' in _text(card(inv, 2))                                      # 卡 3：0 批被標出
+    # 修正回合 2 R2-2（V1 S-1：變異 N1）：SPE 的控制限大於 0（這項檢查有效）時，只有 SPE 超限、被殘差監控跳過的批，是製程指標真的
+    # 和建模資料差太多，不是「只因一項目前無效的檢查」；拿掉 limit_is_zero 的判斷時兩種會混在一起
+    real = _hand_res(residual={'alarm': False, 'n_measured': 5, 'n_off_domain': 1, 'null_kind': 'cv_oof'})
+    real['batches'][2].update(spe_over=True, anomaly=True)
+    k2r, s2r = _text(card(real, 1)), bw.g2_status(real)
+    assert not bw.limit_is_zero(real['summary']['spe_lim'])                                    # 前提：SPE 那項有效
+    assert '1 批的製程指標和建模資料差太多，殘差不可信' in k2r and '只因一項目前無效的檢查' not in k2r, k2r
+    assert (s2r['off'], s2r['off_invalid']) == (1, 0)
+    long = _hand_res(27, residual={'alarm': False, 'n_measured': 26, 'n_off_domain': 0, 'null_kind': 'cv_oof'})
+    text = _text(card(long, 1))
+    assert '1 批因為前後相關的修正要用到前一批，沒有判斷' in text and '製程指標和建模資料差太多' not in text
+    assert '離建模資料太遠' not in text
+    assert card(_hand_res(), 2).className.split()[-1] == 'healthy'                                 # (e)
+    one = card(_hand_res(x_out=[True] + [False] * 5), 2)
+    assert one.className.split()[-1] == 'warning'
+    two = card(_hand_res(x_out=[True, True] + [False] * 4), 2)
+    assert two.className.split()[-1] == 'alarm' and '超過 20%（暫定）' in _text(two)
+    lev = _hand_res(invalid=('leverage',))                                                         # (f)
+    c3 = card(lev, 2)
+    assert '有效的檢查都在建模範圍內' in _text(c3) and c3.className.split()[-1] != 'healthy'
+    assert '「離建模資料太遠」這項檢查無效，不算進批數' in _text(c3)
+    lev_view = _text(bw.lab_result_cards(lev, bw.validation_record(lev, lev['_history'])))
+    # 期望值改變（修正回合 F14，V2 建議 8）：工程細節不再括號套括號，原因改成分句；意思不變
+    assert 'leverage（離建模資料太遠）這項檢查目前無效，不算進批數：界限 1.25 大於 1，指標數接近或超過建模用的批數。' in lev_view
+    spe = _hand_res(invalid=('spe',))
+    c3s = card(spe, 2)
+    assert '製程指標都在建模範圍內' in _text(c3s) and c3s.className.split()[-1] == 'healthy'
+    assert '指標之間的關係' not in _text(c3s) and '無效' not in _text(c3s)
+    spe_view = bw.lab_result_cards(spe, bw.validation_record(spe, spe['_history']))
+    assert '已含在 T² 那一項' in _text(spe_view)
+    vf_all = {**spe['valid_flagged'], 'lev_limit': 1.25}                # 修正回合 F14：括號不套括號
+    flag_tech = bw.FLAG_TECH.format(checks='、'.join(bw.CHECK_NAMES.values()), times='—')
+    for line in (bw._invalid_line('spe', vf_all), bw._invalid_line('leverage', vf_all), flag_tech):
+        assert _paren_depth(line) <= 1, line
+    spe_tech = [s for s in _strings(bw.lab_batch_detail(spe, 0)) if s.startswith(('SPE ', 'leverage '))]
+    assert len(spe_tech) == 2 and all(_paren_depth(s) <= 1 for s in spe_tech), spe_tech
+    for res in (shown, hidden, lev, spe):
+        main = _outside_details(bw.lab_result_cards(res, bw.validation_record(res, res['_history'])))
+        main += _outside_details(bw.lab_batch_detail(res, 0))
+        assert not [w for w in ('GSI', 'leverage', 'Ŷ', 'CP-band', 'T²', 'SPE') if w in main], main
+    detail = bw.lab_batch_detail(hidden, 0)
+    # 期望值改變（修正回合 F14，V2 建議 8）：「不顯示（兩個最簡單的猜法都沒有明顯贏過（贏＝…））」括號套括號，理由改用破折號接
+    pred = next(s for s in _strings(detail) if s.startswith('不顯示'))
+    assert pred == '不顯示——兩個最簡單的猜法都沒有明顯贏過（贏＝誤差至少小 10%，暫定）' and _paren_depth(pred) == 1, pred
+    assert '沒有證明能預測，只供核對' in _text(detail)
+    assert 'P01 的平均' in _text(detail) and '幾個標準差' in _text(detail)
+    flagged = _hand_res(x_out=[False, True] + [False] * 4)                                         # (g)
+    stok = next(bw._token)
+    bw._SCORES[stok] = flagged
+    options, first = callback('_inspection_choices')(stok)
+    assert options[0]['label'] == '2025-03-02 04:00｜化驗值 50' and first == 1
+    assert '需要確認' in options[1]['label'] and '需要確認' not in options[0]['label']
+    old = bw.result_summary(dict(batches=[dict(anomaly=False, g3_ad_alarm=False, gsi=.9)],        # (h) Q1 (a)
+                                 summary=dict(cv_available=False),
+                                 y_monitor={'g1': {'alarm': True, 'n_measured': 5}, 'residual': None}))
+    grid = next(c for c in _walk(old) if getattr(c, 'className', None) == 'pg-channel-grid')
+    tech = next(c for c in _walk(old) if type(c).__name__ == 'Details')
+    assert 'G1' not in _text(grid) and '未校準' in _text(tech) and '化驗值本身有沒有偏' in _text(tech)
+    vt = bw.verdict_title                                                                          # (i)
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.4996}, 'min_r2': 0.5}).endswith('（驗證 R² 0.49，< 0.5）')
+    assert vt({'status': 'skill', 'model': {'r2': 0.5}, 'min_r2': 0.5}).endswith('（驗證 R² 0.50，≥ 0.5）')
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.55}, 'min_r2': 0.6}).endswith('< 0.6）')
+    assert vt({'status': 'below_last', 'model': {'r2': 0.2}, 'min_r2': 0.5}) == '預測沒有明顯贏過上一批化驗值'
+    fps = ['1' * 64, '2' * 64, '3' * 64, '4' * 64, '5' * 64]                                       # (j)
+    entries = [_entry(i, fp, status='below_mean', r2=0.2) for i, fp in enumerate(fps)]
+    hist = _hand_res(status='below_mean', show=False, do_g2=False, few=True, unused=3, reduced=True, entries=entries,
+                     current=entries[3]['id'])
+    text = _text(bw.validation_view(hist, bw.validation_record(hist, hist['_history'])))
+    assert '比上一批化驗值好，但沒有明顯贏過全期平均' in text and '批數少，結論只能當參考' in text and '通常是負的' in text
+    assert bw.COVER_HIDDEN in text and '1.5 倍' in text and '占驗證期' in text
+    assert '之後還有 3 筆例行化驗沒有用' in text and '這個模型驗證當下是 3 次；到保存時共 4 次' in text
+    assert '試過 5 組不同設定' in text and 'SPE 只在保留下來的方向上算' in text
+    # 修正回合 2 R2-4：「看過驗證成績後改設定」這句（接在後面的「驗證當下是 3 次…」也在同一句裡）全形括號最多一層
+    changes = next(s for s in _strings(bw.validation_view(hist, bw.validation_record(hist, hist['_history'])))
+                   if s.startswith('看過驗證成績後改設定：'))
+    assert '這個模型驗證當下是 3 次' in changes and _paren_depth(changes) <= 1, changes
+    # 修正回合 F3（V2 必修 2）：歷史分析打開存好的模型時（saved=True）這一頁沒有「下一步」也沒有第⑨關：不印 NEXT_TEXT，「先看是
+    # 哪幾批」也不指第⑨關；第⑧關（saved=False）照舊
+    warn = _hand_res(x_out=[True, True] + [False] * 4)
+    rec_w = bw.validation_record(warn, warn['_history'])
+    live, kept = _text(bw.validation_view(warn, rec_w)), _text(bw.validation_view(warn, rec_w, saved=True))
+    assert bw.NEXT_TEXT in live and '先看是哪幾批（第⑨關）' in live
+    assert '下一步' not in kept and '第⑨關' not in kept and '正常的驗證批也常被標出' in kept, kept
+
+
+def _strings(node) -> list:
+    """畫面上每一段字（每個元件自己的字；摺起來的也算）。"""
+    return [c.children for c in _walk(node) if isinstance(getattr(c, 'children', None), str)]
+
+
+def _paren_depth(text: str) -> int:
+    """全形括號最多套幾層（修正回合 F14：括號不套括號）。"""
+    depth = best = 0
+    for ch in text:
+        if ch == '（':
+            depth += 1
+            best = max(best, depth)
+        elif ch == '）':
+            depth -= 1
+    return best
+
+
+def test_step8_counts_only_valid_process_checks_not_g1_or_prediction_range(gold_ws, monkeypatch, val_logs):
+    """T-W3b-15 WHY（審查 B 必修 1；設計 §2.9 第 6 點「無效時寫無效」）：「正常的驗證批被標出」把程式自己判定無效的檢查、未校準
+    的 G1、預測值超出範圍也算進去時，現場規模下正常批 99%～100% 被標，分析師會去找不存在的製程問題。既有測試沒有覆蓋。"""
+    pf = bw.process_flags
+    base = {'t2_over': False, 'spe_over': False, 'leverage': 0.1, 'yhat_in_range': True, 'g3_ad_alarm': False}
+    good = {'spe_lim': 3.0, 'applicability': {'lev_limit': 1.5, 'leverage_informative': True}}
+    bad_lev = {'spe_lim': 3.0, 'applicability': {'lev_limit': 1.5, 'leverage_informative': False}}
+    assert pf({**base, 'leverage': 1.6}, bad_lev)['any'] is False                                # (a)
+    assert pf({**base, 'leverage': 1.6}, good)['any'] is True and pf({**base, 'leverage': 1.6}, good)['leverage'] is True
+    zero = pf({**base, 'spe_over': True}, {**good, 'spe_lim': 1e-29})
+    assert zero['spe'] is False and zero['spe_valid'] is False and zero['any'] is False
+    assert pf({**base, 'spe_over': True}, good)['spe'] is True
+    assert pf({**base, 't2_over': True}, bad_lev)['any'] is True
+    assert pf({**base, 'yhat_in_range': False, 'g3_ad_alarm': True}, good)['any'] is False
+    q = gold_ws('只算有效的檢查')                                                                 # (b)
+    tok, job, store, model = _direct_model(monkeypatch, q)
+    real = bw.score_batches
+
+    def fixed(m, X):
+        out = real(m, X)
+        for i, b in enumerate(out['batches']):
+            b.update(t2_over=i % 4 == 0, spe_over=False, anomaly=i % 4 == 0, leverage=1.6 if i % 4 == 1 else 0.1,
+                     yhat_in_range=i % 4 != 2, g3_ad_alarm=i % 4 == 2, g3_ad_top='P01' if i % 4 == 2 else None,
+                     rbc_top=None, band_lo=None, band_hi=None, yhat=0.0)
+        out['summary'] = {**out['summary'], 'spe_lim': 1.0,
+                          'applicability': {**(out['summary']['applicability'] or {}), 'lev_limit': 1.5,
+                                            'leverage_informative': False}}
+        return out
+
+    class _AllG1:
+        def __init__(self, *a, **k):
+            pass
+
+        def fit(self, y):
+            return self
+
+        def score(self, y):
+            n = len(y)
+            return {'points': [{'g1_alarm': True} for _ in range(n)], 'channel': 'G1',
+                    'summary': {'alarm': True, 'n_measured': n, 'first_alarm_idx': 0, 'onset_idx': 0, 'direction': 'up',
+                                'note': ''}}
+    monkeypatch.setattr(bw, 'score_batches', fixed)
+    monkeypatch.setattr(bw, 'YHistoryMonitor', _AllG1)
+    _vtok, res = bw.validate_lab_model(model, tok, job, store, by='王小明')
+    n = len(res['sample_ids'])
+    want = [i % 4 == 0 for i in range(n)]
+    vf = res['valid_flagged']
+    assert n >= 8 and res['x_out'] == want and vf['n'] == sum(want)
+    assert vf['invalid'] == ['leverage'] and vf['counted'] == ['t2', 'spe']
+    assert vf['raw']['leverage'] == sum(i % 4 == 1 for i in range(n)) and vf['raw']['t2'] == sum(want)
+    assert res['g1']['n_flagged'] == n                                                           # G1 照算，只是不算進批數
+
+
+def test_save_failures_say_what_happened_and_what_to_do(gold_ws, monkeypatch, val_logs, tmp_path):
+    """T-W3b-17 WHY（審查 A 建議 11、必修 3、第 2.1 版複核）：「有人在存」「剛好讀不到」「紀錄不見了」要做的事不同，訊息要分開說；
+    一直讀不到的檔要附檔名，工程師才找得到；簡易設定改在資料夾鎖裡寫之後多了「等鎖」這條路（W3b §9 例外第 3 項），訊息不能變成
+    「。。」。既有測試沒有覆蓋。"""
+    st = _store()
+    from frontend import batch_analysis as archive, batch_onboarding as quick
+    from health_index.deploy.filelock import LockBusy
+    folder = tmp_path / 'batch_analyses'
+    _to_folder(monkeypatch, folder)
+    q = gold_ws('保存失敗')
+    tok, job, store, model = _direct_model(monkeypatch, q)
+    vtok, _shown = _validate(monkeypatch, model, tok, job, store)
+    values = _screen(q, tok, job, store)
+    snap = quick.advanced_snapshot(values)
+    real_save = st.save_model
+    monkeypatch.setattr(st, 'save_model', lambda *a, **k: (_ for _ in ()).throw(LockBusy('忙')))         # (a)
+    with pytest.raises(ValueError) as e:
+        archive.save_lab_model(folder, model, vtok, snap, title='', log_dir=bw.VAL_LOG_DIR)
+    assert str(e.value) == archive.SAVE_BUSY_TEXT
+    busy = _finish(monkeypatch, model, vtok, values)
+    assert busy[3] == '保存未完成：另一個人正在保存或驗證，請稍後再按一次保存。結果仍保留在此頁，可修正後重試。'
+    # 修正回合 F12（V2 建議 6）：頁尾是固定的，捲到下面按「保存模型」時看不到上方的紅字，像按了沒反應；同一句也寫進頁尾上方的
+    # bw-navmsg（不出現「。。」）；歷史分析頁的保存訊息不動
+    assert busy[5] == busy[3] and busy[4] is no_update and busy[:3] == (no_update,) * 3
+    monkeypatch.setattr(st, 'save_model', lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, '拒絕存取', 'x.zip')))
+    failed = _finish(monkeypatch, model, vtok, values)                                                    # (b)
+    msg = failed[3]
+    assert '剛好讀不到已存的檔案（x.zip）' in msg and '請再按一次保存' in msg and '。。' not in msg, msg
+    assert failed[5] == msg
+    monkeypatch.setattr(st, 'save_model', real_save)
+    for p in val_logs.glob('*.json'):                                                                     # (c)
+        p.unlink()
+    with pytest.raises(ValueError) as e:
+        archive.save_lab_model(folder, model, vtok, snap, title='', log_dir=bw.VAL_LOG_DIR)
+    assert str(e.value) == archive.VAL_LOG_STALE_TEXT
+    assert archive.VAL_LOG_STALE_TEXT.rstrip('。') in _finish(monkeypatch, model, vtok, values)[3]
+    assert not folder.exists() or not list(folder.glob('*.zip'))
+    qm, qs = quick.run_demo()                                                                             # (d)
+    monkeypatch.setattr(archive, 'file_lock', lambda *a, **k: (_ for _ in ()).throw(LockBusy('忙')))
+    monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bq-save'))
+    result = dict(model=qm, score=qs, settings=['tep_fleet', 'A', 20], demo=True, confirmed=[], note='')
+    out = callback('_batch_finish')(1, 0, result, '簡易', 'tep_fleet', 'A', 20, [], '', 1, None, None, '',
+                                    *[None] * len(quick._ADVANCED_STATES))
+    assert out[2] == ('保存未完成：另一個人正在保存或驗證，請稍後再按一次保存。結果仍保留在此頁，可修正後重試。'), out[2]
+    assert out[4] is no_update and out[5] is no_update   # 修正回合 F11、F12 只改精靈那一支；簡易設定照舊（W3b §9）
+
+
+def test_validation_and_saving_hold_one_lock_at_a_time_and_a_double_click_saves_once(gold_ws, monkeypatch, val_logs,
+                                                                                     tmp_path):
+    """修正回合 F9（V1 S-6；W3b §9 第 14 點、§4.6、§1.3 第 16 點）WHY：驗證紀錄的鎖和模型資料夾的鎖巢狀時，一個人在驗證、另一個人在
+    保存，兩邊各拿一把等另一把，就會互等到逾時；紀錄不在鎖裡讀，Windows 上碰到別人正在換名的檔會讀到一半；「存過沒有」不在鎖裡
+    查，連按兩下或兩個分頁同時按會多存一版。現在的程式是對的，這條把三件事從慣例變成測試（V1 的變異 V01、V13、V14 都存活）。"""
+    import threading
+    import time
+    from contextlib import contextmanager
+    st = _store()
+    from frontend import batch_analysis as archive, batch_onboarding as quick
+    folder = tmp_path / 'batch_analyses'
+    q = gold_ws('鎖')
+    tok, job, store, model = _direct_model(monkeypatch, q)
+    real_lock = st.file_lock                       # store 與 batch_analysis 各自 import 了同一個 file_lock
+    held: dict = {}
+    seen: list = []
+
+    @contextmanager
+    def recording(path, *a, **k):
+        mine = held.setdefault(threading.get_ident(), [])
+        seen.append((str(path), frozenset(mine) | {str(path)}))   # 同一把鎖重入（可重入）不算兩把
+        mine.append(str(path))
+        try:
+            with real_lock(path, *a, **k):
+                yield
+        finally:
+            mine.remove(str(path))
+    monkeypatch.setattr(st, 'file_lock', recording)
+    monkeypatch.setattr(archive, 'file_lock', recording)
+    vtok, shown = _validate(monkeypatch, model, tok, job, store)
+    assert vtok is not None, _text(shown)
+    logs_lock = str(val_logs)
+    assert any(p == logs_lock for p, _b in seen)                                # 驗證：寫紀錄在紀錄的鎖裡
+    seen.clear()
+    snap = quick.advanced_snapshot(_screen(q, tok, job, store))
+    first = archive.save_lab_model(folder, model, vtok, snap, title='', log_dir=bw.VAL_LOG_DIR)
+    assert any(p == logs_lock for p, _b in seen)                                # 保存：讀紀錄也在紀錄的鎖裡（V13）
+    assert any(p == str(folder) for p, _b in seen)
+    assert all(len(both) == 1 for _p, both in seen), seen                       # 同一執行緒同時只拿一把（V01）
+    real_save = st.save_model
+
+    def slow_save(*a, **k):                        # 第一個人還在寫檔時，第二個人已經按下去
+        time.sleep(0.3)
+        return real_save(*a, **k)
+    monkeypatch.setattr(st, 'save_model', slow_save)
+    before = set(folder.glob('*.zip'))
+    gate, ids = threading.Barrier(2), []
+    again = {**snap, 'part': 'P-9'}                # 同一個驗證結果、同一組名稱與保存人，換一個還沒存過的料號別
+
+    def worker():
+        gate.wait()
+        ids.append(archive.save_lab_model(folder, model, vtok, again, title='', log_dir=bw.VAL_LOG_DIR))
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert len(ids) == 2 and ids[0] == ids[1] != first                          # 連按兩下：同一份（V14）
+    assert len(set(folder.glob('*.zip')) - before) == 1
+    assert all(len(both) == 1 for _p, both in seen), seen
+
+
+def test_batch_detail_names_only_the_parameter_behind_a_check_that_really_tripped():
+    """T-W3b-19 WHY（審查 B 必修 7、建議、複核；mapping.py「指錯參數比不指更糟」）：「哪個參數把這一批推出建模範圍」指到不相干的
+    參數比不指更糟：預測值超出範圍時也會給 leverage 貢獻最大的參數、只有 T² 超限時沒降維也會給 SPE 的重建貢獻（實際的
+    score_batches 就是這樣），兩個都不是那一批被標出的原因。每個指標都只偏一點時，正是單一參數看不到的隱性偏移（本專案要抓的），
+    要寫出來。既有測試沒有覆蓋。"""
+    res = _hand_res(5, x_out=[True, True, True, False, False])
+    b, f = res['batches'], res['flags']
+    b[0].update(t2_over=True, anomaly=True, g3_ad_top='P02', rbc_top='P04__mean')                      # (A) 只有 T² 超限
+    f[0].update(t2=True, spe=False, leverage=False, any=True)
+    b[1].update(t2_over=False, anomaly=False, g3_ad_top='P01', leverage=0.9)                           # (B) leverage 超限
+    f[1].update(t2=False, spe=False, leverage=True, any=True)
+    b[2].update(t2_over=False, spe_over=True, anomaly=True, rbc_top='P03__mean')                       # (C) SPE 超限
+    f[2].update(t2=False, spe=True, leverage=False, any=True)
+    res['rbc_clear'][2] = True                                                       # 修正回合 F2：第一名明確
+    # 期望值改變（修正回合 F15，V2 建議 9）：只有 T² 超限、偏離表裡一個指標明顯主導時，「多個指標一起偏」講錯了
+    assert bw.push_param(res, 0) == bw.PUSH_MULTI == '—（對不到單一參數，看下表）'
+    assert bw.push_param(res, 1) == 'P01'
+    assert bw.push_param(res, 2) == 'P03 的平均'
+    tie = {**res, 'rbc_clear': [False] * 5}                                          # (C') 修正回合 F2：第一名不明確
+    assert bw.push_param(tie, 2) == bw.PUSH_MULTI
+    reduced = {**res, 'summary': {**res['summary'], 'reduced': True}}
+    assert bw.push_param(reduced, 2) == bw.PUSH_MULTI                                                  # (D) 降維後的 SPE
+    assert bw.push_param(res, 4) == '—'                                                                # (E) 沒被標出
+    assert '指標之間的關係變了' in _text(bw.lab_batch_detail(res, 0))
+
+
+def test_relation_check_names_a_parameter_only_when_one_indicator_clearly_leads():
+    """修正回合 F2（V2 必修 1；W3b §1.3 第 25 點、mapping.py「指錯參數比不指更糟」）WHY：殘差空間只剩 1 維時（C̃＝uuᵀ），每個
+    指標的 SPE 重建貢獻（RBC）都等於 (uᵀx)²，數學上完全相等，rbc_top 是浮點雜訊挑的，換個欄位順序就換人；下面 1 維的例子裡，
+    相對差甚至有 4e-9（載重幾乎是 0 的指標，分母 C̃_jj 很小，誤差被放大），單靠「相對差 ≤ 1e-9」擋不住，所以 1 維一律不寫。
+    殘差空間 2 維以上、真的有一個指標帶頭時要照寫，不能修成永遠不寫。既有 T-W3b-19 是手組的結果，沒有用到真的模型。"""
+    from health_index.batch_avm.mapping import fit_batch_model, score_batches
+    rng = np.random.default_rng(0)
+    n = 96
+    z = rng.normal(size=(n, 3))
+    X = np.repeat(z, 3, axis=1) + 0.05 * rng.normal(size=(n, 9))                # 3 組、每組 3 個幾乎一起變的指標
+    cols = [f'P{k + 1:02d}__mean' for k in range(9)]
+    m = fit_batch_model(X, z @ np.array([1.0, 0.5, -0.5]) + 0.1 * rng.normal(size=n), columns=cols,
+                        cv_fold_mode='time_block')
+    assert not m.reduced_ and len(m.kept_idx_) - m.mspc_.k_ >= 2                 # 前提：殘差空間至少 2 維
+    x = np.repeat(rng.normal(size=(1, 3)), 3, axis=1)
+    x[0, 1] += 1.0                                                               # 只動 P02：和同組的 P01、P03 不再一起變
+    out = score_batches(m, x)
+    b = out['batches'][0]
+    assert b['spe_over'] and not bw.limit_is_zero(out['summary']['spe_lim']) and b['rbc_top'] == 'P02__mean'  # 前提
+    flag = {'t2': False, 'spe': True, 'leverage': False, 'any': True, 'spe_valid': True, 'lev_valid': True}
+    res = {'flags': [flag], 'batches': [b], 'summary': out['summary'], 'rbc_clear': bw.rbc_clear(m, x),
+           '_recipe': {'features': {'descriptions': {}}}}
+    assert res['rbc_clear'] == [True] and bw.push_param(res, 0) == 'P02 的平均'
+    w = rng.normal(size=(n, 4))                                                  # 殘差空間 1 維：4 個彼此無關的指標＋
+    X1 = np.column_stack([w, w[:, 0] + 0.01 * rng.normal(size=n)])               # 1 個幾乎是第 1 個的複本
+    m1 = fit_batch_model(X1, w[:, 0] + 0.1 * rng.normal(size=n), columns=[f'Q{k}__mean' for k in range(5)],
+                         cv_fold_mode='time_block')
+    assert not m1.reduced_ and len(m1.kept_idx_) - m1.mspc_.k_ == 1              # 前提
+    x1 = X1[:3] + np.array([0.0, 0.0, 0.0, 0.0, 3.0])                            # 複本那一個和原本的不再一起變
+    out1 = score_batches(m1, x1)
+    assert all(bb['spe_over'] and bb['rbc_top'] for bb in out1['batches'])       # 前提：SPE 超限、mapping 照樣挑了一個
+    assert bw.rbc_clear(m1, x1) == [False, False, False]
+    res1 = {'flags': [flag] * 3, 'batches': out1['batches'], 'summary': out1['summary'], 'rbc_clear': bw.rbc_clear(m1, x1),
+            '_recipe': {'features': {'descriptions': {}}}}
+    assert [bw.push_param(res1, i) for i in range(3)] == [bw.PUSH_MULTI] * 3
+
+
+def test_a_broken_validation_log_stops_validation_and_saving_without_rewriting_it(gold_ws, monkeypatch, val_logs,
+                                                                                  tmp_path):
+    """T-W3b-20 WHY（W3b §4.6；審查 A 複核 1、3）：紀錄檔壞了時「驗證與保存都停下、不覆寫、次數不歸零」是保護看過成績後改設定次數的
+    那一道；「遇到壞檔就當成空的重來」這種錯法只有這條抓得到（T-W3b-12、T-W3b-17 只測了鎖忙、沒設資料夾、紀錄檔被刪掉）；檔案壞了，
+    再按一次沒用，訊息不能叫人再按。既有測試沒有覆蓋。"""
+    st = _store()
+    from frontend import batch_analysis as archive, batch_onboarding as quick
+    folder = tmp_path / 'batch_analyses'
+    q = gold_ws('紀錄壞了')
+    tok, job, store, model = _direct_model(monkeypatch, q)
+    vtok, _shown = _validate(monkeypatch, model, tok, job, store)
+    res = bw._SCORES[vtok]
+    path = st.log_path(val_logs, res['log_key'])
+    good = json.loads(path.read_text(encoding='utf-8'))
+    snap = quick.advanced_snapshot(_screen(q, tok, job, store))
+    broken = [b'\xff\xfe garbage \x80\x81',
+              json.dumps({**good, 'key': ['ws-' + 'b' * 32 + '-m1', 'L9', '純度']}).encode('utf-8'),
+              json.dumps({**good, 'schema_version': 2}).encode('utf-8'),
+              # 修正回合 F8（V1 S-5：V23）：entries 不是清單，是 W3b §4.6 列的壞檔之一（當成空的，次數就歸零）
+              json.dumps({**good, 'entries': {}}).encode('utf-8'),
+              # 修正回合 F8（V1「可以不修」第 2 點，主代理擇定要修）：entries 是清單、裡面卻有不是一筆紀錄的項，或少了每筆該有的鍵；
+              # 原本會被收下並重寫檔，之後丟 AttributeError、畫面沒反應
+              json.dumps({**good, 'entries': [1]}).encode('utf-8'),
+              json.dumps({**good, 'entries': [{k: v for k, v in good['entries'][0].items() if k != 'fingerprint'}]})
+              .encode('utf-8')]
+    for raw in broken:
+        path.write_bytes(raw)
+        keys = list(bw._SCORES)
+        none_tok, view = _validate(monkeypatch, model, tok, job, store)
+        text = _text(view)
+        assert none_tok is None and _red(view) and path.name in text and '請工程師檢查，或從備份還原這個檔' in text, text
+        assert '請再按一次' not in text
+        assert path.read_bytes() == raw and list(bw._SCORES) == keys
+        with pytest.raises(ValueError, match='請工程師檢查，或從備份還原這個檔'):
+            archive.save_lab_model(folder, model, vtok, snap, title='', log_dir=bw.VAL_LOG_DIR)
+        assert not folder.exists() or not list(folder.glob('*.zip'))

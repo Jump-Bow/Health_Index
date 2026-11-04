@@ -1,6 +1,4 @@
 """WHY: beginners need a complete, reproducible analysis without implicit quality release."""
-from copy import deepcopy
-
 import numpy as np
 import pytest
 
@@ -75,16 +73,40 @@ def test_save_rejects_wrong_model_and_invalid_archive_id(tmp_path):
             archive.read_report(tmp_path, bad_id)
 
 
-def test_advanced_finish_rejects_configuration_changed_before_invalidation():
-    model, score = quick.run_demo()
-    current = archive.current_snapshot(model, score)
-    archive.validate_current(model, score, current)
-    for key, bad in [('trim_pct', 19), ('machine', 'B'), ('test_start', '2000-01-01'),
-                     ('review_note', 'changed'), ('selected', [])]:
-        changed = deepcopy(current)
-        changed[key] = bad
-        with pytest.raises(ValueError, match='設定|基準|評分'):
-            archive.validate_current(model, score, changed)
+def test_advanced_finish_rejects_configuration_changed_before_invalidation(monkeypatch, tmp_path):
+    """WHY：設定在失效鏈清掉結果之前就改了（例如改完還沒觸發重算就按保存），保存要擋下，不能把畫面上的新設定和舊模型存在一起。
+    期望值改變（AF6，施工圖 W3b §6 第 2 條；交接 AF3「advanced_snapshot 改成比對配方」）：原本用簡易設定的模型改 current_snapshot
+    的鍵、由 batch_analysis 舊的「比對目前設定」函式擋（那個函式刪掉了：以化驗切批的模型永遠比不上它）；改成以化驗切批建模並驗證，畫面上的設定和
+    這個模型的配方逐關比對，擋下時點名是哪一關。第⑦關的勾選框不比（審查 A 必修 4：AF5b 採用系統組時勾選框不影響模型，比了會把每個
+    採用系統組的模型擋下）。意圖不變。"""
+    q1 = bw.load_source('tep_tp', 'M0', 'Y')
+    settings = bw.settings_defaults(q1)
+    intervals = {'modeling': [], 'excluded': []}
+    params, stats = ['xmeas01', 'xmeas02'], ['mean']
+    tok = bw.do_lab_cut(q1, settings, intervals, params)
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, params, stats, 0), 'done': True, 'error': None}
+    gold = bw.confirm_gold(tok, [], {}, '示範', '王小明', bw.data_check(tok, stats)['reviewed'])
+    model = bw.fit_from_job(job, tok, [], gold=gold)
+    bw._MODEL_META[model]['feature_select'] = {'selected': list(bw._MODELS[model][1]), 'scores': None}
+    monkeypatch.setattr(bw, 'VAL_LOG_DIR', str(tmp_path / 'logs'))
+    score, _res = bw.validate_lab_model(model, tok, job, gold, by='王小明')
+    screen = dict(dataset='tep_tp', machine='M0', item='Y', q1=q1, **settings, intervals=intervals, params=params,
+                  stats=stats, cut=tok, job=job, gold=gold, line='L1', product='A', part='P-1', save_by='王小明')
+
+    def snap(**changes):
+        values = {**screen, **changes}
+        return quick.advanced_snapshot([values[key] for key, _cid, _prop in quick._ADVANCED])
+    archive.check_lab_current(model, score, snap())                                    # 畫面和配方一樣：原樣通過
+    later = [['2000-01-01T00:00:00+00:00', '2000-01-02T00:00:00+00:00']]
+    for change, words in [(dict(delay=settings['delay'] + 1), '第②關的切批設定'),
+                          (dict(intervals={'modeling': [], 'excluded': later}), '第②關框選'),
+                          (dict(params=['xmeas01']), '第③關的參數'), (dict(stats=['mean', 'std']), '第⑤關的統計量'),
+                          (dict(gold={**gold, 'fingerprint': '0' * 64}), '第⑥關的合格基準'),
+                          (dict(cut=tok + 1), '第④關的切批'), (dict(dataset='tep_fleet'), '第①關')]:
+        with pytest.raises(ValueError, match=words):
+            archive.check_lab_current(model, score, snap(**change))
+    assert ('bw-sel-features', 'value') not in quick._ADVANCED_STATES
 
 
 def callback(name):
@@ -101,7 +123,11 @@ def test_ninth_step_saves_before_returning_and_failure_keeps_results(monkeypatch
     (b) 保存失敗時不換頁、結果還在、訊息白話（原本鎖的是同一件事，改走簡易設定那一支）；
     (c) 精靈第⑨關那一支遇到以化驗切批建的模型白話擋下、不丟例外、不存。
     （「_batch_finish 用到的元件全都還在畫面上」由既有的 tests/test_workbench_ui.py::
-    test_initial_layout_has_the_machine_selector_required_by_callbacks 鎖：它查每個 callback 的 Input／State 都在畫面上。）"""
+    test_initial_layout_has_the_machine_selector_required_by_callbacks 鎖：它查每個 callback 的 Input／State 都在畫面上。）
+    期望值改變（AF6，施工圖 W3b §6 第 1 條）：第⑧關能驗證以化驗切批建的模型了，兩邊共用 _batch_finish 的意圖不變。(c) 改成「還沒
+    驗證就擋下」（訊息以「保存未完成：」開頭、不出現「。。」，交接 AF3）；(d) 補上第⑦關的採用組並驗證（只當 (e) 的準備；「存得進去」
+    由 T-W3b-13 測，不重複）；(e) 模型真的被擠掉時 _MODELS 與 _MODEL_META 一起不見，要說「找不到這個模型或它的驗證結果」，不能說
+    「結果仍保留在此頁」，也不能先用 is_lab_model 擋而說錯原因（審查 A 必修 1）。"""
     from types import SimpleNamespace
     from dash import no_update
     model, score = quick.run_demo()
@@ -134,8 +160,19 @@ def test_ninth_step_saves_before_returning_and_failure_keeps_results(monkeypatch
     monkeypatch.setattr(archive, 'save_analysis', lambda *a: (_ for _ in ()).throw(AssertionError('不得保存')))
     monkeypatch.setattr(quick, 'ctx', SimpleNamespace(triggered_id='bw-next'))
     refused = finish(0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, lab_model, score, '九步', *wizard_values)
-    assert refused[:3] == (no_update,) * 3 and refused[3] == bw.LAB_SAVE_TEXT
-    assert '之後的版本會改成自動用依時間最後 2 成的批驗證' in bw.LAB_SAVE_TEXT
+    assert refused[:3] == (no_update,) * 3 and refused[3].startswith('保存未完成：'), refused  # (c) 還沒驗證
+    assert archive.VALIDATE_FIRST_TEXT.rstrip('。') in refused[3] and '。。' not in refused[3]
+    # (d) 這條直接呼叫 fit_from_job（沒經過第⑦關的「建立模型」）：第⑦關交給第⑧關的介面（W3b §2.5）由測試自己給
+    bw._MODEL_META[lab_model]['feature_select'] = {'selected': list(bw._MODELS[lab_model][1]), 'scores': None}
+    monkeypatch.setattr(bw, 'VAL_LOG_DIR', str(tmp_path / 'logs'))
+    vtok, res = bw.validate_lab_model(lab_model, tok, job, gold, by='王小明')
+    assert res['interleaved'] == {'available': False, 'folds': None, 'time_r2': None, 'interleaved_r2': None,
+                                  'gap_warn': False}  # scores 是 None：一個鍵都不讀（審查 A 必修 5）
+    bw._MODELS.pop(lab_model)                                                                   # (e) 被擠掉
+    bw._MODEL_META.pop(lab_model, None)
+    gone = finish(0, 1, None, '', 'tep_fleet', 'A', 20, [], '', 9, lab_model, vtok, '九步', *wizard_values)
+    assert gone[:3] == (no_update,) * 3 and gone[3] == '保存未完成：' + quick.SAVE_RELEASED_TEXT, gone
+    assert '結果仍保留在此頁' not in gone[3] and '只保存以化驗切批' not in gone[3]
 
 
 def test_quick_setup_released_results_point_back_to_its_own_buttons(monkeypatch, tmp_path):
@@ -227,10 +264,28 @@ def test_quick_save_returns_to_analysis_and_selects_the_saved_report(monkeypatch
     result = dict(settings=['tep_fleet', 'A', 20], demo=True, model=1, score=2)
     finished = callback('_batch_finish')(1, 0, result, 'new report', 'tep_fleet', 'A', 20,
                                          [], '', 1, None, None, '')
-    assert finished == ('analysis', 'saved-new', '', '')
+    # 期望值改變（AF6 修正回合 F11、F12）：_batch_finish 多兩個輸出（歷史分析頁的保存訊息、精靈頁尾上方的訊息），只有精靈那一支會
+    # 寫；簡易設定這一支兩個都不動（W3b §9：簡易設定照舊）
+    assert finished == ('analysis', 'saved-new', '', '', no_update, no_update)
     reports = [dict(id=id, title=id, created_at='2026-09-22', metadata=dict(transform=dict(machine='A')))
                for id in ('saved-old', 'saved-new')]
     monkeypatch.setattr(archive, 'list_reports', lambda *args, **kwargs: reports)
     history = callback('_batch_history')
     assert history('analysis', finished[1], 'saved-old')[1] == 'saved-new'
     assert history('home', finished[1], 'saved-old') == (no_update,) * 3
+
+
+def test_history_list_dates_are_taiwan_dates_like_the_report(monkeypatch):
+    """AF6 修正回合 F10（V2 建議 4；AF5b 已知限制）WHY：存檔時間記的是 UTC，清單直接取前 10 個字，台灣 00:00～08:00 存的會寫成
+    前一天（現場例行化驗在 04:00 左右，常見），和報告裡「保存時間 …（台灣時間）」對不上。品質模型與簡易設定的舊檔兩種列都照台灣
+    時間的日期寫；沒標時區的照原樣（不猜）。"""
+    reports = [dict(schema_version=2, id='a' * 32, labels=dict(name='L1／A／P-1／純度'), version=3,
+                    created_at='2026-11-03T20:30:00+00:00'),
+               dict(id='b' * 32, title='簡易', created_at='2026-11-03T20:30:00+00:00',
+                    metadata=dict(transform=dict(machine='A'))),
+               dict(id='c' * 32, title='沒標時區', created_at='2026-09-22', metadata=dict(transform=dict(machine='A')))]
+    monkeypatch.setattr(archive, 'list_reports', lambda *args, **kwargs: reports)
+    options, _value, _message = callback('_batch_history')('analysis', None, None)
+    labels = [o['label'] for o in options]
+    assert labels[0] == 'L1／A／P-1／純度 · v3 · 2026-11-04', labels
+    assert labels[1].startswith('簡易 · 2026-11-04 · A · ') and labels[2].startswith('沒標時區 · 2026-09-22 · A · '), labels

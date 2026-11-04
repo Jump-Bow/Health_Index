@@ -7,7 +7,9 @@ AF1 先做兩個基準（``baselines``）。AF5a 加第⑦關最小版：前處�
 T0（設計 §2.6「AF5b 擇定」）；PCA 代表參數（``select_pca``）、逐步迴歸（``select_stepwise``）、每一輪只看其他塊重挑的
 巢狀評分（``nested_time_cv``、``score_selection``、``score_groups``）、穩定度（``selection_stability``、``block_wins``）
 與推薦（``recommend``）。依時間的折一律用 ``validation/time_folds.py``（不寫第三套切法）；兩批共不共用製程列用
-``lab_batches.shares_rows``（和分割點同一個函式）。
+``lab_batches.shares_rows``（和分割點同一個函式）。AF6 加第⑧關的判斷（施工圖 W3b §3.2）：結論（``skill_verdict``）、
+「前一批化驗值」的序列（``holdout_sequence``）與驗證批上的成績（``holdout_skill``）、可信範圍實際蓋住幾成（``band_coverage``）、
+每個指標偏離建模資料多少（``deviation_rank``）；第⑧關只把**驗證用的批**的預測值與化驗值交給這幾個函式，建模仍只用建模用的批。
 
 **呼叫端只能給「建模用的批」**（設計 §2.6：前處理、關係表、評分都只用建模用的批；驗證批的化驗值流進任何一步，第⑧關的
 驗證就不公正）。本模組不知道哪些是驗證批，精靈（``frontend/batch_wizard.py``）負責只切出建模用的那幾列；列依取樣時間排序。
@@ -1013,3 +1015,170 @@ def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
     else:
         reason = "這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；" + tail
     return {**base, "group": g, "kind": "fallback", "reason": reason}
+
+
+# ---------------------------------------------------------------- AF6：第⑧關依時間驗證（施工圖 W3b §3.2）
+
+
+def skill_verdict(model: dict, last_value: dict, mean: dict, *, n_valid: int, config: Config = DEFAULT) -> dict:
+    """第⑧關的結論（設計 §2.7 K5「兩件事分開判」）：輸入是三個 ``rmse_r2`` 的結果（同一組驗證批）。
+
+    「贏」＝``base.rmse > 0 and model.rmse <= config.recommend_rmse_frac × base.rmse``（W3b §3.1：AF5b 的
+    ``recommend_rmse_frac``＝0.9 就是「贏 10%」，一個判斷值只留一個欄位）；剛好 10% 算贏、不另加浮點容許（RMSE 的比值不像第⑦關的
+    等級相關那樣常常剛好落在門檻上，加了容許反而讓「剛好 10%」的變異測不出來）。
+
+    Returns:
+        ``{"status", "show_prediction", "do_g2", "beats_last", "beats_mean", "few", "margin", "min_r2", "valid_min",
+        "valid_few", "n_valid"}``：
+        - n_valid < ``config.batch_valid_min`` → status ``"too_few"``，show_prediction＝do_g2＝False（beats_* 照算、只當紀錄）；
+        - 兩個都贏 → ``"skill"``（model.r2 不是 None 而且 ≥ ``batch_skill_min_r2``）或 ``"some_skill"``；show＝True、do_g2＝True；
+        - 只贏全期平均 → ``"below_last"``；show＝False、do_g2＝True；
+        - 只贏前一批化驗值 → ``"below_mean"``；show＝False、do_g2＝False；
+        - 都沒贏 → ``"none"``；show＝False、do_g2＝False。
+        ``few``＝status 不是 too_few 而且 n_valid < ``config.batch_valid_few``（畫面寫「批數少，只能當參考」）；
+        ``margin``＝1 − recommend_rmse_frac（畫面印「贏 10%」用）。
+    """
+    frac = float(config.recommend_rmse_frac)
+
+    def beats(base: dict) -> bool:
+        b = float(base["rmse"])
+        return bool(b > 0 and float(model["rmse"]) <= frac * b)
+    beats_last, beats_mean = beats(last_value), beats(mean)
+    n = int(n_valid)
+    min_r2 = float(config.batch_skill_min_r2)
+    if n < int(config.batch_valid_min):
+        status, show, g2 = "too_few", False, False
+    elif beats_last and beats_mean:
+        r2 = model.get("r2")
+        status, show, g2 = ("skill" if r2 is not None and float(r2) >= min_r2 else "some_skill"), True, True
+    elif beats_mean:
+        status, show, g2 = "below_last", False, True
+    elif beats_last:
+        status, show, g2 = "below_mean", False, False
+    else:
+        status, show, g2 = "none", False, False
+    return {"status": status, "show_prediction": show, "do_g2": g2, "beats_last": beats_last, "beats_mean": beats_mean,
+            "few": bool(status != "too_few" and n < int(config.batch_valid_few)), "margin": 1.0 - frac,
+            "min_r2": min_r2, "valid_min": int(config.batch_valid_min), "valid_few": int(config.batch_valid_few),
+            "n_valid": n}
+
+
+def _ids(name: str, ids) -> list:
+    out = [str(s) for s in ids]
+    if len(set(out)) != len(out):
+        raise ValueError(f"{name} 有重複的批號")
+    return out
+
+
+def holdout_sequence(order, *, train_ids, dropped_ids, valid_ids, evaluated_ids) -> dict:
+    """第⑧關「前一批化驗值」的序列（W3b Q4 (a′)，主代理 2026-11-03 擇定）：序列＝``order``（依取樣時間排好的批號，例如切批結果
+    的 ``batch_ids``）裡屬於 ``train_ids``、``dropped_ids``（建模側與驗證批共用製程列、沒拿去建模的 Gold）或 ``valid_ids``（驗證側
+    的 Gold，指標算不出的也在內）的批，順序照 ``order``。Gold 排除的批不在序列裡（化驗值可能是錯值，不能當下一批的基準）。
+
+    Returns:
+        ``{"ids": 序列的批號, "eval_idx": evaluated_ids 在序列裡的位置（照序列的順序）, "mean_idx": train_ids 在序列裡的位置}``。
+
+    Raises:
+        ValueError: 任一批號不在 ``order`` 裡或重複；``train_ids``、``dropped_ids``、``valid_ids`` 互相重疊；``evaluated_ids`` 不是
+            ``valid_ids`` 的子集；``train_ids`` 或 ``evaluated_ids`` 是空的；序列的第一批是要評的批（沒有上一批）。
+    """
+    seq_order = _ids("order", order)
+    known = set(seq_order)
+    train, dropped, valid, evaluated = (_ids(n, v) for n, v in (("train_ids", train_ids), ("dropped_ids", dropped_ids),
+                                                                 ("valid_ids", valid_ids), ("evaluated_ids", evaluated_ids)))
+    for name, ids in (("train_ids", train), ("dropped_ids", dropped), ("valid_ids", valid), ("evaluated_ids", evaluated)):
+        stray = [s for s in ids if s not in known]
+        if stray:
+            raise ValueError(f"{name} 有不在切批結果裡的批號：{stray[0]}")
+    if set(train) & set(dropped) or set(train) & set(valid) or set(dropped) & set(valid):
+        raise ValueError("建模用、因共用製程列沒拿去建模、驗證用的批互相重疊")
+    if not set(evaluated) <= set(valid):
+        raise ValueError("要評的批只能是驗證用的批")
+    if not train:
+        raise ValueError("沒有建模用的批：全期平均沒有批可算")
+    if not evaluated:
+        raise ValueError("沒有要評的驗證批")
+    keep = set(train) | set(dropped) | set(valid)
+    ids = [s for s in seq_order if s in keep]
+    at = {s: i for i, s in enumerate(ids)}
+    want, base = set(evaluated), set(train)
+    eval_idx = [at[s] for s in ids if s in want]
+    if eval_idx[0] == 0:
+        raise ValueError("序列的第一批就是要評的批：沒有上一批可以當「前一批化驗值」")
+    return {"ids": ids, "eval_idx": eval_idx, "mean_idx": [at[s] for s in ids if s in base]}
+
+
+def holdout_skill(y_seq, eval_idx, mean_idx, yhat, *, config: Config = DEFAULT) -> dict:
+    """第⑧關的成績：驗證批上的模型與兩個基準（設計 §2.7「計算」；W3b Q4 (a′)）。``y_seq``＝``holdout_sequence`` 的序列的化驗值
+    （全部要有限）；``yhat``＝``eval_idx`` 那些批的預測值（同順序）。基準＝``baselines(y_seq, eval_idx, mean_idx)``（前一批化驗值
+    ＝序列裡的前一個；全期平均＝``mean_idx``〔建模用的批〕的平均）；三者用 ``rmse_r2``（R² 分母＝被評的驗證批自己的平均）。
+
+    Returns:
+        ``{"model", "last_value", "mean"（各為 rmse_r2）, "n_train"（＝len(mean_idx)）, "n_valid"（＝len(eval_idx)）,
+        "verdict"（skill_verdict）}``。
+
+    Raises:
+        ValueError: 照 ``baselines``、``rmse_r2``（含非有限值、長度不同、空的、索引越界或重疊）。
+    """
+    b = baselines(y_seq, eval_idx, mean_idx)
+    ev = _positions("eval_idx", eval_idx, len(np.asarray(y_seq).ravel()))
+    yv = np.asarray(y_seq, dtype=float).ravel()[ev]
+    model = rmse_r2(yv, yhat)
+    last = rmse_r2(yv, b["last_value"])
+    mean = rmse_r2(yv, b["mean"])
+    n_valid = int(ev.size)
+    return {"model": model, "last_value": last, "mean": mean, "n_train": int(len(list(mean_idx))), "n_valid": n_valid,
+            "verdict": skill_verdict(model, last, mean, n_valid=n_valid, config=config)}
+
+
+def band_coverage(y, lo, hi, *, y_ref) -> dict:
+    """驗證批上實際落在可信範圍內的比例（設計 §2.7 K6；兩端都算在內），以及範圍有多寬（審查 B 建議：沒有預測力的模型範圍寬到
+    接近整個化驗值的分布，覆蓋照樣高）。``lo``／``hi`` 有任何 None（CV+ 不可用、沒有可信範圍）→ ``available`` False。寬度的
+    分母用 ``y_ref``＝**建模用的批**的化驗值（第 2.1 版，審查 B 複核：驗證期只有幾十批，驗證期比較平穩時好模型的範圍會看起來很寬）。
+
+    Returns:
+        ``{"available", "k"（落在內的批數或 None）, "n", "frac"（或 None）, "mean_width"（hi − lo 的平均或 None）,
+        "width_over_sd"（mean_width ÷ y_ref 的標準差〔ddof=0〕；標準差 < NEAR_CONSTANT_STD 或不可用 → None）}``。
+
+    Raises:
+        ValueError: y、lo、hi 長度不同；y_ref 是空的或含非有限值。
+    """
+    yv = np.asarray(y, dtype=float).ravel()
+    lo_l, hi_l = list(lo), list(hi)
+    n = int(yv.size)
+    if len(lo_l) != n or len(hi_l) != n:
+        raise ValueError("化驗值與可信範圍的批數不同")
+    ref = np.asarray(y_ref, dtype=float).ravel()
+    if ref.size == 0 or not np.isfinite(ref).all():
+        raise ValueError("建模用的批的化驗值是空的或含非有限值：算不出範圍有多寬")
+    if any(v is None for v in lo_l) or any(v is None for v in hi_l):
+        return {"available": False, "k": None, "n": n, "frac": None, "mean_width": None, "width_over_sd": None}
+    la, ha = np.asarray(lo_l, dtype=float), np.asarray(hi_l, dtype=float)
+    k = int(((yv >= la) & (yv <= ha)).sum())
+    width = float((ha - la).mean()) if n else None
+    sd = float(ref.std())
+    return {"available": True, "k": k, "n": n, "frac": (k / n) if n else None, "mean_width": width,
+            "width_over_sd": (width / sd) if width is not None and sd >= NEAR_CONSTANT_STD else None}
+
+
+def deviation_rank(x_row, X_train, columns, *, top: int = 10) -> list[dict]:
+    """這一批每個指標偏離建模用的批多少（設計 §2.8「各 X 指標偏離建模資料多少」排行，試用回報 R-23 的呈現原則；不受降維影響）。
+    平均、標準差（ddof=0）只用建模用的批。每個指標：``sigma``＝(x − 平均) ÷ 標準差（標準差 < ``NEAR_CONSTANT_STD`` → None）、
+    ``diff``＝x − 平均（原單位）、``rel``＝diff ÷ 平均的絕對值（絕對值 < 1e−12 → None）。依 sigma 的絕對值由大到小（None 排最後，
+    同分依欄序），回前 ``top`` 個：``{"column", "value", "mean", "diff", "sigma", "rel"}``。
+    """
+    x = np.asarray(x_row, dtype=float).ravel()
+    Xt = np.asarray(X_train, dtype=float)
+    cols = [str(c) for c in columns]
+    if Xt.ndim != 2 or Xt.shape[1] != len(cols) or x.size != len(cols) or Xt.shape[0] < 1:
+        raise ValueError("這一批的指標、建模用的批與欄名的個數對不上")
+    mu, sd = Xt.mean(axis=0), Xt.std(axis=0)
+    rows: list[dict[str, Any]] = []
+    for j, col in enumerate(cols):
+        diff = float(x[j] - mu[j])
+        rows.append({"column": col, "value": float(x[j]), "mean": float(mu[j]), "diff": diff,
+                     "sigma": (diff / float(sd[j])) if float(sd[j]) >= NEAR_CONSTANT_STD else None,
+                     "rel": (diff / abs(float(mu[j]))) if abs(float(mu[j])) >= 1e-12 else None})
+    order = sorted(range(len(rows)), key=lambda j: (rows[j]["sigma"] is None,
+                                                    -abs(rows[j]["sigma"]) if rows[j]["sigma"] is not None else 0.0, j))
+    return [rows[j] for j in order[:max(0, int(top))]]

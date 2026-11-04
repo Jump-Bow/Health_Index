@@ -153,11 +153,12 @@ def test_navigation_uses_current_candidates_not_old_confirmation(review_cut, mon
     # 意圖不變——第⑥關看的是目前的候選批，不是舊的確認。
     from types import SimpleNamespace
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-next'))
-    step, msg = callback('_bw_nav')(1, 0, 0, 6, {}, 'A', ['a'], review_cut,
+    # 呼叫方式改變（AF6，W3b §6 第 7 條）：「返回基準選取」鈕拿掉，_bw_nav 少第 3 個位置參數；期望不變
+    step, msg = callback('_bw_nav')(1, 0, 6, {}, 'A', ['a'], review_cut,
         None, None, None, [0, 1], [0, 1], 'reviewed', {'cut': review_cut}, [2], 'L1', 'A', 'P-1', {'ok': True})
     assert step == 6 and msg
     # 期望值改變（AF4）：第⑥關改成確認合格基準（Gold），_bw_nav 多讀確認結果、接在最後；別次切批的確認不算（意圖同上）
-    step, msg = callback('_bw_nav')(1, 0, 0, 6, {}, 'A', ['a'], review_cut,
+    step, msg = callback('_bw_nav')(1, 0, 6, {}, 'A', ['a'], review_cut,
         None, None, None, [0, 1], [0, 1], 'reviewed', {'cut': review_cut}, [2], 'L1', 'A', 'P-1', {'ok': True},
         {'cut': review_cut + 1, 'gold': ['x'], 'basis': '依據', 'by': '王小明'})
     assert step == 6 and '確認合格基準' in msg
@@ -185,6 +186,8 @@ def test_fit_callback_shows_computed_cvplus_floor_not_fixed_80(n_golden, expect,
     model, message = callback('_bw_fit')(1, job, tok, golden, golden, golden, 'Synthetic fixture review')
     m = bw._MODELS[model][0]
     assert m.cv_.available and m.cv_.n_folds_effective_ == 5 and m.n_golden_ == n_golden
+    # AF6（W3b §6 第 9 條）：以化驗切批那支改依時間分塊（time_block）時，固定時長／簡易設定這支要逐位不變（Rule 3）
+    assert m.cv_fold_mode_ == 'interleaved'
     text = str(message)
     for need in expect:
         assert need in text

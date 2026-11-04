@@ -6,12 +6,15 @@
 
 - 欄位分三類（W3a §4.9 不變式 2）：(i) 參與計算——``batch_rule`` 全部欄位、``features.params``／``stats``／``selected``、
   ``intervals``；(ii) 只做相容檢查——``data.sample_seconds``、``value_kind``、``stamp``、``stamp_recorded``、``item``、
-  ``timezone``、``features.units``；(iii) 只是出處紀錄——其餘（含 ``routine_used``、``split``）。
+  ``timezone``、``features.units``；(iii) 只是出處紀錄——其餘（含 ``routine_used``、``split``，以及 AF6 存成模型時填的五段
+  ``selection``、``gold``、``model``、``labels``、``validation``：第⑦關採用的指標與成績、合格基準與依據、模型種類與折法、四個
+  標籤與版本、驗證結果與看過成績後改了幾次；施工圖 W3b §3.3、§4.2。五段要嘛全空〔切批配方〕、要嘛全有〔存成模型的配方〕）。
 - ``apply_recipe`` 的取列一律照**這份資料自己的**時間標記（``source.stamp``）；``trim_frac`` 明寫傳給
   ``batch_indicator_matrix``（lab-v1 是 0），不靠它預設的 0.05。
 - JSON 來回（``json.dumps``→``json.loads``）後 ``recipe_from_dict(recipe_to_dict(r)) == r``；不認得的欄位、較新版的配方一律
   擋下（不默默忽略）。``recipe_version=2`` 第一次落檔在 AF6；W3b／AF6 在 ``BatchRecipe`` 加 selection、gold、model、labels、
-  validation（預設 None），本批不加。
+  validation（預設 None）。模型算法另記在 ``model.algorithm``（``MODEL_ALGORITHM``；讀檔時只要在這一版認得的清單
+  ``MODEL_ALGORITHMS`` 裡，P2-B1 升版後舊模型照舊算法讀得回來；切批算法 ``algorithm``＝``lab-v1`` 不變）。
 
 確定性、無 LLM（Rule 5）。隔離：本模組屬 batch_avm 套件——主告警路徑不得 import。
 """
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,7 +37,19 @@ RECIPE_VERSION = 2          # 設計 §2.8：本流程先用掉 2（P2-B2、B3 �
 STATS = ('mean', 'std', 'min', 'max', 'range', 'median', 'count', 'cv')   # 8 種（使用者 2026-10-31 晚間：筆數也可勾）
 FROM_RECIPE: Any = object()  # 哨兵：apply_recipe 的區間「用配方記的」
 _STAT_TEXT = '平均、標準差、最小、最大、全距、中位數、筆數、變異係數'
-_KEYS = ('recipe_version', 'algorithm', 'data', 'batch_rule', 'features', 'intervals', 'routine_used', 'split')
+# 模型算法（AF6，W3b §1.3 第 10 點、§4.7）：新存的模型寫 MODEL_ALGORITHM；讀檔時看「在不在這一版認得的清單裡」。清單只能往後加、
+# 不能刪或改已有的值（刪了，存過的模型就讀不回來）；P2-B1 落地時加一個、MODEL_ALGORITHM 換成新的
+MODEL_ALGORITHM = 'batch-avm-v1'
+MODEL_ALGORITHMS = ('batch-avm-v1',)
+RECORD_KEYS = ('selection', 'gold', 'model', 'labels', 'validation')   # 存成模型時填的五段（第三類，只是紀錄）
+_KEYS = ('recipe_version', 'algorithm', 'data', 'batch_rule', 'features', 'intervals', 'routine_used', 'split') + RECORD_KEYS
+_GOLD_KEYS = ('ids', 'excluded', 'basis', 'by')
+_MODEL_KEYS = ('mapping_kind', 'cv_fold_mode', 'cv_folds', 'alpha', 'n_train', 'n_features', 'reduced', 'algorithm')
+_LABEL_KEYS = ('line', 'product', 'part', 'item', 'name', 'version', 'model_id', 'created_at', 'created_by')
+_VALIDATION_KEYS = ('fingerprint', 'parts', 'log', 'first_seen', 'current', 'changes_after_validation', 'n_changes',
+                    'n_changes_at_validation', 'n_settings', 'n_validations', 'coverage', 'valid_flagged', 'g1_flagged',
+                    'manual_excluded', 'unused_after_modeling', 'interleaved', 'skipped_nonfinite')
+_LOG_KEYS = ('key', 'entry_id')
 _DATA_KEYS = ('kind', 'dataset', 'snapshot_id', 'data_sha256', 'title', 'machine', 'item', 'unit', 'sample_seconds',
               'timezone', 'value_kind', 'value_kind_confirmed', 'stamp', 'stamp_recorded', 'time_source',
               'has_mode_column')
@@ -50,9 +66,14 @@ class BatchRecipe:
     intervals: dict         # modeling（[[起, 迄], …] 或 None＝整份）、excluded
     routine_used: dict | None = None   # 輸出：b0_minutes、phase_used、median_minutes（with_outputs 填）
     split: dict | None = None          # 輸出：time_split 的結果（AF4 確認 Gold 後填）
+    # W3b／AF6：存成模型時填（with_record），第三類（只是紀錄），apply_recipe 不讀；五段要嘛全空、要嘛全有（_check_record）
+    selection: dict | None = None      # 第⑦關採用的指標與評分摘要（feature_select；AF5a／AF5b 的其他鍵原樣）
+    gold: dict | None = None           # 合格基準：ids、excluded、basis、by
+    model: dict | None = None          # 模型種類、折法、K、alpha、建模批數、指標數、是否降維、模型算法
+    labels: dict | None = None         # 線別、產品別、料號別、化驗項目、名稱、版本、model_id、保存時間與保存人
+    validation: dict | None = None     # 第⑧關的驗證結果與看過成績後改了幾次（W3b §4.6）
     recipe_version: int = RECIPE_VERSION
     algorithm: str = ALGORITHM
-    # W3b／AF6 在這裡加 selection、gold、model、labels、validation（預設 None）；本批不加
 
 
 def _exact_keys(d: Any, keys: tuple, what: str) -> None:
@@ -176,7 +197,7 @@ def recipe_to_dict(recipe: BatchRecipe) -> dict:
     return {'recipe_version': recipe.recipe_version, 'algorithm': recipe.algorithm, 'data': copy.deepcopy(recipe.data),
             'batch_rule': recipe.batch_rule.to_dict(), 'features': copy.deepcopy(recipe.features),
             'intervals': copy.deepcopy(recipe.intervals), 'routine_used': copy.deepcopy(recipe.routine_used),
-            'split': copy.deepcopy(recipe.split)}
+            'split': copy.deepcopy(recipe.split), **{k: copy.deepcopy(getattr(recipe, k)) for k in RECORD_KEYS}}
 
 
 def recipe_from_dict(d: dict) -> BatchRecipe:
@@ -217,10 +238,106 @@ def recipe_from_dict(d: dict) -> BatchRecipe:
     for k in ('routine_used', 'split'):
         if d[k] is not None and not isinstance(d[k], dict):
             raise ValueError(f'配方的 {k} 要是一組設定或空的。')
+    for k in RECORD_KEYS:
+        if d[k] is not None and not isinstance(d[k], dict):
+            raise ValueError(f'配方的 {k} 要是一組設定或空的。')
     features = {'params': params, 'units': dict(f['units']), 'descriptions': dict(f['descriptions']), 'stats': stats,
                 'selected': selected}
+    sections = {k: copy.deepcopy(d[k]) for k in RECORD_KEYS}
+    _check_record(sections, data=d['data'], features=features, split=d['split'], routine_used=d['routine_used'])
     return BatchRecipe(data=copy.deepcopy(d['data']), batch_rule=rule, features=features, intervals=intervals,
-                       routine_used=copy.deepcopy(d['routine_used']), split=copy.deepcopy(d['split']))
+                       routine_used=copy.deepcopy(d['routine_used']), split=copy.deepcopy(d['split']), **sections)
+
+
+_HEX32 = re.compile(r'[a-f0-9]{32}')
+_HEX64 = re.compile(r'[a-f0-9]{64}')
+
+
+def _whole_at_least(v: Any, low: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= low
+
+
+def _text_len(v: Any, low: int, high: int, *, strip: bool = True) -> bool:
+    return isinstance(v, str) and low <= len(v.strip() if strip else v) <= high
+
+
+def _check_record(sections: dict, *, data: dict, features: dict, split: Any, routine_used: Any) -> None:
+    """存成模型的五段（W3b §3.3 第 5 點；``with_record`` 與 ``recipe_from_dict`` 共用；全部白話 ValueError）。五段全空＝切批配方
+    （第②關的草稿、第④關的配方），通過；有任何一段就要五段都有，而且分割點、例行時刻與每批特徵的做法都在。"""
+    vals = [sections.get(k) for k in RECORD_KEYS]
+    if all(v is None for v in vals):
+        return
+    filled: list[dict] = [v for v in vals if isinstance(v, dict)]
+    if len(filled) != len(RECORD_KEYS):
+        raise ValueError('存成模型的配方要五段（selection、gold、model、labels、validation）都有，不能只記一部分。')
+    if not isinstance(split, dict) or not isinstance(routine_used, dict) or not features.get('stats') \
+            or not features.get('selected'):
+        raise ValueError('存成模型的配方少了分割點、例行時刻或每批特徵的做法。')
+    sel, gold, model, labels, val = filled
+    selected = sel.get('selected')
+    if not isinstance(selected, list) or not all(isinstance(c, str) for c in selected) or 'scores' not in sel \
+            or not (sel['scores'] is None or isinstance(sel['scores'], dict)):
+        raise ValueError('配方的 selection 要有 selected（指標清單）與 scores（成績或 null）。')
+    if len(set(selected)) != len(selected) or set(selected) != set(features['selected']):
+        raise ValueError('配方的 selection.selected 和 features.selected 不同（第⑦關採用的指標要和模型的特徵一樣）。')
+    _exact_keys(gold, _GOLD_KEYS, '配方的 gold')
+    ids, excluded = gold['ids'], gold['excluded']
+    if not isinstance(ids, list) or not ids or not all(isinstance(s, str) for s in ids):
+        raise ValueError('配方的 gold.ids 要是合格基準的批號清單（不能是空的）。')
+    if not isinstance(excluded, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in excluded.items()):
+        raise ValueError('配方的 gold.excluded 要是「批號 → 排除原因」。')
+    if set(ids) & set(excluded):
+        raise ValueError('配方的 gold：同一批不能既是合格基準又被排除。')
+    if not _text_len(gold['basis'], 1, 10**6) or not _text_len(gold['by'], 1, 10**6):
+        raise ValueError('配方的 gold 要有確認依據與確認人。')
+    _exact_keys(model, _MODEL_KEYS, '配方的 model')
+    if model['mapping_kind'] not in ('pls', 'gpr') or model['cv_fold_mode'] not in ('interleaved', 'time_block'):
+        raise ValueError('配方的 model：模型種類只能是 pls 或 gpr，折法只能是 interleaved 或 time_block。')
+    if not (model['cv_folds'] is None or _whole_at_least(model['cv_folds'], 2)):
+        raise ValueError('配方的 model.cv_folds 要是 2 以上的整數，或 null（沒有可信範圍）。')
+    alpha = model['alpha']
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 < float(alpha) < 1:
+        raise ValueError('配方的 model.alpha 要在 0 和 1 之間。')
+    if not _whole_at_least(model['n_train'], 2) or model['n_features'] != len(features['selected']) \
+            or not isinstance(model['reduced'], bool):
+        raise ValueError('配方的 model：建模批數至少 2、指標數要和 features.selected 一樣、reduced 要是 true 或 false。')
+    if model['algorithm'] not in MODEL_ALGORITHMS:
+        raise ValueError(f"這一版程式不認得模型算法「{model['algorithm']}」。")
+    _exact_keys(labels, _LABEL_KEYS, '配方的 labels')
+    if not all(_text_len(labels[k], 1, 40) for k in ('line', 'product', 'part')):
+        raise ValueError('配方的 labels：線別、產品別、料號別各 1～40 字。')
+    if labels['item'] != data['item']:
+        raise ValueError('配方的 labels.item 要和資料來源的化驗項目相同。')
+    if not _text_len(labels['name'], 1, 100, strip=False):
+        raise ValueError('配方的 labels.name（模型名稱）要 1～100 字。')
+    if not _whole_at_least(labels['version'], 1):
+        raise ValueError('配方的 labels.version 要是 1 以上的整數。')
+    if not isinstance(labels['model_id'], str) or not _HEX32.fullmatch(labels['model_id']):
+        raise ValueError('配方的 labels.model_id 要是 32 位小寫十六進位。')
+    if not _text_len(labels['created_at'], 1, 10**6) or not _text_len(labels['created_by'], 1, 40):
+        raise ValueError('配方的 labels 要有保存時間與保存人（保存人 1～40 字）。')
+    _exact_keys(val, _VALIDATION_KEYS, '配方的 validation')
+    fp, changes, n_changes = val['fingerprint'], val['changes_after_validation'], val['n_changes']
+    if not isinstance(fp, str) or not _HEX64.fullmatch(fp):
+        raise ValueError('配方的 validation.fingerprint 要是 64 位十六進位。')
+    if not isinstance(changes, list) or not _whole_at_least(n_changes, 0) or n_changes != len(changes):
+        raise ValueError('配方的 validation.n_changes 要等於 changes_after_validation 的筆數。')
+    if not _whole_at_least(val['n_validations'], n_changes + 1):
+        raise ValueError('配方的 validation.n_validations 至少要比 n_changes 多 1（第一次驗證不算改設定）。')
+    if not _whole_at_least(val['n_changes_at_validation'], 0) or val['n_changes_at_validation'] > n_changes:
+        raise ValueError('配方的 validation.n_changes_at_validation 要在 0～n_changes 之間。')
+    if not _whole_at_least(val['n_settings'], 1) or val['n_settings'] > n_changes + 1:
+        raise ValueError('配方的 validation.n_settings 要在 1～n_changes＋1 之間。')
+    current, first = val['current'], val['first_seen']
+    if not isinstance(current, dict) or current.get('fingerprint') != fp or not isinstance(first, dict):
+        raise ValueError('配方的 validation.current 要是這次驗證那一筆（指紋要相同），first_seen 要是一筆紀錄。')
+    log = val['log']
+    _exact_keys(log, _LOG_KEYS, '配方的 validation.log')
+    if not isinstance(log['key'], list) or len(log['key']) != 3 or not all(isinstance(k, str) for k in log['key']):
+        raise ValueError('配方的 validation.log.key 要是 3 個字串（資料集名稱、機台、化驗項目）。')
+    if not isinstance(log['entry_id'], str) or not _HEX32.fullmatch(log['entry_id']) \
+            or log['entry_id'] != current.get('id'):
+        raise ValueError('配方的 validation.log.entry_id 要是 32 位小寫十六進位，而且等於 current.id。')
 
 
 def _kind_text(value_kind, stamp) -> str:
@@ -333,3 +450,28 @@ def with_outputs(recipe: BatchRecipe, result: dict, split: dict | None = None) -
                            zip(slots['slot'], slots['phase_minutes'], slots['phase_source'])],
             'median_minutes': _plain(result['summary']['phase']['median_minutes'])}
     return dataclasses.replace(recipe, routine_used=used, split=None if split is None else _plain(split))
+
+
+def with_features(recipe: BatchRecipe, stats, selected) -> BatchRecipe:
+    """回新配方：features.stats＝第⑤關的統計量、features.selected＝模型的特徵欄（W3b §3.3；交接 AF4、AF5a 的 features 欄）。照
+    build_recipe 的檢查（_names、_check_features：stats ⊂ STATS、selected ⊂ 參數 × 統計量、不重複；集合擋下）。"""
+    params = list(recipe.features['params'])
+    stats_l, selected_l = _names(stats, '統計量', 'stats'), _names(selected, '選的特徵', 'selected')
+    _check_features(params, stats_l, selected_l)
+    features = copy.deepcopy(recipe.features)
+    features.update(stats=stats_l, selected=selected_l)
+    return dataclasses.replace(recipe, features=features)
+
+
+def with_record(recipe: BatchRecipe, *, selection, gold, model, labels, validation) -> BatchRecipe:
+    """回新配方：填五段模型紀錄（每段先 _plain：numpy 轉 Python、tuple 轉 list），再 _check_record。apply_recipe 不讀這五段。"""
+    sections = {k: _plain(v) for k, v in zip(RECORD_KEYS, (selection, gold, model, labels, validation))}
+    _check_record(sections, data=recipe.data, features=recipe.features, split=recipe.split,
+                  routine_used=recipe.routine_used)
+    return dataclasses.replace(recipe, **sections)
+
+
+def normalize_intervals(modeling, excluded) -> dict:
+    """畫面存的區間 → 配方的寫法 {"modeling": None 或 [[UTC ISO, UTC ISO], …], "excluded": […]}（與 build_recipe 同一個
+    _iso_intervals）；第⑨關比對「畫面上的框選和模型的配方一樣嗎」用。"""
+    return {'modeling': None if modeling is None else _iso_intervals(modeling), 'excluded': _iso_intervals(excluded or ())}

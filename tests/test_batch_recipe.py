@@ -274,8 +274,10 @@ def test_recipe_rejects_unknown_fields_bad_rules_and_newer_versions():
         rc.build_recipe(src, _rule(), fx.PARAMS, ('mean',), selected=('P01__std',))
     d = rc.recipe_to_dict(r)
     assert rc.recipe_from_dict(json.loads(json.dumps(d))) == r
+    # 期望值改變（AF6，施工圖 W3b §6 第 3 條）：AF6 起 labels 是配方的欄位（W3a §4.9 預留的五段之一），改用一個真的不認得的鍵；
+    # 意圖不變——不認得的欄位擋下、不默默忽略。labels 只填一半的情況由 T-W3b-5 測
     with pytest.raises(ValueError, match='配方有這一版不認得的項目'):
-        rc.recipe_from_dict({**d, 'labels': {}})
+        rc.recipe_from_dict({**d, 'owner': {}})
     with pytest.raises(ValueError, match='較新版的程式'):
         rc.recipe_from_dict({**d, 'recipe_version': 3})
     with pytest.raises(ValueError, match='不是這一版的配方'):
@@ -323,6 +325,86 @@ def test_recipe_rejects_unknown_fields_bad_rules_and_newer_versions():
             rc.build_recipe(src, _rule(), kwargs['params'], kwargs['stats'], selected=kwargs.get('selected', ()))
     with pytest.raises(ValueError, match='stamp_recorded'):
         rc.recipe_from_dict({**d, 'data': {**d['data'], 'stamp_recorded': 'false'}})
+
+
+# ---------------------------------------------------------------- T-W3b-5（AF6：存成模型的配方的五段）
+
+def _model_sections(recipe) -> dict:
+    """合法的五段（第⑨關保存模型時填的樣子；施工圖 W3b §3.3 第 5 點、§4.1）。"""
+    sel = list(recipe.features['selected'])
+    seen = {'id': 'a' * 32, 'at': '2025-02-01T00:00:00+00:00', 'by': '王小明', 'fingerprint': 'f' * 64,
+            'parts': {'split': 'e' * 64, 'gold': ['g1'], 'stats': ['mean', 'std'], 'features': sorted(sel)},
+            'status': 'skill', 'n_valid': 23, 'min_r2': 0.5, 'model': {'rmse': 0.4, 'r2': 0.9, 'n': 23},
+            'last_value': {'rmse': 1.0, 'r2': 0.1, 'n': 23}, 'mean': {'rmse': 1.1, 'r2': -0.1, 'n': 23}}
+    return dict(
+        selection={'selected': sel, 'scores': None, 'adopted': 'all', 'groups': {}},
+        gold={'ids': ['g1', 'g2'], 'excluded': {'g3': 'manual'}, 'basis': '化驗紀錄 2025-Q1', 'by': '王小明'},
+        model={'mapping_kind': 'gpr', 'cv_fold_mode': 'time_block', 'cv_folds': 5, 'alpha': 0.1, 'n_train': 96,
+               'n_features': len(sel), 'reduced': False, 'algorithm': 'batch-avm-v1'},
+        labels={'line': 'L1', 'product': 'A', 'part': 'P-1', 'item': recipe.data['item'], 'name': 'L1／A／P-1／純度',
+                'version': 1, 'model_id': 'b' * 32, 'created_at': '2025-02-01T00:00:00+00:00', 'created_by': '王小明'},
+        validation={'fingerprint': 'f' * 64, 'parts': dict(seen['parts']),
+                    'log': {'key': ['ws-x-m1', 'L1', '純度'], 'entry_id': 'a' * 32}, 'first_seen': dict(seen),
+                    'current': dict(seen), 'changes_after_validation': [], 'n_changes': 0, 'n_changes_at_validation': 0,
+                    'n_settings': 1, 'n_validations': 1, 'coverage': {'available': True}, 'valid_flagged': {'n': 0},
+                    'g1_flagged': {'n': 0, 'uncalibrated': True}, 'manual_excluded': {'n': 0},
+                    'unused_after_modeling': {'m': 0, 'end_local': None}, 'interleaved': {'available': False},
+                    'skipped_nonfinite': []})
+
+
+def test_model_recipe_sections_round_trip_and_cannot_be_half_filled(monkeypatch):
+    """T-W3b-5 WHY（W3a §4.9、設計 §2.8）：存成模型的配方是審查與「建模時用過」的依據：記了一半、和模型的特徵對不上、或默默收下
+    不認得的欄位，之後會用錯的做法重算；五段只是紀錄，不能讓 apply_recipe 算出不同的批或特徵。P2-B1 升版後，舊模型要照舊算法讀得
+    回來（W3b §1.3 第 10 點；審查 A 必修 6：寫成「不等於現在的算法就擋」，升版後歷史分析會整排讀不出來）。既有 T-W3a-23 只測切批
+    配方（「不認得的統計量」由它測，不重複）。"""
+    import copy
+    rc, lb = _rc(), _lb()
+    src = _t22()
+    cut = rc.build_recipe(src, _rule(), fx.PARAMS, ())
+    res = rc.apply_recipe(src, cut)
+    feat = rc.with_features(cut, ['mean', 'std'], ['P01__mean', 'P02__std'])
+    assert feat.features['stats'] == ['mean', 'std'] and feat.features['selected'] == ['P01__mean', 'P02__std']
+    out = rc.with_outputs(feat, res, lb.time_split(res))
+    full = rc.with_record(out, **_model_sections(out))
+    d = rc.recipe_to_dict(full)
+    assert rc.recipe_from_dict(json.loads(json.dumps(d))) == full
+    assert all(rc.recipe_to_dict(feat)[k] is None for k in rc.RECORD_KEYS)          # 切批配方：五段全空也讀得回來
+    assert rc.recipe_from_dict(json.loads(json.dumps(rc.recipe_to_dict(feat)))) == feat
+    a, b = rc.apply_recipe(src, feat), rc.apply_recipe(src, full)                   # 五段不參與計算
+    assert a['batch_ids'] == b['batch_ids'] and a['spans'] == b['spans']
+    pd.testing.assert_frame_equal(a['xs'], b['xs'])
+
+    def broken(change) -> dict:
+        bad = copy.deepcopy(d)
+        change(bad)
+        return bad
+
+    def drop_created_by(x):
+        del x['labels']['created_by']
+
+    cases = [
+        (lambda x: [x.__setitem__(k, None) for k in ('selection', 'gold', 'model', 'validation')], '五段'),
+        (drop_created_by, '少了'),
+        (lambda x: x['labels'].__setitem__('owner', 'x'), '不認得'),
+        (lambda x: x['labels'].__setitem__('item', '黏度'), '化驗項目'),
+        (lambda x: x['labels'].__setitem__('version', 0), 'version'),
+        (lambda x: x['model'].__setitem__('algorithm', 'batch-avm-v9'), '不認得模型算法'),
+        (lambda x: x['selection'].__setitem__('selected', ['P01__mean']), 'selection.selected'),
+        (lambda x: x['validation'].__setitem__('n_changes', 1), 'n_changes'),
+        (lambda x: x['validation'].__setitem__('n_validations', 0), 'n_validations'),
+        (lambda x: x['validation']['log'].__setitem__('entry_id', 'c' * 32), 'entry_id'),
+        (lambda x: x.__setitem__('split', None), '分割點'),
+    ]
+    for change, words in cases:
+        with pytest.raises(ValueError, match=words):
+            rc.recipe_from_dict(broken(change))
+    with pytest.raises(ValueError, match='五段'):
+        rc.with_record(out, selection=None, gold=None, model=None, labels=_model_sections(out)['labels'],
+                       validation=None)
+    # 認得的算法是一張只能往後加的清單：P2-B1 落地時加一個、新存的換成新的，舊算法的模型照樣讀得回來
+    monkeypatch.setattr(rc, 'MODEL_ALGORITHMS', ('batch-avm-v1', 'batch-avm-v2'))
+    monkeypatch.setattr(rc, 'MODEL_ALGORITHM', 'batch-avm-v2')
+    assert rc.recipe_from_dict(json.loads(json.dumps(d))).model['algorithm'] == 'batch-avm-v1'
 
 
 # ---------------------------------------------------------------- T-W3a-24

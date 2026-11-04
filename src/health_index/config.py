@@ -147,6 +147,14 @@ class Config:
     recommend_overlap_min: float = 0.5      # 推薦 (b)：資料驅動的組前後半挑到的參數重疊度至少這麼多
     recommend_block_wins_min: int = 4       # 推薦 (b)：固定組依時間 5 塊裡至少這麼多塊贏過兩個基準中較好的那個
     select_gap_days_warn: float = 7.0       # 第⑦關：只有一段建模區間、建模用的批中間空檔 ≥ 這麼多天就提醒分開框（AF5b 擇定）
+    # --- 精靈第⑧關依時間驗證（2026-11 AF6；設計 §2.7、§2.11；施工圖 W3b；全部暫定，畫面標「暫定」）---
+    # 「贏」（誤差至少小 10%）讀上面的 recommend_rmse_frac：驗證批的 RMSE ≤ 基準的這個倍數才算贏（W3b §1.3 第 27 點、§3.1：和 AF5b
+    # 推薦 (a) 是同一個判斷值，只留一個欄位，不另加 batch_skill_margin；改它會同時改第⑦關的推薦與第⑧關的結論）
+    batch_skill_min_r2: float = 0.5       # 兩個基準都贏而且驗證 R² ≥ 這個值才寫「有預測力」（否則「有一點預測力」；沿用 P2 設計的暫定值）
+    batch_valid_few: int = 20             # 驗證批 ≥ batch_valid_min 但少於這個數：結論旁寫「批數少，只能當參考」
+    batch_valid_flag_frac: float = 0.2    # 畫面警語：正常的驗證批被標「製程指標超出建模範圍」超過這個比例就寫警語、卡 3 用紅色
+                                          # （P2-B1 觸發門檻另外寫死在實驗腳本，不讀這裡；W3b §1.3 第 11 點）
+    batch_g2_min_judged: int = 5          # 「製程與品質的關係有沒有變」可判斷的批少於這個數 → 寫「資料不足」、不用綠燈
 
 
 DEFAULT = Config()
