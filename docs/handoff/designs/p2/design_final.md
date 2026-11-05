@@ -544,6 +544,8 @@ Q1＝設計 B 建議（SPE 改原特徵空間＋留出界線、leverage 改 PLS 
 
 ### 6.3 P2-B1（＝設計 B 的 B4-1）偵測修正【等裁決 U9】
 
+> 2026-11：施工圖 `specs/P2-B1.md` 照 AF6 後的程式、使用者 2026-11-04 的兩次回答與兩位審查逐點重核，不同處以施工圖為準（沒降維也用留出界限；T² 也用留出界限；PLS 的 leverage 一律在模型用到的成分上算、批數夠時另在全部指標上算、取聯集；以化驗切批的留出用依時間的連續塊）。
+
 照設計 B §3.1 採用，全部在 `src/health_index/batch_avm/`（`detectors/`、`health.py`、`interface.py` 不動；`tests/test_batch_avm_isolation.py` 照舊守著）。以下為定稿與【改】：
 
 1. `config.py` 新增 `batch_heldout_folds: int = 20`、`batch_heldout_min_golden: int = 5`、【二】`batch_spe_outlier_median_ratio: float = 20.0`（暫定；取代第一版的 `batch_spe_outlier_ratio=10`）、`batch_spe_limit_warn_ratio: float = 8.0`（暫定，只用於橘字提示）。
@@ -784,7 +786,7 @@ Q1＝設計 B 建議（SPE 改原特徵空間＋留出界線、leverage 改 PLS 
 | `demo.event_overview()` | 多回 `kpi` | 純加法 | P2-K1 |
 | `timeline_to_csv()` | 開頭 BOM | 程式讀要用 `utf-8-sig` | P2-K1 |
 | 批次 transform | v2：`batch_rule`、`y_rule`；batch_id 時 `batch_minutes=None` | v1 視為 minutes＋mean | P2-B2 |
-| 批次報告 | `schema_version=2`（每批 `label`、`cause`；summary `spe_space`、`spe_note`、`golden_hint`、`spe_limit_excluded`、【二】`spe_limit_info`、`golden_cv_flag_rate`）。**（2026-11 註，W3b Q7：同一個資料夾的 `schema_version=2` 已給品質模型檔用〔`kind="batch_model"`〕）P2-B1／B3 的新批次報告用 `schema_version=2`＋自己的 `kind`（例如 `batch_report`），或另取版本號；不得用沒有 `kind` 的 2，也不要只多加鍵（本列要求舊程式讀到新批次報告要停下明講）。** | 新程式讀 1 與 2；舊程式讀 2 停下明講 | P2-B1、B3 |
+| 批次報告 | `schema_version=2`（每批 `label`、`cause`；summary `spe_space`、`spe_note`、`golden_hint`、`spe_limit_excluded`、【二】`spe_limit_info`）。**（2026-11 註，W3b Q7：同一個資料夾的 `schema_version=2` 已給品質模型檔用〔`kind="batch_model"`〕）P2-B1／B3 的新批次報告用 `schema_version=2`＋自己的 `kind`（例如 `batch_report`），或另取版本號；不得用沒有 `kind` 的 2，也不要只多加鍵（本列要求舊程式讀到新批次報告要停下明講）。** **P2-B1 例外（W3b Q7）：P2-B1 的 summary 新鍵留在 schema 1，理由見施工圖 `specs/P2-B1.md` §1.5 Q2。**（`golden_cv_flag_rate` 不做：施工圖 §1.5 Q1 (a)） | 新程式讀 1 與 2；舊程式讀 2 停下明講 | P2-B1、B3 |
 | `BatchAvmModel`／`ApplicabilityDomain` | 新屬性（§6.3） | `getattr` 預設；舊模型照舊算法 | P2-B1 |
 | `registry` | 新增 `_BATCH_BUILDERS`、`batch_available()`；`available()` 不變 | — | P2-B2 |
 | adapters | `synthetic.generate`／`tep.generate` 加 `n_holdout=0`、`holdout_gap_minutes=120`；`TEPGroundTruth.holdout_pool_rows`；`instrument_drift.generate` 加 `phi=0.0`、`meas_noise=0.0`、【二】`resolution=0.0` | 預設值下輸出逐位元不變（TS-1、TS-11 鎖） | P2-S1 |
@@ -815,7 +817,7 @@ Q1＝設計 B 建議（SPE 改原特徵空間＋留出界線、leverage 改 PLS 
 | 10 | **P2-G2** G1 接到連續製程 | A P2-1b | `quality_model.fit_quality_parts`（加 G1）；`ModelBundle.y_history`；`demo.score_timeline(g1_resets=)`、`_g1_annotate`（新）；`deploy/g1_resets.py`（新：`for_line`、`add`）；`deploy/monitor.py::_static_line` 傳 resets；產線頁 G1 顯示與【二】「以目前的化驗值重新開始累計」按鈕；`workbench.acceptance_card` | T2-1～T2-11 | G1、Q3 | UI-L1、UI-G1（按鈕的姓名來源與危險動作樣式） | U3、U8 | 中 |
 | 11 | **P2-G3** G1 待辦與重新累計 | A P2-1c | `episodes._FIELDS["g1"]`、`evidence_of`、`_severity_key`；`demo.incident_plans`（kinds 加 g1）；`frontend` 關案 callback（勾選→`g1_resets.add`，失敗時紅字與補救連結）；告警句依有無未結 g1 待辦二選一；證據頁 g1 | T3-1～T3-9 | G2、K1【二】（`KIND_ZH`；第一版寫 N1，已改） | UI-G1（姓名來源、危險動作樣式） | U3、U4 | 中 |
 | 12 | P2-G4（選）G1 誤報設定進判斷規則 | A P2-1d | `deploy/policy.py::SETTINGS`；建模讀 policy 快照 | TG4-1：改設定只影響之後建的模型、留稽核；模型 `calibration_.alpha` 等於建模當下設定 | G2 | — | U2 選放進設定 | 低 |
-| 13 | **P2-B1** 批次三個計算修正 | B4-1 | `batch_avm/mapping.py`（`spe_space_`、`_spe_x`、`_heldout_spe`、`_robust_spe_limit`（【二】中位數基準一次判定、上限 floor(n/4)、`spe_limit_info_`）、`golden_hint_`、`golden_cv_flag_rate_`、`domain()`、`score_batches`）；`batch_avm/applicability.py`；`attribution.py`、`residual.py` 域閘；`config` batch_*；`batch_wizard._bw_fit`、`_bw_detail`、`score_figure` | T-D1～T-D10、T-D12～T-D18（T-D11 移到 B2） | — | — | **U9** | 高（判斷數學） |
+| 13 | **P2-B1** 批次三個計算修正 | B4-1 | （2026-11 照施工圖 `specs/P2-B1.md` §0 改）`batch_avm/mapping.py`（`domain()`、`_heldout_reduced`／`_heldout_unreduced`、`_robust_limit`、`golden_hint_`、`spe_*`／`t2_*` 新屬性、`score_batches`）；`batch_avm/applicability.py`（PLS 成分上一律算、批數夠時另在全部指標上算並取聯集、`_leverage_parts`）；`attribution.py`（兩個函式）、`residual.py` 域閘；`recipe.py` 兩個常數；`config` 4 個 batch_* 欄位；`frontend/batch_wizard.py`（第⑦⑧⑨關的字與幾個純函式、`process_flags`／`validate_lab_model` 讀每批的 `leverage_over`、`result_summary` 一句、固定時長的 `_bw_detail`、`score_figure`）；觸發量測腳本只加輸出路徑參數 | T-D1～T-D10、T-D12～T-D18（T-D11 移到 B2） | — | — | **U9** | 高（判斷數學） |
 | 14 | **P2-B2** IndPenSim＋依批號切批 | B4-2 | `adapters/indpensim.load_process`；`adapters/registry.py`；`deploy/catalog.py`；`batch_avm/selection.cut_batches`；`batch_wizard`（`batch_sources`、`do_cut`、第 ④ 步、`convert_cells` v2、`score_test_interval`、`batch_rule_text`、`batch_range_to_time`、批號標籤、虛擬時間標示）；`batch_onboarding`；`batch_analysis` | T-I1～T-I9、T-I11、T-D11 | B1 | — | U10 | 中 |
 | 15 | **P2-B3** 報告指名參數、產品過濾、收起 Ŷ | B4-4 | `batch_wizard.batch_cause`（新）、`score_test_interval`（cause、label、產品過濾）、`monitor_y_channel`（同產品）、`result_summary`；`batch_analysis.make_report`（schema 2）、`report_view` | T-R1～T-R7、T-I10 | B1、B2、G1 | — | U6、U10 | 中 |
 | 16 | P2-B4 自家資料 | B4-3 | `deploy/workspace_datasets.quality_y`（新）；`batch_wizard.load_dataset`、`_data_time`；`frontend/data_workspace.py` 說明文字 | T-O1～T-O7 | B2 | — | U8、U10 | 中 |

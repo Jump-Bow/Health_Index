@@ -38,9 +38,11 @@ STATS = ('mean', 'std', 'min', 'max', 'range', 'median', 'count', 'cv')   # 8 �
 FROM_RECIPE: Any = object()  # 哨兵：apply_recipe 的區間「用配方記的」
 _STAT_TEXT = '平均、標準差、最小、最大、全距、中位數、筆數、變異係數'
 # 模型算法（AF6，W3b §1.3 第 10 點、§4.7）：新存的模型寫 MODEL_ALGORITHM；讀檔時看「在不在這一版認得的清單裡」。清單只能往後加、
-# 不能刪或改已有的值（刪了，存過的模型就讀不回來）；P2-B1 落地時加一個、MODEL_ALGORITHM 換成新的
-MODEL_ALGORITHM = 'batch-avm-v1'
-MODEL_ALGORITHMS = ('batch-avm-v1',)
+# 不能刪或改已有的值（刪了，存過的模型就讀不回來）。P2-B1 已落地：v2＝兩項距離檢查（指標之間的關係、指標整體離中心多遠）都用
+# 建模批輪流留出定界限（以化驗切批時依時間的連續塊；降維時關係在原特徵空間、整體距離看保留的全部方向）、leverage 在 PLS 模型
+# 用到的成分上算、批數夠時另在全部指標上算（取聯集）；v1 模型照舊算法讀、照舊算法算
+MODEL_ALGORITHM = 'batch-avm-v2'                    # P2-B1（新存的模型；和 mapping.ALGORITHM 同值）
+MODEL_ALGORITHMS = ('batch-avm-v1', 'batch-avm-v2')  # 只能往後加（W3b §4.7）：v1＝AF6 存的、P2-B1 之前的算法
 RECORD_KEYS = ('selection', 'gold', 'model', 'labels', 'validation')   # 存成模型時填的五段（第三類，只是紀錄）
 _KEYS = ('recipe_version', 'algorithm', 'data', 'batch_rule', 'features', 'intervals', 'routine_used', 'split') + RECORD_KEYS
 _GOLD_KEYS = ('ids', 'excluded', 'basis', 'by')

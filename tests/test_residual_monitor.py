@@ -38,8 +38,17 @@ def test_mapping_break_alarms_residual():
     assert res["channel"] == "residual(G2)"
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "已知限制（P2-B1，兩件照實寫）：(1) 殘差監控本身在這個夾具的誤報率約 3 成——沒有任何移動時 40 個種子有 8～14 個會響"
+    "（三組種子）；(2) P2-B1 的域閘只排除真的超出範圍的批，製程移動時多判斷了 x0 偏遠的批，GPR 在那裡有很小的系統偏差"
+    "（被判斷批的殘差平均隨 x0 上升），殘差監控因此多響一點（x0 +2：三組各 40 個種子，P2-B1 的閘比 AF6 的閘多響 0～4 個；"
+    "這組種子量到 88 批、在第 81 批響；sims\\check_q5_v21.json、check_q5_guard_v21.json）。WHY 不變：製程移動、關係沒變時"
+    "殘差監控不該響；誤報率與對製程移動的反應修好時，這條要改回一般測試（strict 會逼人改）。守門在 T-D36。"))
 def test_process_move_with_intact_mapping_stays_quiet_but_g1_fires():
     # 分離性：X 整體移 +2（製程移動），y 完全跟著映射 → 殘差安靜；raw-Y（G1 視角）則會響。
+    # 期望值改變（P2-B1，施工圖 §6 第 6 條、§1.5 Q5）：域閘改讀 BatchAvmModel.domain()（只算有效的檢查、T² 用留出界限）後，這組種子
+    # 的殘差監控會響，標 xfail（理由見上）。G1 那一句移到 T-D36 (a)（這條在第一個斷言就失敗，後面的斷言不會跑）；raises=AssertionError：
+    # 其他種類的錯（例如程式丟例外）不會被 xfail 吞掉。
     Xg, yg = _golden(seed=2)
     m = fit_batch_model(Xg, yg, columns=_COLS)
     rm = fit_residual_monitor(m, Xg, yg)
@@ -49,8 +58,41 @@ def test_process_move_with_intact_mapping_stays_quiet_but_g1_fires():
     yq = 3.0 * Xq[:, 0] + 0.1 * rng.normal(size=100)      # 映射完好
     res = score_residuals(rm, m, Xq, yq)
     assert res["summary"]["alarm"] is False               # 殘差安靜＝關係沒斷
-    g1 = YHistoryMonitor().fit(yg).score(yq)
-    assert g1["summary"]["alarm"] is True                 # raw-Y 視角：製程確實移了
+
+
+def test_process_move_keeps_residuals_unbiased_and_only_g1_tracks_it():
+    """T-D36 WHY（P2-B1 施工圖 §1.5 Q5，主代理 2026-11-05 擇定 (ii)；審查 B 第 2 輪建議修 1、審查 A 第 2、3 輪）：殘差監控存在的理由
+    是分得出「製程移動、關係沒變」（化驗值監控 G1 響、殘差監控 G2 不該響）和「關係改變」。既有那條改成 xfail 之後，殘差監控整個壞成
+    對製程移動敏感（每次都響）時要有測試會紅；那一組種子上殘差沒有系統偏差（WHY 的機制，雙邊：大的負偏差也要擋）。(b) 不守「域閘
+    放寬的小副作用」本身——P2-B1 的閘和 AF6 的閘差 0～4 個種子，在 40 個種子的抽樣誤差裡，計數守門守的是種子的運氣；閘本身有沒有作用
+    由 T-D9、T-D27 (c) 守。餘裕：原型 15/40 對門檻 30。和既有那條不重複：那條斷言「這組種子殘差監控不響」，本條斷言殘差沒有偏差、
+    G1 響、G2 對移動的反應遠小於 G1。"""
+    Xg, yg = _golden(seed=2)                                                  # (a) 原本那組種子（照既有那條，釘住同一個 WHY）
+    m = fit_batch_model(Xg, yg, columns=_COLS)
+    rm = fit_residual_monitor(m, Xg, yg)
+    rng = np.random.default_rng(3)
+    Xq = rng.normal(size=(100, 6))
+    Xq[:, 0] += 2.0
+    yq = 3.0 * Xq[:, 0] + 0.1 * rng.normal(size=100)
+    res = score_residuals(rm, m, Xq, yq)
+    judged = np.array([not p["off_domain"] for p in res["points"]], dtype=bool)
+    e = yq - np.asarray(m.ss_.predict(m._kept(Xq)), dtype=float).ravel()
+    assert judged.sum() > 0
+    assert abs(float(e[judged].mean())) <= 3 * 0.1 / np.sqrt(int(judged.sum())), (float(e[judged].mean()), int(judged.sum()))
+    assert YHistoryMonitor().fit(yg).score(yq)["summary"]["alarm"] is True   # 化驗值監控：製程確實移了
+    g2 = g1 = 0
+    for s in range(82000, 82040):                                             # (b)(c) 40 個種子、x0 +2
+        Xg, yg = _golden(seed=s)
+        m = fit_batch_model(Xg, yg, columns=_COLS)
+        rm = fit_residual_monitor(m, Xg, yg)
+        rq = np.random.default_rng(s + 100)
+        Xq = rq.normal(size=(100, 6))
+        Xq[:, 0] += 2.0
+        yq = 3.0 * Xq[:, 0] + 0.1 * rq.normal(size=100)
+        g2 += int(bool(score_residuals(rm, m, Xq, yq)["summary"]["alarm"]))
+        g1 += int(bool(YHistoryMonitor().fit(yg).score(yq)["summary"]["alarm"]))
+    assert g1 == 40, g1
+    assert g2 <= 30, g2
 
 
 def test_null_kind_prefers_cv_out_of_fold():

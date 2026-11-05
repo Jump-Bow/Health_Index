@@ -52,10 +52,10 @@ from health_index.batch_avm import lab_batches as lb
 from health_index.batch_avm import store
 from health_index.batch_avm.attribution import domain_exit_attribution, y_event_attribution
 from health_index.batch_avm.lab_source import lab_source
-from health_index.batch_avm.mapping import fit_batch_model, score_batches
+from health_index.batch_avm.mapping import _spe_note, _t2_note, fit_batch_model, score_batches
 from health_index.batch_avm.quality import _y_stuck_flags, batch_quality_view, golden_eligibility
-from health_index.batch_avm.recipe import (MODEL_ALGORITHM, BatchRecipe, apply_recipe, build_recipe, normalize_intervals,
-                                           recipe_from_dict, recipe_to_dict, with_features, with_outputs, with_record)
+from health_index.batch_avm.recipe import (BatchRecipe, apply_recipe, build_recipe, normalize_intervals, recipe_from_dict,
+                                           recipe_to_dict, with_features, with_outputs, with_record)
 from health_index.batch_avm.residual import fit_residual_monitor, score_residuals
 from health_index.batch_avm.selection import cut_batches, machines_in_interval
 from health_index.config import DEFAULT
@@ -1599,22 +1599,332 @@ LAB_FIT_UNSCORED = "建模用的批太少、算不出依時間的成績（見上
 SPE_ZERO_TITLE = "這個模型用不上殘差檢查（SPE）"
 SPE_ZERO_TEXT = ("這組指標太少、或彼此幾乎不相關（例如只用 1 個指標）：要涵蓋大部分的變化就得用上全部的指標，沒有剩下的部分可以做"
                  "「殘差」檢查，第⑨關的 SPE 一欄不會有界限可比。這不是資料不夠；超出建模範圍的檢查（T²）與品質預測照常。")
-SPE_ZERO_REDUCED = ("建模用的批相對指標太少，檢查新批時先把指標壓成 {r} 個綜合方向（見上一句），這幾個方向全都用上了，沒有剩下的部分可以"
-                    "做「殘差」檢查，第⑨關的 SPE 一欄不會有界限可比。多一些建模用的批、或少一些指標可能改善；超出建模範圍的檢查（T²）"
-                    "與品質預測照常。")
+# P2-B1：「先壓維、壓成的方向全用上」那兩句（固定時長與以化驗切批各一句）拿掉——降維的新模型關係檢查改在原特徵空間，
+# 不會再是「主成分全保留」；建模批不到 5 批時改寫 *_SPE_TOO_FEW_TEXT（施工圖 §3.7 第 4 點）
 # AF6 修正回合 F13（V2 建議 7）：以化驗切批的模型改用下面的字——AF6 之後第⑨關沒有 SPE 一欄了，主畫面也不出現 SPE、T²（術語放工程
 # 細節的 LAB_SPE_ZERO_TECH）；意思和 W3b §1.3 第 12 點一致：主成分全保留時「指標之間的關係變了」由「指標整體離中心多遠」那一項（T²；
-# 名稱照工程細節的 CHECK_NAMES，修正回合 2 R2-3）照樣抓得到，第⑧關不會因為這一項把批標出。上面三句（固定時長的舊路，它的第⑨關
-# 還有 SPE 欄）照舊
+# 名稱照工程細節的 CHECK_NAMES，修正回合 2 R2-3）照樣抓得到，第⑧關不會因為這一項把批標出。上面兩句（固定時長的舊路，它的第⑨關
+# 還有 SPE 欄）照舊（P2-B1 拿掉了「先壓維」那第三句）
 LAB_SPE_ZERO_TITLE = "「指標之間的關係」這一項不另外檢查"
 LAB_SPE_ZERO_TEXT = ("這組指標太少、或彼此幾乎不相關（例如只用 1 個指標）：要涵蓋大部分的變化就得用上全部的方向，沒有剩下的部分可以另外"
                      "檢查。「指標之間的關係變了」照樣由「指標整體離中心多遠」那一項抓得到（它看的是全部的方向）；第⑧關不會因為這一項"
                      "把批標出。這不是資料不夠；預測照常。")
-LAB_SPE_ZERO_REDUCED = ("建模用的批相對指標太少，檢查新批時先把指標壓成 {r} 個綜合方向（見上一句），這幾個方向全都用上了，沒有剩下的部分"
-                        "可以另外檢查，壓維時丟掉的方向也看不到。第⑧關不會因為這一項把批標出。多一些建模用的批、或少一些指標可能改善；"
-                        "預測照常。")
 LAB_SPE_ZERO_TECH = ("SPE 的控制限是 {lim:.3g}（實際上是 0）：主成分全保留，SPE 沒有剩下的空間可以算；第⑧關不把這一項算進被標出的批數，"
                      "指標之間的關係由 T² 那一項看（先降維時只看保留下來的方向）。")
+# P2-B1（施工圖 docs/handoff/specs/P2-B1.md 第 2.2 版 §3.7 第 2～4、12 點）：第⑦關兩項距離檢查的說明。「指標之間的關係」（SPE）與
+# 「指標整體離中心多遠」（T²）的界限都改成建模用的批輪流留出算（spe_check_notes、t2_check_notes）；以化驗切批時主畫面不出現 SPE、
+# T²、第⑨關（AF6 F13），不寫「99% 分位」，倍數與批數讀模型自己記的設定，不是有限值時換一句不帶數字的話（不得印 inf、nan）
+# 修正回合 1 R6（V2 建議修 4）：批不夠時另立標題、照實說「這次沒有檢查」（原本沿用 *_SPE_ZERO_TITLE「不另外檢查／用不上」，像是有別的
+# 檢查代替）；{need}＝模型自己記的批數下限
+LAB_SPE_TOO_FEW_TITLE = "「指標之間的關係」這一項這次沒有檢查（建模用的批少於 {need} 批）"
+SPE_TOO_FEW_TITLE = "這次沒有做殘差檢查（SPE；建模用的批少於 {need} 批）"
+LAB_SPE_TOO_FEW_TEXT = ("建模用的批只有 {n} 批（少於 {need} 批，暫定）：沒辦法把批輪流留出來校準界限，「指標之間的關係」這一項這個模型"
+                        "不做；「指標整體離中心多遠」的界限也只能用建模用的批自己算，正常的新批也常被標出。多一些建模用的批可以改善；"
+                        "預測照常。")
+LAB_SPE_NO_RESIDUAL_TEXT = ("有完全重複、或可由其他指標算出的指標（或建模用的批的變化全部落在保留下來的方向上）：這一部分的關係不檢查，"
+                            "第⑧關不會因為這一項把批標出。預測照常。")
+SPE_TOO_FEW_TEXT = ("建模用的批只有 {n} 批（少於 {need} 批，暫定）：沒辦法把批輪流留出來校準界限，「指標之間的關係」這項檢查這個模型"
+                    "不做；「指標整體離中心多遠」的界限也只能用建模用的批自己算。多一些建模用的批可以改善。")
+SPE_NO_RESIDUAL_TEXT = ("有完全重複、或可由其他指標算出的指標（或建模用的批的變化全部落在保留下來的方向上）：這一部分的關係不檢查，"
+                        "第⑨關的 SPE 一欄不會有界限可比。")
+# {after}：有批被排除（SPE 或 T² 任一項）時是 SPE_AFTER_EXCLUDED，沒有時空字串（修正回合 1 D：沒排除也寫「（排除離群批後）」）
+SPE_HELDOUT_TEXT = ("「指標之間的關係」這項檢查在原本的每個指標上，看降維時丟掉的那一部分；「指標整體離中心多遠」看保留下來的全部"
+                    "方向。兩項的界限都用建模用的批輪流留出來考（{way}，每次用其他段建、考留出的那一段），取留出測試中{after}"
+                    "{which}的值。")
+SPE_HELDOUT_TEXT_FULL = ("「指標之間的關係」與「指標整體離中心多遠」的界限都用建模用的批輪流留出來考（{way}，每次用其他段建、考留出的"
+                         "那一段），取留出測試中{after}{which}的值；不用建模用的批自己考自己，新的正常批比較不會被標出。")
+SPE_AFTER_EXCLUDED = "（排除離群批後）"
+SPE_WAY_TIME = "依時間切成 {k} 段連續的批"
+SPE_WAY_INTERLEAVED = "交錯分成 {k} 份"
+SPE_WHICH_MAX = "最大的那一批"
+SPE_WHICH_RANK = "第 {rank} 大的那一批（約最大的 {alpha:.0%}）"
+# {these}／{them}：一批時「這一批」「它」、兩批以上「這幾批」「它們」（修正回合 1 D；_number_words）
+SPE_EXCLUDED_TEXT = ("建模用的批裡，{batches}和其他批差很多（比一般批大 {c:g} 倍以上{top_part}），兩項界限都沒有拿{these}來定（模型照樣"
+                     "用{them}）。請對照紀錄確認是否正常；不正常就回第⑥關排除後重建。")
+SPE_EXCLUDED_TOP = "；最不像的是{top}，是一般批的 {ratio:.0f} 倍，主要差在「{param}」"
+SPE_EXCLUDED_TOP_NOPARAM = "；最不像的是{top}，是一般批的 {ratio:.0f} 倍"
+SPE_LIMIT_WARN_TEXT = ("「指標之間的關係」的界限主要由{batches}撐起（是其他建模用的批的 {g:.1f} 倍以上），可能偏鬆、比較抓不到偏移；請對照紀錄確認"
+                       "{which}是否正常。")   # 2.1 版：g＝limit_over_ref；兩批一起撐起時兩批都寫
+SPE_LIMIT_WARN_TEXT_NOFIG = ("「指標之間的關係」的界限主要由{batches}撐起（其他建模用的批這一項幾乎是 0），可能偏鬆；請對照紀錄確認{which}是否正常。")
+SPE_CAPPED_TEXT = ("建模用的批裡在「指標之間的關係」這一項和一般批差 {c:g} 倍以上的有 {n} 批，超過能排除的上限（{cap} 批，建模批數的四分之一）："
+                   "這一項的界限不可靠。請先回第⑥關檢查這些批。")
+T2_TOO_FEW_TEXT = ("建模用的批只有 {n} 批（少於 {need} 批，暫定）：「指標整體離中心多遠」的界限只能用建模用的批自己算，正常的新批也常被"
+                   "標出。多一些建模用的批可以改善。")
+T2_EXCLUDED_TEXT = ("建模用的批裡，{batches}在「指標整體離中心多遠」這一項和其他批差很多（比一般批大 {c:g} 倍以上），沒有拿來定這一項的"
+                    "界限（模型照樣用{them}）。請對照紀錄確認是否正常。")
+T2_LIMIT_WARN_TEXT = ("「指標整體離中心多遠」的界限主要由{batches}撐起（是其他建模用的批的 {g:.1f} 倍以上），可能偏鬆；請對照紀錄確認"
+                      "{which}是否正常。")
+T2_LIMIT_WARN_TEXT_NOFIG = "「指標整體離中心多遠」的界限主要由{batches}撐起，可能偏鬆；請對照紀錄確認{which}是否正常。"
+T2_CAPPED_TEXT = ("建模用的批裡在「指標整體離中心多遠」這一項和一般批差 {c:g} 倍以上的有 {n} 批，超過能排除的上限（{cap} 批）：這一項的"
+                  "界限不可靠。請先回第⑥關檢查這些批。")
+CHECK_TITLE = "請確認建模用的批"
+SPE_CAPPED_TITLE = "「指標之間的關係」的界限不可靠"
+T2_CAPPED_TITLE = "「指標整體離中心多遠」的界限不可靠"
+# 工程細節（第⑦⑧關、歷史分析；施工圖 §3.7 第 4、10、12 點）
+SPE_TECH = "SPE（指標之間的關係）：{note}"
+T2_TECH = "T²（指標整體離中心多遠）：{note}"
+# 修正回合 1 R5（V2 建議修 3）：寫出是哪一項（golden_hint 是「指標之間的關係」的留出值；T² 沒有這一句），並接在那一項的說明後面
+SPE_HINT_TECH = "「指標之間的關係」留出測試的值最大的是{top}（一般批的 {ratio:.1f} 倍{param_part}）。"
+SPE_HINT_TECH_NOFIG = "「指標之間的關係」留出測試的值最大的是{top}（其他建模用的批這一項幾乎是 0{param_part}）。"
+SPE_HINT_PARAM = "，殘差最大的指標「{param}」"   # 實作者擇定：填指標名（_indicator_name(feature)），句子寫的是「指標」
+FIT_ROW_FALLBACK = "建模用的第 {i} 批"
+# 計算方法版本（施工圖 §3.6 第 3 點；第⑦⑧關工程細節、歷史分析、之後的審查頁共用；不帶設定的數字）
+# 修正回合 1 D（V2「可以不修」第 4 條）：白話、不寫批次代號，（）裡不再套〔〕
+ALGORITHM_TEXT = {
+    "batch-avm-v1": ("batch-avm-v1（較早的算法：兩項距離檢查的界限用建模用的批自己算；降維的模型，關係檢查只在保留下來的方向上算，"
+                     "常常一個方向也不剩；「離建模資料太遠」在全部指標上算，批數少時失真）"),
+    "batch-avm-v2": ("batch-avm-v2（「指標之間的關係」與「指標整體離中心多遠」的界限都用建模用的批輪流留出算、和一般批差太多的"
+                     "批不拿來定界限；降維的模型，關係在原本的指標上看降維時丟掉的部分、整體距離看保留下來的全部方向；"
+                     "「離建模資料太遠」在模型用到的成分上算，批數夠時也在全部指標上算、任一超限就算）"),
+}
+# 修正回合 1 R3（V2 建議修 1）：以化驗切批、先壓維的模型，三項檢查各在哪裡看（照 P2-B1 的實際行為；原本那句「所以看不出是哪個參數把
+# 那一批推出範圍」和下一句的「在原本的每個指標上」、第⑨關寫得出參數都矛盾）。主畫面不寫術語；lab_reduced_note 照模型挑句子
+LAB_REDUCED_TEXT = "⚠ 每批 {p} 個指標、建模用只有 {n} 批（批數相對指標太少）：檢查新批有沒有超出建模範圍時，{parts}{degraded}。"
+LAB_REDUCED_PARTS = {"t2": "「指標整體離中心多遠」在壓成的 {r} 個綜合方向上看",
+                     "spe": "「指標之間的關係」在原本的每個指標上看",
+                     "lev_scores": "「離建模資料太遠」在模型用到的成分上看",
+                     "lev_full": "「離建模資料太遠」在全部指標上看",
+                     "lev_off": "「離建模資料太遠」在目前的批數與指標數下判斷不了，不算進批數"}
+LAB_REDUCED_DEGRADED = "；壓成這幾個方向仍留不住大部分的變化，超出建模範圍的檢查可信度下降，建議增加建模用的批"
+ALGORITHM_LINE = "計算方法版本：{text}。"
+
+
+def algorithm_text(alg) -> str:
+    """計算方法版本的白話（ALGORITHM_TEXT；不認得的照原樣寫）。沒有＝AF6 存的舊結果＝batch-avm-v1。"""
+    return ALGORITHM_TEXT.get(alg or "batch-avm-v1", str(alg))
+
+
+def _settings(source) -> dict:
+    """模型（或 score_batches 的 summary）記下的建模設定（spe_limit_info 的 settings；施工圖 §4.1）。舊模型、舊結果沒有就讀 DEFAULT
+    （畫面上的倍數與批數讀模型自己的設定：日後改了預設值，舊的 v2 模型照樣寫它建模時的值）。"""
+    info = (source.get("spe_limit_info") if isinstance(source, dict) else getattr(source, "spe_limit_info_", None)) or {}
+    st = info.get("settings") or {}
+    return {"folds": int(st.get("folds", DEFAULT.batch_heldout_folds)), "fold_mode": st.get("fold_mode", "interleaved"),
+            "min_golden": int(st.get("min_golden", DEFAULT.batch_heldout_min_golden)),
+            "median_ratio": float(st.get("median_ratio", DEFAULT.batch_spe_outlier_median_ratio)),
+            "warn_gap": float(st.get("warn_gap", DEFAULT.batch_limit_warn_gap)),
+            "alpha": float(st.get("alpha", DEFAULT.mspc_alpha))}
+
+
+def _label_of(labels, i) -> str:
+    """建模列 i 的批名；labels 沒有這一列時寫「建模用的第 i+1 批」。"""
+    i = int(i)
+    return str(labels[i]) if labels is not None and 0 <= i < len(labels) else FIT_ROW_FALLBACK.format(i=i + 1)
+
+
+def _lead(name: str) -> str:
+    """批名直接接在中文字後面時（「最大的是…」「主要由…撐起」），開頭是英數字（取樣時間、P12）就在前面補一個半形空格（修正回合 1 D：
+    原本印成「最大的是2026-…」）；開頭是中文字（「建模用的第 3 批」）不補。"""
+    s = str(name)
+    return " " + s if s[:1].isascii() and s[:1].isalnum() else s
+
+
+def _number_words(k: int) -> dict:
+    """排除了幾批的單複數（修正回合 1 D：一批也寫「這幾批」「它們」）：these＝這一批／這幾批、them＝它／它們。"""
+    return {"these": "這一批", "them": "它"} if int(k) == 1 else {"these": "這幾批", "them": "它們"}
+
+
+def lab_reduced_note(m) -> str:
+    """以化驗切批、先壓維的模型在第⑦關的橘字（修正回合 1 R3；純函式）：三項檢查各在哪裡看，照模型實際的算法挑句子——整體距離在壓成的
+    r 個方向上；關係檢查有做（spe_space_＝"xstar"）才寫「在原本的每個指標上看」；「離建模資料太遠」照 ad_ 的 space_ 與界限：成分
+    （pls_scores／both）或全部指標（features）而且界限 ≤ 1 才說在哪裡看，否則寫判斷不了（ad_ 是 None——化驗值全部一樣——不寫）；
+    degraded_ 時接一句可信度下降。"""
+    parts = [LAB_REDUCED_PARTS["t2"].format(r=int(m.r_))]
+    if getattr(m, "spe_space_", "mspc") == "xstar":
+        parts.append(LAB_REDUCED_PARTS["spe"])
+    ad = getattr(m, "ad_", None)
+    if ad is not None:
+        space = getattr(ad, "space_", "features")
+        lim = (getattr(ad, "lev_limit_lat_", None) if space in ("pls_scores", "both")
+               else ad.lev_limit_ if space == "features" else None)
+        if lim is None or not float(lim) <= 1.0:
+            parts.append(LAB_REDUCED_PARTS["lev_off"])
+        else:
+            parts.append(LAB_REDUCED_PARTS["lev_full" if space == "features" else "lev_scores"])
+    return LAB_REDUCED_TEXT.format(p=len(m.columns_), n=int(m.n_golden_), parts="；".join(parts),
+                                   degraded=LAB_REDUCED_DEGRADED if m.degraded_ else "")
+
+
+def _fit_row_labels(model_tok, cut_tok) -> list[str]:
+    """模型建模列（_MODELS[tok] 的 gx 列順序）→ 給人看的批名（施工圖 §3.7 第 1 點；T-D34）。以化驗切批：第⑥關確認的 train_rows 裡
+    化驗值有限的列（和 fit_from_job 的 ok 同一個條件），批名＝那一批取樣的當地時間＋「那一批」；固定時長：review 的 eligible 照同一個
+    過濾，批名＝P{row+1}。切批結果找不到（CacheMiss）→「建模用的第 i 批」。長度一定等於建模列數（對不上也寫成「第 i 批」，不硬對）。"""
+    n = len(_MODELS[model_tok][2])
+    fallback = [FIT_ROW_FALLBACK.format(i=i + 1) for i in range(n)]
+    try:
+        c = _CUT[cut_tok]
+    except (CacheMiss, KeyError):
+        return fallback
+    meta = _MODEL_META[model_tok]
+    y = np.asarray(c["y"], dtype=float)
+    if is_lab_model(model_tok):
+        rows = [int(r) for r in meta["gold"]["train_rows"] if np.isfinite(y[int(r)])]
+        br = c["batch_rows"]
+        local_of = {str(s): str(t) for s, t in zip(br["sample_id"], br["local_time"])}
+        labels = [f"{local_of.get(str(c['batch_ids'][r]), str(c['batch_ids'][r]))} 那一批" for r in rows]
+    else:
+        labels = [f"P{int(r) + 1}" for r in meta["review"]["eligible"] if np.isfinite(y[int(r)])]
+    return labels if len(labels) == n else fallback
+
+
+def _which(info: dict, st: dict) -> str:
+    rank = int(info.get("rank_from_top") or 1)
+    return SPE_WHICH_MAX if rank == 1 else SPE_WHICH_RANK.format(rank=rank, alpha=float(st["alpha"]))
+
+
+def _warn_parts(info: dict, labels) -> tuple:
+    """提示（warn）的批名與「這一批／這兩批」（2.1 版：second_also 時兩批都寫）、倍數（不是有限值 → None）。"""
+    names = _label_of(labels, info.get("limit_batch", 0))
+    two = bool(info.get("second_also")) and info.get("second_batch") is not None
+    if two:
+        names += "、" + _label_of(labels, info["second_batch"])
+    return _lead(names), ("這兩批" if two else "這一批"), _finite_or_none(info.get("limit_over_ref"))
+
+
+def spe_check_notes(m, labels, *, lab: bool) -> list:
+    """第⑦關「指標之間的關係」（SPE）這一項的說明（施工圖 §3.7 第 2 點的表）。lab＝以化驗切批（主畫面不出現 SPE、T²、第⑨關，接 AF6 F13
+    的 LAB_SPE_ZERO_*）；固定時長照舊路（SPE_ZERO_*）。舊模型（spe_space_＝"mspc"）不輸出。純函式。"""
+    space = getattr(m, "spe_space_", "mspc")
+    if space == "mspc":
+        return []
+    st = _settings(m)
+    if space == "none":
+        reason = getattr(m, "spe_reason_", None)
+        title = LAB_SPE_ZERO_TITLE if lab else SPE_ZERO_TITLE
+        if reason == "too_few":   # 修正回合 1 R6：另立標題（這次沒有檢查，不是「不另外檢查」）
+            text = (LAB_SPE_TOO_FEW_TEXT if lab else SPE_TOO_FEW_TEXT).format(n=int(m.n_golden_), need=st["min_golden"])
+            title = (LAB_SPE_TOO_FEW_TITLE if lab else SPE_TOO_FEW_TITLE).format(need=st["min_golden"])
+        elif reason == "no_residual":
+            text = LAB_SPE_NO_RESIDUAL_TEXT if lab else SPE_NO_RESIDUAL_TEXT
+        else:  # "full"（主成分全保留）
+            text = LAB_SPE_ZERO_TEXT if lab else SPE_ZERO_TEXT
+        return [wb.notice(title, text, "warning")]
+    info = getattr(m, "spe_limit_info_", None) or {}
+    way = (SPE_WAY_TIME if st["fold_mode"] == "time_block" else SPE_WAY_INTERLEAVED).format(k=st["folds"])
+    head = SPE_HELDOUT_TEXT if space == "xstar" else SPE_HELDOUT_TEXT_FULL
+    after = SPE_AFTER_EXCLUDED if (info.get("excluded") or getattr(m, "t2_limit_excluded_", ())) else ""
+    out: list = [html.P(head.format(way=way, which=_which(info, st), after=after), className="pg-help")]
+    if info.get("excluded"):
+        hint = getattr(m, "golden_hint_", None) or {}
+        ratio = _finite_or_none(hint.get("ratio")) if hint else None
+        top_part = ""
+        if hint and ratio is not None:
+            top = _lead(_label_of(labels, hint["batch"]))
+            top_part = (SPE_EXCLUDED_TOP.format(top=top, ratio=ratio, param=hint["param"]) if hint.get("param")
+                        else SPE_EXCLUDED_TOP_NOPARAM.format(top=top, ratio=ratio))
+        batches = "、".join(_label_of(labels, i) for i in info["excluded"])
+        out.append(wb.notice(CHECK_TITLE, SPE_EXCLUDED_TEXT.format(batches=batches, c=st["median_ratio"], top_part=top_part,
+                                                                   **_number_words(len(info["excluded"]))), "warning"))
+    if info.get("warn"):
+        names, which, g = _warn_parts(info, labels)
+        text = (SPE_LIMIT_WARN_TEXT.format(batches=names, g=g, which=which) if g is not None
+                else SPE_LIMIT_WARN_TEXT_NOFIG.format(batches=names, which=which))
+        out.append(wb.notice(CHECK_TITLE, text, "warning"))
+    if info.get("capped"):
+        out.append(wb.notice(SPE_CAPPED_TITLE, SPE_CAPPED_TEXT.format(c=st["median_ratio"], n=int(info.get("n_candidates", 0)),
+                                                                     cap=int(info.get("cap", 0))), "alarm"))
+    return out
+
+
+def t2_check_notes(m, labels, *, lab: bool) -> list:
+    """第⑦關「指標整體離中心多遠」（T²）這一項的說明（施工圖 §3.7 第 3 點的表；主畫面一律不寫 T²，所以 lab 兩種同字）。建模批 < 5、
+    而 SPE 不是 too_few 時寫 T2_TOO_FEW_TEXT（SPE 也是 too_few 時 *_SPE_TOO_FEW_TEXT 已含這一句，不重複）；只被 T² 排除的批、提示、
+    上限各一句。舊模型不輸出。純函式。"""
+    del lab
+    if getattr(m, "algorithm_", "batch-avm-v1") == "batch-avm-v1":
+        return []
+    st = _settings(m)
+    if getattr(m, "t2_space_", "mspc") == "mspc":
+        if getattr(m, "t2_reason_", None) == "too_few" and getattr(m, "spe_reason_", None) != "too_few":
+            return [wb.notice(CHECK_TITLE, T2_TOO_FEW_TEXT.format(n=int(m.n_golden_), need=st["min_golden"]), "warning")]
+        return []
+    info = getattr(m, "t2_limit_info_", None) or {}
+    out: list = []
+    only = sorted(set(getattr(m, "t2_limit_excluded_", ())) - set(getattr(m, "spe_limit_excluded_", ())))
+    if only:
+        out.append(wb.notice(CHECK_TITLE, T2_EXCLUDED_TEXT.format(batches="、".join(_label_of(labels, i) for i in only),
+                                                                  c=st["median_ratio"], them=_number_words(len(only))["them"]),
+                             "warning"))
+    if info.get("warn"):
+        names, which, g = _warn_parts(info, labels)
+        text = (T2_LIMIT_WARN_TEXT.format(batches=names, g=g, which=which) if g is not None
+                else T2_LIMIT_WARN_TEXT_NOFIG.format(batches=names, which=which))
+        out.append(wb.notice(CHECK_TITLE, text, "warning"))
+    if info.get("capped"):
+        out.append(wb.notice(T2_CAPPED_TITLE, T2_CAPPED_TEXT.format(c=st["median_ratio"], n=int(info.get("n_candidates", 0)),
+                                                                   cap=int(info.get("cap", 0))), "alarm"))
+    return out
+
+
+def _hint_tech(hint, labels) -> str | None:
+    """工程細節的「留出測試的值最大的是哪一批」（施工圖 §3.7 第 12 點）：hint 是 None → 不寫；ratio 是有限值 → SPE_HINT_TECH，否則
+    （中位數 ≈ 0，或存檔後的 null）SPE_HINT_TECH_NOFIG；殘差 1 維時沒有指標名。"""
+    if not hint:
+        return None
+    top = _lead(_label_of(labels, hint.get("batch", 0)))
+    feature = hint.get("feature")
+    param_part = SPE_HINT_PARAM.format(param=_indicator_name(str(feature))) if feature else ""
+    ratio = _finite_or_none(hint.get("ratio"))
+    if ratio is None:
+        return SPE_HINT_TECH_NOFIG.format(top=top, param_part=param_part)
+    return SPE_HINT_TECH.format(top=top, ratio=ratio, param_part=param_part)
+
+
+def _saved_row_labels(res: dict, recipe) -> list[str] | None:
+    """記憶體裡沒有這個模型時的批名（修正回合 1 R4，V2 建議修 2：歷史分析原本寫「建模用的第 i 批」、第⑦⑧關寫取樣時間）：配方的
+    split.train_ids（第⑥關確認的建模批，順序＝建模列；例行批的化驗值一定有限，和 _fit_row_labels 的列一一對應）→ 每批取樣的當地時間
+    ＋「那一批」，和第⑦⑧關同一種名字。sample_id 是 lab_batches 定的「{化驗項目}@{取樣時間 UTC ISO}#{序號}」；當地時間和 batch_rows
+    的 local_time 同一個算法（lb.wall_clock_ns 換成這份資料的時區 res["tz"]，再寫成 %Y-%m-%d %H:%M）。批數和模型的建模批數
+    （summary.n_golden）不同、或時間讀不出來 → None（_label_of 寫「建模用的第 i 批」）。"""
+    ids = ((recipe or {}).get("split") or {}).get("train_ids")
+    tz = res.get("tz")
+    n = (res.get("summary") or {}).get("n_golden")
+    if not ids or not tz or n is None or len(ids) != int(n):
+        return None
+    try:
+        utc = pd.DatetimeIndex([pd.Timestamp(str(s).rsplit("#", 1)[0].rsplit("@", 1)[1]) for s in ids])
+        wall = lb.wall_clock_ns(utc, str(tz))
+    except (IndexError, ValueError):
+        return None
+    return [f"{pd.Timestamp(int(w)).strftime('%Y-%m-%d %H:%M')} 那一批" for w in wall]
+
+
+def _view_labels(res: dict, recipe=None):
+    """validation_view 的批名：第⑧關（記憶體裡還有這個模型與切批）→ _fit_row_labels；歷史分析打開存檔（沒有 _model_tok，recipe＝存檔
+    的配方）或模型已被擠掉（用 res["_recipe"]）→ _saved_row_labels；都對不回 → None（_label_of 寫「建模用的第 i 批」）。"""
+    if res.get("_model_tok") is not None:
+        try:
+            return _fit_row_labels(res["_model_tok"], res.get("_cut_tok"))
+        except (CacheMiss, KeyError):
+            pass
+    return _saved_row_labels(res, recipe if recipe is not None else res.get("_recipe"))
+
+
+def fit_tech_lines(m, labels) -> list:
+    """第⑦關建模後的工程細節：兩項距離檢查的白話（SPE_TECH、T2_TECH，字在模型的 spe_note／t2_note）、計算方法版本、留出測試的值最大
+    的那一批（施工圖 §3.7 第 4 點；實作者另立成純函式，_bw_fit 與 T-D33 共用；修正回合 1 R5：接在「指標之間的關係」那一行後面）。
+    舊模型（第⑦關剛建的模型不會是）照舊 LAB_SPE_ZERO_TECH。"""
+    out: list = []
+    if getattr(m, "algorithm_", "batch-avm-v1") == "batch-avm-v1":
+        if limit_is_zero(m.mspc_.spe_lim_):
+            out.append(html.P(LAB_SPE_ZERO_TECH.format(lim=float(m.mspc_.spe_lim_))))
+    else:
+        out.extend(_check_tech_lines(_spe_note(m), _t2_note(m), _hint_tech(getattr(m, "golden_hint_", None), labels)))
+    out.append(html.P(ALGORITHM_LINE.format(text=algorithm_text(getattr(m, "algorithm_", "batch-avm-v1")))))
+    return out
+
+
+def _check_tech_lines(spe_note, t2_note, hint) -> list:
+    """工程細節裡兩項距離檢查的三行：SPE_TECH、留出測試的值最大的那一批（R5：屬於「指標之間的關係」，接在它後面）、T2_TECH；沒有的
+    不寫。第⑦關（fit_tech_lines）與第⑧關、歷史分析（validation_view）共用。"""
+    out: list = []
+    if spe_note:
+        out.append(html.P(SPE_TECH.format(note=spe_note)))
+    if hint:
+        out.append(html.P(hint))
+    if t2_note:
+        out.append(html.P(T2_TECH.format(note=t2_note)))
+    return out
 # 修正回合 F14：建好模型之後又改勾選（模型用的是評分時那一組，改勾選不會改模型）
 SELECT_MODEL_DIFF = "勾選和目前的模型不同，要用新的勾選請重新評分後再建立模型。"
 # AF5b 修正回合 F8：建好模型之後又改選「採用哪一組建模」（模型不會跟著換）。修正回合 2 第 5 點：寫在選項正下方的 bw-sel-group-dirty，
@@ -2311,7 +2621,9 @@ def score_figure(res: dict) -> go.Figure:
     fig.add_hline(y=1.0, line={"dash": "dash", "color": _BAD}, annotation_text="控制限")
     unavailable = [name for name, vals in (('T²', t2r), ('SPE', sper)) if all(v is None for v in vals)]
     if unavailable:
-        fig.add_annotation(text='、'.join(unavailable) + ' 控制限為零或不可用，無法顯示比值；請查看原始統計量。',
+        # P2-B1（施工圖 §3.7 第 5 點）：關係檢查不適用（spe_space 是 none）時寫模型自己的原因（spe_note），保留「無法顯示比值」
+        tail = ('；' + s['spe_note']) if (s.get('spe_space') == 'none' and s.get('spe_note')) else '；請查看原始統計量。'
+        fig.add_annotation(text='、'.join(unavailable) + ' 控制限為零或不可用，無法顯示比值' + tail,
                            xref='paper', yref='paper', x=0, y=1.12, showarrow=False, font=dict(color='#b45309'))
     fig.update_layout(height=320, margin={"l": 40, "r": 10, "t": 24, "b": 30},
                       xaxis={"title": "批次（時間序）"}, yaxis={"title": "統計量 / 控制限"},
@@ -2382,6 +2694,27 @@ FLAG_TEXT = "正常的驗證批被標出：驗證用的批都是確認過的合�
 FLAG_WARN = ("正常的驗證批也常被標出，代表模型的界限太緊或製程已經變了：這一版的界限只用建模用的批自己算，指標多、批數少時，"
              "新的正常批本來就常被標出。先看是哪幾批{where}：{times}。")
 FLAG_WARN_WHERE = "（第⑨關）"   # 修正回合 F3：歷史分析打開存好的模型時（沒有第⑨關）不寫
+# P2-B1（施工圖 §3.7 第 10 點；審查 B 必修 2、建議修 10、第 2 輪建議修 3）：新算法（batch-avm-v2）兩項界限都已留出，警語寫被標出的批
+# 大多來自哪一項（白話名 CHECK_PLAIN，不用帶術語的 CHECK_NAMES：警語在主畫面）與常見原因；T² 只能自考自時（建模批 < 5、no_spread）
+# 用 FLAG_WARN_V2_T2SELF；舊模型（v1）照舊 FLAG_WARN
+# 修正回合 1 R2（V2 必修 2；主代理擇定）：警語照主因分開寫。「輪流留出」只說兩項距離檢查（主因是其中一項時那一項的界限確實是留出
+# 來的）；主因是「離建模資料太遠」時用 FLAG_WARN_V2_LEV——它的界限是固定的經驗規則（3 ×（方向數＋1）÷ 建模用的批數，施工圖 §10
+# 已知限制 12），不是留出來的；主畫面不寫公式，式子在工程細節（LEV_RULE_TECH）
+FLAG_WARN_V2 = ("正常的驗證批也常被標出，大多是「{main}」這一項：這一項的界限是用建模用的批輪流留出來算的，常見的原因是驗證期的製程和"
+                "建模期不一樣（時間前後的變化）；建模用的批很少時，正常的新批也比較常被標出。先看是哪幾批{where}：{times}。")
+FLAG_WARN_V2_LEV = ("正常的驗證批也常被標出，大多是「離建模資料太遠」這一項：它看這一批是不是落在建模資料沒涵蓋到的地方；這一項的界限"
+                    "是固定的經驗規則，指標多、建模用的批少時常會標出。先看是哪幾批{where}：{times}。")
+LEV_RULE_TECH = {   # {lim}／{lim_full}：_num3 的三位有效數字
+    "features": "leverage（離建模資料太遠）的界限是固定的經驗規則：3 ×（指標數＋1）÷ 建模用的批數＝{lim}，不是留出來的。",
+    "pls_scores": "leverage（離建模資料太遠）的界限是固定的經驗規則：3 ×（模型用到的成分數＋1）÷ 建模用的批數＝{lim}，不是留出來的。",
+    "both": ("leverage（離建模資料太遠）的界限是固定的經驗規則：模型用到的成分 3 ×（成分數＋1）÷ 建模用的批數＝{lim}、全部指標"
+             " 3 ×（指標數＋1）÷ 建模用的批數＝{lim_full}，任一超限就算，不是留出來的。"),
+}
+FLAG_WARN_V2_T2SELF = ("正常的驗證批也常被標出，大多是「{main}」這一項：{why}，「指標整體離中心多遠」的界限只能用建模用的批自己算，"
+                       "新的正常批本來就常被標出。先看是哪幾批{where}：{times}。")
+T2SELF_WHY = {"too_few": "建模用的批太少（少於 {need} 批；多一些建模用的批可以改善）",
+              "no_spread": "建模用的批在這一項幾乎完全一樣"}
+CHECK_PLAIN = {"t2": "指標整體離中心多遠", "spe": "指標之間的關係", "leverage": "離建模資料太遠"}
 MANUAL_EXCLUDED_TEXT = "驗證期人工排除 {n} 批（框選 {a} 批、Gold {b} 批）"   # 第⑥關 gold_result 用同一句，字不變
 MANUAL_SHARE_TEXT = "，占驗證期 {d} 批的 {pct}"
 UNUSED_AFTER_TEXT = ("第②關框選的最後一個建模區間到 {end} 為止，之後還有 {m} 筆例行化驗沒有用（沒拿來建模、也沒拿來驗證）："
@@ -2410,6 +2743,16 @@ CHECK_WHY = {"spe": "控制限是 0，主成分全保留，指標之間的關係
              "leverage": "界限 {lim:.3g} 大於 1，指標數接近或超過建模用的批數"}
 # 建模用的批化驗值全部一樣、適用範圍的界限沒有建起來時（mapping.fit_batch_model 的 ad_ 是 None；實作者擇定，W3b 沒寫到）
 CHECK_WHY_NO_AD = "界限沒有建起來，建模用的批化驗值全部一樣"
+# P2-B1（施工圖 §3.7 第 7 點；審查 B 建議修 9）：無效的原因照實寫——批數不夠、完全重複、主成分全保留是三件不同的事；AF6 存的舊結果
+# 在降維的模型上不再寫「主成分全保留」（和同頁的 REDUCED_SPE_TECH 矛盾）
+CHECK_WHY_SPE_TOO_FEW = "建模用的批少於 {need} 批，沒辦法留批出來校準界限"
+CHECK_WHY_SPE_NO_RESIDUAL = "有完全重複、或可由其他指標算出的指標，這一部分的關係不檢查"
+CHECK_WHY_SPE_REDUCED_OLD = "先降維後保留的方向全用上了，沒有剩下的部分可以算（降維時丟掉的方向也看不到，見下一句）"
+# 修正回合 1 D（V2「可以不修」第 3 條）：新模型（spe_reason＝"full"）主成分全保留時界限是 inf、不是 0，照實寫原因；「控制限是 0」的
+# CHECK_WHY["spe"] 只留給 AF6 存的舊結果（沒有 spe_reason，那時的界限真的是 0）
+CHECK_WHY_SPE_FULL = "主成分全保留，沒有剩下的部分可以另外算，指標之間的關係已含在 T² 那一項（全空間的距離）"
+CHECK_WHY_LEV_NONE = "這個模型的建模用的批數不足以判斷（批數少於指標數＋2，或指標之間有完全重複）"
+CHECK_WHY_LEV_PLS = "界限 {lim:.3g} 大於 1，建模用的批少於 3 ×（模型用到的成分數＋1）"   # 修正回合 1 D：一句不寫兩個冒號
 REDUCED_SPE_TECH = ("這個模型先降維：SPE 只在保留下來的方向上算，看不到降維時丟掉的方向（P2 `draft_B.md` §1.2 第 2 點；P2-B1 要修的"
                     "就是這個），所以「有效的檢查都在建模範圍內」在這種情況下比字面上弱。")
 LOG_SCOPE_DEMO = ("這是示範資料：名稱固定，這台伺服器上大家用它練習的驗證都記在同一份紀錄裡，次數會一直累加；拿自家資料建模時，"
@@ -2431,6 +2774,13 @@ CARD_G3_X = "{m} 批的製程指標超出建模範圍"
 CARD_G3_X_NONE = "製程指標都在建模範圍內"
 CARD_G3_X_PARTIAL = "有效的檢查都在建模範圍內"
 CARD_G3_LEV_INVALID = "目前批數與指標數下，「離建模資料太遠」這項檢查無效，不算進批數。"
+# P2-B1（施工圖 §3.7 第 8 點；審查 B 建議修 9）：「指標之間的關係」不檢查的兩種原因（主成分全保留〔full〕照 W3b 不寫、不變灰）
+CARD_G3_SPE_INVALID = {"too_few": "目前建模用的批數下，「指標之間的關係」這項檢查無效，不算進批數。",
+                       "no_residual": "有完全重複、或可由其他指標算出的指標，「指標之間的關係」這一部分不檢查，不算進批數。"}
+CARD_G3_Y_BASE = "（建模用 {n} 批時，正常批也約有 {pct} 會落在這個範圍外，暫定規則）"   # P2 設計 §6.3 第 7 點：約 2/(n+1)
+# P2-B1（施工圖 §3.7 第 13 點；審查 B 建議修 8）：U9 給使用者的說明寫了「畫面會寫『需確認不等於異常』」——簡易設定與 v1 報告的
+#「預測適用域」卡（result_summary）加這一句
+NOT_ABNORMAL = "需確認不等於異常：正常的批也可能被標出，先核對該時段的檢驗與操作紀錄。"
 CARD_G3_Y_ON = "預測值超出建模時的範圍：{k} 批。"
 CARD_G3_Y_OFF = "預測值收起，這一半不看。"
 CARD_G3_WARN = "超過 {frac:.0%}（暫定）：第⑧關寫了可能的原因，先看是哪幾批。"
@@ -2451,6 +2801,25 @@ def _pct(x) -> str:
     return f"{float(x):.0%}"
 
 
+def _pct_fine(x) -> str:
+    """小比例的百分比（修正回合 1 R1，V2 必修 1；主代理擇定）：1% 以上照 _pct 寫整數；小於 1% 寫一位小數——2/(n+1) 在建模批 ≥ 200 時
+    小於 1%，取整會印成「0%」，意思反過來變成「正常批不會落在外面」；一位小數仍是 0.0（小於 0.05%）時寫一位有效數字，不寫 0；剛好是 0
+    寫「0%」。R1b（主代理擇定）：照批數算的比例都用它（卡 3 的 2/(n+1)、第⑧關被標出、可信範圍蓋住、人工排除）；判斷值與設定
+    （margin、1 − alpha）照舊用 _pct。"""
+    v = float(x)
+    if v >= 0.01:
+        return _pct(v)
+    s = f"{v * 100:.1f}"
+    return (s if float(s) > 0 else f"{v * 100:.1g}") + "%"
+
+
+def _pp_fine(points) -> str:
+    """百分點（COVER_TEXT 的「差 1 批就差幾個百分點」＝100／n）：1 以上照舊取整；小於 1 照 _pct_fine 的規則寫（修正回合 1 R1b：驗證批
+    250 批時原本寫「差 0 個百分點」）。"""
+    v = float(points)
+    return str(int(round(v))) if v >= 1 else _pct_fine(v / 100)[:-1]
+
+
 def _pred_text(verdict: dict) -> str:
     """「預測值要不要顯示」那一句（PRED_TEXT；「贏 10%」照 verdict 的 margin 印）。"""
     margin = _pct(verdict["margin"])
@@ -2461,19 +2830,32 @@ def _pred_text(verdict: dict) -> str:
     return PRED_TEXT.get(verdict["status"], PRED_TEXT["none"]).format(margin=margin)
 
 
+def lev_over(b: dict, ad: dict) -> bool:
+    """一批的 leverage 有沒有超限（不看這項檢查有不有效）。P2-B1 起每批都有 leverage_over（PLS 在批數夠時是全空間與潛在空間
+    兩個量的聯集，一個 leverage > lev_limit 表達不了）；AF6 存的舊結果沒有這個鍵（也沒有 leverage_space）→ 照舊 leverage > lev_limit。
+    模型是兩個量的聯集（leverage_space == "both"）而這一批少了 leverage_over → 丟 ValueError（結果被截掉了鍵，不能默默改用只看潛在
+    空間的舊式子；Rule 12，施工圖 2.2 版）。"""
+    if "leverage_over" in b:
+        return bool(b["leverage_over"])
+    if ad.get("leverage_space") == "both":
+        raise ValueError("這一批的結果少了 leverage_over，但這個模型的「離建模資料太遠」是兩個量的聯集，不能改用舊式子（程式錯誤）。")
+    return (b.get("leverage") is not None and ad.get("lev_limit") is not None
+            and float(b["leverage"]) > float(ad["lev_limit"]))
+
+
 def process_flags(b: dict, summary: dict) -> dict:
     """一批的「製程指標超出建模範圍」（W3b §1.3 第 12 點；審查 B 必修 1）：只算有效的檢查。
     t2＝b["t2_over"]；spe_valid＝not limit_is_zero(summary["spe_lim"])，spe＝spe_valid and b["spe_over"]；
-    ad＝summary.get("applicability") or {}，lev_valid＝bool(ad.get("leverage_informative"))，lev＝lev_valid and b["leverage"] 不是
-    None and ad.get("lev_limit") 不是 None and b["leverage"] > ad["lev_limit"]；any＝t2 or spe or lev。G1（化驗值偏移）與
-    「預測值超出範圍」（yhat_in_range、g3_ad_alarm）一律不看。回 {"t2", "spe", "leverage", "any", "spe_valid", "lev_valid"}。"""
+    ad＝summary.get("applicability") or {}，lev_valid＝bool(ad.get("leverage_informative"))，lev＝lev_valid and lev_over(b, ad)
+    （P2-B1：讀每批的 leverage_over，PLS 是兩個 leverage 的聯集；AF6 存的舊結果沒有這個鍵時照舊 leverage > lev_limit）；
+    any＝t2 or spe or lev。G1（化驗值偏移）與「預測值超出範圍」（yhat_in_range、g3_ad_alarm）一律不看。回 {"t2", "spe",
+    "leverage", "any", "spe_valid", "lev_valid"}。新模型的條件和 BatchAvmModel.domain() 的 anomaly 逐條相同（T-D27）。"""
     t2 = bool(b.get("t2_over"))
     spe_valid = not limit_is_zero(summary.get("spe_lim"))
     spe = bool(spe_valid and b.get("spe_over"))
     ad = summary.get("applicability") or {}
     lev_valid = bool(ad.get("leverage_informative"))
-    lev = bool(lev_valid and b.get("leverage") is not None and ad.get("lev_limit") is not None
-               and float(b["leverage"]) > float(ad["lev_limit"]))
+    lev = bool(lev_valid and lev_over(b, ad))
     return {"t2": t2, "spe": spe, "leverage": lev, "any": bool(t2 or spe or lev), "spe_valid": spe_valid,
             "lev_valid": lev_valid}
 
@@ -2519,8 +2901,8 @@ def g2_status(res: dict) -> dict:
 def _off_invalid_only(res: dict) -> int:
     """殘差監控的域閘拿掉、卡 3 卻不算的批數（修正回合 F4，V1 S-1，主代理擇定 (a)）：SPE 的控制限是 0（limit_is_zero）時，只有
     SPE 超限、T² 沒超限的批。域閘＝MSPC 的 T² 或 SPE 超限（residual.score_residuals 用 model.mspc_.is_anomaly，和 score_batches
-    的 anomaly 同一個判法、同一組驗證批）；卡 3 只算有效的檢查（process_flags）。residual.py 不改：P2-B1 會讓殘差監控改讀同一個
-    定義，到時兩卡自然一致。"""
+    的 anomaly 同一個判法、同一組驗證批）；卡 3 只算有效的檢查（process_flags）。P2-B1 起殘差監控讀 BatchAvmModel.domain()（新模型＝
+    只算有效的檢查），新模型這裡一律是 0；這個函式只剩 AF6 存的舊結果（舊模型照舊算法）用得到。"""
     if not limit_is_zero((res.get("summary") or {}).get("spe_lim")):
         return 0
     return sum(1 for b in res.get("batches") or [] if b.get("spe_over") and not b.get("t2_over"))
@@ -2566,14 +2948,15 @@ def cut_recipe_for_model(c: dict, meta: dict, cols: list, split: dict) -> dict:
 
 def model_recipe(res: dict, meta: dict, *, labels: dict, validation: dict) -> BatchRecipe:
     """保存時：這個模型的配方再填五段模型紀錄（with_record）。selection＝第⑦關的 feature_select 原樣；model 用驗證時記的模型資訊
-    （alpha 用模型自己的設定）與這一版的模型算法。"""
+    （alpha 用模型自己的設定）與這個模型自己的算法（P2-B1：model_info.algorithm；沒有＝AF6 的舊結果＝batch-avm-v1）。"""
     mi = res["model_info"]
     g = meta["gold"]
     return with_record(recipe_from_dict(res["_recipe"]), selection=meta["feature_select"],
                        gold={"ids": list(g["gold"]), "excluded": dict(g["excluded"]), "basis": g["basis"], "by": g["by"]},
                        model={"mapping_kind": mi["mapping_kind"], "cv_fold_mode": mi["cv_fold_mode"],
                               "cv_folds": mi["cv_folds"], "alpha": mi["alpha"], "n_train": res["n_train"],
-                              "n_features": mi["n_features"], "reduced": mi["reduced"], "algorithm": MODEL_ALGORITHM},
+                              "n_features": mi["n_features"], "reduced": mi["reduced"],
+                              "algorithm": mi.get("algorithm", "batch-avm-v1")},
                        labels=labels, validation=validation)
 
 
@@ -2649,10 +3032,32 @@ def verdict_title(seen: dict) -> str:
     return title
 
 
-def _invalid_line(check: str, vf: dict) -> str:
+def _invalid_line(check: str, vf: dict, *, reduced: bool = False, need: int | None = None) -> str:
+    """無效的檢查那一句（工程細節）：原因照實寫（P2-B1，施工圖 §3.7 第 7 點；審查 B 建議修 9）。SPE 照 vf 的 spe_reason：too_few＝批數
+    不夠、no_residual＝完全重複、full＝主成分全保留（CHECK_WHY_SPE_FULL；修正回合 1 D：新模型的界限是 inf，不寫「控制限是 0」）；
+    沒有這個鍵（AF6 存的舊結果）而模型是降維的（reduced）→ CHECK_WHY_SPE_REDUCED_OLD，沒降維 → CHECK_WHY["spe"] 原句。leverage 照
+    lev_space：none＝批數不足以判斷、pls_scores＝成分數的界限大於 1、其他照舊。need＝建模批數的下限（模型自己記的設定；沒給就讀
+    DEFAULT；實作者擇定加這個參數）。"""
     if check == "leverage":
-        lim = vf.get("lev_limit")
-        why = CHECK_WHY["leverage"].format(lim=float(lim)) if lim is not None else CHECK_WHY_NO_AD
+        space, lim = vf.get("lev_space"), vf.get("lev_limit")
+        if space == "none":
+            why = CHECK_WHY_LEV_NONE
+        elif space == "pls_scores" and lim is not None:
+            why = CHECK_WHY_LEV_PLS.format(lim=float(lim))
+        else:
+            why = CHECK_WHY["leverage"].format(lim=float(lim)) if lim is not None else CHECK_WHY_NO_AD
+    elif check == "spe":
+        reason = vf.get("spe_reason")
+        if reason == "too_few":
+            why = CHECK_WHY_SPE_TOO_FEW.format(need=int(need if need is not None else DEFAULT.batch_heldout_min_golden))
+        elif reason == "no_residual":
+            why = CHECK_WHY_SPE_NO_RESIDUAL
+        elif reason == "full":
+            why = CHECK_WHY_SPE_FULL
+        elif "spe_reason" not in vf and reduced:
+            why = CHECK_WHY_SPE_REDUCED_OLD
+        else:
+            why = CHECK_WHY["spe"]
     else:
         why = CHECK_WHY[check]
     return CHECK_INVALID.format(name=CHECK_NAMES[check], why=why)
@@ -2685,12 +3090,12 @@ def _changes_text(record: dict) -> str:
     return text
 
 
-def validation_view(res: dict, record: dict, *, saved: bool = False) -> html.Div:
+def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dict | None = None) -> html.Div:
     """第⑧關的結果（record＝validation_record 的輸出；歷史分析看 v2 報告也用這個，只讀 JSON 安全的鍵）。由上而下：結論、預測值要不要
     顯示、製程與品質的關係、三列數字表與 R² 的說明、第⑦關的依時間／交錯切對照、可信範圍實際蓋住幾成、正常的驗證批被標出幾批、驗證期
     人工排除與框選結尾之後沒用的例行化驗、看過驗證成績後改設定幾次、提醒、下一步；技術細節收進「工程細節」（W3b §3.6）。
     ``saved``＝歷史分析打開存好的模型（修正回合 F3，V2 必修 2）：那一頁沒有「下一步」也沒有第⑨關，不印 NEXT_TEXT，「先看是哪幾批」
-    也不指第⑨關。"""
+    也不指第⑨關。``recipe``＝存檔的配方（歷史分析傳；修正回合 1 R4：工程細節的批名用它的 split.train_ids 對回取樣時間）。"""
     hold = res["holdout"]
     verdict = hold["verdict"]
     margin = _pct(verdict["margin"])
@@ -2718,8 +3123,8 @@ def validation_view(res: dict, record: dict, *, saved: bool = False) -> html.Div
     cov, mi = res["coverage"], res["model_info"]
     if cov.get("available"):
         n = int(cov["n"])
-        text = COVER_TEXT.format(n=n, k=cov["k"], pct=_pct(cov["frac"]), pp=int(round(100 / n)) if n else 0,
-                                 target=_pct(1 - float(mi["alpha"])))
+        text = COVER_TEXT.format(n=n, k=cov["k"], pct=_pct_fine(cov["frac"]), pp=_pp_fine(100 / n) if n else "0",
+                                 target=_pct(1 - float(mi["alpha"])))   # 修正回合 1 R1b：批數的比例與百分點用 *_fine
         if cov.get("width_over_sd") is not None:
             text += COVER_WIDTH.format(w=float(cov["width_over_sd"]))
         if not verdict["show_prediction"]:
@@ -2728,14 +3133,32 @@ def validation_view(res: dict, record: dict, *, saved: bool = False) -> html.Div
     else:
         out.append(html.P(COVER_FEW.format(need=DEFAULT.cv_plus_min_obs) if cov.get("reason") == "few" else COVER_FOLDS))
     vf = res["valid_flagged"]
-    out.append(html.P(FLAG_TEXT.format(m=vf["n"], pct=_pct(vf["frac"]))))
+    summary = res.get("summary") or {}
+    algorithm = mi.get("algorithm", "batch-avm-v1")
+    out.append(html.P(FLAG_TEXT.format(m=vf["n"], pct=_pct_fine(vf["frac"]))))   # 修正回合 1 R1b
+    main_key: str | None = None
     if vf.get("warn"):
-        out.append(wb.notice("請留意", FLAG_WARN.format(where="" if saved else FLAG_WARN_WHERE,
-                                                      times=_times(list(vf["local"]), {})), "warning"))
+        where, times = "" if saved else FLAG_WARN_WHERE, _times(list(vf["local"]), {})
+        if algorithm == "batch-avm-v1":
+            warn_text = FLAG_WARN.format(where=where, times=times)
+        else:  # P2-B1：說出被標出的批大多來自哪一項（只算有效的檢查裡批數最多的；同數照 T²、SPE、leverage 的順序）
+            raw = vf.get("raw") or {}
+            main_key = max([c for c in ("t2", "spe", "leverage") if c in (vf.get("counted") or ["t2"])],
+                           key=lambda c: int(raw.get(c) or 0))
+            main = CHECK_PLAIN[main_key]
+            reason = summary.get("t2_reason")
+            if main_key == "leverage":   # 修正回合 1 R2：界限是固定的經驗規則，不說「輪流留出」
+                warn_text = FLAG_WARN_V2_LEV.format(where=where, times=times)
+            elif main_key == "t2" and reason in T2SELF_WHY:   # 修正回合 1：自考自那一句只說 T²，主因是它時才用
+                warn_text = FLAG_WARN_V2_T2SELF.format(main=main, where=where, times=times,
+                                                       why=T2SELF_WHY[reason].format(need=_settings(summary)["min_golden"]))
+            else:
+                warn_text = FLAG_WARN_V2.format(main=main, where=where, times=times)
+        out.append(wb.notice("請留意", warn_text, "warning"))
     me = res["manual_excluded"]
     text = MANUAL_EXCLUDED_TEXT.format(n=me["n"], a=len(me["box"]), b=len(me["gold"]))
     if me.get("side"):
-        text += MANUAL_SHARE_TEXT.format(d=me["side"], pct=_pct(me["frac"]))
+        text += MANUAL_SHARE_TEXT.format(d=me["side"], pct=_pct_fine(me["frac"]))   # 修正回合 1 R1b
     if me["n"]:
         text += "：驗證期排除越多，驗證越不公正"
     out.append(html.P(text + "。"))
@@ -2755,13 +3178,25 @@ def validation_view(res: dict, record: dict, *, saved: bool = False) -> html.Div
                          else G1_TECH_NA.format(reason=str(g1.get("unavailable") or "").rstrip("。"))),
                   html.P(MODEL_TECH.format(kind=MODEL_KIND_TECH.get(mi["mapping_kind"], mi["mapping_kind"]),
                                            k=f"{mi['cv_folds']} 塊" if mi.get("cv_folds") else "算不出可信範圍")),
+                  html.P(ALGORITHM_LINE.format(text=algorithm_text(algorithm))),
                   html.P(FLAG_TECH.format(checks="、".join(CHECK_NAMES[c] for c in vf["counted"]),
                                           times=_times(list(vf["local"]), {}) or "沒有"))]
-    tech += [html.P(_invalid_line(c, vf)) for c in vf["invalid"]]
+    reduced = bool(summary.get("reduced"))
+    need = _settings(summary)["min_golden"]
+    tech += [html.P(_invalid_line(c, vf, reduced=reduced, need=need)) for c in vf["invalid"]]
     raw = vf["raw"]
     tech.append(html.P(f"原始旗標（含無效的檢查）：T² {raw['t2']} 批、SPE {raw['spe']} 批、leverage {raw['leverage']} 批"))
-    if mi.get("reduced"):
-        tech.append(html.P(REDUCED_SPE_TECH))
+    if algorithm == "batch-avm-v1":
+        if mi.get("reduced"):
+            tech.append(html.P(REDUCED_SPE_TECH))
+    else:  # P2-B1：兩項距離檢查的白話（模型自己的 spe_note、t2_note）與留出測試的值最大的那一批（存檔後倍數是 null 也畫得出來）
+        tech.extend(_check_tech_lines(summary.get("spe_note"), summary.get("t2_note"),
+                                      _hint_tech(summary.get("golden_hint"), _view_labels(res, recipe))))
+        if main_key == "leverage":   # 修正回合 1 R2：主因是「離建模資料太遠」時，界限的式子寫在這裡（主畫面的警語不寫公式）
+            ad = summary.get("applicability") or {}
+            space = vf.get("lev_space") or ad.get("leverage_space") or "features"
+            tech.append(html.P(LEV_RULE_TECH.get(space, LEV_RULE_TECH["features"]).format(
+                lim=_num3(vf.get("lev_limit")), lim_full=_num3(vf.get("lev_limit_full")))))
     tech.append(html.P(LOG_SCOPE_TECH + ("" if wsd.is_own(res["log_key"][0]) else LOG_SCOPE_DEMO)))
     out.append(html.Details(tech, className="pg-optional-tools pg-help"))
     return html.Div(out)
@@ -2855,15 +3290,19 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
     counted = ["t2"] + (["spe"] if spe_valid else []) + (["leverage"] if lev_valid else [])
     lev_lim = ad.get("lev_limit")
     n_flag, n_eval = int(sum(x_out)), len(x_out)
+    # P2-B1（施工圖 §3.6 第 1、4 點）：raw.leverage 數每批的 leverage_over（PLS 是兩個 leverage 的聯集；不看這項有不有效，照「原始」
+    # 的意思）；另記兩項距離檢查與 leverage 用的空間、不檢查的原因（審查頁要讀，§4.5）
     valid_flagged = {"n": n_flag, "n_valid": n_eval, "frac": n_flag / n_eval,
                      "ids": [s for s, f in zip(evaluated, x_out) if f], "local": [local_of[s] for s, f in zip(evaluated, x_out) if f],
                      "warn": n_flag / n_eval > DEFAULT.batch_valid_flag_frac, "warn_frac": DEFAULT.batch_valid_flag_frac,
                      "counted": counted, "invalid": [k for k in ("t2", "spe", "leverage") if k not in counted],
                      "raw": {"t2": int(sum(bool(b["t2_over"]) for b in batches)),
                              "spe": int(sum(bool(b["spe_over"]) for b in batches)),
-                             "leverage": int(sum(1 for b in batches if b.get("leverage") is not None and lev_lim is not None
-                                                 and float(b["leverage"]) > float(lev_lim)))},
-                     "leverage_informative": ad.get("leverage_informative"), "lev_limit": lev_lim}
+                             "leverage": int(sum(lev_over(b, ad) for b in batches))},
+                     "leverage_informative": ad.get("leverage_informative"), "lev_limit": lev_lim,
+                     "spe_space": summary.get("spe_space"), "spe_reason": summary.get("spe_reason"),
+                     "t2_space": summary.get("t2_space"), "lev_space": ad.get("leverage_space"),
+                     "lev_limit_full": ad.get("lev_limit_full")}
     box, gex = list(split["valid_side_box_excluded_ids"]), list(split["valid_side_excluded_ids"])
     side = int(split["n_valid_side"]) + len(box)
     scores = (meta.get("feature_select") or {}).get("scores")
@@ -2888,7 +3327,8 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
                n_train=len(train),
                model_info={"mapping_kind": m.mapping_kind, "cv_fold_mode": m.cv_fold_mode_,
                            "cv_folds": m.cv_.n_folds_effective_ if m.cv_.available else None, "reduced": bool(m.reduced_),
-                           "n_features": len(cols), "alpha": float(m.config.cp_alpha)})
+                           "n_features": len(cols), "alpha": float(m.config.cp_alpha),
+                           "algorithm": getattr(m, "algorithm_", "batch-avm-v1")})   # P2-B1：這個模型自己的算法
     res.update(_model_tok=model_tok, _cut_tok=cut_tok, _job_tok=job_tok, _xstar=Xv,
                _recipe=cut_recipe_for_model(c, meta, cols, split))
     entry = seen_of(res, entry_id=uuid4().hex, by=(by or "").strip()[:LABEL_MAX])
@@ -2922,14 +3362,24 @@ def lab_result_cards(res: dict, record: dict) -> html.Div:
     vf = res["valid_flagged"]
     m, frac = int(vf["n"]), float(vf["frac"])
     lev_bad = "leverage" in (vf.get("invalid") or [])
-    strong = CARD_G3_X.format(m=m) if m > 0 else CARD_G3_X_PARTIAL if lev_bad else CARD_G3_X_NONE
+    spe_reason = vf.get("spe_reason")
+    spe_bad = spe_reason in ("too_few", "no_residual")   # P2-B1：照 leverage 無效的規則變灰、寫原因；full 照 W3b 不寫、不變灰
+    strong = CARD_G3_X.format(m=m) if m > 0 else CARD_G3_X_PARTIAL if (lev_bad or spe_bad) else CARD_G3_X_NONE
     if m == 0:
-        tone = "unknown" if lev_bad else "healthy"
+        tone = "unknown" if (lev_bad or spe_bad) else "healthy"
     else:
         tone = "warning" if frac <= float(vf["warn_frac"]) else "alarm"
-    small = (CARD_G3_Y_ON.format(k=int(sum(res["y_out"]))) if show else CARD_G3_Y_OFF)
+    if show:
+        small = CARD_G3_Y_ON.format(k=int(sum(res["y_out"])))
+        n_train = res.get("n_train")
+        if n_train:   # P2 設計 §6.3 第 7 點：預測值範圍規則的結構性誤標約 2/(n+1)
+            small += CARD_G3_Y_BASE.format(n=int(n_train), pct=_pct_fine(2.0 / (int(n_train) + 1)))
+    else:
+        small = CARD_G3_Y_OFF
     if lev_bad:
         small += CARD_G3_LEV_INVALID
+    if spe_bad:
+        small += CARD_G3_SPE_INVALID[spe_reason]
     if tone == "alarm":
         small += CARD_G3_WARN.format(frac=float(vf["warn_frac"]))
     cards.append(html.Div([html.H4(CARD_TITLES[2]), html.Strong(strong), html.Small(small)], className=f"pg-channel {tone}"))
@@ -2937,7 +3387,9 @@ def lab_result_cards(res: dict, record: dict) -> html.Div:
     tech = [html.Summary("工程細節"),
             html.P(G1_TECH.format(g=g1["n_flagged"]) if g1.get("n_flagged") is not None
                    else G1_TECH_NA.format(reason=str(g1.get("unavailable") or "").rstrip("。")))]
-    tech += [html.P(_invalid_line(c, vf)) for c in vf.get("invalid") or []]
+    summary = res.get("summary") or {}
+    tech += [html.P(_invalid_line(c, vf, reduced=bool(summary.get("reduced")), need=_settings(summary)["min_golden"]))
+             for c in vf.get("invalid") or []]
     return html.Div([html.Div(cards, className="pg-channel-grid"), html.Details(tech, className="pg-optional-tools pg-help")])
 
 
@@ -3008,6 +3460,26 @@ def _signed(v, fmt: str) -> str:
     return "—" if v is None else format(float(v), fmt)
 
 
+def _num3(v) -> str:
+    """工程細節的數：三位有效數字、保留尾端的 0（修正回合 1 D：界限 1.0045 原本印成「1」，像是剛好等於 1）；None 或不是有限值（例如
+    存檔後的 null、inf 的界限）寫「—」，不印 nan／inf（P2-B1）。"""
+    x = _finite_or_none(v)
+    if x is None:
+        return "—"
+    s = f"{x:#.3g}"
+    return s[:-1] if s.endswith(".") else s
+
+
+def _above(v, lim) -> bool:
+    x, y = _finite_or_none(v), _finite_or_none(lim)
+    return x is not None and y is not None and x > y
+
+
+def _lev_text(v) -> str:
+    """固定時長那支（_bw_detail）的 leverage：None（這個模型不適用，P2-B1）寫「不適用」，不丟例外。"""
+    return "不適用" if v is None else f"{float(v):.3f}"
+
+
 def lab_batch_detail(res: dict, i: int) -> html.Div:
     """第 i 批的細節（W3b §3.7）：取樣時間、化驗值、預測值（預測值不顯示時寫原因）、製程指標在不在建模範圍內、推出範圍的參數；每個
     指標偏離建模資料多少的表（fs.deviation_rank，只用建模用的批）與「指標之間的關係變了」的說明；技術數字收進「工程細節」。"""
@@ -3041,19 +3513,45 @@ def lab_batch_detail(res: dict, i: int) -> html.Div:
     s = res.get("summary") or {}
     ad = s.get("applicability") or {}
     vf = res.get("valid_flagged") or {}
-    spe_line = f"SPE {b['spe']:.3g}／界限 {float(s.get('spe_lim') or 0):.3g}" + ("　超限" if f["spe"] else "")
-    if not f["spe_valid"]:  # 修正回合 F14：接成另一句，不再用括號包住（原本三層括號）
-        spe_line += "。" + _invalid_line("spe", vf)
+    v2 = s.get("algorithm", "batch-avm-v1") != "batch-avm-v1"
+    reduced, need = bool(s.get("reduced")), _settings(s)["min_golden"]
+    # P2-B1（施工圖 §3.7 第 9 點；審查 B 建議修 4、11）：T² 那行只有留出界限時寫「（留出界限）」、降維再寫保留的方向數；自己算的界限寫
+    # 原因。SPE 不適用時只接一句原因（不印 nan、不括號套括號）。PLS 兩個 leverage 都算時印兩行，超限與否讀每批的 leverage_over。
+    # 修正回合 1 D（V2「可以不修」第 4 條）：兩個括號相連改成一個括號、用頓號；SPE 不適用時那一行就是無效的那一句（原本「SPE —。SPE
+    # （…）」寫兩次）；數字用 _num3（三位有效數字、保留尾端的 0）
+    t2_tail = ""
+    if s.get("t2_space") in ("pca_r", "mspc_heldout"):
+        t2_tail = "（留出界限" + (f"、保留的全部 {int(s.get('r') or 0)} 個方向" if s.get("t2_space") == "pca_r" else "") + "）"
+    elif s.get("t2_reason") == "too_few":
+        t2_tail = f"（建模用的批少於 {need} 批，自己算的界限）"
+    elif s.get("t2_reason") == "no_spread":
+        t2_tail = "（建模用的批在這一項幾乎完全一樣，自己算的界限）"
+    t2_line = f"T² {_num3(b['t2'])}／界限 {_num3(s.get('t2_lim'))}" + t2_tail + ("　超限" if f["t2"] else "")
+    if b.get("spe_available") is False:
+        spe_line = _invalid_line("spe", vf, reduced=reduced, need=need)
+    else:
+        spe_line = (f"SPE {_num3(b['spe'])}／界限 {_num3(s.get('spe_lim'))}"
+                    + (("（留出界限" + ("、原特徵空間" if s.get("spe_space") == "xstar" else "") + "）") if v2 else "")
+                    + ("　超限" if f["spe"] else ""))
+        if not f["spe_valid"]:  # 修正回合 F14：接成另一句，不再用括號包住（原本三層括號）
+            spe_line += "。" + _invalid_line("spe", vf, reduced=reduced, need=need)
     lev = b.get("leverage")
     lim = ad.get("lev_limit")
-    lev_line = ("leverage " + ("—" if lev is None else f"{float(lev):.3g}") + "／界限 "
-                + ("—" if lim is None else f"{float(lim):.3g}") + ("　超限" if f["leverage"] else ""))
+    if ad.get("leverage_space") == "both":
+        over = bool(lev_over(b, ad))
+        full, lim_full = b.get("leverage_full"), ad.get("lev_limit_full")
+        lev_lines = [("leverage（模型用到的成分）" + _num3(lev) + "／界限 " + _num3(lim)
+                      + ("　超限" if over and _above(lev, lim) else "")),
+                     ("leverage（全部指標）" + _num3(full) + "／界限 " + _num3(lim_full)
+                      + ("　超限" if over and _above(full, lim_full) else ""))]
+    else:
+        lev_lines = ["leverage " + _num3(lev) + "／界限 " + _num3(lim) + ("　超限" if f["leverage"] else "")]
     if not f["lev_valid"]:
-        lev_line += "。" + _invalid_line("leverage", vf)
+        lev_lines[-1] += "。" + _invalid_line("leverage", vf, reduced=reduced, need=need)
     band = ("—" if b.get("band_lo") is None else f"{b['band_lo']:.4g}～{b['band_hi']:.4g}")
     tech = [html.Summary("工程細節"),
-            html.P(f"T² {b['t2']:.3g}／界限 {float(s.get('t2_lim') or 0):.3g}" + ("　超限" if f["t2"] else "")),
-            html.P(spe_line), html.P(f"GSI {b['gsi']:.3g}"), html.P(lev_line),
+            html.P(t2_line),
+            html.P(spe_line), html.P(f"GSI {b['gsi']:.3g}"), *[html.P(x) for x in lev_lines],
             html.P(f"預測值 Ŷ {b['yhat']:.4g}" + ("" if show else "（沒有證明能預測，只供核對）")),
             html.P(f"可信範圍（CP-band）{band}")]
     return html.Div([table, html.H5(DEV_TITLE, style={"marginTop": "10px"}), dev, html.P(DEV_NOTE, className="pg-help"),
@@ -3148,8 +3646,9 @@ def result_summary(res, *, interactive=True):
                            className="pg-optional-tools pg-help")
     flagged = sum(bool(b.get("g3_ad_alarm")) for b in batches)
     unknown = sum(b.get("g3_ad_alarm") is None for b in batches)
+    # P2-B1（施工圖 §3.7 第 13 點；照 U9 兌現）：批數那一句後面加「需確認不等於異常」（簡易設定第 3 步、v1 報告、固定時長的第⑨關共用）
     cards.append(html.Div([html.H4("預測適用域 · G3"), html.Strong(f"{flagged} 批需確認" if flagged else ("資料不足" if unknown else "未觸發")),
-                            html.Small("查看超出適用域的批次與參數，先確認預測是否可採信。" if flagged
+                            html.Small(NOT_ABNORMAL + "查看超出適用域的批次與參數，先確認預測是否可採信。" if flagged
                                        else "補足基準量測後重新評估。" if unknown else "目前批次未觸發適用域告警。")],
                           className="pg-channel " + ("alarm" if flagged else "unknown" if unknown else "healthy")))
     risky = [f"P{i + 1}" for i, b in enumerate(batches) if b.get("anomaly") or b.get("g3_ad_alarm")]
@@ -4003,19 +4502,19 @@ def register(app, *, val_log_dir) -> None:
             info = [html.Div(f"✓ 模型建立完成：{len(feat_cols)} 個指標、{used}。模型種類："
                              f"{MODEL_KIND_TEXT.get(m.mapping_kind, m.mapping_kind)}。", style={"color": _OK}),
                     html.Div(band, style={"color": "#0f172a" if m.cv_.available else "#b45309"})]
-            if m.reduced_:  # 修正回合 F7：白話（原本「X* 高維小 n：已預投影…」）
+            if m.reduced_ and lab:  # P2-B1 修正回合 1 R3：三項檢查各在哪裡看，照新算法寫（lab_reduced_note）
+                info.append(html.Div(lab_reduced_note(m), style={"color": "#b45309"}))
+            elif m.reduced_:  # 修正回合 F7：白話（原本「X* 高維小 n：已預投影…」）；固定時長那支照舊
                 info.append(html.Div(f"⚠ 每批特徵 {len(feat_cols)} 欄、建模用只有 {m.n_golden_} 批（批數相對特徵太少）：檢查新批有沒有"
                                      f"超出建模範圍時，先把特徵壓成 {m.r_} 個綜合方向再算，所以看不出是哪個參數把那一批推出範圍"
                                      + ("；壓成這幾個方向仍留不住大部分的變化，這項檢查的可信度下降，建議增加建模用的批"
                                         if m.degraded_ else "") + "。",
                             style={"color": "#b45309"}))
-            spe_zero = limit_is_zero(m.mspc_.spe_lim_)  # 容許浮點誤差（R-20 (a)；實際值約 1e-29，「== 0」永遠不成立）
-            if spe_zero and lab:  # AF6 修正回合 F13：以化驗切批的模型用新的字（不提第⑨關的 SPE 欄，主畫面不出現 SPE、T²）
-                info.append(wb.notice(LAB_SPE_ZERO_TITLE, LAB_SPE_ZERO_REDUCED.format(r=m.r_) if m.reduced_
-                                      else LAB_SPE_ZERO_TEXT, 'warning'))
-            elif spe_zero:  # 固定時長的舊路照舊：它的第⑨關還有 SPE 欄
-                info.append(wb.notice(SPE_ZERO_TITLE, SPE_ZERO_REDUCED.format(r=m.r_) if m.reduced_ else SPE_ZERO_TEXT,
-                                      'warning'))  # 白話、原因寫對（AF5a 修正回合 F14）
+            # P2-B1（施工圖 §3.7 第 4 點）：兩項距離檢查改讀模型的 spe_space_／t2_space_（新模型的 mspc_.spe_lim_ 不是判的界限，審查 B
+            # 必修 1）；以化驗切批時用 LAB 的標題、主畫面不出現 SPE、T²、第⑨關（AF6 F13）；固定時長的舊路照舊 SPE_ZERO_*
+            labels = _fit_row_labels(mtok, tok)
+            info.extend(spe_check_notes(m, labels, lab=lab))
+            info.extend(t2_check_notes(m, labels, lab=lab))
             # AF5a：以化驗切批的模型不叫人「前往測試區間」（固定時長的舊路照舊）；AF6：下一步是到第⑧關驗證（LAB_FIT_DONE）。沒有
             # 成績時不寫「上面的成績…」（修正回合 F11）
             scored = bool(summary and summary["scores"].get("available"))
@@ -4026,8 +4525,8 @@ def register(app, *, val_log_dir) -> None:
                            "指標數選" + ("，和第⑦關評分時同一種。" if lab else "。"))]
             if lab and m.cv_.available:
                 tech.append(html.P(LAB_BAND_TECH.format(k=m.cv_.n_folds_effective_)))
-            if lab and spe_zero:
-                tech.append(html.P(LAB_SPE_ZERO_TECH.format(lim=float(m.mspc_.spe_lim_))))
+            if lab:  # 兩項距離檢查的白話、計算方法版本、留出測試的值最大的那一批（fit_tech_lines；固定時長的舊路照舊不寫）
+                tech.extend(fit_tech_lines(m, labels))
             info.append(html.Details(tech, className="pg-optional-tools pg-help"))
             return mtok, html.Div(info)
         except Exception as e:
@@ -4130,16 +4629,22 @@ def register(app, *, val_log_dir) -> None:
         if b.get("g3_ad_alarm") is None:
             g3_cause = "—（AD 未建：golden Y 範圍退化）"
         elif b["g3_ad_alarm"]:
-            g3_cause = f"⚠ {b['g3_ad_top']}（{b['g3_ad_reason']}；leverage {b['leverage']:.3f}）"
+            g3_cause = f"⚠ {b['g3_ad_top']}（{b['g3_ad_reason']}；leverage {_lev_text(b['leverage'])}）"
         else:
-            g3_cause = f"域內未觸發（leverage {b['leverage']:.3f}，Ŷ 在範圍）"
+            g3_cause = f"域內未觸發（leverage {_lev_text(b['leverage'])}，Ŷ 在範圍）"
+        # P2-B1（施工圖 §3.7 第 6 點）：關係檢查不適用時寫原因（不印 nan／inf）；leverage 不適用時寫「不適用」；新算法的「X 參數
+        # 範圍」只算有效的檢查
+        spe_cell = (f"不適用：{s.get('spe_note') or ''}" if b.get("spe_available") is False
+                    else f"{b['spe']:.2f} / {s['spe_lim']:.2f}" + ("　⚠ 超限" if b["spe_over"] else ""))
+        x_title = ("X 參數範圍（只算有效的檢查）" if s.get("algorithm", "batch-avm-v1") != "batch-avm-v1"
+                   else "X 參數範圍（T²/SPE）")
         rows = [("時間", res["batch_start_times"][i][:16]),
                 ("Ŷ（虛擬量測）", f"{b['yhat']:.3f}　可信帶 {band}"),
                 ("實際 Y", f"{y_obs:.3f}" if y_obs is not None and np.isfinite(y_obs) else "未量測"),
                 ("T² / 限", f"{b['t2']:.2f} / {s['t2_lim']:.2f}" + ("　⚠ 超限" if b["t2_over"] else "")),
-                ("SPE / 限", f"{b['spe']:.2f} / {s['spe_lim']:.2f}" + ("　⚠ 超限" if b["spe_over"] else "")),
+                ("SPE / 限", spe_cell),
                 ("GSI", f"{b['gsi']:.2f}"),
-                ("X 參數範圍（T²/SPE）", "域內；預測仍須對照下列適用域及可信帶" if b["yhat_reliable"] else "超出建模範圍，先確認預測是否可採信"),
+                (x_title, "域內；預測仍須對照下列適用域及可信帶" if b["yhat_reliable"] else "超出建模範圍，先確認預測是否可採信"),
                 ("G2 哪個參數推動 Ŷ", g2_cause),
                 ("G3 哪個參數推出域", g3_cause)]
         return _card([html.Div(f"批 P{i + 1} 細節", style={"fontWeight": 500, "marginBottom": "6px"}),

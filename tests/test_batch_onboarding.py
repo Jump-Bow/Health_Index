@@ -64,6 +64,22 @@ def test_quick_demo_result_can_be_saved_and_reopened_without_caches(tmp_path):
         bw._MODELS[model], bw._SCORES[score], bw._MODEL_META[model] = m, s, meta
 
 
+def test_quick_demo_clean_return_is_not_mostly_flagged():
+    """T-D12 WHY（P2 設計 T-D12；P2-B1 施工圖 §2.5、§3.7 第 13 點）：示範段的真值沒有漂移，示範本身不該讓人以為一半在出事（AF6 之前
+    15 批裡 10 批「需確認」：降維模型的 SPE 界限是 1e-29 的雜訊、T² 自考自、PLS 的 leverage 在批數少時失真）；U9 答應使用者的那一句
+    「需確認不等於異常」要寫在「預測適用域」卡上。既有 test_quick_demo_result_can_be_saved… 只測存得進去、讀得回來，不測批數與字。"""
+    model, score = quick.run_demo()
+    res = bw._SCORES[score]
+    need = sum(bool(b.get('anomaly') or b.get('g3_ad_alarm')) for b in res['batches'])
+    assert len(res['batches']) == 15 and need <= 4, need
+    s = res['summary']
+    assert s['spe_space'] == 'xstar' and s['t2_space'] == 'pca_r'
+    assert s['applicability']['leverage_space'] == 'pls_scores'
+    view = bw.result_summary(res)
+    card = next(c for c in view.children[0].children if '預測適用域' in str(c.children[0].children))
+    assert bw.NOT_ABNORMAL in str(card), str(card)
+
+
 def test_save_rejects_wrong_model_and_invalid_archive_id(tmp_path):
     model, score = quick.run_demo()
     with pytest.raises(ValueError, match='模型'):

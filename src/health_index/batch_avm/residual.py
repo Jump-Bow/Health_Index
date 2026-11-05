@@ -8,8 +8,8 @@
 - **null 分級（誠實）**：優先用 CV+ 的 **out-of-fold 有號殘差**（`cv_resid_signed_`）當歷史
   基準——in-sample 殘差偏窄（過擬合吸走漂移空間）會虛增誤報；CV+ 不可用才退 in-sample
   （``null_kind`` 標示）。
-- **域閘（A13 教訓）**：X* 離建模域（fresh MSPC T²/SPE 超限）的批，ŷ 是外推、殘差含模型誤差
-  而非真漂移 → **不納入監控**（計數揭露 ``n_off_domain``，改查 X 側/G3）。
+- **域閘（A13 教訓）**：X* 離建模域（``BatchAvmModel.domain``；新模型＝只算有效的檢查，和第⑧關卡 3 的被標出批同一組；P2-B1）
+  的批，ŷ 是外推、殘差含模型誤差而非真漂移 → **不納入監控**（計數揭露 ``n_off_domain``，改查 X 側/G3）。
 - **不對殘差差分**（Kaneko&Funatsu Time-Difference 會抵消漂移——差分正是本監控的反面）。
 - 未量測（y=NaN）≠ 正常：位置保留、不評。
 - **自相關白化（`whiten.py`，backlog #10）**：CUSUM/EWMA 的界假設獨立觀測；殘差正自相關會膨脹誤報。
@@ -80,7 +80,7 @@ def score_residuals(rm: ResidualDriftMonitor, model, Xstar, y) -> dict:
     Xk = model._kept(X)
     n = len(Xk)
     ok = np.isfinite(yq)
-    off = np.asarray(model.mspc_.is_anomaly(model._mspc_space(Xk)), dtype=bool)  # 域閘（A13）
+    off = np.asarray(model.domain(X)["anomaly"], dtype=bool)  # 域閘（A13；P2-B1：和結果表同一個判法）
     e = np.full(n, np.nan)
     use = ok & ~off
     if use.any():

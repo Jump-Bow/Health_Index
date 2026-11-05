@@ -23,6 +23,9 @@
 隔離：import health_index 之前要求 HEALTH_INDEX_DATA_DIR／MODELS_DIR 已設成專案以外的絕對路徑（assert）；只讀 data/tep/*.mat；
 不 import tests/、不 import frontend。輸出 p2b1_trigger_probe.json（本檔同資料夾）。確定性：全部固定種子；GPR 固定 random_state
 （產品設定）。數字是**合成或示範資料上的**（NOT VERIFIED 於真實資料）。
+
+P2-B1 之後重跑時給輸出路徑（第 1 個參數，例如實作者的暫存夾），AF6 的 json 不得蓋掉（施工圖 P2-B1 §3.9 第 1 點；判定式、門檻、
+情境、種子、折法一字不改）。
 """
 from __future__ import annotations
 
@@ -50,7 +53,8 @@ from health_index.batch_avm import recipe as rc  # noqa: E402
 from health_index.batch_avm.lab_source import lab_source  # noqa: E402
 from health_index.batch_avm.mapping import fit_batch_model, score_batches  # noqa: E402
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "p2b1_trigger_probe.json")
+OUT = (os.path.abspath(sys.argv[1]) if len(sys.argv) > 1
+       else os.path.join(os.path.dirname(os.path.abspath(__file__)), "p2b1_trigger_probe.json"))
 
 # ---- 跑之前寫死（W3b §3.12 第 1 點）----
 TRIGGER_FRAC = 0.2       # 設計 §5.4 第 13 列「任一超過 20%」；P2-B1 觸發專用（不是畫面警語的 config.batch_valid_flag_frac）

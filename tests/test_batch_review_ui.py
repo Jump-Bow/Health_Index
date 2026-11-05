@@ -83,9 +83,19 @@ def test_small_baseline_can_build_score_and_render_without_zero_limit_failure(n,
     for trace in fig.data:
         assert all(v is None or np.isfinite(v) for v in trace.y)
     # 期望值改變（AF4，試用回報 R-20 (a)）：「控制限為零」改成容許浮點誤差（實際值約 1e-29，不會剛好是 0）
-    if res['summary']['spe_lim'] <= bw.ZERO_LIMIT_TOL:
+    # 期望值改變（P2-B1）：關係檢查不適用時 summary 的 spe_lim 寫 inf，舊條件永遠不成立；n < 5 的模型沒辦法留批出來校準界限（P2 設計
+    # T-D4），T² 照舊用建模批自己的界限。
+    s = res['summary']
+    if s['spe_space'] == 'none':
         assert all(v is None for v in fig.data[1].y)
         assert 'SPE' in str(fig.layout.annotations) and '無法' in str(fig.layout.annotations)
+        # P2-B1 修正回合 1 併入 V1 的補測試（V1 變異 MV28）：註記要寫模型自己的原因（批不夠、主成分全保留是兩件事），不能只叫人去看原始
+        # 統計量
+        assert s['spe_note'] and s['spe_note'] in str(fig.layout.annotations)
+    if p == 44:
+        assert s['spe_reason'] == 'too_few' and s['t2_reason'] == 'too_few'
+    else:
+        assert s['spe_reason'] == 'full' and s['t2_space'] == 'mspc_heldout'
 
 
 def test_zero_spe_limit_is_recognised_despite_floating_point_noise():

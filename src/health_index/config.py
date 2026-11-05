@@ -155,6 +155,16 @@ class Config:
     batch_valid_flag_frac: float = 0.2    # 畫面警語：正常的驗證批被標「製程指標超出建模範圍」超過這個比例就寫警語、卡 3 用紅色
                                           # （P2-B1 觸發門檻另外寫死在實驗腳本，不讀這裡；W3b §1.3 第 11 點）
     batch_g2_min_judged: int = 5          # 「製程與品質的關係有沒有變」可判斷的批少於這個數 → 寫「資料不足」、不用綠燈
+    # --- 批次兩項距離檢查的留出界限與離建模資料太遠（2026-11 P2-B1；P2 設計 §6.3、使用者 U9 (a)、2026-11-04 兩次 (a)；
+    #     施工圖 P2-B1 第 2.1 版；附錄 F-37）---
+    batch_heldout_folds: int = 20            # 留出界限（SPE、T²）：建模用的批分 min(批數, 這個值) 份輪流留出；以化驗切批（cv_fold_mode
+                                             # ＝"time_block"）用依時間的連續塊（validation.time_folds），其他第 i 批在第 i % K 份
+    batch_heldout_min_golden: int = 5        # 建模批少於這個數 → 關係檢查（SPE）不適用、T² 照舊用建模批自己的界限
+    batch_spe_outlier_median_ratio: float = 20.0  # 留出值比全部建模批的中位數大這麼多倍的批不拿來定界限（最多 floor(n/4) 批；U9 (a)）；
+                                                  # T² 沿用：SPE 排除的批 T² 也不拿來定，T² 自己照同一條規則另判
+    batch_limit_warn_gap: float = 3.0        # 界限 ÷（剩下的值由大到小排、界限之後隔一個的那個值）≥ 這個值 → 第⑦關橘字「界限主要由少數幾批
+                                             # 撐起」（只提示；n < 100 時就是 ÷ 第 3 大。第 1 版的 batch_spe_limit_warn_ratio＝8〔÷ 中位數〕在低維時
+                                             # 一直亮、第 2 版的 ÷ 次大 2.5 會被兩批離群批遮蔽，施工圖 §1.4 第 15 點）
 
 
 DEFAULT = Config()
