@@ -178,7 +178,7 @@ def layout():
         html.Section(id='bq-review-panel', style={'display': 'none'}, className='pg-panel', children=[
             html.H3('2. 確認這段資料可作基準'), html.Div(id='bq-preview'),
             dcc.Dropdown(id='bq-param', options=[], clearable=False, placeholder='查看製程參數'),
-            dcc.Graph(id='bq-curve', figure=go.Figure(), config={'displayModeBar': False}),
+            dcc.Graph(id='bq-curve', figure=go.Figure(), config={**wb.GRAPH_CONFIG, 'displayModeBar': False}),
             wb.notice('需要你的製程知識', '曲線平穩只能說明操作穩定，不能代替品質檢驗。請核對以下兩件事；不確定時可先按上方「用示範資料體驗訓練」。'),
             dcc.Checklist(id='bq-confirm', value=[], options=[
                 {'label': ' 我已核對這段候選資料屬於穩定生產', 'value': 'stable'},

@@ -634,7 +634,7 @@ def _wizard_view():
                           dcc.Loading(html.Div(id="fwer-preview-result", style={"fontSize": "13px", "marginTop": "4px"}))]),
                 html.Div("下圖：標準化偏離度（越高＝越偏離全域平均，用來看資料長相）；色帶＝campaign；綠框＝已選 golden。",
                          style={"fontSize": "12px", "color": "#94a3b8", "marginTop": "8px"}),
-                dcc.Loading(dcc.Graph(id="golden-preview", config={"displayModeBar": False})),
+                dcc.Loading(dcc.Graph(id="golden-preview", config={**wb.GRAPH_CONFIG, "displayModeBar": False})),
             ]),
             html.Div(id="wp3", style={"display": "none"}, children=[
                 html.Div("③ 設定評分窗長", style={"fontWeight": 500, "marginBottom": "10px"}),
@@ -693,8 +693,8 @@ def _results_view():
         ]),
         html.Div(id="thr-readout", style={"fontSize": "13px", "color": "#51607a", "marginBottom": "4px"}),
         ], className="pg-optional-tools"),
-        dcc.Loading(dcc.Graph(id="timeline")),
-        dcc.Loading(dcc.Graph(id="ymap")),
+        dcc.Loading(dcc.Graph(id="timeline", config=wb.GRAPH_CONFIG)),
+        dcc.Loading(dcc.Graph(id="ymap", config=wb.GRAPH_CONFIG)),
         html.P("點選時間線上的點，查看該時段的偏移參數、預測品質與實際量測。參數排行是查核線索，不能直接當成調整設備的指令。",
                style={"color": "#51607a", "fontSize": "13px"}),
         _btn("匯出時間線 CSV", "btn-export-timeline"),
@@ -796,7 +796,7 @@ def _segview_view():
             _btn("分析", "btn-segview-run", primary=True, style={"marginTop": "12px"}),
         ], style={"margin": "12px 0"}), id="segview-form"),
         dcc.Loading(html.Div(id="segview-status", style={"fontSize": "13px", "color": "#51607a", "margin": "8px 0"})),
-        dcc.Loading(dcc.Graph(id="segview-fig", config={"displayModeBar": False})),
+        dcc.Loading(dcc.Graph(id="segview-fig", config={**wb.GRAPH_CONFIG, "displayModeBar": False})),
         dcc.Loading(html.Div(id="segview-table", style={"marginTop": "8px"})),
     ]
 
@@ -3861,7 +3861,7 @@ def _evidence_trend(name, direction, window, *, column=None, unit=None):
     if trend.get("other_spans"):  # L3 第一輪紅隊：別的產品不能用這個產品的正常範圍框
         notes.append("灰底是其他產品的時段，正常範圍帶只適用於這個產品。")
     return html.Div([dcc.Graph(figure=_fleet.variable_trend_figure(trend, direction, unit=unit),
-                               config={"displayModeBar": False}),
+                               config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
                      html.P("".join(notes), className="pg-help")])
 
 

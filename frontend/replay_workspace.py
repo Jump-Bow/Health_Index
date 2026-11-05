@@ -353,7 +353,7 @@ def report_view(report, role=None):
             stair.setdefault(col, item)
     merged = {'stair_inputs': stair, 'points': ref.get('points') or []}
     return html.Div([html.H3(report['title']), diff, html.P(f"報告 {report['id']} · 保存 {wb.shown_time(report['created_at'], seconds=True)} · 固定離線結果", className='pg-help'),
-        *status, *checks_view(report), *wb.stair_report(merged), *wb.rule_hint(ref, kind='replay'), *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config={'displaylogo': False}),
+        *status, *checks_view(report), *wb.stair_report(merged), *wb.rule_hint(ref, kind='replay'), *rule, *fwer, dcc.Graph(figure=figure(results), responsive=True, config=wb.GRAPH_CONFIG),
         table([dict(model='原模型' if key == 'reference' else '候選', windows=len(r['points']),
             alarm=r.get('persisted_alarm_windows'), excluded=r.get('excluded_rows', '原資料封存結果')) for key, r in results.items()],
               [('model', '模型'), ('windows', '完整評分窗'), ('alarm', '持續告警窗'), ('excluded', '排除列（不足窗／其他產品等）')]),
@@ -487,7 +487,7 @@ def register(app, *, data_dir, registry_path, models_dir):
             verdict = '持續告警，請核對製程' if point['persisted_alarm'] else '原始觸發，尚未達持續告警條件' if point.get('raw_alarm') else '本窗未觸發；產品品質仍未判定' if point.get('raw_alarm') is False else '本窗無法判讀'
             return html.Div([wb.notice(verdict, f"資料時間 {wb.shown_time(point['timestamp'])} 至 {wb.shown_time(point['end_timestamp'])}"
                                                 f" · 健康度 {wb.hi3(point['health_index'])}"),
-                dcc.Graph(figure=fig, responsive=True),
+                dcc.Graph(figure=fig, responsive=True, config=wb.GRAPH_CONFIG),
                 html.Details([html.Summary('工程明細：各層分數、原檔列號與旗標'),
                     html.Pre(json.dumps(point, ensure_ascii=False, indent=2), style={'whiteSpace': 'pre-wrap'})])])
         except Exception as exc: return wb.notice('無法顯示視窗', str(exc), 'unknown')

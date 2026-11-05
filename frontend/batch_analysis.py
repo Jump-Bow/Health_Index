@@ -315,7 +315,7 @@ def report_view(report, *, saved=False):
         if meta.get('analysis_context') else html.Div(),
         wb.notice('模型仍需工程驗證', '特徵經降維或有效變異不足；歸因及偵測能力受到限制。', 'warning')
         if s.get('degraded') or s.get('reduced') else html.Div(),
-        bw.result_summary(res, interactive=False), dcc.Graph(figure=bw.score_figure(res), config={'displayModeBar': False}),
+        bw.result_summary(res, interactive=False), dcc.Graph(figure=bw.score_figure(res), config={**wb.GRAPH_CONFIG, 'displayModeBar': False}),
         html.P('若出現「需確認」，先核對該時段檢驗與操作紀錄；重新訓練時，可用「逐步設定批次品質模型」挑選合格批次與調整參數。', className='pg-help'),
         html.Div(html.Table([html.Thead(html.Tr([html.Th(x) for x in ('批次', '開始時間', '實際品質 Y', '預測品質 Ŷ', 'X／適用域狀態')])),
                             html.Tbody(rows)], className='pg-data-table'), className='bq-table-wrap'),

@@ -257,7 +257,7 @@ def comparison_view(report):
         html.P(f"原模型／候選未納入列數：{report['reference_result']['excluded_rows']}／{report['candidate_result']['excluded_rows']}；"
                f"無法判讀完整窗：{report['reference_result']['unavailable_windows']}／{report['candidate_result']['unavailable_windows']}。", className='pg-help'),
         *_invalid_notes(report),
-        dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False}),
+        dcc.Graph(figure=figure, responsive=True, config=wb.GRAPH_CONFIG),
         wb.notice('下一步：切換「驗證與使用版本」', '可選另一批資料驗證，或保留原模型只換資料。確認後能套用至首頁的離線回播；真實製程仍需獨立資料與已知異常案例驗收。品質 Y、預測 Ŷ 均未判定。', 'unknown'),
         *calibration_notes,
         *_fwer_role_notes(calibration),
@@ -361,7 +361,7 @@ def register(app, *, data_dir):
             figure.update_layout(template='plotly_white', height=300, margin=dict(l=45, r=20, t=30, b=45),
                 xaxis_title=axis_time_title(frame.timestamp), yaxis_title=f"{param} ({plan['snapshot']['mapping']['units'][param]})")
             return [html.P('藍色：只用於建模。金色：只用於新舊比較。圖形可能降採樣，建模與比較使用完整選取資料。', className='pg-help'),
-                    dcc.Graph(figure=figure, responsive=True, config={'displaylogo': False})]
+                    dcc.Graph(figure=figure, responsive=True, config=wb.GRAPH_CONFIG)]
         except Exception as exc: return wb.notice('預覽無法讀取', str(exc), 'warning')
 
     @app.callback(Output('cw-fit', 'disabled'), Input('cw-plan', 'data'), Input('cw-confirm', 'value'),

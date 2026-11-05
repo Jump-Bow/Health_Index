@@ -746,7 +746,7 @@ def run_charts(job: dict, stat: str, scale: str = "same") -> html.Div:
         f.update_layout(height=120, margin={"l": 34, "r": 6, "t": 22, "b": 18},
                         title={"text": indicator_title(c["param"], stat, desc), "font": {"size": 11}},
                         xaxis={"visible": False}, yaxis=yaxis)
-        charts.append(dcc.Graph(figure=f, config={"displayModeBar": False}))
+        charts.append(dcc.Graph(figure=f, config={**wb.GRAPH_CONFIG, "displayModeBar": False}))
     n_params = len({c["param"] for c in job["cells"]})
     n_stats = len({c["stat"] for c in job["cells"]})
     note = (f"✓ 轉換完成：{n_params} 個參數 × {n_stats} 個統計量，共 {len(job['cells'])} 張。這裡畫「{STAT_ZH.get(stat, stat)}」"
@@ -3803,7 +3803,7 @@ def layout() -> list:
             ]),
             _labeled("上圖要看的製程參數（1～4 個；選超過 4 個只畫前 4 個）",
                      dcc.Dropdown(id="bw-trend-params", options=[], value=[], multi=True)),
-            dcc.Graph(id="bw-overview", figure=go.Figure(), config={"displaylogo": False}),
+            dcc.Graph(id="bw-overview", figure=go.Figure(), config=wb.GRAPH_CONFIG),
             html.P("長序列只在圖上降採樣，計算一律用全部資料。", className="pg-help"),
             html.P("在圖上左右拖曳框出一段時間，起訖會填進下面兩格（當地時間，可手改）；再按「加入建模區間」或「加入排除區間」。"
                    "可以加好幾段。", className="pg-help"),
@@ -3815,7 +3815,7 @@ def layout() -> list:
             html.Div(id="bw-interval-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_intervals）
             html.Div(id="bw-interval-list"),
             html.Div(id="bw-draft-summary", role="status", style={"fontSize": "13px", "margin": "8px 0"}),
-            dcc.Graph(id="bw-hist", figure=go.Figure(), config={"displayModeBar": False}),
+            dcc.Graph(id="bw-hist", figure=go.Figure(), config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
         ])),
         html.Div(id="bwp3", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[2], style={"margin": "0 0 8px"}),
@@ -3832,7 +3832,7 @@ def layout() -> list:
             html.Div(id="bw-cut-table"),
             html.H5("每批曲線疊圖", style={"marginTop": "16px"}),
             dcc.Dropdown(id="bw-ovparam", options=[], style={"width": "260px"}),
-            dcc.Graph(id="bw-overlay", config={"displayModeBar": False}),
+            dcc.Graph(id="bw-overlay", config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
             # 第⑥關的候選批＝全部可用批（拿掉「基準候選」勾選與前 60% 預選，設計 §2.0；第⑥關照舊讀這兩個元件）
             dcc.Checklist(id="bw-batches", options=[], value=[], style={"display": "none"}),
             dcc.Input(id="bw-trim", type="hidden", value=0),  # 化驗批不修剪頭尾（LabRule.trim_frac＝0）；第⑤⑥關照舊讀它
@@ -3860,7 +3860,7 @@ def layout() -> list:
             html.H4(_STEP_TITLES[5], style={"margin": "0 0 8px"}),
             html.Div(id="bw-split-note", className="pg-help", role="status"),
             html.H5("化驗值走勢（每一點是一批的例行化驗值）", style={"marginTop": "12px"}),
-            dcc.Graph(id="bw-gold-chart", figure=go.Figure(), config={"displaylogo": False}),
+            dcc.Graph(id="bw-gold-chart", figure=go.Figure(), config=wb.GRAPH_CONFIG),
             html.Div(id="bw-gold-draft", role="status", style={"fontSize": "13px"}),
             html.P("在圖上拖曳框出要處理的點（框時間或框數值都可以），再按「排除框選的批」或「加回框選的批」。", className="pg-help"),
             html.Div([_bbtn("排除框選的批", "bw-gold-box-out"), _bbtn("加回框選的批", "bw-gold-box-in"),
@@ -3965,7 +3965,7 @@ def layout() -> list:
             html.Div(RESULT_PROMPT, id="bw-score-summary"),
             html.Label("選一批看細節", htmlFor="bw-inspect"),
             dcc.Dropdown(id="bw-inspect", options=[], placeholder="驗證後選擇批次", clearable=False),
-            dcc.Graph(id="bw-scoregraph", config={"displayModeBar": False}),
+            dcc.Graph(id="bw-scoregraph", config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
             html.Div("點上圖任一批 → 展開那一批的細節", className="pg-help"),
             html.Div(id="bw-detail", style={"marginTop": "8px"}),
         ])),

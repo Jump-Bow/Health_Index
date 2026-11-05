@@ -795,7 +795,7 @@ def layout():
                      style={'margin': '6px 0'}),
             _field('要看的參數', _select('dm-curve-param', placeholder='選擇曲線')),
             html.P('曲線依資料時間顯示；長序列僅圖形降採樣，評分使用全部資料。', className='pg-help'),
-            dcc.Graph(id='dm-curve', figure=go.Figure(), responsive=True, config={'displaylogo': False}),
+            dcc.Graph(id='dm-curve', figure=go.Figure(), responsive=True, config=wb.GRAPH_CONFIG),
         ], className='dm-section', id='dm-source-preview'),
         html.Section([
             html.H2('接下來要做什麼？'),
@@ -918,7 +918,7 @@ def report_view(report):
         html.P(WINDOW_GUIDE.format(n=result['raw_alarm_windows'], m=result['persisted_alarm_windows']), className='pg-help')
         if result.get('raw_alarm_windows') else None,
         dcc.Graph(id={'type': 'dm-report-graph', 'report': report.get('id') or ''}, figure=figure, responsive=True,
-                  config={'displaylogo': False}),
+                  config=wb.GRAPH_CONFIG),
         html.Details([html.Summary('核對紀錄與分段原因'),
             html.P(f"核對人：{d['actor']}；依據：{d['note']}"),
             html.P(f"無效值宣告：{declared_text(rec.get('mapping'))}（隨此資料版本保存）"),
@@ -1032,7 +1032,7 @@ def _window_trend(dataset, direction, start, end, unit):
     if trend.get('other_spans'):
         notes.append('灰底是其他產品的時段，正常範圍帶只適用於這個產品。')
     return html.Div([dcc.Graph(figure=fleet.variable_trend_figure(trend, direction, unit=unit, picked=True),
-                               config={'displayModeBar': False}),
+                               config={**wb.GRAPH_CONFIG, 'displayModeBar': False}),
                      html.P(''.join(notes), className='pg-help')])
 
 

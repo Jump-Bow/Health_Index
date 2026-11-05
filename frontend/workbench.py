@@ -15,6 +15,10 @@ RED = "#b42332"
 GREEN = "#23734d"
 AMBER = "#946200"
 GRAY = "#637080"
+# 2026-11 AF7b：限制網路內資料不得離開公司網路（試用指南第 0 章、C03 只連本機）。plotly.js v4 每張圖的工具列預設有
+# 「Share chart」（showSendToCloud 預設開），按下去會把整張圖的資料送到外部網站；每一個 dcc.Graph 都用這組設定，
+# 原本有別的設定就寫成 {**GRAPH_CONFIG, ...}（tests/test_network_safety.py 掃描 frontend/ 每一個 dcc.Graph）。
+GRAPH_CONFIG = {"displaylogo": False, "showSendToCloud": False, "showEditInChartStudio": False}
 NAV = [("nav-home", "home", "日常工作", "製程監控"),
        ("nav-events", "events", "日常工作", "告警待辦"),
        ("nav-settings", "settings", "工程工具", "監控設定"),

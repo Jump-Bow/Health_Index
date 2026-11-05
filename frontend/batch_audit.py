@@ -695,7 +695,7 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
         out.append(wb.notice("較早的計算方法", OLD_ALG_NOTE, "warning"))  # 歷史分析打開紀錄時也看得到「兩張卡的批數可能不同」
     out.append(bw.lab_result_cards(res, {"current": model_current}, audit=True))     # 6.
     if saved:                                                                         # 7. 圖（剛驗證完時在 ba-graph）
-        out.append(dcc.Graph(figure=bw.lab_validation_figure(res, audit=True), config={"displayModeBar": False}))
+        out.append(dcc.Graph(figure=bw.lab_validation_figure(res, audit=True), config={**wb.GRAPH_CONFIG, "displayModeBar": False}))
     if seen["show_prediction"] and ah is not None and ah["verdict"]["status"] in ("none", "below_last", "below_mean"):
         out.append(wb.notice("請留意", PRED_WEAK_NOTE.format(title=bw.VERDICT_TITLE[ah["verdict"]["status"]]), "warning"))
     tech: list = [html.Summary("工程細節"),                                            # 8.
@@ -841,7 +841,7 @@ def layout() -> list:
         bw._card([html.H4(STEP_TITLES[2], style={"margin": "0 0 8px"}), html.Div(id="ba-map-table")]),
         bw._card([html.H4(STEP_TITLES[3], style={"margin": "0 0 8px"}),
                   html.Div(id="ba-period-help", className="pg-help"),
-                  dcc.Graph(id="ba-overview", figure=go.Figure(), config={"displaylogo": False}),
+                  dcc.Graph(id="ba-overview", figure=go.Figure(), config=wb.GRAPH_CONFIG),
                   html.Div([dcc.Input(id="ba-box-start", type="text", placeholder="起：YYYY-MM-DD HH:MM（圖上的時間）"),
                             dcc.Input(id="ba-box-end", type="text", placeholder="迄：YYYY-MM-DD HH:MM（圖上的時間，不含）"),
                             wb.button("加入要驗證的時段", "ba-add-period"), wb.button("加入排除區間", "ba-add-exclude")],
@@ -852,7 +852,7 @@ def layout() -> list:
         bw._card([html.H4(STEP_TITLES[4], style={"margin": "0 0 8px"}),
                   wb.button(RUN_LABEL, "ba-run", primary=True),
                   dcc.Loading(html.Div(id="ba-out", role="status", style={"marginTop": "8px", "fontSize": "13px"}), delay_show=0),
-                  dcc.Graph(id="ba-graph", figure=go.Figure(), config={"displayModeBar": False}),
+                  dcc.Graph(id="ba-graph", figure=go.Figure(), config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
                   html.Label("選一批看細節", htmlFor="ba-inspect"),
                   dcc.Dropdown(id="ba-inspect", options=[], value=None, placeholder="驗證後選擇批次", clearable=False),
                   html.Div("點上圖任一批 → 展開那一批的細節", className="pg-help"),

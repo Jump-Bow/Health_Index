@@ -532,7 +532,7 @@ def _realtime_view(rt: dict, *, fwer_on=None, fpr_high=None, incidents=None, mon
                      wb.reentry_block(rt, fwer_on=fwer_on, fpr_high=fpr_high, incidents=incidents,
                                       monitor_status=monitor_status, stream=bool(rt.get("live")), line=line),
                      html.Div(period, className="pg-help"),
-                     dcc.Graph(figure=realtime_figure(rt), config={"displayModeBar": False}), sampled])
+                     dcc.Graph(figure=realtime_figure(rt), config={**wb.GRAPH_CONFIG, "displayModeBar": False}), sampled])
 
 
 _EVIDENCE_HINT = ("完整趨勢、換線回來的判定與每一段的原因在下方「完整趨勢與逐段證據」（第一次打開這條線時需要一點時間計算；"
