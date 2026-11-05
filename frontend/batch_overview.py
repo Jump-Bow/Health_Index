@@ -1,10 +1,11 @@
 """以化驗切批：整段資料總覽圖、化驗取樣時刻的兩張直方圖、區間的當地時間與 UTC、切批摘要（2026-11 AF3）。
 
 設計 docs/handoff/designs/analyst_flow/design_v1.md §2.2、§2.3；施工圖 docs/handoff/specs/W3a.md §1.2 的 AF3 列。精靈第②關
-用，之後的審查頁（AF7）也用。本檔只畫圖與組字：切批結果一律由呼叫端經 ``recipe.apply_recipe`` 算好傳進來（W3a §4.9
-不變式 3：以化驗切批的函式只能在 lab_batches.py、recipe.py 裡被呼叫）。
+用，審查頁（AF7，畫面叫「驗證」）的 ④ 也用（``audit=True``；施工圖 W3c §3.4）。本檔只畫圖與組字：切批結果一律由呼叫端經
+``recipe.apply_recipe`` 算好傳進來（W3a §4.9 不變式 3：以化驗切批的函式只能在 lab_batches.py、recipe.py 裡被呼叫）。
 
-- 圖上與字裡的時間一律是**資料時區的當地時間**（分析師看的是 PI 匯出的時間）；存起來的區間一律 UTC ISO（``[起, 迄)``）。
+- 圖上與字裡的時間一律是**切批規則時區的當地時間**（``result['rule']['timezone']``：精靈＝資料的時區，分析師看的是 PI 匯出的
+  時間；審查頁＝模型規則的時區，W3c §1.4 第 16 點）；存起來的區間一律 UTC ISO（``[起, 迄)``）。
 - 長序列只在圖上降採樣，計算一律用全部資料（沿用資料管理的說法）。
 - 原因的白話用後端的 ``reason_text``；「同一天另有加測」的說明用後端的 ``extra_text``（EXTRA_TEXT），不另寫。
 """
@@ -35,12 +36,19 @@ ALWAYS_SHOWN = ('not_steady',)  # W3a §1.2 (4)：第②關的摘要一定看得
 NO_MODE_MISSING = {'day': '沒有運轉狀態欄，停機的日子也算在缺例行裡', 'period': '沒有運轉狀態欄，停機的時段也算在缺例行裡'}
 LAB_STYLES = {  # 化驗點的分類 → (顏色, 形狀)；設計 §2.2 下圖（「人工改過」移到之後，§0.2）
     '例行（可用）': ('#16a34a', 'circle'),
+    '例行（在時段內）': ('#16a34a', 'circle'),   # AF7 審查頁（audit=True）：照算的批（拿不拿來驗證按「驗證這段資料」才確定）
     '例行（未使用）': ('#d97706', 'circle-open'),
     '停機中取樣（未使用）': ('#475569', 'square'),
     '加測（未使用）': ('#94a3b8', 'diamond'),
     '無效值代碼（未使用）': ('#dc2626', 'x'),
     '判斷不出例行時刻（未使用）': ('#64748b', 'circle-open'),
 }
+# AF7（施工圖 W3c §3.4；B 建議修 4）：審查頁的總覽圖滑過化驗點的字（照算的批不寫「未使用」、時段不叫「建模區間」）；其他原因照舊
+# reason_text。審查頁照算的三種（usable、not_steady、cross_product）都歸「例行（在時段內）」
+AUDIT_HOVER = {'usable': '時窗在選的時段內（拿不拿來驗證，按「驗證這段資料」才確定）',
+               'not_steady': '批內含停機或開機穩定期：照算，結果僅供參考', 'cross_product': '跨產品：照算，結果僅供參考',
+               'outside_intervals': '時窗沒有整段落在選的時段內，未使用', 'in_excluded': '時窗或取樣時間碰到排除區間，未使用'}
+_AUDIT_KEPT = ('usable', 'not_steady', 'cross_product')
 BAND_COLORS = {'steady': '#16a34a', 'transition': '#f59e0b', 'maintenance': '#64748b'}
 MODE_ZH = {'steady': '運轉（穩態）', 'transition': '轉換', 'maintenance': '停機'}
 
@@ -85,10 +93,13 @@ def to_utc_iso(text, timezone: str) -> str:
     return ts.tz_convert('UTC').isoformat()
 
 
-def lab_kind(row) -> str:
-    """batch_rows 的一列 → 化驗點的分類（圖例名稱）。"""
+def lab_kind(row, *, audit: bool = False) -> str:
+    """batch_rows 的一列 → 化驗點的分類（圖例名稱）。``audit``（AF7 審查頁）：reason 是 usable、not_steady、cross_product 的例行化驗
+    歸「例行（在時段內）」（審查頁照算這三種，不是「未使用」）。"""
     kind = row['kind']
     if kind == 'routine':
+        if audit and row['reason'] in _AUDIT_KEPT:
+            return '例行（在時段內）'
         if bool(row['usable']):
             return '例行（可用）'
         return '停機中取樣（未使用）' if row['reason'] == 'sampled_in_shutdown' else '例行（未使用）'
@@ -121,10 +132,13 @@ def _shutdown_runs(frame, has_mode_column: bool) -> tuple:
     return down, edges[::2], edges[1::2]
 
 
-def overview_figure(source, result: dict, trend_params, intervals: dict, *, max_points: int = MAX_POINTS) -> go.Figure:
+def overview_figure(source, result: dict, trend_params, intervals: dict, *, max_points: int = MAX_POINTS,
+                    audit: bool = False) -> go.Figure:
     """第②關的總覽圖（設計 §2.2）：上面 1～4 個參數的走勢（每個參數自己一格、自己的刻度；缺資料不連線），下面化驗點（只畫點、
     依分類分色），有運轉狀態欄時加運轉色帶、有兩種以上產品時加產品色帶（只顯示、不篩）；建模區間綠底、排除區間紅底。時間軸
-    是當地時間；拖曳是左右框選時間（``dragmode='select'``）。
+    是當地時間；拖曳是左右框選時間（``dragmode='select'``）。AF7 審查頁（W3c §3.4）：``intervals`` 另可有 ``model_train``（藍底）、
+    ``model_valid``（橘底）＝模型建模用與驗證用的批的期間；``audit=True`` 時化驗點的分類與滑過的字照審查頁的說法（lab_kind、
+    AUDIT_HOVER）。預設行為不變。
 
     灰底與底色一次加進圖裡、每段一個（停機段橫跨所有走勢格，區間橫跨整張圖）：一段一段 ``add_vrect`` 的時間隨段數平方
     成長（修正回合 F1：690 天、400 段停機時要 10 分鐘；Rule 6）。使用者填的參數名與描述不拼進提示框的樣板。"""
@@ -172,14 +186,15 @@ def overview_figure(source, result: dict, trend_params, intervals: dict, *, max_
     if len(br):
         valid = br['value'].to_numpy(dtype=float)
         floor = float(np.nanmin(valid)) if np.isfinite(valid).any() else 0.0
-        kinds = [lab_kind(r) for _, r in br.iterrows()]
+        kinds = [lab_kind(r, audit=audit) for _, r in br.iterrows()]
         for name, (color, symbol) in LAB_STYLES.items():
             pick = [i for i, k in enumerate(kinds) if k == name]
             if not pick:
                 continue
             part = br.iloc[pick]
             ys = [floor if not np.isfinite(v) else float(v) for v in part['value'].to_numpy(dtype=float)]
-            why = [reason_text(str(r['reason']), rule, gap_hours=_hours(r.get('gap_hours')), rows=int(r['rows']))
+            why = [AUDIT_HOVER[str(r['reason'])] if audit and str(r['reason']) in AUDIT_HOVER
+                   else reason_text(str(r['reason']), rule, gap_hours=_hours(r.get('gap_hours')), rows=int(r['rows']))
                    for _, r in part.iterrows()]
             values = ['無效值代碼（沒有數值）' if not np.isfinite(v) else format(float(v), 'g')
                       for v in part['value'].to_numpy(dtype=float)]
@@ -201,7 +216,8 @@ def overview_figure(source, result: dict, trend_params, intervals: dict, *, max_
                                              'color': band_color},
                                      hovertemplate='%{fullData.name}<br>%{x}<extra></extra>'), row=r, col=1)
         fig.update_yaxes(visible=False, row=r, col=1)
-    for key, color, opacity in (('modeling', '#16a34a', 0.10), ('excluded', '#dc2626', 0.14)):
+    for key, color, opacity in (('modeling', '#16a34a', 0.10), ('excluded', '#dc2626', 0.14),
+                                ('model_train', '#2563eb', 0.08), ('model_valid', '#f59e0b', 0.12)):
         for start, end in (intervals or {}).get(key) or []:
             shapes.append(dict(type='rect', xref='x', yref='paper', x0=local_text(start, tz), x1=local_text(end, tz),
                                y0=0, y1=1, fillcolor=color, opacity=opacity, line={'width': 0}))
@@ -296,14 +312,15 @@ def counts_lines(result: dict) -> list:
     return lines
 
 
-def interval_items(intervals: dict, result: dict | None, timezone: str) -> list:
-    """區間清單（設計 §2.2：起、迄、內含可用批數）：建模區間附例行筆數與可用批數（後端照時窗歸段），排除區間只列起訖。"""
+def interval_items(intervals: dict, result: dict | None, timezone: str, *, modeling_name: str = '建模區間') -> list:
+    """區間清單（設計 §2.2：起、迄、內含可用批數）：建模區間附例行筆數與可用批數（後端照時窗歸段），排除區間只列起訖。
+    ``modeling_name``：審查頁（AF7，W3c §3.4）傳「要驗證的時段」。"""
     per = None
     if result is not None and (result.get('intervals') or {}).get('modeling'):
         per = result['summary'].get('per_interval')
     out = []
     for k, (start, end) in enumerate((intervals or {}).get('modeling') or []):
-        text = f'建模區間 {k + 1}：{local_text(start, timezone)} ～ {local_text(end, timezone)}'
+        text = f'{modeling_name} {k + 1}：{local_text(start, timezone)} ～ {local_text(end, timezone)}'
         if per and k < len(per):
             text += f"（例行 {per[k]['routine']} 筆、可用 {per[k]['usable']} 批）"
         out.append({'kind': 'modeling', 'index': k, 'text': text})

@@ -40,6 +40,7 @@ try:  # 支援套件匯入（tests）與 script 直跑（python frontend/demo_ap
     from frontend import fleet as _fleet
     from frontend import workbench as wb
     from frontend import batch_onboarding as _bq, batch_analysis as _ba
+    from frontend import batch_audit as _bat  # 2026-11 AF7：審查頁（畫面叫「驗證」）
     from frontend import data_workspace as _dw
     from frontend import data_sources as _ds
     from frontend import api_sources as _api
@@ -49,6 +50,7 @@ except ImportError:
     import workbench as wb
     import batch_onboarding as _bq
     import batch_analysis as _ba
+    import batch_audit as _bat  # type: ignore[no-redef]  # 與上一段同一種寫法（script 直跑）；只為不新增型別關卡錯誤
     import data_workspace as _dw
     import data_sources as _ds  # type: ignore[no-redef]  # 與上一行同一種寫法（script 直跑）；只為不新增型別關卡錯誤
     import api_sources as _api  # type: ignore[no-redef]
@@ -147,6 +149,7 @@ app.layout = html.Div(
         html.Div(id="scr-fleet", style={"display": "none"}),  # L1：產線頁＝摘要（fleet.layout）＋完整趨勢（_results_view）
         html.Div(_bw.layout(), id="scr-batchwiz", style={"display": "none"}),
         html.Div(_bq.layout(), id="scr-batchquick", style={"display": "none"}),
+        html.Div(_bat.layout(), id="scr-batchaudit", style={"display": "none"}),  # 2026-11 AF7：審查頁（畫面叫「驗證」）
         dcc.Download(id="dl-incidents"),
         dcc.Download(id="dl-timeline"),
     ],
@@ -215,6 +218,12 @@ def _analysis_view():
                 html.Div([html.Small("你會得到"), html.Strong("批次模型與可回看的驗證報告")], className="pg-tool-output"),
                 wb.button("訓練批次品質模型", "home-build-batch", primary=True),
                 html.Small("先用簡易設定；需要逐批挑選資料時，再切換逐步設定。")], className="pg-analysis-tool"),
+            # 2026-11 AF7（施工圖 W3c §3.8）：審查頁（畫面叫「驗證」）
+            html.Section([html.Span("品質模型驗證", className="pg-tool-label"), html.H3("已存的品質模型在別段時間、別條線準不準？"),
+                html.P("拿已保存的品質模型，驗證建模時沒用到的資料：製程指標有沒有超出建模範圍、預測準不準。"),
+                html.Div([html.Small("你會得到"), html.Strong("這段資料上的成績與可回看的驗證紀錄")], className="pg-tool-output"),
+                wb.button("用已存模型驗證其他資料", "nav-batchaudit"),
+                html.Small("不會改模型，也不會產生告警。")], className="pg-analysis-tool"),
             html.Section([html.Span("歷史差異", className="pg-tool-label"), html.H3("這段資料與基準差在哪裡？"),
                 html.P("比較資料源預設時段的參數曲線、平均與波動，找出值得調查的差異。"),
                 html.Div([html.Small("你會得到"), html.Strong("時段曲線與參數差異排序")], className="pg-tool-output"),
@@ -810,6 +819,7 @@ for _child in app.layout.children:
               Input("home-build-batch", "n_clicks"), Input("settings-resume", "n_clicks"),
               Input('bq-advanced', 'n_clicks'), Input('bw-quick', 'n_clicks'),
               Input("btn-fleet-home", "n_clicks"),
+              Input("nav-batchaudit", "n_clicks"),  # 2026-11 AF7：「歷史分析」→ 審查頁（畫面叫「驗證」）
               prevent_initial_call=True)
 def _route(*_):
     t = ctx.triggered_id
@@ -819,7 +829,7 @@ def _route(*_):
             "nav-segview": "segview", "btn-segview-home": "analysis", "home-build-batch": "batchquick",
             "settings-resume": "wizard",
             'bq-advanced': 'batchwiz', 'bw-quick': 'batchquick',
-            "btn-fleet-home": "home"}.get(t, no_update)
+            "btn-fleet-home": "home", "nav-batchaudit": "batchaudit"}.get(t, no_update)
 
 
 @app.callback(Output("screen", "data", allow_duplicate=True), Output("fleet-line", "data", allow_duplicate=True),
@@ -1293,7 +1303,7 @@ def _reset_wiz_stopgap(_wp, current_user=None):
               Output("scr-fleet", "style"), Output("scr-batchwiz", "style"),
               Output('scr-batchquick', 'style'),
               Output('scr-settings', 'style'), Output('scr-analysis', 'style'),
-              Output('scr-data', 'style'),
+              Output('scr-data', 'style'), Output('scr-batchaudit', 'style'),
               Input("screen", "data"))
 def _show_screen(screen):
     vis, hid = {"display": "block"}, {"display": "none"}
@@ -1302,7 +1312,8 @@ def _show_screen(screen):
             vis if screen == "history" else hid, vis if screen == "segview" else hid,
             vis if screen in wb.LINE_SCREENS else hid, vis if screen == "batchwiz" else hid,  # L1：舊名 results＝產線頁
             vis if screen == 'batchquick' else hid, vis if screen == 'settings' else hid,
-            vis if screen == 'analysis' else hid, vis if screen == 'data' else hid)
+            vis if screen == 'analysis' else hid, vis if screen == 'data' else hid,
+            vis if screen == 'batchaudit' else hid)  # 2026-11 AF7：審查頁
 
 
 @app.callback(Output("stepper", "children"), Output("wstep-left", "children"),
@@ -4182,6 +4193,7 @@ app.clientside_callback(_label_js("    var a = (actor || [])[0];\n"
 app.layout = wb.shell(app.layout)
 _bw.register(app, val_log_dir=os.path.join(_MODELS_DIR, 'batch_validation_logs'))  # batch-AVM 9 步精靈 callbacks（INC-5；與 5 步精靈並存；AF6：第⑧關的驗證紀錄放在 batch_analyses 旁邊）
 _bq.register(app, os.path.join(_MODELS_DIR, 'batch_analyses'))
+_bat.register(app, folder=os.path.join(_MODELS_DIR, 'batch_analyses'))  # 2026-11 AF7：審查頁讀模型、存審查報告（同一個資料夾）
 _dw.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR)
 _fleet.register(app, registry_path=_REGISTRY, models_dir=_MODELS_DIR, incidents_path=_INCIDENTS, workspace_dir=_DATA_DIR)  # #4 產線總覽
 _ds.register(app, data_dir=_DATA_DIR, registry_path=_REGISTRY, models_dir=_MODELS_DIR, storage_ctx=_storage_ctx)  # P1-M5 資料來源卡

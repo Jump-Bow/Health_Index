@@ -151,3 +151,5 @@ h1,h2,h3,h4,p{margin-top:0}h2{font-size:24px!important;font-weight:650!important
 .pg-line-tabs{margin:-14px 0 20px;border-bottom:1px solid var(--line)}.pg-line-tabs-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.pg-line-tabs-head strong{font-size:16px}.pg-line-tabs-head small{color:var(--amber);font-size:12px}.pg-line-tabs-row{display:flex;gap:4px;flex-wrap:wrap}.pg-line-tab{background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 14px;min-height:40px;font-size:14px;color:#3e5875;cursor:pointer}.pg-line-tab:hover{background:#eef3f8}.pg-line-tab.active{border-bottom-color:var(--blue);color:var(--ink);font-weight:650}#url-notice:not(:empty){margin:-12px 0 16px}
 /* 2026-11 AF4 修正回合 F10：批次精靈第⑥關「目前排除的批」——Dash 4 多選下拉內建的「全選」在這裡等於「全部排除」，太容易誤按，Dash 4 沒有關掉它的參數：藏起整排動作鈕（全部加回用右邊的 ×；字也改成中文，這條樣式失效時看得出按了會怎樣） */
 .pg-no-select-all .dash-dropdown-actions{display:none}
+/* 2026-11 AF7（施工圖 W3c §3.8）：審查頁（畫面叫「驗證」）機台和模型不同時的橘色橫幅固定在頁首，捲動時一直看得到 */
+#ba-banner{position:sticky;top:0;z-index:20}

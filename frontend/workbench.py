@@ -21,7 +21,8 @@ NAV = [("nav-home", "home", "日常工作", "製程監控"),
        ("nav-data", "data", "工程工具", "資料管理"),
        ("nav-analysis", "analysis", "工程工具", "歷史分析")]
 PARENTS = {"fleet": "home", "results": "home", "wizard": "settings", "history": "settings",
-           "batchwiz": "analysis", "batchquick": "analysis", "segview": "analysis"}
+           "batchwiz": "analysis", "batchquick": "analysis", "segview": "analysis",
+           "batchaudit": "analysis"}  # 2026-11 AF7：審查頁（畫面叫「驗證」）
 # 畫面流程定稿 L2（§2.6）：產線頁三個分頁共用的副標
 LINE_PAGE_SUBTITLE = ("這條產線的趨勢、待辦與模型版本分成三個分頁；網址帶著產線與分頁，可以存成書籤或傳給同事"
                       "（對方要自己填目前使用者）。")
@@ -34,6 +35,9 @@ TITLES = {"home": ("製程監控", "日常工作 / 狀態與下一步"),
           "fleet": ("製程監控 / 產線頁", LINE_PAGE_SUBTITLE),
           "batchwiz": ("歷史分析 / 訓練批次品質模型", "逐步設定：自行挑選基準批次、調整特徵，再驗證品質預測。"),
           'batchquick': ('歷史分析 / 訓練批次品質模型', '簡易設定：先選資料、確認合格基準，再建立模型與驗證。'),
+          # 2026-11 AF7（施工圖 W3c §3.8）：審查頁，畫面上叫「驗證」
+          "batchaudit": ("歷史分析 / 用已存模型驗證其他資料",
+                         "選一個已保存的品質模型，驗證建模時沒用到的資料（同一條線的別段時間，或別條線）。"),
           "wizard": ("監控設定 / 建立連續監控基準", "完成後登錄此製程的模型版本，供製程監控與歷史回播使用。"),
           "results": ("製程監控 / 產線頁", LINE_PAGE_SUBTITLE),  # 舊名，只供相容（L1）
           "history": ("監控設定 / 模型版本紀錄", "追溯目前版本、驗收結果及歷史變更。"),
@@ -57,7 +61,8 @@ def run_key(bundle):
 # 畫面名（URL_PAGES）。T-U1 用固定字串鎖住。
 LINE_TABS = (("trend", "趨勢與異常"), ("events", "待辦"), ("versions", "模型與版本"))
 TAB_SCREENS = {"trend": "fleet", "events": "events", "versions": "history"}
-URL_PAGES = ("events", "settings", "data", "analysis", "wizard", "segview", "batchquick", "batchwiz")
+URL_PAGES = ("events", "settings", "data", "analysis", "wizard", "segview", "batchquick", "batchwiz",
+             "batchaudit")  # 2026-11 AF7：審查頁（W3c §4.3：網址值一旦發出去不能改）
 
 
 def _home_state():
@@ -525,9 +530,12 @@ BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "d
                    "segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview",
                    "line_evidence",  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
                    "report_window",  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
-                   "bw_select")  # 2026-11 AF5a：批次精靈第⑦關「計算關係表與成績」「重新評分」（只鎖按下那一下，背景計算照進度）
+                   "bw_select",  # 2026-11 AF5a：批次精靈第⑦關「計算關係表與成績」「重新評分」（只鎖按下那一下，背景計算照進度）
+                   "audit", "save_audit")  # 2026-11 AF7：審查頁「驗證這段資料」「保存這次驗證」（使用者按的短計算，各自一把鎖）
 # 2026-11 AF4：批次精靈第⑥關改版，舊的 bw-quality-param、bw-review-batch 拿掉，換成排除清單 bw-gold-excluded
-COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-gold-excluded", 'bq-source', 'bq-machine', 'bq-param', 'batch-history')
+# 2026-11 AF7：審查頁的下拉計算中一起停用（同 batch-history）
+COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-gold-excluded", 'bq-source', 'bq-machine', 'bq-param', 'batch-history',
+                      "ba-model", "ba-dataset", "ba-item", "ba-inspect")
 
 # 計算中提示（畫面流程定稿 §1.1）：{op: (動作名稱, 通常要多久的白話或 None, page_lock)}。鍵集合＝BUSY_OPERATIONS。
 # 規則一句話：你自己按下去的短計算才鎖整頁（page_lock＝True）；超過 1 分鐘的計算與一開程式就跑的計算只鎖自己的工具
@@ -568,6 +576,8 @@ BUSY_LABELS = {
     "line_evidence": ("載入這個參數的趨勢與證據", None, True),
     "report_window": ("計算這個時段是哪些參數偏了", "通常 1 秒內", True),  # 出處：G4b 設計 §7 實測（冷約 0.5 秒以內、暖 0.1–0.2 秒）
     "bw_select": ("開始計算關係表與成績", None, True),
+    "audit": ("用已存模型驗證這段資料", None, True),   # 2026-11 AF7（W3c §3.8）；時間沒量過，不寫（T-K2）
+    "save_audit": ("保存驗證紀錄", None, True),
 }
 
 
@@ -588,7 +598,8 @@ USER_IDLE_MINUTES = 30  # 使用者裁決 Q1：30 分鐘沒有操作，連同帶
 PREFILL_STATIC = ("event-actor", "dm-actor", "cw-actor", "rv-v-actor", "rv-actor", "wiz-sg-actor", "wiz-confirm-actor",
                   "wiz-api-by", "dm-api-by",
                   "bw-confirm-by",  # 2026-11 AF4：批次精靈第⑥關「確認人」
-                  "bw-save-by")  # 2026-11 AF6：批次精靈第⑨關「保存人」
+                  "bw-save-by",  # 2026-11 AF6：批次精靈第⑨關「保存人」
+                  "ba-save-by")  # 2026-11 AF7：審查頁「保存人」
 PREFILL_PATTERN = ("activate-actor", "policy-actor", "policy-line-actor", "src-actor", "src-rebase-actor",
                    "del-proc-actor", "restore-proc-actor", "rollback-actor", "exempt-actor")
 

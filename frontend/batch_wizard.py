@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 import secrets
 import threading
 from collections import OrderedDict
@@ -1668,7 +1669,7 @@ SPE_HINT_TECH = "「指標之間的關係」留出測試的值最大的是{top}�
 SPE_HINT_TECH_NOFIG = "「指標之間的關係」留出測試的值最大的是{top}（其他建模用的批這一項幾乎是 0{param_part}）。"
 SPE_HINT_PARAM = "，殘差最大的指標「{param}」"   # 實作者擇定：填指標名（_indicator_name(feature)），句子寫的是「指標」
 FIT_ROW_FALLBACK = "建模用的第 {i} 批"
-# 計算方法版本（施工圖 §3.6 第 3 點；第⑦⑧關工程細節、歷史分析、之後的審查頁共用；不帶設定的數字）
+# 計算方法版本（施工圖 §3.6 第 3 點；第⑦⑧關工程細節、歷史分析、審查頁〔AF7〕的工程細節共用；不帶設定的數字）
 # 修正回合 1 D（V2「可以不修」第 4 條）：白話、不寫批次代號，（）裡不再套〔〕
 ALGORITHM_TEXT = {
     "batch-avm-v1": ("batch-avm-v1（較早的算法：兩項距離檢查的界限用建模用的批自己算；降維的模型，關係檢查只在保留下來的方向上算，"
@@ -1687,11 +1688,19 @@ LAB_REDUCED_PARTS = {"t2": "「指標整體離中心多遠」在壓成的 {r} �
                      "lev_off": "「離建模資料太遠」在目前的批數與指標數下判斷不了，不算進批數"}
 LAB_REDUCED_DEGRADED = "；壓成這幾個方向仍留不住大部分的變化，超出建模範圍的檢查可信度下降，建議增加建模用的批"
 ALGORITHM_LINE = "計算方法版本：{text}。"
+# AF7（施工圖 W3c §3.3 第 7 點；主代理擇定 3）：主畫面（模型清單、標題、歷史分析清單）的計算方法版本一律白話；代碼與「P2-B1」只在
+# 工程細節的 algorithm_text（和 P2-B1 §4.5 第 3 點「頁首寫（batch-avm-v1）」不同：使用者偏好白話）
+ALGORITHM_SHORT = {"batch-avm-v1": "計算方法第 1 版（較早）", "batch-avm-v2": "計算方法第 2 版"}
 
 
 def algorithm_text(alg) -> str:
     """計算方法版本的白話（ALGORITHM_TEXT；不認得的照原樣寫）。沒有＝AF6 存的舊結果＝batch-avm-v1。"""
     return ALGORITHM_TEXT.get(alg or "batch-avm-v1", str(alg))
+
+
+def algorithm_short(alg) -> str:
+    """主畫面的計算方法版本（白話；代碼與 P2-B1 只在工程細節的 algorithm_text）；沒有＝batch-avm-v1；不認得的寫「計算方法（{alg}）」。"""
+    return ALGORITHM_SHORT.get(alg or "batch-avm-v1", f"計算方法（{alg}）")
 
 
 def _settings(source) -> dict:
@@ -2231,13 +2240,20 @@ def relation_view(state: dict) -> html.Div:
 
 
 def _vs(model: float, base: float) -> str:
-    """模型的 RMSE 和某個基準比：小幾 %／大幾 %（差不到 0.5% 寫差不多）。"""
+    """模型的 RMSE 和某個基準比：小幾 %／大幾 %（差不到 0.5% 寫差不多）。第⑦關的成績表、第⑧關與審查頁的成績都用它。
+
+    AF7（施工圖 W3c §3.3 第 1 點、§1.4 第 11 點）兩個理由：(1) 差 0.5% 以上一律至少寫 1%（原本四捨五入會印出「大 0%」「小 0%」，
+    把數字講到另一側）；(2)「小」那一邊無條件捨去：印「小 10%」一定是 skill_verdict 的「贏 10%」（原本 0.9049 會印「小 10%」、
+    結論卻是沒贏）；1e-9 是浮點容許——0.9÷1.0 算出來是 0.0999999…，不加會印成「小 9%」。「大」那一邊照舊四捨五入。代價是有意的：
+    「小」那一邊約一半的值比原本少印 1（例如 0.764 原本「小 24%」、現在「小 23%」）。"""
     if not base:
         return "沒辦法比（基準的誤差是 0）"
     d = (float(model) - float(base)) / float(base)
     if abs(d) < 0.005:
         return "差不多"
-    return f"{'小' if d < 0 else '大'} {abs(d):.0%}"
+    if d < 0:
+        return f"小 {max(1, math.floor(abs(d) * 100 + 1e-9))}%"
+    return f"大 {max(1, round(abs(d) * 100))}%"
 
 
 def _cell(v, fmt: str) -> str:
@@ -2638,7 +2654,7 @@ def score_figure(res: dict) -> go.Figure:
 LAB_RECUT_TEXT = "以化驗切批建的模型不能用固定分鐘數重切來評分：請在逐步設定的第⑧關按「驗證」。"
 VALIDATE_INTRO = ("驗證用的批＝第⑥關確認的合格基準裡、分割點以後的批，建模時完全沒用到。按「驗證」，第⑦關建的模型猜這些批的"
                   "化驗值，和兩個最簡單的猜法比：「前一批化驗值」（每一批猜依時間上一個合格基準的實測值）、「全期平均」（猜建模用的批的"
-                  "平均）。兩個都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後審查與即時才顯示預測值。這份資料的每一次驗證都會記在"
+                  "平均）。兩個都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後驗證其他資料與即時才顯示預測值。這份資料的每一次驗證都會記在"
                   "伺服器上：看過成績再回頭改設定，次數會被記下來、存進模型（換分頁或重開程式也接著數）。")
 VALIDATE_PROMPT = "請按「驗證」。"
 FIT_FIRST_TEXT = "請先在第⑦關按「建立模型」。"
@@ -2653,7 +2669,8 @@ VERDICT_TITLE = {"skill": "有預測力", "some_skill": "有一點預測力", "b
                  "below_mean": "比上一批化驗值好，但沒有明顯贏過全期平均", "none": "沒有預測力", "too_few": "驗證批太少，不能判斷"}
 FEW_VALID_TEXT = "驗證用只有 {n} 批（少於 {few} 批，暫定）：批數少，結論只能當參考。"
 PRED_TEXT = {
-    "show": "預測值：兩個最簡單的猜法都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後審查與即時會顯示預測值。",
+    # AF7（W3c §3.3 第 8 點；B 建議修 12）：指審查頁的字改寫「驗證其他資料」（畫面上那一頁叫「驗證」）
+    "show": "預測值：兩個最簡單的猜法都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後驗證其他資料與即時會顯示預測值。",
     "below_last": "預測值：不顯示——沒有明顯贏過上一批化驗值（贏＝誤差至少小 {margin}，暫定）。",
     "below_mean": "預測值：不顯示——比上一批化驗值好，但沒有明顯贏過全期平均（化驗值前後幾乎不相關時常見）。",
     "none": "預測值：不顯示——兩個最簡單的猜法都沒有明顯贏過（贏＝誤差至少小 {margin}，暫定）。",
@@ -2669,6 +2686,10 @@ G2_TEXT = {
     "few_judged": "可判斷 {a}／{n} 批，少於 {amin} 批（暫定）{rest}。{alarm}",
     "alarm": "殘差（化驗值減預測值）相對建模時已偏移（可判斷 {a}／{n} 批{rest}）。{at}",
     "healthy": "可判斷 {a}／{n} 批{rest}。"}
+# AF7（施工圖 W3c §3.3 第 5 點；B 必修 2）：審查頁的卡 2「不做」時寫建模時的原因（精靈的「驗證批太少（可判斷 0／n 批）」在審查頁會被
+# 讀成這段資料的批太少；nv＝建模時的驗證批數、n＝這段資料拿來驗證的批數）
+G2_TEXT_AUDIT = {"off_few": "建模時的驗證批太少（建模時 {nv} 批），這一頁不做這項檢查（可判斷 0／{n} 批）。",
+                 "off_mean": "建模時沒有明顯贏過全期平均，這一頁不做這項檢查（可判斷 0／{n} 批）。"}
 G2_ALARM_AT = "第一次告警在 {at} 那批（化驗值比預測值偏{way}）。"
 G2_ALARM_AT_PLAIN = "第一次告警在 {at} 那批。"   # 殘差監控沒有給方向時
 G2_REST_OFF = "{k} 批的製程指標和建模資料差太多，殘差不可信"          # n_off_domain 裡卡 3 也算到的批（殘差監控的域閘）
@@ -2736,6 +2757,8 @@ NEXT_TEXT = "看完結論，按「下一步」到第⑨關看每一批並保存�
 G1_TECH = ("化驗值本身有沒有偏（未校準，可能常誤報）：驗證用的批裡 {g} 批被標出。這項檢查還沒有校準（化驗值前後批相關時常誤報），"
            "所以不放在主畫面，也不算進上面的批數。")
 G1_TECH_NA = "化驗值本身有沒有偏（未校準，可能常誤報）：沒有算（{reason}）。"
+G1_TECH_AUDIT = ("化驗值本身有沒有偏（未校準，可能常誤報）：這段資料的批裡 {g} 批被標出。這項檢查還沒有校準（化驗值前後批相關時"
+                 "常誤報），所以不放在主畫面，也不算進上面的批數。")   # AF7（W3c §3.3 第 4 點）：審查頁的工程細節
 CHECK_NAMES = {"t2": "T²（指標整體離中心多遠）", "spe": "SPE（指標之間的關係）", "leverage": "leverage（離建模資料太遠）"}
 # 修正回合 F14（V2 建議 8）：工程細節原本三層括號（名稱的括號、原因的括號、細節表外面再包一層），改成分句；意思不變
 CHECK_INVALID = "{name}這項檢查目前無效，不算進批數：{why}。"
@@ -2784,6 +2807,12 @@ NOT_ABNORMAL = "需確認不等於異常：正常的批也可能被標出，先�
 CARD_G3_Y_ON = "預測值超出建模時的範圍：{k} 批。"
 CARD_G3_Y_OFF = "預測值收起，這一半不看。"
 CARD_G3_WARN = "超過 {frac:.0%}（暫定）：第⑧關寫了可能的原因，先看是哪幾批。"
+# AF7（施工圖 W3c §3.3 第 4 點；B 必修 2、5）：審查頁（audit=True）的卡片字。卡 1 的結論是建模時的（大字前加「建模時：」），小字不再
+# 寫「之後審查與即時…」；卡 3 的警語不指第⑧關（審查頁沒有第⑧關）
+CARD1_AUDIT_PREFIX = "建模時："
+CARD1_AUDIT_SHOW = "建模時兩個最簡單的猜法都贏 {margin} 以上，這一頁顯示預測值。"
+CARD1_AUDIT_TOO_FEW = "建模時的驗證批只有 {n} 批，還沒證明能預測，預測值收起。"
+CARD_G3_WARN_AUDIT = "超過 {frac:.0%}（暫定）：這段資料有不少批的製程指標和建模資料不一樣，先看是哪幾批（下圖紅點）。"
 RESULT_PROMPT = "請先在第⑧關按「驗證」。"
 DETAIL_ROWS = ("取樣時間", "化驗值", "預測值", "製程指標", "哪個參數把這一批推出建模範圍")
 # 修正回合 F15（V2 建議 9）：只有 T² 超限、偏離表裡一個指標明顯主導時，「多個指標一起偏」講錯了；也用在 SPE 的第一名不明確時（F2）
@@ -2805,8 +2834,11 @@ def _pct_fine(x) -> str:
     """小比例的百分比（修正回合 1 R1，V2 必修 1；主代理擇定）：1% 以上照 _pct 寫整數；小於 1% 寫一位小數——2/(n+1) 在建模批 ≥ 200 時
     小於 1%，取整會印成「0%」，意思反過來變成「正常批不會落在外面」；一位小數仍是 0.0（小於 0.05%）時寫一位有效數字，不寫 0；剛好是 0
     寫「0%」。R1b（主代理擇定）：照批數算的比例都用它（卡 3 的 2/(n+1)、第⑧關被標出、可信範圍蓋住、人工排除）；判斷值與設定
-    （margin、1 − alpha）照舊用 _pct。"""
+    （margin、1 − alpha）照舊用 _pct。AF7（施工圖 W3c §3.3 第 2 點）：0.995～1 之間無條件捨去到一位小數——249／250 原本四捨五入
+    成「100%」，像是全部蓋住；剛好 1 才寫「100%」。"""
     v = float(x)
+    if 0.995 <= v < 1:
+        return f"{Decimal(repr(v * 100)).quantize(Decimal('0.1'), rounding=ROUND_FLOOR)}%"
     if v >= 0.01:
         return _pct(v)
     s = f"{v * 100:.1f}"
@@ -2860,13 +2892,15 @@ def process_flags(b: dict, summary: dict) -> dict:
             "lev_valid": lev_valid}
 
 
-def g2_status(res: dict) -> dict:
+def g2_status(res: dict, *, audit: bool = False) -> dict:
     """「製程與品質的關係有沒有變」（W3b §1.3 第 15 點；審查 B 必修 2、複核第 1 條）：可判斷的批數 a＝殘差監控實際判斷的批數；
     沒判斷的 n−a 批分三種寫——殘差監控的域閘拿掉、卡 3 也算到的（off：製程指標和建模資料差太多）、域閘只因控制限是 0 的 SPE
     拿掉的（off_invalid：只因一項目前無效的檢查被跳過；修正回合 F4）與其餘（other：白化吃掉的，前後相關的修正要用到前一批），
     各自大於 0 才寫；不借用卡 3 給 leverage 的白話名。a 少於 batch_g2_min_judged 一律「資料不足」（有偏移跡象時橘色）；a＝0 時
     一定不是綠燈。「需確認」時接第一次告警在哪一批、偏高還是偏低（修正回合 F3）。回 {"label", "tone", "a", "n", "off",
-    "off_invalid", "other", "body"（卡 2 的小字：狀態後面的說明）, "text"（第⑧關的一句＝G2_HEAD＋狀態＋「——」＋body）}。"""
+    "off_invalid", "other", "body"（卡 2 的小字：狀態後面的說明）, "text"（第⑧關的一句＝G2_HEAD＋狀態＋「——」＋body）}。
+    ``audit``（AF7，W3c §3.3 第 5 點；B 必修 2）：審查頁「不做」時寫建模時的原因（G2_TEXT_AUDIT；nv＝res["holdout"]["n_valid"]，
+    審查頁的 holdout 是模型保存時的），其餘逐字不變。"""
     n = len(res["sample_ids"])
     r = (res.get("y_monitor") or {}).get("residual") or {}
 
@@ -2875,6 +2909,8 @@ def g2_status(res: dict) -> dict:
         return {**base, "label": label, "tone": tone, "body": body, "text": f"{G2_HEAD}{label}——{body}"}
     if "skipped" in r:
         key = "off_few" if r["skipped"] == "too_few" else "off_mean"
+        if audit:
+            return out("不做", "unknown", G2_TEXT_AUDIT[key].format(nv=res["holdout"]["n_valid"], n=n))
         return out("不做", "unknown", G2_TEXT[key].format(n=n))
     if "unavailable" in r:
         raw = str(r["unavailable"])
@@ -3202,6 +3238,30 @@ def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dic
     return html.Div(out)
 
 
+def flag_summary(flags: list, batches: list, summary: dict, ids: list, local: list) -> dict:
+    """「正常的批被標出」那一段（第⑧關 validate_lab_model 與審查頁 run_audit 共用；AF7 施工圖 W3c §3.3 第 3 點：原樣從
+    validate_lab_model 搬出，輸出逐位相同）。flags＝每批的 process_flags；ids、local＝同順序的批號與當地時間。只算有效的檢查
+    （process_flags 的 any）；P2-B1（施工圖 §3.6 第 1、4 點）：raw.leverage 數每批的 leverage_over（PLS 是兩個 leverage 的聯集；
+    不看這項有不有效，照「原始」的意思）；另記兩項距離檢查與 leverage 用的空間、不檢查的原因（審查頁要讀，P2-B1 §4.5）。"""
+    x_out = [bool(f["any"]) for f in flags]
+    ad = summary.get("applicability") or {}
+    spe_valid, lev_valid = not limit_is_zero(summary.get("spe_lim")), bool(ad.get("leverage_informative"))
+    counted = ["t2"] + (["spe"] if spe_valid else []) + (["leverage"] if lev_valid else [])
+    lev_lim = ad.get("lev_limit")
+    n_flag, n_eval = int(sum(x_out)), len(x_out)
+    return {"n": n_flag, "n_valid": n_eval, "frac": n_flag / n_eval,
+            "ids": [s for s, f in zip(ids, x_out) if f], "local": [t for t, f in zip(local, x_out) if f],
+            "warn": n_flag / n_eval > DEFAULT.batch_valid_flag_frac, "warn_frac": DEFAULT.batch_valid_flag_frac,
+            "counted": counted, "invalid": [k for k in ("t2", "spe", "leverage") if k not in counted],
+            "raw": {"t2": int(sum(bool(b["t2_over"]) for b in batches)),
+                    "spe": int(sum(bool(b["spe_over"]) for b in batches)),
+                    "leverage": int(sum(lev_over(b, ad) for b in batches))},
+            "leverage_informative": ad.get("leverage_informative"), "lev_limit": lev_lim,
+            "spe_space": summary.get("spe_space"), "spe_reason": summary.get("spe_reason"),
+            "t2_space": summary.get("t2_space"), "lev_space": ad.get("leverage_space"),
+            "lev_limit_full": ad.get("lev_limit_full")}
+
+
 def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_dir=None) -> tuple[int, dict]:
     """第⑧關（設計 §2.7；W3b §3.6）：用第⑥關分割點以後的驗證用的批，考一次第⑦關建的模型；不重切、不重建模型。先記進伺服器上的
     驗證紀錄（W3b §4.6），記成功才放進 _SCORES；回 (token, res)——呼叫端直接用 res，不再從 _SCORES 拿（_SCORES 只有 4 格，中間可能被
@@ -3285,24 +3345,7 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
         valid_only_all = bool(used) and used <= set(split["valid_only_intervals"])
     else:
         valid_only_all = False
-    ad = summary.get("applicability") or {}
-    spe_valid, lev_valid = not limit_is_zero(summary.get("spe_lim")), bool(ad.get("leverage_informative"))
-    counted = ["t2"] + (["spe"] if spe_valid else []) + (["leverage"] if lev_valid else [])
-    lev_lim = ad.get("lev_limit")
-    n_flag, n_eval = int(sum(x_out)), len(x_out)
-    # P2-B1（施工圖 §3.6 第 1、4 點）：raw.leverage 數每批的 leverage_over（PLS 是兩個 leverage 的聯集；不看這項有不有效，照「原始」
-    # 的意思）；另記兩項距離檢查與 leverage 用的空間、不檢查的原因（審查頁要讀，§4.5）
-    valid_flagged = {"n": n_flag, "n_valid": n_eval, "frac": n_flag / n_eval,
-                     "ids": [s for s, f in zip(evaluated, x_out) if f], "local": [local_of[s] for s, f in zip(evaluated, x_out) if f],
-                     "warn": n_flag / n_eval > DEFAULT.batch_valid_flag_frac, "warn_frac": DEFAULT.batch_valid_flag_frac,
-                     "counted": counted, "invalid": [k for k in ("t2", "spe", "leverage") if k not in counted],
-                     "raw": {"t2": int(sum(bool(b["t2_over"]) for b in batches)),
-                             "spe": int(sum(bool(b["spe_over"]) for b in batches)),
-                             "leverage": int(sum(lev_over(b, ad) for b in batches))},
-                     "leverage_informative": ad.get("leverage_informative"), "lev_limit": lev_lim,
-                     "spe_space": summary.get("spe_space"), "spe_reason": summary.get("spe_reason"),
-                     "t2_space": summary.get("t2_space"), "lev_space": ad.get("leverage_space"),
-                     "lev_limit_full": ad.get("lev_limit_full")}
+    valid_flagged = flag_summary(flags, batches, summary, evaluated, [local_of[s] for s in evaluated])
     box, gex = list(split["valid_side_box_excluded_ids"]), list(split["valid_side_excluded_ids"])
     side = int(split["n_valid_side"]) + len(box)
     scores = (meta.get("feature_select") or {}).get("scores")
@@ -3347,16 +3390,29 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
     return tok, res
 
 
-def lab_result_cards(res: dict, record: dict) -> html.Div:
+def lab_result_cards(res: dict, record: dict, *, audit: bool = False) -> html.Div:
     """第⑨關的三張卡（pg-channel-grid；W3b §3.7）：卡 1 能不能預測化驗值；卡 2 製程與品質的關係有沒有變（一律含「可判斷 a／n 批」，
     a＝0 或少於 5 批時一定不是綠燈）；卡 3 預測能不能信（0 批被標出而且 leverage 檢查有效＝綠、leverage 無效＝灰並寫無效、比例
-    ≤ 2 成＝橘、超過＝紅；SPE 控制限是 0 時卡上不寫，W3b §1.3 第 12、23 點）。卡片下方「工程細節」：G1（未校準）與無效的檢查。"""
+    ≤ 2 成＝橘、超過＝紅；SPE 控制限是 0 時卡上不寫，W3b §1.3 第 12、23 點）。卡片下方「工程細節」：G1（未校準）與無效的檢查。
+    ``audit``（AF7 審查頁，W3c §3.3 第 4 點；B 必修 2、5）：卡 1 的結論是建模時的（大字前加「建模時：」；小字：建模時顯示預測值 →
+    CARD1_AUDIT_SHOW、建模時驗證批太少 → CARD1_AUDIT_TOO_FEW、其他照 _pred_text 去掉「預測值：」）；卡 2 用 g2_status(audit=True)；
+    卡 3 的警語不指第⑧關；工程細節的 G1 寫「這段資料的批」。精靈不傳 audit 時逐字不變。"""
     verdict = res["holdout"]["verdict"]
     show = verdict["show_prediction"]
     pred = _pred_text(verdict)
-    cards = [html.Div([html.H4(CARD_TITLES[0]), html.Strong(verdict_title(record["current"])),
-                       html.Small(pred.replace("預測值：", "", 1))], className="pg-channel " + ("healthy" if show else "unknown"))]
-    s = g2_status(res)
+    if not audit:
+        title, small = verdict_title(record["current"]), pred.replace("預測值：", "", 1)
+    else:
+        title = CARD1_AUDIT_PREFIX + verdict_title(record["current"])
+        if show:
+            small = CARD1_AUDIT_SHOW.format(margin=_pct(verdict["margin"]))
+        elif verdict["status"] == "too_few":
+            small = CARD1_AUDIT_TOO_FEW.format(n=res["holdout"]["n_valid"])
+        else:
+            small = pred.replace("預測值：", "", 1)
+    cards = [html.Div([html.H4(CARD_TITLES[0]), html.Strong(title), html.Small(small)],
+                      className="pg-channel " + ("healthy" if show else "unknown"))]
+    s = g2_status(res, audit=audit)
     cards.append(html.Div([html.H4(CARD_TITLES[1]), html.Strong(s["label"]), html.Small(s["body"])],  # 修正回合 F14：小字不重寫狀態
                           className=f"pg-channel {s['tone']}"))
     vf = res["valid_flagged"]
@@ -3381,11 +3437,11 @@ def lab_result_cards(res: dict, record: dict) -> html.Div:
     if spe_bad:
         small += CARD_G3_SPE_INVALID[spe_reason]
     if tone == "alarm":
-        small += CARD_G3_WARN.format(frac=float(vf["warn_frac"]))
+        small += (CARD_G3_WARN_AUDIT if audit else CARD_G3_WARN).format(frac=float(vf["warn_frac"]))
     cards.append(html.Div([html.H4(CARD_TITLES[2]), html.Strong(strong), html.Small(small)], className=f"pg-channel {tone}"))
     g1 = res["g1"]
     tech = [html.Summary("工程細節"),
-            html.P(G1_TECH.format(g=g1["n_flagged"]) if g1.get("n_flagged") is not None
+            html.P((G1_TECH_AUDIT if audit else G1_TECH).format(g=g1["n_flagged"]) if g1.get("n_flagged") is not None
                    else G1_TECH_NA.format(reason=str(g1.get("unavailable") or "").rstrip("。")))]
     summary = res.get("summary") or {}
     tech += [html.P(_invalid_line(c, vf, reduced=bool(summary.get("reduced")), need=_settings(summary)["min_golden"]))
@@ -3393,9 +3449,10 @@ def lab_result_cards(res: dict, record: dict) -> html.Div:
     return html.Div([html.Div(cards, className="pg-channel-grid"), html.Details(tech, className="pg-optional-tools pg-help")])
 
 
-def lab_validation_figure(res: dict) -> go.Figure:
+def lab_validation_figure(res: dict, *, audit: bool = False) -> go.Figure:
     """驗證用的批的化驗值走勢（x＝當地取樣時間、y＝化驗值；每點 customdata＝[i]；製程指標超出建模範圍〔x_out〕的點紅色、其餘綠色）。
-    預測值顯示時加「預測值」線與「可信範圍」帶（有可信範圍時）；否則只有化驗值。"""
+    預測值顯示時加「預測值」線與「可信範圍」帶（有可信範圍時）；否則只有化驗值。``audit``（AF7 審查頁，W3c §3.3 第 6 點）：標題寫
+    「這段資料的 n 批」（審查頁收不收預測值照 res["holdout"]，也就是模型保存時的結論）。"""
     n = len(res["sample_ids"])
     x = list(res["sample_local"])
     show = res["holdout"]["verdict"]["show_prediction"]
@@ -3412,7 +3469,8 @@ def lab_validation_figure(res: dict) -> go.Figure:
     fig.add_scatter(x=x, y=list(res["y"]), mode="lines+markers", name="化驗值", customdata=[[i] for i in range(n)],
                     marker={"color": [_BAD if f else _OK for f in res["x_out"]], "size": 9},
                     line={"color": "#94a3b8", "width": 1})
-    title = f"驗證用的 {n} 批：化驗值與預測值" if show else f"驗證用的 {n} 批：化驗值（預測值收起）"
+    which = f"這段資料的 {n} 批" if audit else f"驗證用的 {n} 批"
+    title = f"{which}：化驗值與預測值" if show else f"{which}：化驗值（預測值收起）"
     fig.update_layout(title={"text": f"{title}<br><sup>紅點＝製程指標超出建模範圍</sup>"}, height=360,
                       margin={"l": 50, "r": 10, "t": 60, "b": 40}, xaxis={"title": f"取樣時間{res.get('clock') or ''}"},
                       yaxis={"title": "化驗值"}, legend={"orientation": "h"}, uirevision=f"val:{res.get('fingerprint')}")
@@ -3480,9 +3538,12 @@ def _lev_text(v) -> str:
     return "不適用" if v is None else f"{float(v):.3f}"
 
 
-def lab_batch_detail(res: dict, i: int) -> html.Div:
+def lab_batch_detail(res: dict, i: int, *, model=None, audit: bool = False) -> html.Div:
     """第 i 批的細節（W3b §3.7）：取樣時間、化驗值、預測值（預測值不顯示時寫原因）、製程指標在不在建模範圍內、推出範圍的參數；每個
-    指標偏離建模資料多少的表（fs.deviation_rank，只用建模用的批）與「指標之間的關係變了」的說明；技術數字收進「工程細節」。"""
+    指標偏離建模資料多少的表（fs.deviation_rank，只用建模用的批）與「指標之間的關係變了」的說明；技術數字收進「工程細節」。
+    AF7（W3c §3.3 第 6 點）：``model``＝(模型, 指標欄, 建模用的批的 X*, y)，不是 None 時偏離排行用它（審查頁的模型不在精靈的
+    _MODELS 快取）；``audit``＝審查頁：預測值收起的原因是建模時的（建模時驗證批太少 → CARD1_AUDIT_TOO_FEW 那句、其他原因前加
+    「建模時」；2.1 版 B 第 2 輪必修 2），工程細節的預測值標「建模時沒有證明能預測，只供驗證」（設計 6b 的字）。"""
     b, f = res["batches"][i], res["flags"][i]
     verdict = res["holdout"]["verdict"]
     show = verdict["show_prediction"]
@@ -3490,8 +3551,11 @@ def lab_batch_detail(res: dict, i: int) -> html.Div:
     if show:
         pred = (f"{b['yhat']:.4g}（可信範圍 {b['band_lo']:.4g}～{b['band_hi']:.4g}）" if b.get("band_lo") is not None
                 else f"{b['yhat']:.4g}（沒有可信範圍）")
+    elif audit and verdict["status"] == "too_few":
+        pred = PRED_HIDDEN.format(reason=CARD1_AUDIT_TOO_FEW.format(n=verdict["n_valid"]).rstrip("。"))
     else:
-        pred = PRED_HIDDEN.format(reason=_pred_text(verdict).replace("預測值：不顯示——", "", 1).rstrip("。"))
+        reason = _pred_text(verdict).replace("預測值：不顯示——", "", 1).rstrip("。")
+        pred = PRED_HIDDEN.format(reason=("建模時" + reason) if audit else reason)
     rows = [(DETAIL_ROWS[0], str(res["sample_local"][i])), (DETAIL_ROWS[1], f"{float(res['y'][i]):.4g}{unit}"),
             (DETAIL_ROWS[2], pred), (DETAIL_ROWS[3], "超出建模範圍" if res["x_out"][i] else "在建模範圍內"),
             (DETAIL_ROWS[4], push_param(res, i))]
@@ -3499,7 +3563,7 @@ def lab_batch_detail(res: dict, i: int) -> html.Div:
     table = html.Table([html.Tr([html.Td(k, style=cell), html.Td(v)]) for k, v in rows], style={"fontSize": "13px"})
     descriptions = ((res.get("_recipe") or {}).get("features") or {}).get("descriptions") or {}
     try:
-        _m, cols, gx, _gy = _MODELS[res["_model_tok"]]
+        _m, cols, gx, _gy = _MODELS[res["_model_tok"]] if model is None else model
         ranks = fs.deviation_rank(res["_xstar"][i], gx, cols)
         style = {"border": "1px solid #cbd5e1", "padding": "3px 6px", "fontSize": "12px"}
         dev: Any = html.Table(
@@ -3552,7 +3616,8 @@ def lab_batch_detail(res: dict, i: int) -> html.Div:
     tech = [html.Summary("工程細節"),
             html.P(t2_line),
             html.P(spe_line), html.P(f"GSI {b['gsi']:.3g}"), *[html.P(x) for x in lev_lines],
-            html.P(f"預測值 Ŷ {b['yhat']:.4g}" + ("" if show else "（沒有證明能預測，只供核對）")),
+            html.P(f"預測值 Ŷ {b['yhat']:.4g}" + ("" if show else "（建模時沒有證明能預測，只供驗證）" if audit
+                                                   else "（沒有證明能預測，只供核對）")),
             html.P(f"可信範圍（CP-band）{band}")]
     return html.Div([table, html.H5(DEV_TITLE, style={"marginTop": "10px"}), dev, html.P(DEV_NOTE, className="pg-help"),
                      html.Details(tech, className="pg-optional-tools pg-help")])

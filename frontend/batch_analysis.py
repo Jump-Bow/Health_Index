@@ -7,6 +7,9 @@ AF6（施工圖 docs/handoff/specs/W3b.md 第 2.1 版 §3.9）：逐步設定存
 線別、產品別、料號別、化驗項目、版本、model_id、完整配方與驗證結果），寫讀、取號與摘要核對在 ``health_index.batch_avm.store``，
 這裡組報告與畫面；看過驗證成績後改設定的紀錄在 ``MODELS_DIR/batch_validation_logs/``（batch_analyses 的旁邊）。簡易設定照舊存
 v1（多記 model_sha256，載入時有就核對；W3b Q2 (a)），寫檔改在資料夾的檔案鎖裡（和 v2 的取號排隊）。
+
+AF7（施工圖 W3c §3.6）：同一個資料夾也放審查頁存的審查報告（``kind="batch_audit"``，只有 report.json）；讀檔、清單與畫面依 kind
+分支（審查報告的畫面在 ``frontend.batch_audit``，函式內才 import，避免互相 import）。
 """
 from __future__ import annotations
 
@@ -38,8 +41,10 @@ LIMITATIONS = ('歷史分析，尚未發布現場。示範資料只能用於操�
 MODEL_LIMITATIONS = ("這是品質模型與它的驗證結果，還沒有接到現場監控。成績只對建模與驗證那段時間的操作條件成立；每批的統計量看不到"
                      "批內各參數之間的關係（那由連續監控負責）；「化驗值本身有沒有偏」這項檢查還沒有校準，可能常誤報。")
 LEGACY_TITLE = "這是固定分鐘數切批的歷史分析"
-LEGACY_NOTE = "簡易設定或舊版逐步設定存的：每批按固定分鐘數切，沒有線別、產品別、料號別與配方，不能拿來審查其他資料。"
-LEGACY_TAG = "固定分鐘數切批（不能拿來審查其他資料）"
+# AF7（W3c §3.6；B 建議修 12）：指審查頁的字改寫「驗證」（畫面上那一頁叫「驗證」）
+LEGACY_NOTE = "簡易設定或舊版逐步設定存的：每批按固定分鐘數切，沒有線別、產品別、料號別與配方，不能拿來驗證其他資料。"
+LEGACY_TAG = "固定分鐘數切批（不能拿來驗證其他資料）"
+AUDIT_NO_MODEL_TEXT = "驗證紀錄沒有模型檔可以載入。"
 VALIDATE_FIRST_TEXT = "這個模型還沒有驗證（或驗證的是別的模型）：請回第⑧關按「驗證」，再保存。"
 SNAPSHOT_DIFF_TEXT = "畫面上的{what}和這個模型不同（改了還沒重新建模）：請重新建立模型、到第⑧關按「驗證」，再保存。"
 VAL_LOG_STALE_TEXT = "伺服器上找不到這次驗證的紀錄（紀錄檔被移走、還原過或損壞）：請回第⑧關重新按「驗證」，再保存。"
@@ -111,8 +116,8 @@ def save_analysis(folder, model, score, title):
 
 
 def read_report(folder, analysis_id):
-    """讀報告：v1 照舊；v2 依 kind 分支（只認 batch_model，核對前後一致；別的 kind 寫不認得，例如 AF7 的審查報告在程式回退時）；
-    較新版的格式寫「請更新程式」。"""
+    """讀報告：v1 照舊；v2 依 kind 分支（batch_model 核對前後一致；AF7 的 batch_audit 核對審查報告的形狀，results.kind 不認得時由
+    store 寫「不認得這種驗證紀錄」；別的 kind 寫不認得）；較新版的格式寫「請更新程式」。"""
     report = store.read_json(folder, analysis_id)
     if not isinstance(report, dict):
         raise ValueError(_MISMATCH_TEXT)
@@ -120,6 +125,8 @@ def read_report(folder, analysis_id):
     if sv == store.SCHEMA_VERSION and not isinstance(sv, bool):
         if report.get('kind') == store.KIND_MODEL:
             return store.check_model_report(report, analysis_id)
+        if report.get('kind') == store.KIND_AUDIT:
+            return store.check_audit_report(report, analysis_id)
         raise ValueError(UNKNOWN_KIND_TEXT.format(kind=report.get('kind') or '沒有標種類'))
     if isinstance(sv, int) and not isinstance(sv, bool) and sv > store.SCHEMA_VERSION:
         raise ValueError(NEWER_TEXT.format(n=sv))
@@ -129,8 +136,11 @@ def read_report(folder, analysis_id):
 
 
 def load_analysis(folder, analysis_id):
-    """Trusted locally generated archives only; not exposed as a web upload API. 有記摘要就先比對（v2 一定有；v1 舊檔沒有就不比）。"""
+    """Trusted locally generated archives only; not exposed as a web upload API. 有記摘要就先比對（v2 一定有；v1 舊檔沒有就不比）。
+    AF7：審查報告沒有 model.joblib → 白話擋下（不去讀不存在的成員）。"""
     report = read_report(folder, analysis_id)
+    if report.get('kind') == store.KIND_AUDIT:
+        raise ValueError(AUDIT_NO_MODEL_TEXT)
     return store.load_trusted(folder, analysis_id, report.get('model_sha256'))
 
 
@@ -140,7 +150,9 @@ def list_reports(folder, *, errors=None):
         try:
             report = read_report(folder, path.stem)
             # Validate list fields here, so one damaged report cannot hide others.
-            if report.get('schema_version') == store.SCHEMA_VERSION:
+            if report.get('schema_version') == store.SCHEMA_VERSION and report.get('kind') == store.KIND_AUDIT:
+                report['created_at'], report['title'], report['model']['model_id']   # AF7：審查報告（W3c §3.6）
+            elif report.get('schema_version') == store.SCHEMA_VERSION:
                 report['created_at'], report['labels']['name'], report['version']
             else:
                 report['created_at'], report['title'], report['metadata']['transform']['machine']
@@ -249,7 +261,9 @@ def model_report_view(report):
     data = recipe.get('data') or {}
     span = res.get('train_span_local') or ['—', '—']
     return html.Div([
-        html.H3(f"{labels['name']}（v{report['version']}）"),
+        # AF7（W3c §3.6、§1.4 第 10 點）：版號寫「模型 v{n}」、下一行寫計算方法（白話，代碼只在工程細節）
+        html.H3(f"{labels['name']}（模型 v{report['version']}）"),
+        html.P(bw.algorithm_short((recipe.get('model') or {}).get('algorithm')), className='pg-help'),
         wb.notice('模型用途與限制', report['limitations'], 'warning'),
         html.P(f"線別 {labels['line']}　產品別 {labels['product']}　料號別 {labels['part']}　化驗項目 {labels['item']}",
                className='pg-help'),
@@ -270,6 +284,12 @@ def report_view(report, *, saved=False):
     if sv == store.SCHEMA_VERSION and not isinstance(sv, bool):
         if report.get('kind') == store.KIND_MODEL:
             return model_report_view(report)
+        if report.get('kind') == store.KIND_AUDIT:   # AF7：審查報告的畫面在審查頁的模組（函式內 import，避免互相 import）
+            try:
+                from frontend import batch_audit as bat
+            except ImportError:
+                import batch_audit as bat  # type: ignore[no-redef]  # 與上面同一種寫法（script 直跑）
+            return bat.audit_report_view(report)
         raise ValueError(UNKNOWN_KIND_TEXT.format(kind=report.get('kind') or '沒有標種類'))
     meta, res = report['metadata'], report['results']
     t, s = meta['transform'], res['summary']

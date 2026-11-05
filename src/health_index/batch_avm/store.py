@@ -14,6 +14,9 @@
   夾本身，所以寫檔前自己建。鎖的位置與檔名一改，不同版本的程式就不再互斥、找不到同一份紀錄（W3b §4.7 不得改）。
 - 兩把鎖不巢狀：保存時先在紀錄的鎖裡讀完紀錄、放掉，再拿模型的鎖；驗證時只拿紀錄的鎖（W3b §9 容易做錯的第 14 點）。
 - 確定性、無 LLM（Rule 5）：檔案的 uuid 與時間只是身分與紀錄。
+
+AF7（施工圖 W3c §3.1）：審查報告（``kind="batch_audit"``）也放在 ``batch_analyses``，只有 ``report.json``；以 ``model_id`` 引用模型。
+模型清單只讀 ``report.json``、不 unpickle。審查頁載入模型一律經 ``read_model``（摘要、算法、指標與建模用的批數都要和配方一致）。
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import io
 import json
 import lzma
 import os
+import pickle
 import re
 import time
 import unicodedata
@@ -54,6 +58,16 @@ EXISTS_TEXT = '這個模型檔已經存在，不覆蓋。'
 DIGEST_TEXT = '模型檔和保存時記的摘要不符（可能被改過或損壞），不載入。'
 BUILD_TEXT = '要寫的模型檔和取號時不同（版本號、格式或標籤；程式錯誤），沒有保存。'
 LOG_BROKEN_TEXT = '這份資料的驗證紀錄檔讀不出來或內容不對（{name}），沒有覆寫；請工程師檢查，或從備份還原這個檔。'
+# AF7（W3c §3.1、§4.3）：審查報告的 kind 與 results.kind（寫進存檔、被程式比對，不得改）
+KIND_AUDIT = 'batch_audit'
+AUDIT_RESULT_KIND = 'lab_audit'
+MODEL_GONE_TEXT = '找不到這個模型（檔案可能被移走、或從較舊的備份還原過）：請重新選一個模型。'
+MODEL_MISMATCH_TEXT = '模型檔和它的配方對不上（{what}），不載入；請工程師檢查這個檔。'
+MODEL_BROKEN_TEXT = '模型檔讀不出來（{why}），不載入；請工程師檢查這個檔。'
+AUDIT_TEXT = '驗證紀錄的內容不對（{what}），請檢查保存檔案。'
+AUDIT_KIND_TEXT = '這一版程式不認得這種驗證紀錄（{kind}）。'
+AUDIT_BUILD_TEXT = '要寫的驗證紀錄和格式不符（{what}；程式錯誤），沒有保存。'
+_LABEL_KEYS = ('line', 'product', 'part')
 
 
 def _norm(value: Any) -> str:
@@ -116,9 +130,10 @@ def _read_member(path: Path, member: str) -> bytes:
     return _retry(read)
 
 
-def write_archive(path: Path, report: dict, payload: bytes, *, overwrite: bool) -> None:
+def write_archive(path: Path, report: dict, payload: bytes | None, *, overwrite: bool) -> None:
     """寫一個壓縮檔：report.json（json.dumps(..., ensure_ascii=False, allow_nan=False)）＋model.joblib（payload 原樣），
-    ZIP_DEFLATED。開頭一律先建資料夾（v1、v2 共用；file_lock 不會建出 batch_analyses/，新安裝第一次保存就是 v2；審查 A 必修 2）。
+    ZIP_DEFLATED；payload 是 None 時只寫 report.json（AF7 的審查報告，W3c §3.1）。開頭一律先建資料夾（v1、v2 共用；file_lock 不會
+    建出 batch_analyses/，新安裝第一次保存就是 v2；審查 A 必修 2）。
     暫存檔一律 <id>.<uuid>.tmp（名字結尾一律 .tmp，備份與匯入跳過），寫完換名，暫存檔在 finally 刪掉。overwrite=True（v1 簡易
     設定，照舊）→ os.replace；overwrite=False（v2 模型）→ 目的地已存在就 ValueError('這個模型檔已經存在，不覆蓋。')，否則
     os.rename。「先查存在、再換名」只有在鎖裡才安全（POSIX 的 os.rename 會默默蓋掉同名檔；Windows 會拒絕），呼叫端一律持有
@@ -131,7 +146,8 @@ def write_archive(path: Path, report: dict, payload: bytes, *, overwrite: bool) 
     try:
         with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr('report.json', json.dumps(report, ensure_ascii=False, allow_nan=False))
-            archive.writestr('model.joblib', payload)
+            if payload is not None:
+                archive.writestr('model.joblib', payload)
         if overwrite:
             os.replace(temporary, path)
         else:
@@ -230,6 +246,170 @@ def load_trusted(folder, analysis_id, sha256: str | None) -> Any:
     if sha256 is not None and hashlib.sha256(data).hexdigest() != sha256:
         raise ValueError(DIGEST_TEXT)
     return joblib.load(io.BytesIO(data))
+
+
+# ---- AF7：審查頁讀模型、審查報告的寫讀（施工圖 W3c §3.1、§4.1）----
+
+def _is_v2(report: Any, kind: str) -> bool:
+    version = report.get('schema_version') if isinstance(report, dict) else None
+    return isinstance(version, int) and not isinstance(version, bool) and version == SCHEMA_VERSION \
+        and report.get('kind') == kind
+
+
+def list_models(folder) -> tuple[list[dict], list[str]]:
+    """審查頁的模型清單（只讀 report.json、不 unpickle）。掃 folder 的 *.zip（資料夾不存在 → ([], [])）：read_json；不是 dict、
+    schema_version 不是 2、kind 不是 KIND_MODEL 的檔不列、也不算錯（v1、審查報告、別的 kind、格式 3 的檔——W3c §10）；是 v2 品質
+    模型卻 check_model_report 不過、或壞 zip／少了 report.json／JSON 錯 → errors 一筆「{檔名}：{原因}」，其他照列。FileNotFoundError
+    跳過（掃描到讀取之間被刪掉）；PermissionError 照 _retry 重試後仍失敗、其他 OSError → 照原樣往上拋（呼叫端接住）。
+    回 (依 created_at 由新到舊, errors)。成本 O(檔數)：每個檔只讀 report.json 並核對配方。"""
+    root = Path(folder)
+    if not root.is_dir():
+        return [], []
+    models: list[dict] = []
+    errors: list[str] = []
+    for path in sorted(root.glob('*.zip')):
+        try:
+            raw = _read_member(path, 'report.json')
+        except FileNotFoundError:
+            continue
+        except zipfile.BadZipFile:
+            errors.append(f'{path.name}：壓縮檔損壞')
+            continue
+        except KeyError:
+            errors.append(f'{path.name}：少了 report.json')
+            continue
+        try:
+            report = json.loads(raw)
+        except ValueError:   # JSON 錯誤（含不是 UTF-8）
+            errors.append(f'{path.name}：報告不是有效的 JSON')
+            continue
+        if not _is_v2(report, KIND_MODEL):
+            continue
+        try:
+            models.append(check_model_report(report, path.stem))
+        except ValueError as e:
+            errors.append(f'{path.name}：{e}')
+    return sorted(models, key=lambda r: str(r.get('created_at')), reverse=True), errors
+
+
+# 模型檔讀不回來的錯（W3c §3.1；壓縮資料壞掉的那幾種照 _read_member 的清單）。ValueError 另外接：摘要不符（DIGEST_TEXT）照原樣，
+# 其他（joblib 讀到壞位元組時的 int() 轉換錯誤之類）是英文的技術錯誤，換成同一句（實作者擇定）
+_BROKEN = (zipfile.BadZipFile, KeyError, EOFError, zlib.error, lzma.LZMAError, pickle.UnpicklingError, AttributeError,
+           ImportError)
+
+
+def _model_report(folder, model_id) -> dict:
+    """只讀模型的 report.json 並核對（不 unpickle；read_model 的第一步，審查頁畫 ① 與線別預設也用它）：檔不在 →
+    ValueError(MODEL_GONE_TEXT)；壞 zip、少了 report.json、JSON 錯 → ValueError(MODEL_BROKEN_TEXT)；無效的編號照原樣
+    （BAD_ID_TEXT）；前後不一致照 check_model_report。PermissionError 重試後仍失敗與其他 OSError 照原樣往上拋。"""
+    try:
+        raw = read_json(folder, model_id)
+    except FileNotFoundError:
+        raise ValueError(MODEL_GONE_TEXT) from None
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise ValueError(MODEL_BROKEN_TEXT.format(why=type(e).__name__)) from None
+    except ValueError as e:   # JSON 錯誤（含不是 UTF-8）；無效的編號照原樣
+        if str(e) == BAD_ID_TEXT:
+            raise
+        raise ValueError(MODEL_BROKEN_TEXT.format(why=type(e).__name__)) from None
+    return check_model_report(raw, model_id)
+
+
+def read_model(folder, model_id) -> tuple[dict, dict]:
+    """讀一個品質模型給審查頁（W3c §3.1）：report＝check_model_report(read_json(folder, model_id), model_id)（檔不在 →
+    ValueError(MODEL_GONE_TEXT)）；payload＝load_trusted(folder, model_id, report['model_sha256'])（摘要不符照 DIGEST_TEXT）；壞 zip、
+    少了成員、壓縮資料壞掉、解不開的模型檔、模型的類別讀不回來 → ValueError(MODEL_BROKEN_TEXT)（審查頁的 callback 只接 ValueError）。
+    再核對（不符 → ValueError(MODEL_MISMATCH_TEXT)，what 依序是「格式」「計算方法」「指標」「建模用的批數」）：payload 是 dict、
+    payload['model'] 是 4 件組 (m, cols, gx, gy)；模型的算法（沒有＝batch-avm-v1）等於配方的 model.algorithm（不得補屬性升級舊模型）；
+    set(cols) 等於配方的 features.selected；len(gy) == len(gx) == 建模用的批數（split.train_ids）。回 (report, payload)。"""
+    report = _model_report(folder, model_id)
+    try:
+        payload = load_trusted(folder, model_id, report['model_sha256'])
+    except FileNotFoundError:
+        raise ValueError(MODEL_GONE_TEXT) from None
+    except _BROKEN as e:
+        raise ValueError(MODEL_BROKEN_TEXT.format(why=type(e).__name__)) from None
+    except ValueError as e:
+        if str(e) == DIGEST_TEXT:
+            raise
+        raise ValueError(MODEL_BROKEN_TEXT.format(why=type(e).__name__)) from None
+    recipe = recipe_from_dict(report['recipe'])
+    model = payload.get('model') if isinstance(payload, dict) else None
+    if not isinstance(model, (tuple, list)) or len(model) != 4:
+        raise ValueError(MODEL_MISMATCH_TEXT.format(what='格式'))
+    m, cols, gx, gy = model
+    if getattr(m, 'algorithm_', 'batch-avm-v1') != (recipe.model or {}).get('algorithm'):
+        raise ValueError(MODEL_MISMATCH_TEXT.format(what='計算方法'))
+    if set(cols) != set(recipe.features['selected']):
+        raise ValueError(MODEL_MISMATCH_TEXT.format(what='指標'))
+    if not len(gy) == len(gx) == len((recipe.split or {}).get('train_ids') or []):
+        raise ValueError(MODEL_MISMATCH_TEXT.format(what='建模用的批數'))
+    return report, payload
+
+
+def _text_ok(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, str) and low <= len(value.strip()) <= high
+
+
+def check_audit_report(report: dict, audit_id: str) -> dict:
+    """審查報告的形狀（讀檔與寫檔前都用；W3c §4.1）。先看 results['kind']：不是 dict 或沒有 kind → AUDIT_TEXT；kind 不是
+    AUDIT_RESULT_KIND → ValueError(AUDIT_KIND_TEXT)（之後的程式可能存別種驗證，例如沒有化驗的版本；不要說成內容不對）。其餘：
+    kind、schema_version、id、model（model_id、version、name、validation_current）、data、cross_line、title、created_at、created_by、
+    labels（剛好 line、product、part）、mapping（{str: str}）、period（剛好 modeling、excluded）。不符 → ValueError(AUDIT_TEXT，第一個
+    不符的鍵名)。只查審查報告的畫面會讀的鍵；不查 model_id 指的模型還在不在（W3b §4.4）。回 report。"""
+    if not isinstance(report, dict):
+        raise ValueError(AUDIT_TEXT.format(what='報告'))
+    results = report.get('results')
+    if not isinstance(results, dict) or 'kind' not in results:
+        raise ValueError(AUDIT_TEXT.format(what='results'))
+    if results['kind'] != AUDIT_RESULT_KIND:
+        raise ValueError(AUDIT_KIND_TEXT.format(kind=results['kind']))
+    model = report.get('model')
+    labels = report.get('labels')
+    mapping = report.get('mapping')
+    period = report.get('period')
+    version = model.get('version') if isinstance(model, dict) else None
+    checks = (
+        ('kind', report.get('kind') == KIND_AUDIT),
+        ('schema_version', _is_v2(report, KIND_AUDIT)),
+        ('id', isinstance(audit_id, str) and report.get('id') == audit_id == report.get('audit_id')),
+        ('model', isinstance(model, dict)),
+        ('model.model_id', isinstance(model, dict) and isinstance(model.get('model_id'), str)
+         and ID_PATTERN.fullmatch(model['model_id']) is not None),
+        ('model.version', isinstance(version, int) and not isinstance(version, bool) and version >= 1),
+        ('model.name', isinstance(model, dict) and isinstance(model.get('name'), str) and bool(model['name'].strip())),
+        ('model.validation_current', isinstance(model, dict) and isinstance(model.get('validation_current'), dict)),
+        ('data', isinstance(report.get('data'), dict)),
+        ('cross_line', isinstance(report.get('cross_line'), dict)),
+        ('title', _text_ok(report.get('title'), 1, 100)),
+        ('created_at', _text_ok(report.get('created_at'), 1, 10**6)),
+        ('created_by', _text_ok(report.get('created_by'), 1, 40)),
+        ('labels', isinstance(labels, dict) and set(labels) == set(_LABEL_KEYS)
+         and all(_text_ok(labels[k], 1, 40) for k in _LABEL_KEYS)),
+        ('mapping', isinstance(mapping, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items())),
+        ('period', isinstance(period, dict) and set(period) == {'modeling', 'excluded'}),
+    )
+    for what, ok in checks:
+        if not ok:
+            raise ValueError(AUDIT_TEXT.format(what=what))
+    return report
+
+
+def save_audit(folder, *, audit_id: str, build: Callable[[], dict]) -> dict:
+    """保存一份審查報告（W3c §3.1）：在 file_lock(<folder>) 裡（和 save_model、next_version 同一把鎖；鎖檔在資料夾旁邊）：
+    report = build()；**寫檔前確認讀得回來**：JSON 來回之後 check_audit_report；這一步丟的 ValueError 一律換成
+    ValueError(AUDIT_BUILD_TEXT)——是程式錯誤，不叫使用者檢查檔案（A 建議修）；檢查過了才 write_archive(…, None, overwrite=False)
+    （只有 report.json；存過的 id 不覆蓋），所以失敗時資料夾裡不留檔（暫存檔在 finally 刪掉）。回 {"id": audit_id}。LockBusy、OSError
+    照原樣往上拋（呼叫端翻成白話）。"""
+    root = Path(folder)
+    with file_lock(str(root)):
+        report = build()
+        try:
+            check_audit_report(json.loads(json.dumps(report, ensure_ascii=False, allow_nan=False)), audit_id)
+        except ValueError as e:
+            raise ValueError(AUDIT_BUILD_TEXT.format(what=str(e).rstrip('。'))) from None
+        write_archive(archive_path(root, audit_id), report, None, overwrite=False)
+    return {'id': audit_id}
 
 
 # ---- 看過驗證成績後改設定的紀錄（W3b Q6 (c)；§4.6）----

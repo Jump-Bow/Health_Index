@@ -295,13 +295,15 @@ def test_history_list_dates_are_taiwan_dates_like_the_report(monkeypatch):
     """AF6 修正回合 F10（V2 建議 4；AF5b 已知限制）WHY：存檔時間記的是 UTC，清單直接取前 10 個字，台灣 00:00～08:00 存的會寫成
     前一天（現場例行化驗在 04:00 左右，常見），和報告裡「保存時間 …（台灣時間）」對不上。品質模型與簡易設定的舊檔兩種列都照台灣
     時間的日期寫；沒標時區的照原樣（不猜）。"""
-    reports = [dict(schema_version=2, id='a' * 32, labels=dict(name='L1／A／P-1／純度'), version=3,
-                    created_at='2026-11-03T20:30:00+00:00'),
+    # 期望值改變（AF7，施工圖 W3c §6 第 2 條）：清單的品質模型列依 kind 分支、另寫計算方法（白話），所以假報告補 kind 與配方的
+    # 模型算法（新的清單字讀這兩個鍵，不補會丟 KeyError、清單是空的）；版號寫「模型 v3」，和「計算方法第 2 版」分開（主代理擇定 3）
+    reports = [dict(schema_version=2, kind='batch_model', id='a' * 32, labels=dict(name='L1／A／P-1／純度'), version=3,
+                    created_at='2026-11-03T20:30:00+00:00', recipe={'model': {'algorithm': 'batch-avm-v2'}}),
                dict(id='b' * 32, title='簡易', created_at='2026-11-03T20:30:00+00:00',
                     metadata=dict(transform=dict(machine='A'))),
                dict(id='c' * 32, title='沒標時區', created_at='2026-09-22', metadata=dict(transform=dict(machine='A')))]
     monkeypatch.setattr(archive, 'list_reports', lambda *args, **kwargs: reports)
     options, _value, _message = callback('_batch_history')('analysis', None, None)
     labels = [o['label'] for o in options]
-    assert labels[0] == 'L1／A／P-1／純度 · v3 · 2026-11-04', labels
+    assert labels[0] == 'L1／A／P-1／純度 · 模型 v3 · 計算方法第 2 版 · 2026-11-04', labels
     assert labels[1].startswith('簡易 · 2026-11-04 · A · ') and labels[2].startswith('沒標時區 · 2026-09-22 · A · '), labels

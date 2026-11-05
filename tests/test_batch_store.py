@@ -195,8 +195,10 @@ def test_tampered_or_inconsistent_model_files_are_refused_and_never_overwritten(
         _write_zip(path, {'report.json': json.dumps(bad, ensure_ascii=False), 'model.joblib': original['model.joblib']})
         with pytest.raises(ValueError, match='前後不一致'):
             archive.read_report(folder, saved['id'])
+    # 期望值改變（AF7，施工圖 W3c §6 第 1 條）：AF7 起 batch_audit（審查報告）是認得的 kind（依 kind 分支去讀，不是不認得）；
+    # 這一條守的是「別的 kind 寫不認得、不讀錯」，所以改用一個這一版沒有的 kind（batch_report）
     for change, words in ((dict(schema_version=3), r'較新版的程式存的（格式 3）'),
-                          (dict(kind='batch_audit'), r'不認得這種分析檔（batch_audit）')):
+                          (dict(kind='batch_report'), r'不認得這種分析檔（batch_report）')):
         _write_zip(path, {'report.json': json.dumps({**report, **change}, ensure_ascii=False),
                           'model.joblib': original['model.joblib']})
         with pytest.raises(ValueError, match=words):

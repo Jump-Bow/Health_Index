@@ -35,6 +35,18 @@ def _local_date(created_at) -> str:
     return str(wb.shown_time(created_at) or created_at)[:10]
 
 
+def _history_label(r) -> str:
+    """歷史分析清單的一列（AF7，W3c §3.7）：v2 品質模型「{名稱} · 模型 v{n} · {計算方法（白話）} · {日期}」；v2 審查報告
+    「驗證｜{名稱} · {日期}」；其他（v1、沒有 schema_version 的）照舊，後面標「固定分鐘數切批」。"""
+    if r.get('schema_version') == 2 and r.get('kind') == 'batch_model':
+        return (f"{r['labels']['name']} · 模型 v{r['version']} · {bw.algorithm_short(r['recipe']['model']['algorithm'])}"
+                f" · {_local_date(r['created_at'])}")
+    if r.get('schema_version') == 2 and r.get('kind') == 'batch_audit':
+        return f"驗證｜{r['title']} · {_local_date(r['created_at'])}"
+    return (f"{r['title']} · {_local_date(r['created_at'])} · {r['metadata']['transform']['machine']}"
+            f" · {archive.LEGACY_TAG}")
+
+
 def prepare(name, machine, minutes):
     """Propose one context segment; never infer quality approval from flat curves."""
     if name not in _SOURCES or not minutes or int(minutes) != minutes or minutes <= 0:
@@ -302,15 +314,13 @@ def register(app, folder):
             reports = archive.list_reports(folder, errors=errors)
             # AF6（W3b §3.10）：v2 品質模型寫名稱與版本；v1（含沒有 schema_version 的）照舊，後面標「固定分鐘數切批」。
             # 修正回合 F10（V2 建議 4）：日期照台灣時間（和報告裡「保存時間 …（台灣時間）」同一套 wb.shown_time），兩種列都改
-            options = [{'label': (f"{r['labels']['name']} · v{r['version']} · {_local_date(r['created_at'])}"
-                                  if r.get('schema_version') == 2 else
-                                  f"{r['title']} · {_local_date(r['created_at'])} · {r['metadata']['transform']['machine']}"
-                                  f" · {archive.LEGACY_TAG}"), 'value': r['id']} for r in reports]
+            # AF7（W3c §3.7）：v2 依 kind 分支——品質模型寫「模型 v{n}」與計算方法（白話；版號和計算方法分開寫），審查報告寫「驗證｜…」
+            options = [{'label': _history_label(r), 'value': r['id']} for r in reports]
             ids = [o['value'] for o in options]
             value = saved if saved in ids else selected if selected in ids else None
             just = next((r for r in reports if r['id'] == saved), None)
             message = (f"已保存模型 v{just['version']}：{just['labels']['name']}。可在下方重新查看；還沒有接到現場監控。"
-                       if just is not None and just.get('schema_version') == 2 else
+                       if just is not None and just.get('kind') == 'batch_model' else
                        '已保存模型與驗證結果。可在下方重新查看；尚未上線。' if saved in ids else
                        '尚無分析。按上方「訓練批次品質模型」即可開始。' if not ids else '')
             if errors:

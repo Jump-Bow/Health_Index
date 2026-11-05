@@ -2060,14 +2060,21 @@ def _store():
 PRED_DAYS = 120
 
 
-def _predictable_version(root, seed, *, related=True):
+def _predictable_version(root, seed, *, related=True, tweak=None, tweak_lab=None, machine='L1', units=None, lab=None,
+                         mode_column='模式'):
     """「可預測」（related=True）／「化驗值只跟自己前後相關」（related=False）的 10 分鐘格點版自家資料版本（台灣時區、每天 04:00
     例行，第 1～119 天各一筆）。參數 P01～P03（process_grid 的 params=('P01','P02','P03')）。P01 每個「化驗前 24 小時」（當地
     04:00 到隔天 04:00，day＝⌊(當地時間 − 04:00)／1 天⌋，照 _line_version）加一個 N(0, 1) 的偏移（rng.normal(size=PRED_DAYS)）。
     related=True：第 d 天的化驗值＝50 ＋ 2 ×（第 d−1 天 04:00 起那 24 小時 P01 的平均 − 10）＋ N(0, 0.5)；related=False：化驗值＝
-    50 ＋ fx.ar1(rng, PRED_DAYS − 1, 0.9)（和參數無關）。回 (q1, rec)。撰寫者在 LabSource 層試過同一組式子 5 個種子（W3b §2.7）。"""
+    50 ＋ fx.ar1(rng, PRED_DAYS − 1, 0.9)（和參數無關）。回 (q1, rec)。撰寫者在 LabSource 層試過同一組式子 5 個種子（W3b §2.7）。
+
+    AF7（施工圖 W3c §5.0、§6 第 7 條）加的可選參數，預設逐位不變：``tweak(grid)``＝化驗值算完、放化驗之前改格點（改名、某幾天某
+    參數歸 0、某天起換產品、拿掉列；可以就地改、也可以回新的格點）；``tweak_lab(minutes, values)``＝改化驗的當地分鐘與數值（整體晚
+    幾分鐘、四捨五入到幾位、只留前幾筆），回 (minutes, values)；``machine``＝機台（``fx.process_grid(machine=…)``）；``units``＝給了
+    就照 ``fx.snapshot_mapping``＋``DataWorkspace`` 的三行自己建、把這幾欄的單位補上（``fx.UNITS`` 沒有 Q 開頭的鍵，不補是
+    unitless）；``lab``＝化驗值欄的宣告（例如單位改 ppm）；``mode_column``＝None 時不上傳模式欄（``fx.own_snapshot`` 的同名參數）。"""
     rng = np.random.default_rng(seed)
-    grid = fx.process_grid(days=PRED_DAYS, start='2025-01-01', params=('P01', 'P02', 'P03'), seed=seed)
+    grid = fx.process_grid(days=PRED_DAYS, start='2025-01-01', params=('P01', 'P02', 'P03'), seed=seed, machine=machine)
     raw = ((pd.to_datetime(grid['時間']) - pd.Timestamp('2025-01-01 04:00')) // pd.Timedelta(days=1)).to_numpy(dtype=int)
     shift = rng.normal(size=PRED_DAYS)
     grid['P01'] = grid['P01'] + shift[np.clip(raw, 0, None)]
@@ -2078,11 +2085,29 @@ def _predictable_version(root, seed, *, related=True):
         values = [50.0 + 2.0 * (float(p01[raw == d - 1].mean()) - 10.0) + float(e) for d, e in zip(days, noise)]
     else:
         values = [50.0 + float(v) for v in fx.ar1(rng, PRED_DAYS - 1, 0.9)]
-    grid, left = fx.place_lab(grid, fx.samples_at([_m(d) for d in days], values=values))
+    minutes = [_m(d) for d in days]
+    if tweak is not None:
+        changed = tweak(grid)
+        grid = grid if changed is None else changed
+    if tweak_lab is not None:
+        minutes, values = tweak_lab(list(minutes), list(values))
+    grid, left = fx.place_lab(grid, fx.samples_at(minutes, values=values))
     assert left == []
-    rec = fx.own_snapshot(root, grid, descriptions={'P01': '主進料流量'},
-                          title=f"{'可預測' if related else '只跟自己相關'} {seed}")[1]
-    return bw.load_source(f"ws:{rec['id']}", 'L1', '純度'), rec
+    title = f"{'可預測' if related else '只跟自己相關'} {seed}"
+    descriptions = {k: v for k, v in {'P01': '主進料流量'}.items() if k in grid.columns}
+    if units is None:
+        rec = fx.own_snapshot(root, grid, lab=lab, descriptions=descriptions, title=title, mode_column=mode_column)[1]
+    else:
+        from health_index.deploy.data_workspace import DataWorkspace
+        lab_decl = {'Y1': {'item': '純度', 'unit': '%', 'invalid_codes': '-9999'}} if lab is None else lab
+        csv_frame = grid if mode_column else grid.drop(columns=['模式'], errors='ignore')
+        mapping = fx.snapshot_mapping(csv_frame, lab=lab_decl, value_kind='time_weighted_average', mode_column=mode_column,
+                                      descriptions=descriptions)
+        mapping['units'] = {p: units.get(p, u) for p, u in mapping['units'].items()}
+        workspace = DataWorkspace(root)
+        up = workspace.upload(f'{title}.csv', csv_frame.to_csv(index=False).encode('utf-8'))
+        rec = workspace.create_snapshot(up['id'], mapping, title=title)
+    return bw.load_source(f"ws:{rec['id']}", machine, '純度'), rec
 
 
 @pytest.fixture
@@ -2276,7 +2301,8 @@ def test_step8_shows_predictions_only_when_both_baselines_are_beaten_and_keeps_g
     v = rel['holdout']['verdict']
     assert (v['status'], v['show_prediction'], v['do_g2']) == ('skill', True, True), rel['holdout']
     main = _outside_details(rel_view)
-    assert '結論：有預測力' in main and '之後審查與即時會顯示預測值' in main and '可判斷' in main, main
+    # 期望值改變（AF7，施工圖 W3c §6 第 6 條）：畫面上審查頁叫「驗證」（設計 6c、B 建議修 12），指這一頁的字改寫「驗證其他資料」
+    assert '結論：有預測力' in main and '之後驗證其他資料與即時會顯示預測值' in main and '可判斷' in main, main
     ar, ar_view = views['ar']
     assert ar['holdout']['verdict']['status'] in ('none', 'below_last') and not ar['holdout']['verdict']['show_prediction']
     assert '預測值：不顯示' in _outside_details(ar_view)
@@ -2460,7 +2486,9 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     assert archive.read_report(folder, v3[1])['version'] == 3
     options, value, message = callback('_batch_history')('analysis', v3[1], None)
     labels = {o['value']: o['label'] for o in options}
-    assert value == v3[1] and ' · v3 · ' in labels[v3[1]] and message.startswith(f'已保存模型 v3：{name}。'), message
+    # 期望值改變（AF7，施工圖 W3c §6 第 3、5 條）：清單與報告標題標計算方法（白話），模型版號寫「模型 v3」和「計算方法第 2 版」
+    # 分開（「（v3）」容易和計算方法的版本混；主代理擇定 3）
+    assert value == v3[1] and ' · 模型 v3 · ' in labels[v3[1]] and message.startswith(f'已保存模型 v3：{name}。'), message
     assert labels[v1_id].endswith(' · ' + archive.LEGACY_TAG)
     view, error = callback('_batch_open')(v1_id)
     assert error == '' and archive.LEGACY_NOTE in _text(view)
@@ -2468,7 +2496,7 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     # 也沒有第⑨關，不能叫人去第⑨關保存
     view3, error3 = callback('_batch_open')(v3[1])
     text3, main3 = _text(view3), _outside_details(view3)
-    assert error3 == '' and '（v3）' in text3 and '結論：' in main3 and '看過驗證成績後改設定' in main3, text3
+    assert error3 == '' and '（模型 v3）' in text3 and '結論：' in main3 and '看過驗證成績後改設定' in main3, text3
     assert not [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE') if w in main3], main3
     assert '下一步' not in text3 and '第⑨關' not in text3, text3
 

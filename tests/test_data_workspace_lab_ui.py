@@ -104,6 +104,8 @@ def test_import_screen_has_lab_value_kind_and_description_fields_in_plain_words(
     assert by_id['dm-lab-confirm'].options[0]['label'] == view.LAB_CONFIRM_LABEL
     assert view.LAB_HELP.startswith('要建品質模型時，一定要在這裡選化驗值欄位')
     assert '製程參數' in view.VALUE_KIND_HELP and '--agg mean' in view.VALUE_KIND_HELP and '--agg interp' in view.VALUE_KIND_HELP
+    # AF7 修正回合 1：這句講的「之後…用的資料」就是用已存模型驗證其他資料那一頁，畫面上那一頁叫「驗證」，不寫「審查」
+    assert '之後監控、驗證用的資料' in view.VALUE_KIND_HELP and '審查' not in view.VALUE_KIND_HELP
     text = _text(page)
     assert 'Y 品質與批次模型不在此流程中' not in text and '只看製程參數' in text and '這一頁不拿化驗值評分' in text
     w = dw.DataWorkspace(tmp_path / 'ws')

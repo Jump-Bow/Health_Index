@@ -285,7 +285,9 @@ def _deps(items):
 
 # ---------------------------------------------------------------- T-U1：網址往返
 
-_PAGES = ("events", "settings", "data", "analysis", "wizard", "segview", "batchquick", "batchwiz")  # 網址 page 值（契約）
+# 期望值改變（AF7，施工圖 W3c §6 第 4 條）：新網址值 batchaudit（審查頁，畫面叫「驗證」）一旦發出去就不能改名，加進契約
+_PAGES = ("events", "settings", "data", "analysis", "wizard", "segview", "batchquick", "batchwiz",
+          "batchaudit")  # 網址 page 值（契約）
 _STATES = ([{"page": "home", "line": None, "tab": None}]
            + [{"page": p, "line": None, "tab": None} for p in _PAGES]
            + [{"page": "line", "line": pid, "tab": tab} for pid in ("A", "1-tep", "反應器 1號&2號", "a+b", "x%y", "q=1?")
@@ -344,13 +346,17 @@ _CASES = [
     ("nav-data", "?line=A", None, lambda b: b.route("nav-data"), "?page=data"),
     # 期望值改變（AF3）：資料管理新增「建品質模型（用化驗值）」，會換到批次精靈；照本表的規矩加一例
     ("dm-build-quality", "?page=data", None, lambda b: b.quality_wizard("a" * 32), "?page=batchwiz"),
+    # 期望值改變（AF7，施工圖 W3c §6 第 4 條）：「歷史分析」新增「用已存模型驗證其他資料」，會換到審查頁；照本表的規矩加一例
+    ("nav-batchaudit", "?page=analysis", None, lambda b: b.route("nav-batchaudit"), "?page=batchaudit"),
 ]
 
 # 寫導覽 Store（screen／fleet-line／evt-product／hist-proc）的 callback → 它在 _CASES 的例子。之後任何批次新增這種 callback
 # （例：L4 的步驟條 _open_step，已加入），同一批要把它加進 _CASES 與這張表（規格 §9；test_tu3_every_callback_that_navigates_has_a_case）。
 _NAV_WRITERS = {
     # 期望值改變（L4）：btn-hist-home 拿掉——分頁列與瀏覽器上一頁取代它（定稿 §2.7）；_route 不再有這個輸入
-    "_route": ("nav-home", "btn-fleet-home", "nav-analysis", "btn-events-home", "settings-resume", "nav-data"),
+    # 期望值改變（AF7）：_route 多一個輸入 nav-batchaudit（審查頁）
+    "_route": ("nav-home", "btn-fleet-home", "nav-analysis", "btn-events-home", "settings-resume", "nav-data",
+               "nav-batchaudit"),
     "_open_line": ("ui-line", "line-tab"),
     "_events_for_line": ("ui-events-home", "ui-events-tab", "nav-events", "evt-clear"),
     "_enter_history": ("ui-history-tab", "hist-cta"),
