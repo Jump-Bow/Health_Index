@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
+import csv
 import datetime as dt
 import hashlib
 import json
@@ -20,6 +22,7 @@ from health_index.deploy.data_workspace import (DataWorkspace, LabelProblem, MAX
                                                 suspected_columns, zone_display, zone_trap)
 from health_index.deploy.data_workspace import (LAB_CONFIRM_LABEL, LabConfirmationRequired, TIME_STAMP_AT, VALUE_KINDS,  # D1
                                                 _blank, legacy_lab_text, value_kind_of)
+from health_index.deploy import data_workspace as dw  # 2026-11 D2（W1b）：資料夾匯入的函式與常數
 from health_index.deploy.replay_workspace import reason_text
 from health_index.deploy.bundle import load
 from health_index.deploy import demo
@@ -215,6 +218,9 @@ def clock_view(parsed, time_col, zone):
     body = [html.Tr([html.Td(str(r['row'])), html.Td(r['raw']), html.Td(r['local'] or '—'),
                      html.Td(pd.Timestamp(r['utc']).strftime('%Y-%m-%d %H:%M:%S')), html.Td(r['taipei'])]) for r in p['rows']]
     out = [html.Strong('時間換算核對（保存前請看一眼）'), html.P(p['assumption']),
+           # 2026-11 D2（W1b §3.5 (c)）：資料夾匯入時這張表只看第一個檔
+           *([html.P(f"（{parsed['edges_file']} 的頭尾各 3 筆；每個檔的時間範圍見上方的檔案清單）", className='pg-help')]
+             if parsed.get('edges_file') else []),
            html.Div(html.Table([html.Thead(html.Tr([html.Th(h, scope='col') for h in head])), html.Tbody(body)],
                                className='cw-result-table'), className='cw-table-wrap'),
            html.P(f"這份資料第一筆是台灣時間 {p['rows'][0]['taipei'][:16]}、最後一筆是 {p['rows'][-1]['taipei'][:16]}。"
@@ -262,11 +268,13 @@ def save_message(rec):
 
 
 def _save_message(rec):
-    """2026-10 D1（W1 §5.4 (b)）：最後加化驗值與取值方式兩行（lab_lines）；某個化驗項目整欄沒有有效的化驗值時另加橘字。"""
+    """2026-10 D1（W1 §5.4 (b)）：最後加化驗值與取值方式兩行（lab_lines）；某個化驗項目整欄沒有有效的化驗值時另加橘字。
+    2026-11 D2（W1b §3.5 (c)）：這一版只能用在品質建模的資料版本不寫「再選既有模型檢查」（走不通）；上傳與 D1 的版本句子不變。"""
     summary, mapping = rec['summary'], rec['mapping']
     declared = summary.get('declared_invalid')
     if declared is None:
-        return html.Div([wb.notice('資料版本已保存', '可往下查看時間曲線，再選既有模型檢查。再次匯入相同內容與設定會沿用同一版本。'
+        next_text = '可往下查看時間曲線，或按「建品質模型（用化驗值）」。' if dw.quality_only(rec) else '可往下查看時間曲線，再選既有模型檢查。'
+        return html.Div([wb.notice('資料版本已保存', next_text + '再次匯入相同內容與設定會沿用同一版本。'
                                    '這次未宣告儀表無效值代碼與量測極限。'), *lab_lines(rec), *empty_lab_notes(rec)])
     parts = []
     for col, d in declared.items():
@@ -399,7 +407,8 @@ def column_choices(parsed, current, records, previous=None):
     current = list(current) + [None] * (len(ROLE_IDS) - len(current))
     kept_features = [c for c in (current[6] or []) if c in names]
     source = None
-    if parsed.get('upload_id') and not parsed.get('api') and not kept_features:
+    # 2026-11 D2（W1b §3.5 (c)）：資料夾匯入也能「表頭完全相同就帶入」（比對用參考表頭）
+    if (parsed.get('upload_id') or parsed.get('folder')) and not parsed.get('api') and not kept_features:
         source = prefill_source(records, names)
     if source is not None:
         mapping = source.get('mapping') or {}
@@ -455,6 +464,13 @@ def prefill_unconfirmed(prefill, confirm, button='保存資料版本'):
             f"無效值代碼，勾選「{PREFILL_CONFIRM_LABEL}」後再按一次「{button}」。本次未保存。")
 
 
+def _extreme_text(v, k):
+    """原檔最小（k＝0）／最大（k＝2）的字。上傳 4 格；資料夾匯入 6 格，另寫是哪個檔（2026-11 D2，W1b §3.5 (c)）。"""
+    if not v:
+        return '—'
+    return f'{number_text(v[k])}（{v[4 + k // 2]} 第 {v[k + 1]} 列）' if len(v) == 6 else f'{number_text(v[k])}（第 {v[k + 1]} 列）'
+
+
 def units_table(features, old, parsed=None, prefill=None):
     """單位表（units callback 的本體；純函式）。同名參數保留已填的單位、代碼、上下限（原本行為）；沒填過、而且這次是
     帶入的參數 → 單位與代碼取帶入來源（上下限不帶）；其餘 → 單位空白、代碼預設 DEFAULT_CODES_TEXT（原本行為）。
@@ -465,8 +481,7 @@ def units_table(features, old, parsed=None, prefill=None):
     carried = prefill or {}
 
     def extreme(column, k):
-        v = extremes.get(column)
-        return f'{number_text(v[k])}（第 {v[k + 1]} 列）' if v else '—'
+        return _extreme_text(extremes.get(column), k)
     rows = []
     for c in features or []:
         if c in previous:
@@ -542,8 +557,7 @@ def lab_table(columns, old, parsed=None, prefill=None):
     filled, total = (parsed or {}).get('raw_filled'), (parsed or {}).get('raw_rows')
 
     def extreme(column, k):
-        v = extremes.get(column)
-        return f'{number_text(v[k])}（第 {v[k + 1]} 列）' if v else '—'
+        return _extreme_text(extremes.get(column), k)
     rows = []
     for c in _columns_list(columns):
         base = previous.get(c) or carried.get(c) or dict(item=c, unit='', spec_low='', spec_high='', codes=DEFAULT_CODES_TEXT,
@@ -664,6 +678,29 @@ def confirm_missing_text(actor, note):
             '或換了模型／資料版本之後，這個勾選會自動清掉，要重新勾選。')
 
 
+# ---------- 2026-11 D2（施工圖 W1b §3.5）：從本機資料夾匯入、同表頭多檔併成一個資料版本 ----------
+FOLDER_HELP = ('從這台電腦的資料夾直接讀 CSV（不經瀏覽器上傳，所以沒有 10 MB 的限制）。資料夾裡符合「檔名規則」的檔會依時間接成一個資料版本：每個檔的'
+               '欄名要相同（只差欄的順序時照欄名對齊），用同一組表頭列、編碼與分隔符；同一台機台兩個檔的時間重疊時，重疊那一段內容一模一樣的自動只留一份，'
+               '不一樣的要你在檔案清單下面選用哪一份（系統不猜），檔與檔之間沒有資料的空檔照實寫出來、不補值。轉檔工具的寬表在 converted 資料夾，檔名規則用'
+               '預設的 wide_*.csv。這一版只收 CSV，一次最多 200 個檔、合計 100 萬列；合併的資料版本這一版只能用來建品質模型與驗證（連續監控請用「上傳檔案」'
+               '匯入單一檔）。原始檔會封存一份在資料工作區。按「列出檔案並讀取欄位」之後，下面「確認資料的意義」的下拉才有選項。')
+OVERLAP_HELP = ('列出檔案之後，檔案清單如果寫「重疊」，先選好時間欄位、時區與機台，再按「比對重疊的內容」：內容相同的保存時自動只留一份；內容不同的，要在下面每一處'
+                '選「重疊這段用哪一份」（沒有預設），選完才能保存。也可以直接按保存：系統會先比對，內容相同的不用選，內容不同又沒選時馬上擋下。')
+# 使用者 2026-11-06 回報：下拉都是空的，「根本無法設定」。三種來源都會看到
+READ_FIRST_HELP = ('下面的下拉（時間欄位、機台欄位、操作模式欄位、製程參數…）要先讀到資料才有選項：上傳檔案按「讀取欄位與預覽」；從本機資料夾匯入按「列出檔案並讀取'
+                   '欄位」；從 API 取得按「試抓並讀取欄位」。還沒讀之前是空的，不是壞掉。')
+QUALITY_ONLY_HINT = ('這份資料版本{why}，這一版只能建品質模型：請按下面的「建品質模型（用化驗值）」。連續監控請用「上傳檔案」匯入單一檔（10 MB、10 萬列以內）。')
+
+
+def folder_root_text(workspace, environ=None):
+    """畫面上「可以讀的資料夾」那一行 → (字, 橘字嗎)；字照 W1b §3.1 (c) 的表。不丟例外（Python 3.10 上 junction 迴圈的 resolve() 丟 RuntimeError）。"""
+    try:
+        root, is_default = dw.import_root_path(workspace, environ)
+        return dw.root_text(root, is_default, raw=dw._given_root(environ))
+    except (ValueError, OSError, RuntimeError) as exc:
+        return str(exc), True
+
+
 def layout():
     return html.Div([
         dcc.Store(id='dm-upload-id'), dcc.Store(id='dm-parsed'), dcc.Store(id='dm-refresh'),
@@ -677,7 +714,9 @@ def layout():
             html.Fieldset([
                 # 2026-10 P1-M7（監控設計 §5.3）：資料從哪裡來——上傳檔案，或從 API 取得（抓回後走同一套確認與保存）
                 dcc.RadioItems(id='dm-source-kind', value='file', inline=True, className='cw-action-choice', options=[
-                    dict(label='上傳檔案（Excel／CSV）', value='file'), dict(label='從 API 取得', value='api')]),
+                    dict(label='上傳檔案（Excel／CSV）', value='file'),
+                    dict(label='從本機資料夾匯入（CSV，多個檔併成一份）', value='folder'),
+                    dict(label='從 API 取得', value='api')]),
                 html.Div([
                     dcc.Upload(id='dm-upload', children=html.Div(['拖曳 CSV／XLSX 到此，或 ', html.Strong('選擇檔案')]),
                                multiple=False, max_size=MAX_BYTES, accept='.csv,.xlsx', className='dm-upload'),
@@ -692,10 +731,33 @@ def layout():
                     ], className='dm-grid'),
                     wb.button('讀取欄位與預覽', 'dm-parse', primary=True),
                 ], id='dm-file-box'),
+                # 2026-11 D2（W1b §3.5 (a)）：從本機資料夾匯入（在 dm-import-fields 裡面，匯入那一區停用時一起停用）
+                html.Div([
+                    html.P(FOLDER_HELP, className='pg-help'),
+                    html.P(id='dm-folder-root', className='pg-help'),  # 字由 folder_root callback 填：layout() 只在 import 時跑一次、也拿不到 data_dir
+                    html.Div([
+                        _field('資料夾（在上面那個資料夾底下）', dcc.Input(id='dm-folder-path', type='text',
+                                                               placeholder='例如 D:\\HI_trial\\pi\\L1\\converted')),
+                        _field('檔名規則', dcc.Input(id='dm-folder-pattern', type='text', value=dw.FOLDER_PATTERN),
+                               '只能是檔名，可用 * 與 ?；預設 wide_*.csv＝轉檔工具的寬表（同一個資料夾的 tag_list.csv 不會被挑到）；'
+                               '不能含路徑或「..」。'),
+                        _field('表頭所在列', dcc.Input(id='dm-folder-header', type='number', value=1, min=1, max=50, step=1)),
+                        _field('CSV 編碼', _select('dm-folder-encoding', ['utf-8-sig', 'big5', 'cp950'], value='utf-8-sig', clearable=False)),
+                        _field('CSV 分隔符', _select('dm-folder-delimiter', [{'label': '逗號', 'value': ','}, {'label': '分號', 'value': ';'},
+                                                                         {'label': 'Tab', 'value': '\t'}], value=',', clearable=False)),
+                    ], className='dm-grid'),
+                    wb.button('列出檔案並讀取欄位', 'dm-folder-scan', primary=True),
+                    html.Div(id='dm-folder-files'),
+                    # 重疊的比對與選擇；按鈕固定在這裡（不跟著清單重畫），選擇是動態產生的 RadioItems
+                    html.P(OVERLAP_HELP, className='pg-help'),
+                    wb.button('比對重疊的內容', 'dm-folder-compare'),
+                    html.Div(id='dm-folder-choices'),
+                ], id='dm-folder-box', style={'display': 'none'}),
                 api.layout(),
                 html.Div(id='dm-parse-message', role='status'),
                 html.Div(id='dm-preview'),
                 html.H3('確認資料的意義'),
+                html.P(READ_FIRST_HELP, className='pg-help'),
                 html.Div(id='dm-prefill-note', role='status'),
                 html.Div([
                     _field('資料版本名稱', dcc.Input(id='dm-title', type='text', placeholder='例如：A 線 9 月資料')),
@@ -770,6 +832,7 @@ def layout():
                                         value=[])], id='dm-prefill-box', style={'display': 'none'}),
                 wb.button('保存資料版本', 'dm-save', primary=True),
                 wb.button('存 API 設定並抓成資料版本', 'dm-api-save', primary=True),
+                wb.button('合併並保存成一個資料版本', 'dm-folder-save', primary=True),  # 顯示與否由 api_sources.choose_kind 管
                 html.Div(id='dm-save-message', role='status'),
             ], id='dm-import-fields', className='dm-fieldset')], id='dm-import-section', open=True, className='dm-section'),
         html.Section([
@@ -851,7 +914,8 @@ def layout():
 
 
 def validate_preview(parsed, upload_id, parse):
-    if not parsed or parsed.get('upload_id') != upload_id or parsed.get('parse') != parse:
+    # D2 修正回合（V2 建議修 6）：列完資料夾、切回上傳、沒上傳就按保存時，兩邊的 upload_id 都是 None，不擋就只得到「找不到保存資料」
+    if not parsed or parsed.get('folder') or parsed.get('upload_id') != upload_id or parsed.get('parse') != parse:
         raise ValueError('檔案或解析設定已變更，請重新讀取預覽後再保存。')
 
 
@@ -860,15 +924,263 @@ def validate_model_selection(info, model_id, snapshot_id):
         raise ValueError('資料或模型選取已變更，請等對應欄位載入後重新核對。')
 
 
+def validate_folder_preview(parsed, path_text, pattern, parse):
+    """保存的要是核對過的那幾個檔：沒列出過、或資料夾、檔名規則、解析設定改過了就擋（比照上傳的 validate_preview）。"""
+    if not parsed or not parsed.get('folder'):
+        raise ValueError('還沒列出檔案：請先按「列出檔案並讀取欄位」，核對檔案清單後再保存。')
+    folder = parsed['folder']
+    if (folder.get('text') != str(path_text or '').strip() or folder.get('pattern') != str(pattern or '').strip()
+            or parsed.get('parse') != parse):
+        raise ValueError('資料夾、檔名規則或解析設定改過了，請重新按「列出檔案並讀取欄位」後再保存。')
+
+
+def form_spec(time, zone, cadence, machine_col, machine, product_col, product, mode_col, mode, campaign_col, y_col, features,
+              unit_rows, lab_rows=None, value_kind=None, time_stamp_at=None, value_kind_confirm=None):
+    """「確認資料的意義」表單 → 後端的 mapping（上傳與資料夾匯入共用：兩條路存的設定要一模一樣，同一份檔才得到同一個資料版本）。"""
+    return dict(timestamp=time, timezone=zone, sample_seconds=cadence, machine_column=machine_col, machine=machine,
+                product_column=product_col, product=product, mode_column=mode_col, mode=mode,
+                campaign_column=campaign_col, features=features,
+                units={r['source']: str(r.get('unit') or '').strip() for r in unit_rows or []},
+                **declaration_fields(unit_rows),  # 2026-10 P0-11：逐參數無效值代碼與量測極限
+                **lab_fields(y_col, lab_rows), **description_fields(unit_rows),
+                **value_kind_fields(value_kind, time_stamp_at, value_kind_confirm))
+
+
+def folder_scan(path_text, pattern, header, encoding, delimiter, *, workspace, environ=None):
+    """「列出檔案並讀取欄位」（W1b §3.5 (b)）→ (parsed, 第一個能讀的檔的前 8 列)；擋下 → 丟 FolderImportProblem（白話）。先擋（不讀整個檔）太大的；再
+    逐檔完整讀（錯誤記在那個檔的 problem、繼續讀下一個，讓清單把每個檔的問題都列出來），每讀完一個檔就放掉表。彙總只算欄名相同、讀得出來的檔（欄照欄名對）。"""
+    root = dw.import_root(workspace, environ)
+    folder = dw.resolve_import_folder(path_text, root)
+    files = dw.list_import_files(folder, pattern, root)
+    header_row = int(header or 1)
+    parse = dict(sheet=None, header_row=header_row, encoding=encoding, delimiter=delimiter)
+    listing, headers = {}, {}
+    rows, largest_read, total_bytes = 0, 0, 0
+    for f in files:
+        entry = dict(name=f['name'], size=f['size'], sha256=None, rows=None, header=None, problem=None, edges=None)
+        listing[f['name']] = entry
+        try:
+            content = Path(f['path']).read_bytes()
+        except OSError as exc:
+            entry['problem'] = f'暫時讀不到（可能正被其他程式使用：{exc.strerror or exc}）'
+            continue
+        entry['sha256'] = hashlib.sha256(content).hexdigest()
+        n = dw.folder_rows(content, header_row)
+        rows += n
+        total_bytes += len(content)
+        try:
+            headers[f['name']] = dw.folder_header(content, header_row=header_row, encoding=encoding, delimiter=delimiter)
+            largest_read = max(largest_read, dw.folder_read_bytes(n * len(headers[f['name']]), len(content)))
+        except (ValueError, csv.Error) as exc:
+            entry['problem'] = dw.read_problem_text(exc, encoding)
+    ref, info = dw.folder_headers(headers)
+    too_big = dw.folder_size_problem(rows, None, largest_read, n_files=len(files), total_bytes=total_bytes)
+    if too_big:
+        raise dw.FolderImportProblem('too_big', too_big)
+    raw_filled, raw_range, raw_rows, first = {}, {}, 0, None
+    for f in files:
+        entry = listing[f['name']]
+        entry['header'] = info.get(f['name'])
+        if entry['problem']:
+            continue
+        try:
+            frame = dw.read_table(Path(f['path']).read_bytes(), '.csv', header_row=header_row, encoding=encoding, delimiter=delimiter,
+                                  max_rows=None)
+        except (ValueError, csv.Error, OSError) as exc:
+            entry['problem'] = dw.read_problem_text(exc, encoding)
+            continue
+        edges, extremes = preview_extras(frame, header_row)
+        entry.update(rows=len(frame), edges=edges)
+        if entry['header']['state'] != 'different':
+            raw_rows += len(frame)
+            for column, count in filled_counts(frame).items():
+                raw_filled[column] = raw_filled.get(column, 0) + count
+            for column, (low, low_row, high, high_row) in extremes.items():
+                now = raw_range.get(column)
+                if now is None:
+                    raw_range[column] = [low, low_row, high, high_row, f['name'], f['name']]
+                    continue
+                if low < now[0]:
+                    now[0], now[1], now[4] = low, low_row, f['name']
+                if high > now[2]:
+                    now[2], now[3], now[5] = high, high_row, f['name']
+            if first is None:
+                first = (f['name'], edges, frame.head(8).fillna('').astype(str).to_dict('records'))
+        del frame
+    name, edges, preview = first if first else (None, None, [])
+    parsed = dict(folder=dict(text=str(path_text).strip(), path=str(folder), pattern=str(pattern).strip(), files=list(listing.values()), header=ref),
+                  upload_id=None, parse=parse, columns=ref, numeric=[], edges=edges, edges_file=name, raw_range=raw_range,
+                  raw_filled=raw_filled, raw_rows=raw_rows)
+    return parsed, preview
+
+
+def _span_text(seconds):
+    """秒數 →「3 天 4 小時」；不到 1 天寫「4 小時」；不到 1 小時寫「20 分鐘」。"""
+    minutes = int(round(float(seconds) / 60))
+    days, rest = divmod(minutes, 24 * 60)
+    hours, left = divmod(rest, 60)
+    if days:
+        return f'{days} 天 {hours} 小時'
+    return f'{hours} 小時' if hours else f'{left} 分鐘'
+
+
+def _file_step(values, zone):
+    """用 edges 的頭 3 列與尾 3 列各自算相鄰兩列的間隔（不跨頭尾），取出現最多次的值＝檔內間隔；少於 2 列 → None。"""
+    if len(values) < 2:
+        return None
+    runs = [values] if len(values) <= 6 else [values[:3], values[-3:]]
+    gaps = []
+    for run in runs:
+        ns = dw._clock(run, zone).as_unit('ns').asi8
+        gaps += [round(float(g) / 1e9, 6) for g in np.diff(ns)]
+    return Counter(gaps).most_common(1)[0][0] if gaps else None
+
+
+def folder_files_view(parsed, time_col, zone, cadence, machine_col=None):
+    """檔案清單（W1b §3.5 (b)）：每個檔的大小、列數、時間範圍、和前一個檔接不接得上、表頭、讀不讀得出來。只是提醒，只看每個檔的頭尾、不比內容；保存時以後端
+    為準。「前」＝前面所有檔裡最後一筆最晚的那一個（只和清單上的上一列比，長檔蓋到的下一期會被寫成假的空檔）。不是資料夾匯入 → ''。"""
+    folder = (parsed or {}).get('folder')
+    if not folder:
+        return ''
+    n_ref = len(folder.get('header') or [])
+    timed, others, top = [], [], []
+    for f in folder['files']:
+        entry = dict(f, first=None, last=None, step=None, time_problem=None)
+        values = ((f.get('edges') or {}).get('values') or {}).get(time_col) if time_col and zone else None
+        if values:
+            try:
+                rows = (f['edges'].get('rows') or [None])
+                ns = dw._clock([values[0], values[-1]], zone, [rows[0], rows[-1]]).as_unit('ns').asi8
+                entry.update(first=int(ns[0]), last=int(ns[1]), step=_file_step(values, zone))
+                timed.append(entry)
+                continue
+            except ValueError as exc:
+                entry['time_problem'] = str(exc)
+        others.append(entry)
+    timed.sort(key=lambda e: (e['first'], -e['last'], dw._digest(((e['sha256'] or '') + '.csv').encode())))
+    others.sort(key=lambda e: e['name'])
+    if not (time_col and zone):
+        top.append(html.P('選好「時間欄位」與「原始時間的時區」後，這裡會寫每個檔的時間範圍，和檔與檔之間接不接得上。', className='pg-help'))
+    try:
+        step = float(cadence)
+        step = step if np.isfinite(step) and step > 0 else None
+    except (TypeError, ValueError):
+        step = None
+    differ = sorted({e['step'] for e in timed if e['step'] is not None and step is not None and abs(e['step'] - step) > 1e-6})
+    if differ:
+        top.append(html.P(f"檔內每 {dw._listed([f'{s:g}' for s in differ], '種')} 秒一筆，和填的「預期取樣間隔」{step:g} 秒不同：請先改「預期取樣間隔」"
+                          '（轉檔工具的寬表是 --step 的值，預設 600）。改好之前，「和前一個檔」這一欄不判斷。', style={'color': ORANGE, 'fontWeight': 600}))
+    gaps, overlaps, seam, latest = 0, 0, {}, None
+    for e in timed:
+        if latest is None:
+            seam[e['name']] = '—'
+        elif differ:
+            seam[e['name']] = '（先改預期取樣間隔）'
+        elif step is None:
+            seam[e['name']] = '（先填預期取樣間隔）'
+        elif e['first'] <= latest['last']:
+            kind = '開頭相同' if e['first'] == latest['first'] else '整個落在前一個檔裡' if e['last'] <= latest['last'] else '頭尾重疊'
+            length = (min(latest['last'], e['last']) - e['first']) / 1e9 + step
+            seam[e['name']] = html.Span(f'{kind} {_span_text(length)}', style={'color': ORANGE, 'fontWeight': 600})
+            overlaps += 1
+        elif (e['first'] - latest['last']) / 1e9 - step > 1e-6:
+            seam[e['name']] = f"中間空 {_span_text((e['first'] - latest['last']) / 1e9 - step)}"
+            gaps += 1
+        else:
+            seam[e['name']] = '接得上'
+        if latest is None or e['last'] > latest['last']:
+            latest = e
+    title_zone = zone_display(zone) if zone else '時區未選'
+
+    def clock(ns):
+        return dw._stamp(ns, zone) if ns is not None else '—'
+
+    def header_text(e):
+        info = e.get('header') or {}
+        state = info.get('state')
+        if state == 'same':
+            return '相同'
+        if state == 'order':
+            return '欄的順序和其他檔不同，已照欄名對齊'
+        if state == 'different':
+            return html.Span([html.Strong('不同'), '：' + dw.header_advice(e['name'], info, n_ref)])
+        return '—'
+
+    def read_text(e):
+        if e.get('problem'):
+            return html.Span([html.Strong('讀不出來'), f"：{e['problem']}"])
+        return f"時間讀不出來：{e['time_problem']}" if e.get('time_problem') else '可以'
+
+    head = ['檔名', '大小（MB）', '列數', f'第一筆（{title_zone}）', '最後一筆', '和前一個檔', '表頭', '用這組設定讀取']
+    body = [html.Tr([html.Td(e['name']), html.Td(f"{e['size'] / 2**20:.2f}"), html.Td(f"{e['rows']:,}" if e.get('rows') is not None else '—'),
+                     html.Td(clock(e['first'])), html.Td(clock(e['last'])), html.Td(seam.get(e['name'], '—')), html.Td(header_text(e)),
+                     html.Td(read_text(e))]) for e in timed + others]
+    out = top + [html.Div(html.Table([html.Thead(html.Tr([html.Th(h, scope='col') for h in head])), html.Tbody(body)],
+                                     className='cw-result-table'), className='cw-table-wrap')]
+    if timed:
+        span = f"依時間：{clock(timed[0]['first'])}～{clock(max(e['last'] for e in timed))}（{title_zone}）"
+        if differ or step is None:
+            note = ''
+        elif not gaps and not overlaps:
+            note = '檔與檔之間都接得上。'
+        else:
+            note = (f'有 {gaps} 處空檔（照實保存、不補值）。' if gaps else '') + (
+                f'有 {overlaps} 處重疊：請按下面的「比對重疊的內容」。內容一模一樣的保存時自動只留一份，不同的要選用哪一份。' if overlaps else '')
+        extra = '有機台欄時，接不接得上、重不重疊在保存時依機台檢查；這張表只看每個檔的第一筆與最後一筆。' if machine_col else ''
+        out.append(html.P(span + (f'；{note}' if note else '。') + extra, className='pg-help'))
+    return html.Div(out)
+
+
+def overlap_choice_view(items):
+    """「比對重疊的內容」的結果（items＝DataWorkspace.folder_overlaps）：內容相同寫保存時只留一份；不衝突寫兩份都留；內容不同的每一處一個選擇，沒有預設
+    （有預設的話人常常不看就按保存），每個選項標檔案時間（只有檔名時分不出哪一個是最後轉的）。"""
+    if not items:
+        return html.P('沒有重疊，不用選。')
+    same = sum(1 for o in items if o['same'])
+    conflict = sum(1 for o in items if o['conflict'])
+    free = len(items) - same - conflict
+    parts = (([f'{same} 處內容相同（保存時自動只留一份）'] if same else []) + ([f'{conflict} 處內容不同，要在下面每一處選一份'] if conflict else [])
+             + ([f'{free} 處不衝突（兩份都留）'] if free else []))  # 0 的那段不寫：下面沒有東西可選時，不叫人選
+    out = [html.P(f"{len(items)} 處重疊：{'；'.join(parts)}。")]
+    for o in items:
+        if o['same']:
+            out.append(html.P(f"{o['fact']}：保存時只留一份（留 {o['a']}）。"))
+        elif not o['conflict']:
+            out.append(html.P(f"{o['fact']}：兩份都留，不用選。"))
+        else:
+            out += [html.P(o['fact']),
+                    dcc.RadioItems(id={'type': 'dm-overlap', 'key': o['key']}, value=None,
+                                   options=[{'label': f"{o['a']}（這段 {o['na']:,} 列；檔案時間 {o['a_time']}）", 'value': o['a_up']},
+                                            {'label': f"{o['b']}（這段 {o['nb']:,} 列；檔案時間 {o['b_time']}）", 'value': o['b_up']}]),
+                    html.P(o['help'], className='pg-help'),
+                    html.P(f"兩份都不對時：{o['fix']}", className='pg-help')]
+    return html.Div(out)
+
+
+def source_lines(rec, names, upload_name):
+    """多檔合併的資料版本由哪幾個檔合併；有重疊時每一處怎麼處理（一個來源也要寫，例如一個檔放了兩份、只留一份時）。不寫「時間間隔不連續」（資訊本來就有）。
+    upload_name＝上傳 id → 檔名（overlaps 裡被整個拿掉的檔不在 sources，要另外找；不設預設值：忘了傳就會把上傳 id 顯示成檔名）。"""
+    lines = []
+    if len(rec.get('sources') or []) > 1:
+        shown = '、'.join(names) if len(names) <= 12 else '、'.join(names[:10]) + f' 等 {len(names)} 個'
+        lines.append(html.P(f'由 {len(names)} 個檔合併（依時間）：{shown}。原始檔都封存了一份在資料工作區（備份會包到），之後資料夾裡的檔搬走或刪掉都不影響這份資料版本。'))
+    used = {u for o in rec.get('overlaps') or [] for u in (o['keep'], o['drop'])}
+    known = {u: upload_name(u) for u in used}
+    lines += [html.P(s) for s in dw.overlap_lines(rec, known, (rec.get('mapping') or {}).get('timezone'))]
+    return lines
+
+
 def snapshot_choices(records):
     """「選擇資料版本」下拉。D1（W1 §5.4 (b)）：標籤後面加「· 化驗值 項目、項目」或「· 沒有化驗值」，取值方式沒確認的再加
     「· 取值方式未確認」（升版後新舊版本同名並存，要在下拉裡就分得出來）。D1 修正回合：沒記錄取值方式的（D1 之前的版本）
-    加「· 取值方式未記錄」；0 筆的化驗項目寫成「項目（0 筆）」。"""
+    加「· 取值方式未記錄」；0 筆的化驗項目寫成「項目（0 筆）」。D2（W1b §3.5 (c)）：多檔合併的在化驗那段之前加「· n 個檔合併」。"""
     def label(s):
         lab = (s.get('summary') or {}).get('lab')
         kind = value_kind_of(s.get('mapping'))
         items = '、'.join(item if d.get('samples') else f'{item}（0 筆）' for item, d in (lab or {}).items())
+        n_sources = len(s.get('sources') or [])
         return (f"{s['title']} · {s['summary']['rows']:,} 列 · {s['id'][:8]}"
+                + (f' · {n_sources} 個檔合併' if n_sources > 1 else '')
                 + (f' · 化驗值 {items}' if lab else ' · 沒有化驗值')
                 + (' · 取值方式未記錄' if kind is None else '' if kind['confirmed'] else ' · 取值方式未確認'))
     return [dict(label=label(s), value=s['id']) for s in records]
@@ -1221,9 +1533,9 @@ def register(app, *, data_dir, registry_path, models_dir):
     def units(features, old, parsed=None, prefill=None):
         return units_table(features, old, parsed, prefill)
 
-    @app.callback(Output('dm-range-confirm', 'value'), Input('dm-units', 'data'), prevent_initial_call=True)
-    def reset_range_confirmation(rows):
-        return []  # 代碼或量測極限改了，上一次的確認不算數
+    @app.callback(Output('dm-range-confirm', 'value'), Input('dm-units', 'data'), Input('dm-parsed', 'data'), prevent_initial_call=True)
+    def reset_range_confirmation(*changed):
+        return []  # 代碼或量測極限改了、重新讀取或重新列出（換了資料，新的資料還沒被提醒過），上一次的確認都不算數
 
     # ---------- 2026-10 D1（W1 §5.4 (c)）：化驗值設定表、取值方式 ----------
     @app.callback(Output('dm-lab', 'data'), Input('dm-y-col', 'value'), State('dm-lab', 'data'), State('dm-parsed', 'data'),
@@ -1232,10 +1544,10 @@ def register(app, *, data_dir, registry_path, models_dir):
         """（名稱刻意不叫 lab_rows：save_snapshot 的參數已叫 lab_rows。）"""
         return lab_table(columns, old, parsed, prefill)
 
-    @app.callback(Output('dm-lab-confirm', 'value'), Input('dm-lab', 'data'), Input('dm-y-col', 'value'),
+    @app.callback(Output('dm-lab-confirm', 'value'), Input('dm-lab', 'data'), Input('dm-y-col', 'value'), Input('dm-parsed', 'data'),
                   prevent_initial_call=True)
     def reset_lab_confirmation(*changed):
-        return []  # 化驗值設定表或選的欄改了，之前「我確認這幾欄是一筆一筆的化驗值」不算數
+        return []  # 化驗值設定表或選的欄改了、重新讀取或重新列出，之前「我確認這幾欄是一筆一筆的化驗值」不算數
 
     @app.callback(Output('dm-value-kind', 'value'), Output('dm-time-stamp-at', 'value'), Input('dm-prefill', 'data'),
                   prevent_initial_call=True)
@@ -1285,13 +1597,8 @@ def register(app, *, data_dir, registry_path, models_dir):
             blocked = prefill_unconfirmed(prefill, prefill_confirm)  # §6 B5-3：帶入的設定要匯入者逐欄核對並勾選
             if blocked:
                 raise ValueError(blocked)
-            spec = dict(timestamp=time, timezone=zone, sample_seconds=cadence, machine_column=machine_col, machine=machine,
-                        product_column=product_col, product=product, mode_column=mode_col, mode=mode,
-                        campaign_column=campaign_col, features=features,
-                        units={r['source']: str(r.get('unit') or '').strip() for r in unit_rows or []},
-                        **declaration_fields(unit_rows),  # 2026-10 P0-11：逐參數無效值代碼與量測極限
-                        **lab_fields(y_col, lab_rows), **description_fields(unit_rows),
-                        **value_kind_fields(value_kind, time_stamp_at, value_kind_confirm))
+            spec = form_spec(time, zone, cadence, machine_col, machine, product_col, product, mode_col, mode, campaign_col, y_col, features,
+                             unit_rows, lab_rows, value_kind, time_stamp_at, value_kind_confirm)
             rec = store().create_snapshot(upload_id, spec, title=title, range_confirmed='confirmed' in (range_confirm or []),
                                           lab_confirmed='confirmed' in (lab_confirm or []), **parse)
             # 保存後收起勾選框並清掉確認：下一次保存要重新確認（量測極限與化驗值欄都一樣）
@@ -1304,6 +1611,126 @@ def register(app, *, data_dir, registry_path, models_dir):
             return (wb.notice('尚未保存：化驗值欄看起來不是一筆一筆的化驗', str(exc), 'warning'), no_update, no_update,
                     no_update, no_update, no_update, {}, no_update)
         except LabelProblem as exc:  # A6：標籤空白、模式值看不懂 → 事實句（哪幾列、什麼時間）＋怎麼補
+            return (wb.notice('尚未保存', f'{exc}{label_problem_advice(exc, "upload")}', 'warning'), no_update, no_update,
+                    no_update, no_update, no_update, no_update, no_update)
+        except Exception as exc:
+            return wb.notice('尚未保存', str(exc), 'warning'), no_update, no_update, no_update, no_update, no_update, no_update, \
+                no_update
+
+    # ---------- 2026-11 D2（W1b §3.5 (d)）：從本機資料夾匯入。接線由 test_tw4e 鎖 ----------
+    @app.callback(Output('dm-parsed', 'data', allow_duplicate=True), Output('dm-preview', 'children', allow_duplicate=True),
+                  Output('dm-parse-message', 'children', allow_duplicate=True), Output('dm-folder-choices', 'children', allow_duplicate=True),
+                  Input('dm-folder-scan', 'n_clicks'), State('dm-folder-path', 'value'), State('dm-folder-pattern', 'value'),
+                  State('dm-folder-header', 'value'), State('dm-folder-encoding', 'value'), State('dm-folder-delimiter', 'value'),
+                  prevent_initial_call=True,
+                  running=wb.busy_controls('folder_scan') + [(Output('dm-import-fields', 'disabled'), True, False),
+                                                             (Output('dm-folder-scan', 'children'), '正在讀取資料夾裡的檔…', '列出檔案並讀取欄位')])
+    def scan_folder(n, path_text, pattern, header, encoding, delimiter):
+        """每次列出檔案都清掉舊的重疊選擇（第 4 個輸出）：選擇對的是上一次看到的檔。"""
+        if not n:
+            return (no_update,) * 4
+        try:
+            parsed, rows = folder_scan(path_text, pattern, header, encoding, delimiter, workspace=data_dir)
+            columns = parsed['columns']
+            preview = html.Div([html.P(f"第一個檔（{parsed['edges_file']}）的前 8 列：", className='pg-help'),
+                                dash_table.DataTable(data=rows, columns=[dict(name=c, id=c) for c in columns], style_table={'overflowX': 'auto'},
+                                                     style_cell={'textAlign': 'left', 'padding': '8px', 'fontSize': '13px', 'maxWidth': '200px',
+                                                                 'overflow': 'hidden'})]) if parsed['edges_file'] else ''
+            files = parsed['folder']['files']
+            issues = [f['name'] for f in files if f['problem'] or (f['header'] or {}).get('state') == 'different']
+            problem = f"有問題的檔：{dw._listed(issues)}（看檔案清單）。" if issues else ''
+            if not parsed['raw_rows']:  # 一列都沒讀到時下拉其實是空的：不能寫「已就緒」「照填」（V2 建議修 4）
+                return parsed, preview, wb.notice('這個資料夾的檔都讀不出來', f"{len(files)} 個檔都沒有讀到資料。請看上方檔案清單每一列的原因，改好再按一次「列出檔案並讀取欄位」。",
+                                                  'warning'), ''
+            return parsed, preview, wb.notice('檔案清單已就緒', f"{len(files)} 個檔、共 {parsed['raw_rows']:,} 列、{len(columns)} 欄；{problem}下方「確認資料的意義」照填；"
+                                                               '選好時間欄位與時區後，上方的檔案清單會寫出每個檔的時間範圍與接不接得上。'), ''
+        except Exception as exc:
+            return None, '', wb.notice('無法列出檔案', f'{exc}修好再按一次，下拉才會有選項。', 'warning'), ''
+
+    @app.callback(Output('dm-folder-root', 'children'), Output('dm-folder-root', 'style'), Input('dm-source-kind', 'value'),
+                  Input('dm-folder-scan', 'n_clicks'), prevent_initial_call=True)
+    def folder_root(kind, _clicks):
+        """選到資料夾匯入、或每次按列出檔案都重算，所以 mkdir 之後字會更新，不用重開。"""
+        if kind != 'folder':
+            return no_update, no_update
+        text, warn = folder_root_text(data_dir)
+        return text, {'color': ORANGE, 'fontWeight': 600} if warn else {}
+
+    @app.callback(Output('dm-folder-files', 'children'), Input('dm-parsed', 'data'), Input('dm-time', 'value'),
+                  Input('dm-timezone', 'value'), Input('dm-cadence', 'value'), Input('dm-machine-col', 'value'), prevent_initial_call=True)
+    def folder_files(parsed, time_col, zone, cadence, machine_col):
+        return folder_files_view(parsed, time_col, zone, cadence, machine_col)
+
+    @app.callback(Output('dm-folder-choices', 'children', allow_duplicate=True), Input('dm-folder-compare', 'n_clicks'),
+                  State('dm-parsed', 'data'), State('dm-time', 'value'), State('dm-timezone', 'value'), State('dm-machine-col', 'value'),
+                  State('dm-machine-fixed', 'value'), prevent_initial_call=True,
+                  running=wb.busy_controls('folder_compare') + [(Output('dm-import-fields', 'disabled'), True, False)])
+    def compare_overlaps(n, parsed, time_col, zone, machine_col, machine):
+        if not n:
+            return no_update
+        if not (parsed or {}).get('folder'):
+            return html.P('還沒列出檔案：請先按「列出檔案並讀取欄位」。')
+        try:
+            folder, parse = parsed['folder'], parsed['parse']
+            items = store().folder_overlaps(folder['text'], folder['pattern'],
+                                            dict(timestamp=time_col, timezone=zone, machine_column=machine_col, machine=machine),
+                                            expect=[dict(name=f['name'], size=f['size'], sha256=f['sha256']) for f in folder['files']],
+                                            header_row=parse['header_row'], encoding=parse['encoding'], delimiter=parse['delimiter'])
+            return overlap_choice_view(items)
+        except ValueError as exc:  # FolderImportProblem 是 ValueError 的子類
+            return wb.notice('無法比對重疊', str(exc), 'warning')
+
+    @app.callback(Output('dm-save-message', 'children', allow_duplicate=True), Output('dm-snapshot', 'value', allow_duplicate=True),
+        Output('dm-refresh', 'data', allow_duplicate=True), Output('dm-snapshot', 'options', allow_duplicate=True),
+        Output('dm-range-confirm-box', 'style', allow_duplicate=True), Output('dm-range-confirm', 'value', allow_duplicate=True),
+        Output('dm-lab-confirm-box', 'style', allow_duplicate=True), Output('dm-lab-confirm', 'value', allow_duplicate=True),
+        Input('dm-folder-save', 'n_clicks'), State('dm-parsed', 'data'), State('dm-folder-path', 'value'), State('dm-folder-pattern', 'value'),
+        State('dm-folder-header', 'value'), State('dm-folder-encoding', 'value'), State('dm-folder-delimiter', 'value'),
+        *[State(id, prop) for id, prop in [('dm-title','value'),('dm-time','value'),('dm-timezone','value'),('dm-cadence','value'),('dm-machine-col','value'),
+          ('dm-machine-fixed','value'),('dm-product-col','value'),('dm-product-fixed','value'),('dm-mode-col','value'),
+          ('dm-mode-fixed','value'),('dm-campaign-col','value'),('dm-y-col','value'),('dm-features','value'),('dm-units','data'),
+          ('dm-range-confirm','value'),('dm-prefill','data'),('dm-prefill-confirm','value'),
+          ('dm-lab','data'),('dm-value-kind','value'),('dm-time-stamp-at','value'),('dm-value-kind-confirm','value'),
+          ('dm-lab-confirm','value')]],
+        State({'type': 'dm-overlap', 'key': ALL}, 'value'), State({'type': 'dm-overlap', 'key': ALL}, 'id'),
+        prevent_initial_call=True, running=wb.busy_controls('folder_save') + [(Output('dm-import-fields', 'disabled'), True, False)])
+    def save_folder_snapshot(n, parsed, path_text, pattern, header, encoding, delimiter, title, time, zone, cadence, machine_col,
+                             machine, product_col, product, mode_col, mode, campaign_col, y_col, features, unit_rows, range_confirm=None,
+                             prefill=None, prefill_confirm=None, lab_rows=None, value_kind=None, time_stamp_at=None,
+                             value_kind_confirm=None, lab_confirm=None, overlap_values=None, overlap_ids=None):
+        """和 save_snapshot 同樣 8 個輸出、順序相同；最後兩個參數是重疊的選擇（dcc.RadioItems 的 value 與 id）。選擇本身在 dm-folder-choices，保存不重畫它。"""
+        if not n:
+            return (no_update,) * 8
+        try:
+            choices = {i['key']: v for i, v in zip(overlap_ids or [], overlap_values or []) if v}  # 沒選的不放
+            header_row = int(header or 1)  # 和 folder_scan 同一個值：表頭所在列清空時列出照第 1 列讀，不一樣就永遠卡在「改過了」（V1 建議修 2）
+            parse = dict(sheet=None, header_row=header_row, encoding=encoding, delimiter=delimiter)
+            validate_folder_preview(parsed, path_text, pattern, parse)
+            blocked = prefill_unconfirmed(prefill, prefill_confirm, button='合併並保存成一個資料版本')
+            if blocked:
+                raise ValueError(blocked)
+            spec = form_spec(time, zone, cadence, machine_col, machine, product_col, product, mode_col, mode, campaign_col, y_col, features,
+                             unit_rows, lab_rows, value_kind, time_stamp_at, value_kind_confirm)
+            expect = [dict(name=f['name'], size=f['size'], sha256=f['sha256']) for f in parsed['folder']['files']]
+            rec = store().create_folder_snapshot(path_text, pattern, spec, expect=expect, title=title, header_row=header_row, encoding=encoding,
+                                                 delimiter=delimiter, range_confirmed='confirmed' in (range_confirm or []),
+                                                 lab_confirmed='confirmed' in (lab_confirm or []), overlap_choices=choices)
+            workspace = store()
+            why = dw.quality_only(rec)
+            after = html.P(why, className='pg-help') if why else wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])
+            return (html.Div([save_message(rec), *source_lines(rec, workspace.source_names(rec), workspace.upload_name), after]), rec['id'], uuid4().hex,
+                    snapshot_choices(workspace.snapshots()), {'display': 'none'}, [], {'display': 'none'}, [])
+        except RangeConfirmationRequired as exc:
+            return (wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {},
+                    no_update, no_update, no_update)
+        except LabConfirmationRequired as exc:
+            return (wb.notice('尚未保存：化驗值欄看起來不是一筆一筆的化驗', str(exc), 'warning'), no_update, no_update,
+                    no_update, no_update, no_update, {}, no_update)
+        except dw.FolderImportProblem as exc:  # overlap_choice、overlap_changed 也走這一支：訊息已寫出還有哪幾處沒選、或要重新比對
+            advice = label_problem_advice(exc.__cause__, 'upload') if isinstance(exc.__cause__, LabelProblem) else ''
+            return (wb.notice('尚未保存', str(exc) + advice, 'warning'), no_update, no_update, no_update, no_update, no_update, no_update,
+                    no_update)
+        except LabelProblem as exc:
             return (wb.notice('尚未保存', f'{exc}{label_problem_advice(exc, "upload")}', 'warning'), no_update, no_update,
                     no_update, no_update, no_update, no_update, no_update)
         except Exception as exc:
@@ -1362,6 +1789,10 @@ def register(app, *, data_dir, registry_path, models_dir):
                     f'保存時選的時區是 {zone}。{trap} 如果原始時間沒有寫時差，所有時間可能都差了幾小時；'
                     '請改選正確的時區重新保存一份。', 'warning')])
             info = html.Div([info, *lab_lines(rec)])  # D1（W1 §5.4 (c)）：存了哪些化驗值、取值方式
+            # D2（W1b §3.5 (e)）：由幾個檔合併、每一處重疊怎麼處理；這一版只能用在品質建模時另寫一句（一般說明字：對試點不是問題）
+            workspace, why = store(), dw.quality_only(rec)
+            info = html.Div([info, *source_lines(rec, workspace.source_names(rec), workspace.upload_name),
+                             *([html.P(why, className='pg-help')] if why else [])])
             return info, features, features[0], summary['machines'], summary['machines'][0], summary['products'], summary['products'][0]
         except Exception as exc:
             return wb.notice('資料版本無法讀取', str(exc), 'warning'), [], None, [], None, [], None
@@ -1369,10 +1800,18 @@ def register(app, *, data_dir, registry_path, models_dir):
     @app.callback(Output('dm-build-first', 'disabled'), Output('dm-build-first-hint', 'children'),
                   Input('dm-snapshot', 'value'))
     def build_first_state(snapshot_id):
-        """「建連續監控的第一個基準」只在選了資料版本時可以按（P1-M4 收尾：沒選時按了沒反應，使用者以為壞了）。"""
+        """「建連續監控的第一個基準」只在選了資料版本時可以按（P1-M4 收尾：沒選時按了沒反應，使用者以為壞了）。
+        D2（W1b §3.5 (e)）：合併的或超過 10 萬列的資料版本這一版只能建品質模型：停用並寫原因（伺服器端另由 demo_app._enter_wizard 擋）。"""
         if not snapshot_id:
             return True, '請先選擇資料版本（上方「選擇資料版本」）。'
-        return False, ''
+        try:
+            rec = next((r for r in store().snapshots() if r['id'] == snapshot_id), None)
+        except Exception as exc:  # 目錄讀不到：照實寫、不能按
+            return True, f'無法讀取這份資料版本：{exc}'
+        if rec is None:
+            return True, '找不到這份資料版本，請重新選擇。'
+        why = dw.quality_only_case(rec)
+        return (True, QUALITY_ONLY_HINT.format(why=why)) if why else (False, '')
 
     @app.callback(Output('dm-build-quality', 'disabled'), Output('dm-build-quality-hint', 'children'),
                   Input('dm-snapshot', 'value'))

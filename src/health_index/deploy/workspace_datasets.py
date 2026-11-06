@@ -389,6 +389,14 @@ def exists(name: str) -> bool:
     return rec is not None and parsed[1] <= len((rec.get("summary") or {}).get("machines") or [])
 
 
+def quality_only_reason(snapshot_id: str, root: Any = None) -> str | None:
+    """唯讀查紀錄（_record，不讀資料檔）：這份資料版本這一版只能用在品質建模時回 quality_only 的整句；找不到紀錄或可以進連續監控時回 None
+    （2026-11 D2，W1b §3.4；給 frontend.demo_app._enter_wizard 用）。"""
+    from .data_workspace import quality_only
+    rec = _record(Path(root) if root is not None else data_dir(), snapshot_id)
+    return quality_only(rec) if rec is not None else None
+
+
 def snapshot_info(name: str, root: Any = None) -> dict | None:
     """畫面用：{title, machine, rows, sample_seconds, timezone, summary, mapping, snapshot_id}；找不到回 None（不拋錯）。"""
     parsed = parse_name(name)
@@ -500,7 +508,10 @@ def check(root: Any, name: str, title: str | None = None) -> str | None:
 
 
 def options(root: Any = None) -> list[dict]:
-    """精靈第①關「資料管理的資料版本」下拉選單：每份資料版本的每個機台一項（標題、資料時間、參數數、筆數）。"""
+    """精靈第①關「資料管理的資料版本」下拉選單：每份資料版本的每個機台一項（標題、資料時間、參數數、筆數）。
+
+    2026-11 D2（W1b §3.4）：合併的或超過 10 萬列的資料版本標「這一版只能建品質模型」、disabled：連續監控建模精靈的下拉讀它，不能選；品質建模精靈只拿
+    value 找紀錄，照樣列出、照樣能選。"""
     root = Path(root) if root is not None else data_dir()
     try:
         con = _connect_ro(root)
@@ -514,16 +525,20 @@ def options(root: Any = None) -> list[dict]:
         recs = [json.loads(r["body"]) for r in con.execute("SELECT body FROM snapshots")]
     finally:
         con.close()
-    from .data_workspace import local_span
-    out = []
+    from .data_workspace import local_span, quality_only_case
+    out: list[dict] = []
     for rec in sorted(recs, key=lambda r: r.get("created_at") or "", reverse=True):
         summary = rec.get("summary") or {}
         machines = list(summary.get("machines") or [])
         zone = (rec.get("mapping") or {}).get("timezone")
+        why = quality_only_case(rec)
         for k, machine in enumerate(machines, 1):
             label = (f"{rec.get('title')}｜機台 {machine}｜{local_span(summary, zone)}｜"
                      f"{len((rec.get('mapping') or {}).get('features') or [])} 個參數｜整份 {summary.get('rows', 0):,} 筆")
-            out.append({"label": label, "value": dataset_name(rec["id"], k)})
+            if why:
+                out.append({"label": f"{label}｜這一版只能建品質模型（{why}）", "value": dataset_name(rec["id"], k), "disabled": True})
+            else:
+                out.append({"label": label, "value": dataset_name(rec["id"], k)})
     return out
 
 

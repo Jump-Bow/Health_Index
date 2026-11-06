@@ -535,7 +535,8 @@ BUSY_OPERATIONS = ("build", "fwer_preview", "window", "event", "load", "cut", "d
                    "line_evidence",  # L3（§3.2）：產線頁告警列「看這個參數的趨勢」（使用者按的短計算）
                    "report_window",  # 13a UI-G4b：檢查報告選一個時段算參數排行（使用者按的短計算）
                    "bw_select",  # 2026-11 AF5a：批次精靈第⑦關「計算關係表與成績」「重新評分」（只鎖按下那一下，背景計算照進度）
-                   "audit", "save_audit")  # 2026-11 AF7：審查頁「驗證這段資料」「保存這次驗證」（使用者按的短計算，各自一把鎖）
+                   "audit", "save_audit",  # 2026-11 AF7：審查頁「驗證這段資料」「保存這次驗證」（使用者按的短計算，各自一把鎖）
+                   "folder_scan", "folder_save", "folder_compare")  # 2026-11 D2：資料管理的資料夾匯入；folder_compare 是「比對重疊的內容」
 # 2026-11 AF4：批次精靈第⑥關改版，舊的 bw-quality-param、bw-review-batch 拿掉，換成排除清單 bw-gold-excluded
 # 2026-11 AF7：審查頁的下拉計算中一起停用（同 batch-history）
 COMPOSITE_CONTROLS = ("bw-dataset", "bw-trim", "bw-stable", "bw-qualified", "bw-inspect", "golden-range", "hi-thr", "bw-gold-excluded", 'bq-source', 'bq-machine', 'bq-param', 'batch-history',
@@ -582,6 +583,10 @@ BUSY_LABELS = {
     "bw_select": ("開始計算關係表與成績", None, True),
     "audit": ("用已存模型驗證這段資料", None, True),   # 2026-11 AF7（W3c §3.8）；時間沒量過，不寫（T-K2）
     "save_audit": ("保存驗證紀錄", None, True),
+    # 2026-11 D2（W1b §3.7）：三個都不鎖整頁（使用者選擇 #3；到上限時列出約 45～47 秒、合併保存約 2.5 分鐘，現場約慢 2～3 倍），匯入那一區在計算中停用；時間沒實測，不寫（T-K2）
+    "folder_scan": ("讀取資料夾裡的檔", None, False),
+    "folder_save": ("合併並保存成一個資料版本", None, False),
+    "folder_compare": ("比對重疊的內容", None, False),
 }
 
 

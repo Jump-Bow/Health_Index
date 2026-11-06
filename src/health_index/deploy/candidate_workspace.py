@@ -21,7 +21,7 @@ from . import policy as _policy
 from . import validity_context
 from .bundle import build_bundle, load
 from .data_workspace import (DataWorkspace, ISO_CLOCK, _digest, _json, _line_of, _now, score_snapshot, invalid_points,
-                             rows_text)
+                             quality_only, rows_text)
 from .sources import StopGapConflict, segment_starts, stop_gap_conflict, stop_gap_conflict_message
 
 
@@ -236,6 +236,14 @@ class CandidateWorkspace(DataWorkspace):
         return load(str(self.root / artifact['path']))
 
     def context(self, report_id, snapshot_id):
+        # D2（W1b §3.3）：先讀紀錄就擋、不讀整份資料，也排在查報告之前：面板選了合併版時還沒有報告，先查報告只會寫「找不到保存資料」，聽起來像資料不見了
+        # （V2 建議修 3）。留著是讓「合併的資料版本這一版不進連續監控」這條規則在每個入口都一樣。退版期間舊程式做的報告另由下鑽的列數核對保證不默默錯
+        try:
+            why = quality_only(self._get('snapshots', snapshot_id))
+        except ValueError:  # 沒有這份資料版本：照舊由下面核對報告時說（要用同一資料版本的報告）
+            why = None
+        if why:
+            raise ValueError(why)
         report = self.report(report_id)
         if report['snapshot']['id'] != snapshot_id:
             raise ValueError('必須使用同一資料版本的原模型檢查報告，請重新選擇。')

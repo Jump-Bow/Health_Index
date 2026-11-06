@@ -23,5 +23,8 @@ Thumbs.db
 # 待使用者確認後手動刪除的盤點暫存區
 TEMP/
 
+# W1b Q1 (b)：沒設資料工作區時，資料夾匯入預設讀專案資料夾的 pi，PI 匯出檔不得進版控
+/pi/
+
 # 自動監控啟動檔（範本見 docs/guides/deploy_guide.md §2.3a；放在專案資料夾以外，不得寫入金鑰）
 start_monitor.cmd

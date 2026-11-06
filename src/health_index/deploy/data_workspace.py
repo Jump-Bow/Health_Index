@@ -6,16 +6,18 @@ publishes their references. This is offline hindsight analysis, not PI ingestion
 """
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
+import fnmatch
 import hashlib
 import io
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
 import struct
 import time
@@ -345,6 +347,592 @@ class LabUnavailable(ValueError):
     def __init__(self, message, *, reason):
         super().__init__(message)
         self.reason = reason
+
+
+# ---------- 2026-11 D2（W1b）：從本機資料夾匯入、同表頭多檔併成一個資料版本 ----------
+IMPORT_ROOT_ENV = 'HEALTH_INDEX_IMPORT_ROOT'   # 要用別的資料夾才設（W1b Q1 (b)）；沒設＝資料工作區往上兩層的 IMPORT_DEFAULT_NAME
+IMPORT_DEFAULT_NAME = 'pi'                     # 預設根目錄的資料夾名（指南照寫，§4.6）
+FOLDER_SUFFIX = '.csv'                         # 這一版只收 CSV（Q5 (a)）
+FOLDER_PATTERN = 'wide_*.csv'                  # 預設檔名規則＝轉檔工具的寬表（挑不到 tag_list.csv 與 Excel 的 ~$ 鎖檔）
+FOLDER_MAX_FILES = 200                         # 暫定：一次最多幾個檔（1 分鐘 2 年照轉檔工具切是 57 個）
+FOLDER_MAX_ROWS = 1_000_000                    # 合計列數上限（Q4 (a)）：255 個參數時資料檔約 1,000,000×2,076≈2.08e9 < ZIP64_LIMIT
+FOLDER_READ_BYTES_PER_CELL = 160               # 讀一個 CSV（read_table＋normalize_frame）的峰值 ≈ 列 × 欄 × 48～228 位元組（W1b §2.6），和下一個取大
+FOLDER_READ_FACTOR = 20                        # 同上，≈ 檔案位元組 × 12.9～29.2；兩者取大，各種寫法都保守（W1b 2.1 版）
+FOLDER_USE_FACTOR = 9                          # 存好後讀回並建資料集的峰值 ≈ 製程表位元組 × 7.8～8.7（W1b §2.6），取 9
+FOLDER_LIST_MAX = 5                            # 訊息一次最多列幾個（檔、欄、重疊），其餘寫「另有 n 個」
+FILE_PATTERN_RULE = '檔名規則只能是檔名（可用 * 與 ?，例如 L1_*.csv），不能含路徑或「..」。'  # 與自動監控的檔案資料來源同一句
+RESTART_TEXT = '存檔後關掉 start_ui.cmd 的黑色視窗（Ctrl+C 或右上角 ✕），再雙擊 start_ui.cmd；只關瀏覽器分頁沒有用。'  # 只留給「改環境變數那一行」的情況
+
+
+class FolderImportProblem(ValueError):
+    """資料夾匯入擋下（白話）。kind：root｜folder｜pattern｜files｜header｜read｜changed｜too_big｜overlap
+    ｜overlap_choice（內容不同的重疊還沒選）｜overlap_changed（選的那幾處和現在對不上）。2.1 版加後兩個；detail＝畫面要的
+    結構化資料（重疊那幾處），沒有就是 None。ValueError 的子類：呼叫端照舊當成使用者看得懂的錯誤。"""
+    def __init__(self, kind, message, detail=None):
+        super().__init__(message)
+        self.kind, self.detail = kind, detail
+
+
+def _listed(items, unit='個'):
+    """最多列 FOLDER_LIST_MAX 個、用「、」接，多的加「等 n 個」（各處「最多列 5 個」都用它）。"""
+    items = [str(i) for i in items]
+    more = len(items) - FOLDER_LIST_MAX
+    return '、'.join(items[:FOLDER_LIST_MAX]) + (f'等 {more} {unit}' if more > 0 else '')
+
+
+def check_file_pattern(pattern):
+    """檔名規則（資料夾匯入與自動監控的檔案資料來源共用）：去頭尾空白；空白、含路徑或「..」→ ValueError(FILE_PATTERN_RULE)。"""
+    text = str(pattern or '').strip()
+    if not text or any(s in text for s in ('/', '\\')) or '..' in text:
+        raise ValueError(FILE_PATTERN_RULE)
+    return text
+
+
+def _unquoted(text):
+    """去頭尾空白與成對的雙引號，再去一次空白（路徑從檔案總管複製、或寫在 start_ui.cmd 時常帶引號）。"""
+    text = str(text or '').strip()
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        text = text[1:-1].strip()
+    return text
+
+
+def _given_root(environ=None):
+    """環境變數 HEALTH_INDEX_IMPORT_ROOT 的原文（去引號後；空字串＝沒設）。"""
+    return _unquoted((os.environ if environ is None else environ).get(IMPORT_ROOT_ENV))
+
+
+def root_text(root, is_default, raw=None, work=None):
+    """「可以讀的資料夾」的字（W1b §3.1 (c) 的表）→ (字, 橘字嗎)。import_root 的訊息與畫面的 folder_root_text 用同一份字。
+    work 有值＝第 6 種（根目錄落在資料工作區裡面）；root 是 None＝第 5 種（環境變數不是完整路徑，raw 是原文）。"""
+    if work is not None:
+        return (f'可以讀的資料夾 {root} 落在資料工作區 {work} 裡面，不能用：備份會把資料工作區底下的檔全部打包，PI 匯出檔會進每一份備份。'
+                f'請在 start_ui.cmd 設一行 set {IMPORT_ROOT_ENV}=資料工作區之外的完整路徑，{RESTART_TEXT}'), True
+    if root is None:
+        return (f'start_ui.cmd 設的 {IMPORT_ROOT_ENV}＝{raw} 不是完整路徑。請改成像 D:\\HI_trial\\pi 的完整路徑，{RESTART_TEXT}'), True
+    exists = Path(root).is_dir()
+    if is_default and exists:
+        return (f'可以讀的資料夾：{root}（資料工作區往上兩層的 pi）。下面填它底下的資料夾，例如 {root}\\L1\\converted。要用別的資料夾才需要在 '
+                f'start_ui.cmd 加一行 set {IMPORT_ROOT_ENV}=完整路徑；{RESTART_TEXT}'), False
+    if is_default:
+        return (f'可以讀的資料夾：{root}（資料工作區往上兩層的 pi），這個資料夾還沒有。請先建這個資料夾（命令提示字元打 mkdir "{root}"，或在'
+                '檔案總管新增），把 PI 匯出檔與轉檔結果放進去，再按「列出檔案並讀取欄位」；不用重開。'), True
+    if exists:
+        return (f'可以讀的資料夾：{root}（start_ui.cmd 設的 {IMPORT_ROOT_ENV}）。下面填它底下的資料夾，例如 {root}\\L1\\converted。'), False
+    return (f'可以讀的資料夾：{raw or root}（start_ui.cmd 設的 {IMPORT_ROOT_ENV}），這個資料夾不存在。請先建這個資料夾（mkdir "{raw or root}"），'
+            f'建好不用重開；或把那一行改成存在的完整路徑，{RESTART_TEXT}'), True
+
+
+def import_root_path(workspace, environ=None):
+    """資料夾匯入可以讀哪裡（W1b Q1 (b)）→ (根目錄, 是不是預設)。不看存不存在；每次重算，不快取。
+
+    workspace＝這個實例實際的資料工作區（後端傳 given_dir，畫面傳 register 的 data_dir；可能是相對路徑），不另讀環境變數算一份。
+    有設 HEALTH_INDEX_IMPORT_ROOT 就照設的（要完整路徑）；沒設＝工作區往上兩層的 pi：先 abspath（data_dir() 可能回相對路徑），往上推
+    不用 resolve（hi_data 是 junction 時會推到別處，畫面寫的和後端讀的就不同）。根目錄等於工作區或在它裡面一律擋（storage.backup 會把
+    工作區底下的檔全部打包）；反過來工作區在根目錄裡面不擋（只多讀得到）。沒設資料工作區、靠近磁碟根目錄不擋（只是讀、路徑寫在畫面上）。"""
+    text = _given_root(environ)
+    if text:
+        if not Path(text).is_absolute():
+            raise FolderImportProblem('root', root_text(None, False, raw=text)[0])
+        root, is_default = Path(text).resolve(), False
+    else:
+        start = Path(os.path.abspath(workspace))
+        up = start.parents[1] if len(start.parents) >= 2 else Path(start.anchor)
+        root, is_default = (up / IMPORT_DEFAULT_NAME).resolve(), True
+    work = Path(workspace).resolve()
+    if root == work or work in root.parents:
+        raise FolderImportProblem('root', root_text(root, is_default, work=work)[0])
+    return root, is_default
+
+
+def import_root(workspace, environ=None):
+    """同 import_root_path，另要求資料夾存在（每次重算，不快取：建好不用重開）。程式不自己建資料夾。"""
+    root, is_default = import_root_path(workspace, environ)
+    if not root.is_dir():
+        raise FolderImportProblem('root', root_text(root, is_default, raw=_given_root(environ))[0])
+    return root
+
+
+def resolve_import_folder(text, root):
+    """畫面填的資料夾 → 解開連結後的路徑；一定要在 root 底下（Rule：讀匯入根目錄以外的檔是這個功能最不能出的錯）。一律用
+    is_relative_to，不用字串開頭比（D:\\HI_trial\\pi2 不在 D:\\HI_trial\\pi 裡；Windows 路徑比對不分大小寫）。捷徑、symlink、
+    junction 都由 resolve(strict=True) 解開；Python 3.10 的 junction 迴圈丟 RuntimeError。"""
+    value = _unquoted(text)
+    if not value:
+        raise FolderImportProblem('folder', f'請填要匯入的資料夾（在 {root} 底下），例如 {root}\\L1\\converted。')
+    if '..' in PureWindowsPath(value).parts or '..' in PurePosixPath(value).parts:
+        raise FolderImportProblem('folder', '資料夾不能含「..」：請直接填完整的資料夾路徑。')
+    path = Path(value)
+    if not path.is_absolute():
+        path = Path(root) / path
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise FolderImportProblem('folder', f'找不到這個資料夾：{value}。請確認路徑（可以從檔案總管的網址列複製）。') from None
+    if not resolved.is_dir():
+        raise FolderImportProblem('folder', f'這不是資料夾：{value}。')
+    if not resolved.is_relative_to(root):
+        raise FolderImportProblem('folder', f'只能讀 {root} 底下的資料夾（畫面上寫的「可以讀的資料夾」）；{resolved} 不在裡面。請把檔案放進去再匯入。'
+                                            f'沒設 {IMPORT_ROOT_ENV} 時，可以讀的資料夾是資料工作區往上兩層的 pi，資料工作區搬過就會跟著換；想一直用別的'
+                                            f'資料夾，在 start_ui.cmd 加 set {IMPORT_ROOT_ENV}=完整路徑，' + RESTART_TEXT)
+    return resolved
+
+
+def list_import_files(folder, pattern, root):
+    """資料夾裡符合檔名規則的 CSV → [dict(name, path, size, mtime_ns)]（依檔名）。不跟著連結；指到根目錄外面的不算。"""
+    try:
+        pattern = check_file_pattern(pattern)
+    except ValueError:
+        raise FolderImportProblem('pattern', FILE_PATTERN_RULE) from None
+    files, others, excel = [], [], 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in sorted(entries, key=lambda e: e.name):
+                suffix = Path(entry.name).suffix.lower()
+                regular = entry.is_file(follow_symlinks=False) and not entry.is_symlink()
+                if (regular and suffix == FOLDER_SUFFIX and fnmatch.fnmatch(entry.name, pattern)
+                        and Path(entry.path).resolve().is_relative_to(root)):
+                    info = entry.stat(follow_symlinks=False)
+                    files.append(dict(name=entry.name, path=entry.path, size=info.st_size, mtime_ns=info.st_mtime_ns))
+                elif regular and suffix == FOLDER_SUFFIX:
+                    others.append(entry.name)
+                elif regular and suffix == '.xlsx':
+                    excel += 1
+    except OSError as exc:
+        raise FolderImportProblem('folder', f'讀不到這個資料夾：{folder}（{exc.strerror or exc}）。') from exc
+    if not files:
+        more = f'（另有 {len(others)} 個 .csv：{_listed(others)}；要用它們請改檔名規則）' if others else ''
+        more += f'（另有 {excel} 個 Excel 檔）' if excel else ''
+        raise FolderImportProblem('files', f'這個資料夾沒有符合「{pattern}」的 CSV 檔{more}。這一版只收 .csv；Excel 檔請用轉檔工具轉成 CSV，'
+                                           '或在 Excel 另存成「CSV UTF-8」。')
+    if len(files) > FOLDER_MAX_FILES:
+        raise FolderImportProblem('files', f'符合「{pattern}」的檔有 {len(files):,} 個，一次最多 {FOLDER_MAX_FILES} 個：請分成幾個資料夾，或改檔名規則'
+                                           '只挑要合併的檔。')
+    return files
+
+
+def folder_header(content, *, header_row, encoding, delimiter):
+    """只解析表頭列與第 1 列資料 → 欄名清單（和完整讀檔同一套規則：去頭尾空白、不可空白或重複）。錯誤照 read_table 原句往上拋。"""
+    head = b''.join(content.splitlines(keepends=True)[:int(header_row) + 1])
+    return list(read_table(head, FOLDER_SUFFIX, header_row=header_row, encoding=encoding, delimiter=delimiter, max_rows=None).columns)
+
+
+def folder_rows(content, header_row):
+    """估列數（數換行）：只用在讀完整個檔之前的上限檢查，真正的列數以讀完為準。"""
+    lines = content.count(b'\n') + (1 if content and not content.endswith(b'\n') else 0)
+    return max(0, lines - int(header_row))
+
+
+def frame_bytes(rows, n_features):
+    """製程表的位元組（W1 §3.2）。"""
+    return rows * (8 * n_features + 48)
+
+
+def folder_read_bytes(cells, size):
+    """讀一個 CSV 的峰值估計：每格與檔案位元組兩種算法取大（只用每格，17 位數的 CSV 不保守；只用位元組，2～3 位整數不保守）。"""
+    return max(FOLDER_READ_BYTES_PER_CELL * cells, FOLDER_READ_FACTOR * size)
+
+
+def folder_estimate(rows, n_features, largest_read):
+    """匯入與之後讀回的記憶體峰值估計：前一項＝讀最大的那個檔時，前面的檔已經累積成製程表；後一項＝存好之後建模精靈、驗證頁讀回
+    並建資料集（W1b §1.4 第 8 點）。"""
+    fb = frame_bytes(rows, n_features)
+    return max(largest_read + fb, FOLDER_USE_FACTOR * fb)
+
+
+def folder_size_problem(rows, n_features, largest_read, *, n_files, total_bytes):
+    """太大就回白話的整句，否則 None（Rule 6，比照 H7b）。一律比實體記憶體總量，不比「當下可用」（H7b §11 D6：回報要能重現）；
+    n_features 是 None＝列出檔案時還不知道選幾個參數，只算讀檔那一部分。"""
+    if rows > FOLDER_MAX_ROWS:
+        return (f'這個資料夾的 CSV 合計約 {rows:,} 列（{n_files} 個檔、{total_bytes / 2**20:,.0f} MB），超過資料夾匯入一次最多 {FOLDER_MAX_ROWS:,} 列'
+                '（資料版本的資料檔有大小上限），這一版不合併。做法：分成兩個資料夾，或改「檔名規則」只挑一部分（例如 wide_2025*.csv），各存一個資料'
+                '版本；或用轉檔工具 --step 600 重轉成 10 分鐘一筆（2 年約 10.5 萬列）。')
+    from . import workspace_datasets as wsd
+    total = wsd._physical_memory_bytes()
+    base = wsd.FALLBACK_PHYSICAL_BYTES if total is None else total
+    est = largest_read if n_features is None else folder_estimate(rows, n_features, largest_read)
+    if est * 100 <= wsd.MEMORY_PERCENT * base:  # 等於時算得動（同 H7b 的整數比較）
+        return None
+    memory = f'{total / 2**30:,.1f} GB' if total is not None else f'讀不到，先當成 {wsd.FALLBACK_PHYSICAL_BYTES / 2**30:,.0f} GB'
+    picked = f'、選了 {n_features} 個參數' if n_features is not None else ''
+    read_rule = f'讀一個檔＝max({FOLDER_READ_BYTES_PER_CELL} × 格, {FOLDER_READ_FACTOR} × 檔案位元組)，格＝列 × 欄'
+    physical = f'實體記憶體 {total:,} 位元組' if total is not None else f'讀不到，以 {wsd.FALLBACK_PHYSICAL_BYTES:,} 位元組估算'
+    if n_features is None:
+        formula = f'讀最大的檔 {largest_read:,} 位元組；{read_rule}'
+    else:
+        fb = frame_bytes(rows, n_features)
+        formula = (f'max(讀最大的檔 {largest_read:,} ＋ 製程表 {fb:,}, {FOLDER_USE_FACTOR} × 製程表 {fb:,})＝{est:,} 位元組；{read_rule}；'
+                   '製程表＝列數 × (8 × 參數數 ＋ 48)')
+    return (f'這個資料夾的 CSV 合計約 {rows:,} 列{picked}，估計要用約 {est / 2**30:,.1f} GB 記憶體（讀檔時，或之後建品質模型讀這份資料時），超過這台電腦'
+            f'記憶體（{memory}）的 {wsd.MEMORY_PERCENT}%；做下去電腦可能變得很慢或停住，所以沒有開始。做法：少選參數；或縮短期間（分成兩個資料夾、或用檔名'
+            '規則只挑一部分，各存一個資料版本）；或用轉檔工具 --step 600 加大取樣間隔；一個很大的檔請用轉檔工具的預設切檔（每份 9.5 MB 以內）。'
+            f'（系統訊息：事先估算 {formula}；{physical}；上限 {wsd.MEMORY_PERCENT}%）')
+
+
+def _changed_problem(*, more=(), less=(), altered=()):
+    """預覽之後檔變了（畫面列出的和現在的不同）。"""
+    parts = [f'{label}：{_listed(items)}' for label, items in (('多了', more), ('少了', less), ('改過', altered)) if items]
+    return FolderImportProblem('changed', f"資料夾裡的檔在「列出檔案」之後變了（{'；'.join(parts)}），這次沒有保存。請重新按「列出檔案並讀取欄位」，"
+                                          '核對後再保存。')
+
+
+def read_problem_text(exc, encoding):
+    """讀不出來的原因：編碼錯時換成白話（原訊息是位元組位置，現場看不懂）。檔案清單與擋下訊息共用。"""
+    if isinstance(exc, UnicodeDecodeError):
+        return f'用所選的 CSV 編碼（{encoding}）讀不出來；同一個資料版本的每個檔要用同一種編碼（轉檔工具寫的是 utf-8-sig）'
+    return str(exc).rstrip('。')
+
+
+def _read_problem(errors, encoding, *, form_only=False):
+    """[(檔名, 例外)] → 一句訊息點名全部（最多 5 個＋「另有 n 個」）；N 個檔讀不出來時不必按 N 次保存（現場每次約 30～45 秒）。
+
+    form_only＝第 6 步：每個檔都讀得出來、都卡在依表單設定正規化，沒有一個檔過（D2 修正回合，V1 必修 1）。這時檔多半沒問題，是表單沒填完（單位、製程參數、
+    時間欄…）：不能說「讀不出來」、同一句不要每個檔印一次；也不能叫人重新列出（照做會清掉「取值方式」確認與重疊選擇）。各檔的句子相同才算（壞的列寫得出列號與
+    時間，每個檔不會一樣）；只有一個檔，或句子寫了列號（放兩份、每個檔同一列同一字時句子也相同，而且句子本身常叫人改原檔）時，不斷定是設定、兩條路都寫，並列出檔名。
+    編碼、表頭、欄數錯都在讀檔那一段，不走這裡：改了就得重新列出。"""
+    reasons = {read_problem_text(exc, encoding) for _, exc in errors}
+    if form_only and len(reasons) == 1:
+        reason = reasons.pop()
+        if len(errors) > 1 and not re.search(r'第 \d|原檔列', reason):
+            return FolderImportProblem('read', f'還不能保存：{reason}。這是上面的設定要改，改好再按一次保存，不用重新列出檔案。')
+        where = errors[0][0] if len(errors) == 1 else f'{_listed([name for name, _ in errors])} 都一樣'
+        return FolderImportProblem('read', f'還不能保存：{where}：{reason}。改的是上面的設定就直接再按一次保存；改的是檔案本身，要重新按「列出檔案並讀取欄位」。')
+    shown = '；'.join(f'{name}：{read_problem_text(exc, encoding)}' for name, exc in errors[:FOLDER_LIST_MAX])
+    more = f'；另有 {len(errors) - FOLDER_LIST_MAX} 個檔讀不出來' if len(errors) > FOLDER_LIST_MAX else ''
+    return FolderImportProblem('read', f'這幾個檔讀不出來，這次沒有保存：{shown}{more}。改好後請重新按「列出檔案並讀取欄位」。')
+
+
+def folder_headers(headers):
+    """{檔名: 表頭欄名清單} → (參考表頭, {檔名: dict(state, missing, extra, common)})（列出檔案與保存共用）。參考欄名集合＝最多檔用的
+    那一組（不是第一個檔：轉檔工具的 tag_list.csv 依檔名排在 wide_… 前面），參考表頭＝這組裡最多檔用的那一種順序；一樣多時取檔名最前的。
+    state：same｜order（欄名集合相同、只差順序：照收、照欄名對齊）｜different。"""
+    names = sorted(headers)
+    if not names:
+        return [], {}
+    sets = Counter(frozenset(headers[n]) for n in names)
+    ref_set = max(sets, key=lambda s: (sets[s], -min(i for i, n in enumerate(names) if frozenset(headers[n]) == s)))
+    same_set = [n for n in names if frozenset(headers[n]) == ref_set]
+    orders = Counter(tuple(headers[n]) for n in same_set)
+    ref = list(max(orders, key=lambda o: (orders[o], -min(i for i, n in enumerate(same_set) if tuple(headers[n]) == o))))
+    info = {}
+    for name in names:
+        columns = list(headers[name])
+        state = 'same' if columns == ref else 'order' if frozenset(columns) == ref_set else 'different'
+        info[name] = dict(state=state, missing=[c for c in ref if c not in columns], extra=[c for c in columns if c not in ref_set],
+                          common=len(ref_set & set(columns)))
+    return ref, info
+
+
+def header_advice(name, info, n_ref):
+    """表頭不同的檔 → 白話，依原因給做法（OPTS 不同、Tag not found、不是同一種表）。"""
+    if info['common'] * 2 < n_ref:
+        return (f"{name} 看起來不是同一種表（和其他檔只有 {info['common']} 欄相同）：請把它移出這個資料夾，或改「檔名規則」只挑要合併的檔"
+                '（轉檔工具的寬表是 wide_*.csv）')
+    parts = ([f"少了：{_listed(info['missing'], '欄')}"] if info['missing'] else []) + ([f"多了：{_listed(info['extra'], '欄')}"] if info['extra'] else [])
+    text = f"{name}（{'；'.join(parts)}）"
+    differ = set(info['missing']) | set(info['extra'])
+    advice = []
+    if '模式' in differ:
+        advice.append('「模式」欄只有轉檔時用了 --mode-tag 才有：兩次轉檔的 OPTS 要一樣，請用同一組 OPTS（同一個 convert_drop_L1.cmd）重轉')
+    if '產品' in differ:
+        advice.append('「產品」欄只有轉檔時用了 --product 才有：請用同一組 OPTS 重轉')
+    if differ - {'模式', '產品'}:
+        advice.append('點位不一樣：多半是某一期 PI 匯出時那個點位是 Tag not found（轉檔工具沒有輸出它：看那一期轉檔視窗最後的「略過 N 組」或 '
+                      'conversion_report.json；兩期的 tag_list.csv 對一下，就知道差哪幾個點位），或兩期勾的點位不同；請讓每一期都有同一組點位再重轉'
+                      '（多的用 --exclude 拿掉，少的回 PI 補匯）')
+    return '；'.join([text] + advice)
+
+
+def _utc_iso(ns):
+    """UTC 奈秒 → ISO（例如 2026-09-01T01:40:00+00:00）。key 與紀錄的 overlaps 一律用它：這個寫法在身分裡，改了同一組檔、同一組選擇
+    就變另一個資料版本，舊模型對不上（W1b §4.6）。"""
+    return pd.Timestamp(int(ns), tz='UTC').isoformat()
+
+
+def _row_times(raw, spec):
+    """每一列原始列的時間（UTC ns）與機台（和 normalize_frame 的 :825-844 同一個算法；normalize_frame 不改，只是照它的寫法另寫這幾行）。
+    欄不在表裡、沒有機台、機台欄有空白都丟 ValueError（空白要先報：重疊偵測排到正規化之前後，空白會變成一台名字是空的機台）。"""
+    col, machine_col = spec.get('timestamp'), spec.get('machine_column')
+    if not col or col not in raw or (machine_col and machine_col not in raw):
+        raise ValueError('缺少已指定的時間或資料欄位，請重新核對。')
+    rows = raw.attrs.get('source_rows', np.arange(len(raw)) + int(spec.get('header_row', 1)) + 1)
+    clock = _clock(raw[col], spec.get('timezone'), rows)
+    ns = clock.as_unit('ns').asi8
+    if machine_col:
+        values = raw[machine_col].reset_index(drop=True)
+        blank = values.isna() | values.astype(str).str.strip().eq('')
+        if blank.any():
+            raise _label_problem('machine', machine_col, 'blank', blank.to_numpy(), rows, raw[col].reset_index(drop=True), ns,
+                                 mode_column=bool(spec.get('mode_column')))
+        return ns, values.astype(str).str.strip().to_numpy(dtype=object)
+    fixed = str(spec.get('machine') or '').strip()
+    if not fixed:
+        raise ValueError('請指定機台、產品與操作模式，不能自動假設。')
+    return ns, np.full(len(raw), fixed, dtype=object)
+
+
+def overlap_spans(raw, spec):
+    """第一輪（讀一個放一個）：{機台: dict(first, last, n)}（UTC ns、int）。列數也要記：上傳 id 相同的捷徑要用它算 rows。"""
+    ns, machine = _row_times(raw, spec)
+    stats = pd.Series(ns).groupby(machine, sort=False).agg(['min', 'max', 'size'])
+    return {str(m): dict(first=int(r['min']), last=int(r['max']), n=int(r['size'])) for m, r in stats.iterrows()}
+
+
+def overlap_pairs(spans):
+    """同一台機台的 [dict(k, first, last, up)] → 所有重疊的配對（純函式；檔案清單與保存共用）。依 (first, −last, up) 排：第一筆相同時最後一筆
+    較晚的當 a，結果只看時間與內容，和檔名、給的先後都無關（第二版照 (first, last) 排，短檔被排成 a 就給出 --end "短檔自己的開頭"）。"""
+    items = sorted(spans, key=lambda s: (s['first'], -s['last'], s['up']))
+    pairs = []
+    for i, a in enumerate(items):
+        for b in items[i + 1:]:
+            if b['first'] > a['last']:
+                break  # 依第一筆排好了，後面的都不會和 a 重疊
+            inside, same_start = b['last'] <= a['last'], b['first'] == a['first']
+            pairs.append(dict(a=a['k'], b=b['k'], a_up=a['up'], b_up=b['up'], start=b['first'], end=min(a['last'], b['last']),
+                              a_last=a['last'], inside=inside, same_start=same_start,
+                              kind='same_start' if same_start else 'inside' if inside else 'head_tail'))
+    return pairs
+
+
+def _intersections(raw, spec, wanted):
+    """一個檔的原始表 → {機台: (交集那幾列的原文〔欄依名字排好、index 重編〕, 這台機台的典型間隔秒數)}；wanted＝[(機台, 起, 迄)]。只留交集，
+    不留原始表（一次最多留兩個檔的交集，8 GB 的電腦才跑得動）。"""
+    ns, machine = _row_times(raw, spec)
+    columns = sorted(raw.columns)
+    out = {}
+    for name, start, end in wanted:
+        rows = machine == name
+        chosen = raw.loc[rows & (ns >= start) & (ns <= end), columns].reset_index(drop=True)
+        times = np.sort(ns[rows])
+        out[name] = (chosen, float(np.median(np.diff(times))) / 1e9 if times.size > 1 else None)
+    return out
+
+
+def _compare_overlap(pair, machine, left, right, n_rows):
+    """一處重疊的比對結果（pair＝overlap_pairs 的一筆）。left、right＝a、b 交集那幾列的原文（上傳 id 相同時是 None，不讀檔）。"""
+    item = dict(pair, machine=machine, key=f"{machine}|{pair['a_up']}|{pair['b_up']}|{_utc_iso(pair['start'])}|{_utc_iso(pair['end'])}")
+    if left is None:  # 位元組一模一樣：不讀，直接當內容相同；rows、start、end 在身分裡，要和正常路徑相同
+        return dict(item, na=n_rows, nb=n_rows, same=True, conflict=False, diff={}, n_cols=None, step=None)
+    frame_a, step = left
+    frame_b = right[0]
+    na, nb = len(frame_a), len(frame_b)
+    same = na == nb and frame_a.equals(frame_b)  # 比原文本身，不用雜湊：same 決定不問人就丟掉一份，而且在身分裡
+    columns = sorted(set(frame_a.columns) | set(frame_b.columns))
+    diff = {}
+    if not same and na == nb:
+        for c in columns:
+            if c not in frame_a or c not in frame_b:
+                diff[c] = na
+            else:
+                n = int((frame_a[c].to_numpy() != frame_b[c].to_numpy()).sum())
+                if n:
+                    diff[c] = n
+    # na == 0（a 在交集裡一列都沒有，只有 inside 會發生，例如一個中間有洞的檔＋一個補洞的檔）不是衝突：兩份都留
+    return dict(item, na=na, nb=nb, same=same, conflict=not same and na > 0, diff=diff, n_cols=len(columns), step=step)
+
+
+def _overlap_crowd(machine, spans, items, spec):
+    """同一台機台、同一段時間 3 個以上的檔，而且它們之間有任何一對 conflict → FolderImportProblem('overlap')（兩兩選法會互相矛盾，那段可能
+    一份都不剩）。依起訖點排一次就找得到；同一時刻先算開始、再算結束，所以三個檔只交在一列也算。用外框判，偏保守。"""
+    events = sorted([(s['first'], 0, s['k']) for s in spans] + [(s['last'], 1, s['k']) for s in spans])
+    active, by_pair = set(), {frozenset((o['a'], o['b'])): o for o in items}
+    lookup = {s['k']: s for s in spans}
+    for _, kind, name in events:
+        if kind == 1:
+            active.discard(name)
+            continue
+        active.add(name)
+        if len(active) < 3:
+            continue
+        group = sorted(active, key=lambda k: (lookup[k]['first'], -lookup[k]['last'], lookup[k]['up'], k))
+        pairs = [by_pair[frozenset((x, y))] for i, x in enumerate(group) for y in group[i + 1:]]
+        if not any(o['conflict'] for o in pairs):
+            continue
+        zone = spec.get('timezone')
+        start = max(lookup[k]['first'] for k in group)
+        end = min(lookup[k]['last'] for k in group)
+        # 兩個檔內容相同只算交集：移掉其中一個，它多出來的時段就沒了（V2 建議修 2）。每一對不同都有它的檔，只可能有一個（只有一對不同時，移出哪一個都解得開，不點名）
+        odd = [k for k in group if all(k in (o['a'], o['b']) for o in pairs if o['conflict'])]
+        # 同一個檔放了兩份：先處理這個。點名「只有 x 不同」會叫人移出真正有資料的檔（長檔＋短檔放兩份時，照做只剩短檔那一段）；一次講一對，移出後重新列出會再講下一對
+        copies = [o for o in pairs if o['a_up'] == o['b_up']]
+        named = (f"{copies[0]['a']} 和 {copies[0]['b']} 是同一個檔放了兩份，先移出其中一個，不會少資料。" if copies
+                 else f'只有 {odd[0]} 和別的檔不同，移出它就沒有衝突。' if len(odd) == 1 else '')
+        same_pairs = [f"{o['a']} 和 {o['b']}" for o in pairs if o['same'] and o['a_up'] != o['b_up']]
+        same = f"{_listed(same_pairs, '對')} 在這段內容相同；" if same_pairs else ''
+        caution = '其他檔移出前' if copies else '移出前'  # 緊接在「不會少資料」後面，不講清楚會像自相矛盾
+        fixes = overlap_fixes(pairs, zone, spec.get('sample_seconds'))
+        raise FolderImportProblem('overlap', f"機台 {machine}：{_listed(group)} 在 {_stamp(start, zone)}～{_stamp(end, zone)}（{_zone_name(zone)}）這段時間"
+                                             f"有 {len(group)} 個檔，內容又不全相同，這種情況系統不讓選。{named}{same}{caution}先看檔案清單的時間範圍，被移出的檔多出來的"
+                                             '時段就沒有了。請把多的檔移出資料夾，再重新列出檔案。' + '；'.join(fixes) + '。')
+
+
+def overlap_plan(files, spec, read):
+    """第二輪：files＝第一輪的 [dict(name, up, spans)]，read(name)＝讀位元組、核對 sha256、read_table。每台機台（依第一次出現的先後）配對；
+    **配對依「哪兩個檔」分組，每一組只讀一次**（機台欄選到數值欄時，交集每個不同的值都變一台機台，每台讀一次要等很久、匯入區又鎖著）。
+    位元組一模一樣的兩個檔不讀。回每一處 dict(a, b, a_up, b_up, machine, kind, start, end, a_last, inside, same_start, key, na, nb, same,
+    conflict, diff, n_cols, step)；3 個以上的檔、內容不全相同 → 擋下。檔案時間、不同的欄、建議文字都不進 key（只進畫面）。"""
+    machines = list(dict.fromkeys(m for f in files for m in f['spans']))
+    by_name = {f['name']: f for f in files}
+    spans_of, pairs_of, groups = {}, {}, {}
+    for machine in machines:
+        spans = [dict(k=f['name'], up=f['up'], first=f['spans'][machine]['first'], last=f['spans'][machine]['last'])
+                 for f in files if machine in f['spans']]
+        spans_of[machine] = spans
+        pairs_of[machine] = overlap_pairs(spans)
+        for pair in pairs_of[machine]:
+            groups.setdefault(frozenset((pair['a'], pair['b'])), []).append((machine, pair))
+    results = {}
+    for names, members in groups.items():
+        x, y = sorted(names)
+        if by_name[x]['up'] == by_name[y]['up']:
+            for machine, pair in members:
+                results[(machine, pair['a'], pair['b'])] = _compare_overlap(pair, machine, None, None, by_name[x]['spans'][machine]['n'])
+            continue
+        wanted = [(machine, pair['start'], pair['end']) for machine, pair in members]
+        cut_x = _intersections(read(x), spec, wanted)
+        cut_y = _intersections(read(y), spec, wanted)
+        for machine, pair in members:
+            left, right = (cut_x, cut_y) if pair['a'] == x else (cut_y, cut_x)
+            results[(machine, pair['a'], pair['b'])] = _compare_overlap(pair, machine, left[machine], right[machine], 0)
+        del cut_x, cut_y, left, right  # 一次最多留兩個檔的交集；迴圈變數也要放掉（雛形第一次漏了：+315 → +235 MiB，§2.6 V29）
+    plan = []
+    for machine in machines:
+        items = [results[(machine, p['a'], p['b'])] for p in pairs_of[machine]]
+        _overlap_crowd(machine, spans_of[machine], items, spec)
+        plan += items
+    return plan
+
+
+def _zone_name(zone):
+    try:
+        _zone(zone)
+    except ValueError:
+        return 'UTC'
+    return zone_display(zone)
+
+
+def _stamp(ns, zone):
+    """UTC 奈秒 → 資料的時區 YYYY-MM-DD HH:MM（秒不是 0 時寫到秒）；時區讀不到寫 UTC。"""
+    t = pd.Timestamp(int(ns), tz='UTC')
+    try:
+        t = t.tz_convert(_zone(zone))
+    except ValueError:
+        pass
+    return t.strftime('%Y-%m-%d %H:%M' if t.second == 0 and t.microsecond == 0 else '%Y-%m-%d %H:%M:%S')
+
+
+def overlap_fact(o, zone):
+    """每一處重疊一句事實（畫面與擋下訊息共用）：哪種重疊、哪一段、內容相不相同；內容不同時寫哪幾欄不同（只有檔名時現場只能猜）。"""
+    a, b = o['a'], o['b']
+    kind = {'head_tail': f'{a} 和 {b} 頭尾重疊', 'inside': f'{b} 整個落在 {a} 的時間範圍裡', 'same_start': f'{a} 和 {b} 開頭相同'}[o['kind']]
+    if o['same']:
+        content = '內容相同'
+    elif o['na'] == 0:
+        content = f'{a} 這段沒有列，不衝突'
+    elif o['na'] != o['nb']:
+        content = '內容不同（列數不一樣）'
+    else:
+        ranked = sorted((o.get('diff') or {}).items(), key=lambda kv: (-kv[1], kv[0]))
+        content = '內容不同。不同的欄：' + _listed([f'{c}（{n:,} 列）' for c, n in ranked], '欄')
+    return (f"{kind}：機台 {o['machine']}、{_stamp(o['start'], zone)}～{_stamp(o['end'], zone)}（{_zone_name(zone)}），兩個檔在這段各有 "
+            f"{o['na']:,} 列、{o['nb']:,} 列，{content}")
+
+
+def overlap_help(o):
+    """內容不同時，選擇旁邊寫的建議（只寫字、不預設勾選；只進畫面，不進 key、overlaps、身分、expect）。依序判斷、寫第一個符合的：哪一份才對要看
+    是哪一種重疊，一律預設「較新」在頭尾重疊或整個落在裡面、只有模式不同時會選錯（審查 B 用轉檔工具重現：258～5,472 列模式標錯）。"""
+    kind, diff, n_cols = o['kind'], o.get('diff') or {}, o.get('n_cols') or 0
+    wide = False
+    if kind == 'same_start':
+        text = '兩個檔開頭相同，多半是重轉後舊檔還在（轉檔工具不會刪 converted 裡舊的檔）：多半選檔案時間比較晚的那一份（最後一次轉出來的）。'
+    elif set(diff) == {'模式'}:
+        text = (f"只有「模式」欄不同：兩期用同一組 OPTS 時選開始得比較早的那一份（{o['a']}）。後開始的轉檔不知道它開頭之前停過機，會把剛開機的那段"
+                '標成 steady。OPTS 改過的話，選改正後重轉的那一份。')
+    elif kind == 'inside':
+        text = '多半是同一段時間轉了兩次（轉檔工具不會刪 converted 裡舊的檔）：多半選檔案時間比較晚的那一份（最後一次轉出來的）。'
+    elif kind == 'head_tail' and diff and len(diff) * 2 >= n_cols:
+        wide = True
+        text = ('很多欄的數值都不一樣。先確認兩期的 PI 匯出設定相同（取值方式、間隔、轉檔的 --agg）：不同就不能併，請用同一種設定重匯；設定相同、只是'
+                '轉檔位數不同或匯出起點不是整點，選哪一份都可以。')
+    else:
+        text = '兩期匯出時頭尾多拉了一段：看上面寫哪幾欄不同，選改正 OPTS 後重轉的那一份；不確定就用文字工具打開兩個檔的這一段比一比（不要用 Excel 存檔）。'
+    if o['na'] != o['nb']:
+        return text + '兩份這段的列數不一樣：選列數較少的那一份，會連另一份多出來的列一起拿掉。'
+    return text + ('' if wide else '不同的欄如果都沒有選來用，選哪一份都一樣。')
+
+
+def overlap_fixes(pairs, zone, cadence):
+    """備用說明（只用在「3 個以上的檔」擋下時，和選擇下面「兩份都不對時」那一行）；每一處另帶 same＝True／False／None（None＝不知道）。永遠
+    不寫出等於 a 第一筆的 --end（照做會轉出 0 格、或丟掉整段）；不寫「刪哪一邊都一樣」；只重疊一段時不叫人把整個檔移出資料夾。"""
+    first, second, third = [], [], []
+    tails = {}
+    for p in sorted(pairs, key=lambda p: (p['a'], p['b'])):
+        a, b, same = p['a'], p['b'], p.get('same')
+        if p['same_start']:
+            first.append(f'{a} 和 {b} 兩個檔開頭相同，多半是重轉後舊檔還在：留你最後一次轉出來的那一個，把另一個移出資料夾')
+        elif p['inside']:
+            if same is True:
+                second.append(f'{b} 整個落在 {a} 的時間範圍裡：把 {b} 移出資料夾')
+            elif same is False:
+                second.append(f'{b} 整個落在 {a} 的時間範圍裡，但內容不同：先確認哪一份才對——{b} 不對就把 {b} 移出資料夾；{a} 不對就重轉產生 {a} 的匯出檔、'
+                              f'換掉 {a}（舊的 {a} 一定要移走）')
+            else:
+                second.append(f'如果兩個檔這段內容相同（例如同一個檔放了兩份），把 {b} 移出資料夾')
+        else:
+            tails.setdefault(a, []).append(p)
+    for a, group in tails.items():  # 同一個 a 的合成一句、用最早的 start
+        start = min(p['start'] for p in group)
+        text = (f'把較早那一份（{a}）的 PI 匯出檔重轉一次，轉檔工具的 OPTS 加 --end "{_stamp(start, zone)}"（只轉到這個時間之前，不含這一刻）；轉檔工具不會刪 '
+                f'converted 裡舊的檔，重轉前先把那份匯出檔旁邊 converted 裡的 wide_*.csv 移走，或重轉後只複製新的那一個；再把匯入資料夾裡的 {a} 換成新轉出來的'
+                f'那個檔（舊的 {a} 一定要移走）；轉完記得把 OPTS 的 --end 拿掉')
+        for p in group:
+            seconds = cadence or p.get('step')
+            if p.get('same') is False and seconds:
+                resume = p['a_last'] + int(float(seconds) * 1e9)
+                text += f"；若要留 {a} 這一段：改成重轉產生 {p['b']} 的匯出檔，OPTS 加 --start \"{_stamp(resume, zone)}\"（含這一刻），換掉 {p['b']}"
+        third.append(text)
+    sentences = first + second + third
+    more = len(sentences) - FOLDER_LIST_MAX
+    return sentences[:FOLDER_LIST_MAX] + ([f'另有 {more} 句做法'] if more > 0 else [])
+
+
+def overlap_lines(rec, names, zone):
+    """紀錄的 overlaps → 每一處一句白話（保存訊息與「② 查看已保存的資料」的資訊用）；names＝上傳 id → 檔名。沒有 overlaps → []。"""
+    lines = []
+    for o in rec.get('overlaps') or []:
+        keep, drop = names.get(o['keep'], o['keep']), names.get(o['drop'], o['drop'])
+        start, end = (_stamp(pd.Timestamp(o[k]).value, zone) for k in ('start', 'end'))
+        if o['same'] and o['keep'] == o['drop']:
+            lines.append(f"機台 {o['machine']}：{keep} 放了兩份（內容一模一樣），只留一份")
+        elif o['same']:
+            lines.append(f"機台 {o['machine']}：{keep} 與 {drop} 重疊 {start}～{end}（{o['rows']:,} 列），內容相同，只留一份（留 {keep}）")
+        else:
+            lines.append(f"機台 {o['machine']}：{keep} 與 {drop} 重疊 {start}～{end}，內容不同，這段用了你選的 {keep}（拿掉 {drop} 這段的 {o['rows']:,} 列）")
+    return lines
+
+
+def quality_only_case(rec):
+    """這份資料版本為什麼這一版只能用在品質建模（W1b §1.4 第 1 點、Q2 (a)）：'由 6 個檔合併'、'有 105,120 列，超過 100,000 列'
+    或兩者用「、」接（內層不用括號：選項標籤外面還有一層，D2 修正回合解凍）；可以進連續監控 → None。10 萬列算整份資料版本（全部機台）。只剩一個來源的版本（放了兩份，或另一個檔整個被拿掉）也回
+    None：資料就是那一個檔，原檔列號不重複。"""
+    n = len(rec.get('sources') or [])
+    rows = int((rec.get('summary') or {}).get('rows') or 0)
+    cases = ([f'由 {n} 個檔合併'] if n > 1 else []) + ([f'有 {rows:,} 列，超過 {MAX_ROWS:,} 列'] if rows > MAX_ROWS else [])
+    return '、'.join(cases) or None
+
+
+def quality_only(rec):
+    """quality_only_case 有值時回白話的整句（畫面與後端守門共用）；否則 None。連續監控精靈用的是列的位置，10 萬列以內的合併版其實不會取錯，擋它是
+    為了「合併的資料版本這一版只給品質建模」一條規則到處一樣（W1b §1.4 第 13 點）。"""
+    why = quality_only_case(rec)
+    if why is None:
+        return None
+    n = len(rec.get('sources') or [])
+    rows = int((rec.get('summary') or {}).get('rows') or 0)
+    reasons = (['各檔的原檔列號會重複，連續監控對不到是哪一個檔的哪一列'] if n > 1 else []) + (
+        ['產線頁一次要算全部的列，10 萬列約 2～3.6 分鐘，更長的要等之後的計算快取'] if rows > MAX_ROWS else [])
+    return (f"這份資料版本「{rec.get('title') or rec.get('id')}」{why}，這一版只能用在品質建模：資料管理的「建品質模型（用化驗值）」，和歷史分析的「用已存模型"
+            f"驗證其他資料」。連續監控的「建連續監控的第一個基準」「③ 用既有模型檢查」「建立候選並比較」「驗證與使用版本」這一版不收這種資料版本"
+            f"（{'；'.join(reasons)}）；要做連續監控，請用「上傳檔案」匯入單一檔（10 MB、10 萬列以內）。")
 
 
 # ---------- 2026-10 A6（GAP-R1.1.3.1 批 1＋動工前補遺）：標籤空白、模式值看不懂時的事實句 ----------
@@ -1059,22 +1647,27 @@ def lab_suspects(lab_summary):
     return sorted({d['column'] for d in (lab_summary or {}).values() if d.get('suspect')})
 
 
-def lab_warning(lab_summary):
+def lab_warning(lab_summary, files=None):
     """化驗值欄看起來不是一筆一筆的化驗時的白話警示（W1 §5.1 (f)；暫定門檻）。觸發的每個（欄、機台）寫一句事實：PI 平均或
-    保持值那一類共用一段建議，填代碼那一類各自一段；最後一句叫人勾保存按鈕上方的確認框。"""
+    保持值那一類共用一段建議，填代碼那一類各自一段；最後一句叫人勾保存按鈕上方的確認框。
+
+    2026-11 D2（W1b §3.1 (g)）：files＝[(檔名, 那個檔自己的化驗摘要)]（多檔合併時才給）→ 逐檔判、句子寫是哪個檔：合併後的 by_machine 是加總，比例
+    被別的檔稀釋，只能用逐檔的摘要寫事實；兩段建議與最後一句原樣。"""
     held, coded = [], []
-    for item, d in (lab_summary or {}).items():
-        codes = '、'.join(d.get('codes') or {})  # 只列代碼：摘要的筆數是整欄合計，放在逐機台的句子裡會對不上（D1 修正回合）
-        for machine, m in (d.get('by_machine') or {}).items():
-            found, rows = _lab_triggers(m), max(1, int(m['rows']))
-            head = f"{d['column']}（化驗項目 {item}）在機台 {machine}："
-            if found & {'dense', 'same_run'}:
-                run = f"，最長連續 {m['longest_same_run']} 列是同一個值" if 'same_run' in found else ''
-                held.append(f"{head}{m['valid']}／{m['rows']} 列有化驗值（{m['valid'] / rows:.0%}）{run}。")
-            if 'placeholder' in found:
-                coded.append(f"{head}{m['invalid']}／{m['rows']} 列是無效值代碼（代碼 {codes}）。沒有化驗的列請留空白，不要填成代碼："
-                             '照這樣存，總覽圖會畫出一大片「無效值」，也分不出哪幾筆是真的化驗失敗。請把沒化驗的列清空後重新匯出。'
-                             '（暫定門檻：超過一半的列是無效值代碼。）')
+    for name, summary in ([(None, lab_summary)] if files is None else files):
+        where = '' if name is None else f'、檔案 {name}'
+        for item, d in (summary or {}).items():
+            codes = '、'.join(d.get('codes') or {})  # 只列代碼：摘要的筆數是整欄合計，放在逐機台的句子裡會對不上（D1 修正回合）
+            for machine, m in (d.get('by_machine') or {}).items():
+                found, rows = _lab_triggers(m), max(1, int(m['rows']))
+                head = f"{d['column']}（化驗項目 {item}）在機台 {machine}{where}："
+                if found & {'dense', 'same_run'}:
+                    run = f"，最長連續 {m['longest_same_run']} 列是同一個值" if 'same_run' in found else ''
+                    held.append(f"{head}{m['valid']}／{m['rows']} 列有化驗值（{m['valid'] / rows:.0%}）{run}。")
+                if 'placeholder' in found:
+                    coded.append(f"{head}{m['invalid']}／{m['rows']} 列是無效值代碼（代碼 {codes}）。沒有化驗的列請留空白，不要填成代碼："
+                                 '照這樣存，總覽圖會畫出一大片「無效值」，也分不出哪幾筆是真的化驗失敗。請把沒化驗的列清空後重新匯出。'
+                                 '（暫定門檻：超過一半的列是無效值代碼。）')
     parts = []
     if held:
         parts.append(''.join(held) + '一般化驗一天只有幾筆。這通常表示 PI 對化驗點位做了平均或保持上一筆的值，不是一筆一筆的'
@@ -1442,7 +2035,7 @@ def _integers(series, what):
     return series.to_numpy()
 
 
-def _v2_bytes(frame, features, lab):
+def _v2_bytes(frame, features, lab, source_file=None):
     """製程表（normalize_frame 的輸出）＋化驗表（normalize_lab 的輸出）→ schema 2 資料檔的位元組（W1 §4.1「寫法」1～5）。
 
     一個 zip、成員全是 .npy（allow_pickle=False）、**不壓縮**、名稱與順序固定（_v2_names）；每個成員用固定的 ZipInfo
@@ -1450,7 +2043,10 @@ def _v2_bytes(frame, features, lab):
     （不用 zf.open(…, 'w')、force_zip64、np.savez：寫法會隨 Python 版本或時鐘變，W1 §3.3 第 3 項）。製程表的欄恰好是時間、
     原檔列號、四個文字欄加 features（多一欄、少一欄都擋，不默默丟掉）；型別先核對（時間是 UTC、文字欄都是 str）；文字欄
     解回來要和原值相同。不符 → ValueError（程式錯誤，大聲失敗）。單一成員 ≥ V2_MEMBER_MAX 或整個檔 > V2_FILE_MAX →
-    ValueError（白話），不存（留在不用 zip64、測過的路上）。"""
+    ValueError（白話），不存（留在不用 zip64、測過的路上）。
+
+    2026-11 D2（W1b §3.1 (f)）：source_file＝每列來源檔在 sources 的位置（多檔合併時才給）；沒給時照舊全 0（D1 的位元組一個不變）。這裡不知道
+    sources 有多長，上限由寫檔前的 _merge_problem 核。"""
     features = list(features)
     fixed = ('timestamp', 'source_row') + _V2_TEXT
     columns = [str(c) for c in frame.columns]
@@ -1464,8 +2060,16 @@ def _v2_bytes(frame, features, lab):
     status = _integers(lab['status'], '化驗表的狀態碼')
     if not np.isin(status, (0, 1)).all():
         raise ValueError('化驗表的狀態碼只能是 0（valid）或 1（invalid_code），程式錯誤，未保存。')
+    if source_file is None:
+        files = np.zeros(len(frame), dtype='<i4')
+    else:
+        files = np.asarray(source_file)
+        if (files.ndim != 1 or not np.issubdtype(files.dtype, np.integer) or len(files) != len(frame)
+                or (files.size and files.min() < 0)):
+            raise ValueError('製程表的來源檔編號和格式說明不符（程式錯誤），未保存。')
+        files = files.astype('<i4')
     arrays = [('process__timestamp.npy', _ns(frame['timestamp'], '製程表的時間')),
-              ('process__source_file.npy', np.zeros(len(frame), dtype='<i4')),
+              ('process__source_file.npy', files),
               ('process__source_row.npy', _integers(frame['source_row'], '製程表的原檔列號').astype('<i8'))]
     for c in _V2_TEXT:
         unique, codes = _dictionary(frame[c].tolist(), c)
@@ -1754,7 +2358,7 @@ def read_table(content, suffix, *, sheets=None, sheet=None, header_row=1, encodi
                               dtype=object, keep_default_na=False)
     names = [str(n).strip() if n is not None else '' for n in names]
     if not names or any(not n for n in names) or len(set(names)) != len(names):
-        raise ValueError('表頭不可空白或重複，請先修正欄位名称。')
+        raise ValueError('表頭不可空白或重複，請先修正欄位名稱。')
     if (max_rows is not None and len(frame) > max_rows) or len(names) > MAX_COLUMNS or frame.empty:
         limit = f'1–{max_rows:,} 列' if max_rows is not None else '至少 1 列'
         raise ValueError(f'請提供 {limit}且不超過 {MAX_COLUMNS} 欄的資料。')
@@ -1762,10 +2366,116 @@ def read_table(content, suffix, *, sheets=None, sheet=None, header_row=1, encodi
     return frame
 
 
+def _merge_declared(parts, features):
+    """各檔的 declared_invalid → 一份（W1b §4.3）。跨檔界線的連續段算成兩段（只影響保存訊息的「N 處連續」）。"""
+    merged = {}
+    for col in features:
+        hits = [p[col] for p in parts if col in (p or {})]
+        if not hits:
+            continue
+        codes = {}
+        for d in hits:
+            for code, n in d['codes'].items():
+                codes[code] = codes.get(code, 0) + n
+        ranges = [d['out_of_range_values'] for d in hits if d.get('out_of_range_values')]
+        merged[col] = dict(code=sum(d['code'] for d in hits), codes=codes, out_of_range=sum(d['out_of_range'] for d in hits),
+                           blank=sum(d['blank'] for d in hits), nonfinite_text=sum(d['nonfinite_text'] for d in hits),
+                           runs=sum(d['runs'] for d in hits), longest_run=max(d['longest_run'] for d in hits),
+                           first_rows=hits[0]['first_rows'],
+                           out_of_range_values=[min(r[0] for r in ranges), max(r[1] for r in ranges)] if ranges else None,
+                           suspected_real_excursion=sum(d['suspected_real_excursion'] for d in hits))
+    return merged
+
+
+def _merge_lab(parts, lab):
+    """各檔的化驗摘要 → 一份（W1b §4.3）。suspect 是逐檔偵測的聯集，所以加總後的比例自己不一定觸發（W1 §3.6 S-4）：這是刻意的，逐檔偵測才抓得到。
+    first、last 照 normalize_lab 算這兩個鍵的同一個條件，直接對合併後的化驗表算。只有一個檔時就是那個檔的摘要。"""
+    if len(parts) == 1:
+        return parts[0]
+    merged = {}
+    for item in (parts[0] or {}):
+        hits = [p[item] for p in parts]
+        codes, by_machine, suspect = {}, {}, set()
+        for d in hits:
+            suspect |= set(d['suspect'])
+            for code, n in d['codes'].items():
+                codes[code] = codes.get(code, 0) + n
+            for machine, m in d['by_machine'].items():
+                total = by_machine.setdefault(machine, dict(rows=0, valid=0, invalid=0, longest_same_run=0))
+                total['rows'] += m['rows']
+                total['valid'] += m['valid']
+                total['invalid'] += m['invalid']
+                total['longest_same_run'] = max(total['longest_same_run'], m['longest_same_run'])
+        for total in by_machine.values():
+            total['fill_share'] = round(total['valid'] / total['rows'], 4)
+            total['invalid_share'] = round(total['invalid'] / total['rows'], 4)
+        ok = lab.loc[(lab['item'] == item) & (lab['status'] == 0), 'sample_time']
+        merged[item] = dict(column=hits[0]['column'], unit=hits[0]['unit'], samples=sum(d['samples'] for d in hits),
+                            invalid=sum(d['invalid'] for d in hits), codes=codes, blank=sum(d['blank'] for d in hits),
+                            nonfinite_text=sum(d['nonfinite_text'] for d in hits), first=ok.min().isoformat() if len(ok) else None,
+                            last=ok.max().isoformat() if len(ok) else None, time_source=hits[0]['time_source'],
+                            by_machine=by_machine, suspect=sorted(suspect))
+    return merged
+
+
+def _merged_summary(per, frame, spec):
+    """各檔的 normalize_frame 摘要 → 一份（W1b §4.3）。有重疊時被拿掉列的檔的摘要是用剩下的原始列重新正規化得到的，所以加總不會把交集算兩次。只有一個檔
+    時就是那個檔的摘要（和上傳同一份檔逐鍵相同）。"""
+    if len(per) == 1:
+        return dict(per[0]['summary'])
+    parts = [p['summary'] for p in per]
+    cadence = _positive(spec.get('sample_seconds'), '預期取樣間隔')
+    gaps = 0
+    for _machine, group in frame.groupby('machine_id', sort=False):  # 合併後重算（含檔與檔之間）：同 normalize_frame 的式子
+        gaps += int((np.abs(np.diff(_ns(group['timestamp'], '製程表的時間')) / 1e9 - cadence) > 1e-6).sum())
+    features = list(spec.get('features') or [])
+    summary = dict(rows=len(frame), start=frame['timestamp'].min().isoformat(), end=frame['timestamp'].max().isoformat(),
+                   machines=sorted(frame['machine_id'].unique().tolist()), products=sorted(frame['grade_label'].unique().tolist()),
+                   invalid_x={c: sum(p['invalid_x'][c] for p in parts) for c in features}, cadence_breaks=gaps, sample_seconds=cadence,
+                   y_status='not_evaluated', event_context='provided' if spec.get('campaign_column') else 'campaign_not_provided')
+    if any('declared_invalid' in p for p in parts):
+        summary['declared_invalid'] = _merge_declared([p.get('declared_invalid') for p in parts], features)
+    return summary
+
+
+def _merge_problem(frame, sf, lab, n_sources):
+    """寫資料檔前的三道核對（W1b 審查 A 必修 1；成本與列數成正比）：_v2_bytes 不知道 sources 有多長，值超出範圍也寫得進去，之後每一版程式讀它都會報錯、
+    從備份還原也救不回來；(source_file, source_row) 是之後連續監控要用的「哪個檔的第幾列」，存錯了現在的讀法看不出來。符合回 None。"""
+    if len(sf) != len(frame) or (len(sf) and (sf.min() < 0 or sf.max() >= n_sources)):
+        return '製程表的來源檔編號超出範圍'
+    if len(lab) and (lab['source_file'].min() < 0 or lab['source_file'].max() >= n_sources):
+        return '化驗表的來源檔編號超出範圍'
+    key = sf.astype(np.int64) * (1 << 40) + frame['source_row'].to_numpy(dtype=np.int64)  # 原檔列號 < 2**40
+    if np.unique(key).size != key.size:
+        return '同一個來源檔的同一列出現兩次'
+    for machine, group in frame.groupby('machine_id', sort=False):
+        ts = group['timestamp']  # 和 normalize_frame 的 time_index(ordered=True) 同一個條件，向量化
+        if ts.isna().any() or not (np.diff(ts.astype('int64').to_numpy()) > 0).all():
+            return f'機台 {machine} 的時間不是嚴格遞增'
+    return None
+
+
+def _cut_rows(raw, spec, ranges):
+    """被拿掉列的檔＝手動把那幾列從原檔刪掉再讀：ranges＝[(機台, 起, 迄)]；留下的列 source_rows 照舊指回原檔那一列（**不重新編號**）。一定要篩機台：不篩的話
+    另一台機台同時間的列會默默少掉，寫檔前三道核對看不出來（W1b §2.6 V14）。回剪過的表；一列都不剩回 None。"""
+    ns, machine = _row_times(raw, spec)
+    drop = np.zeros(len(raw), dtype=bool)
+    for name, start, end in ranges:
+        drop |= (machine == name) & (ns >= start) & (ns <= end)
+    keep = np.flatnonzero(~drop)
+    if not keep.size:
+        return None
+    rows = np.asarray(raw.attrs.get('source_rows', np.arange(len(raw)) + int(spec.get('header_row', 1)) + 1))
+    out = raw.iloc[keep].reset_index(drop=True)
+    out.attrs['source_rows'] = rows[keep].tolist()
+    return out
+
+
 class DataWorkspace:
     """Small, independently persisted catalog; no legacy registry migration or dual write."""
 
     def __init__(self, root):
+        self.given_dir = os.path.abspath(root)  # 2026-11 D2（W1b §3.1 (n)）：原本給的路徑、沒解開連結，算匯入根目錄用（hi_data 是 junction 時畫面才對得上）
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.db = self.root / 'catalog.sqlite3'
@@ -1857,6 +2567,10 @@ class DataWorkspace:
                 raise ValueError('缺少 Excel 解析套件 openpyxl；請安裝專案 api 依賴，或改用 CSV。') from exc
             workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
             sheets = workbook.sheetnames; workbook.close()
+        return self._upload_record(name, suffix, content, sheets)
+
+    def _upload_record(self, name, suffix, content, sheets):
+        """封存原檔、寫一筆上傳紀錄（以內容去重；upload 與資料夾匯入共用）。name 只有檔名、沒有路徑。"""
         path, digest = self._seal(content, suffix)
         identity = _digest((digest + suffix).encode())
         rec = dict(id=identity, filename=name, suffix=suffix, path=path, sha256=digest, sheets=sheets, created_at=_now())
@@ -1921,6 +2635,268 @@ class DataWorkspace:
             con.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?,?)', (rec['id'], identity, _json(rec)))
             row = con.execute('SELECT body FROM snapshots WHERE identity=?', (identity,)).fetchone()
         return json.loads(row['body'])
+
+    # ---------- 2026-11 D2（W1b §3.1 (j)(l)(m)）----------
+    def _folder_files(self, folder, pattern, expect, environ):
+        """根目錄、資料夾、檔名規則、預覽之後變了沒（檔名集合與大小）→ 現在的檔。"""
+        root = import_root(self.given_dir, environ)
+        files = list_import_files(resolve_import_folder(folder, root), pattern, root)
+        now, want = {f['name']: f for f in files}, {e['name']: e for e in expect}
+        more, less = sorted(set(now) - set(want)), sorted(set(want) - set(now))
+        altered = sorted(n for n in set(now) & set(want) if now[n]['size'] != want[n]['size'])
+        if more or less or altered:
+            raise _changed_problem(more=more, less=less, altered=altered)
+        return files
+
+    @staticmethod
+    def _folder_readers(files, expect, header_row, encoding, delimiter):
+        """(content_of, parsed)：讀位元組並核對 sha256（又不同 → changed）；read_table（整個檔）。"""
+        paths = {f['name']: f['path'] for f in files}
+        want = {e['name']: e['sha256'] for e in expect}
+
+        def content_of(name):
+            try:
+                content = Path(paths[name]).read_bytes()
+            except OSError as exc:
+                raise FolderImportProblem('read', f'{name} 暫時讀不到（可能正被其他程式使用：{exc.strerror or exc}）。') from exc
+            if _digest(content) != want.get(name):
+                raise _changed_problem(altered=[name])
+            return content
+
+        def parsed(content):
+            return read_table(content, FOLDER_SUFFIX, header_row=header_row, encoding=encoding, delimiter=delimiter, max_rows=None)
+        return content_of, parsed
+
+    def create_folder_snapshot(self, folder, pattern, mapping, *, expect, title='', header_row=1, encoding='utf-8-sig',
+                               delimiter=',', range_confirmed=False, range_columns=None, lab_confirmed=False, environ=None,
+                               overlap_choices=None):
+        """2026-11 D2（W1b）：把根目錄底下一個資料夾裡、符合檔名規則的 CSV 依時間合併成一個資料版本（格式照 W1，不改）。expect＝畫面列出檔案時看到的
+        [{'name', 'size', 'sha256'}]（順序不拘）；overlap_choices＝{重疊的 key: 選中那個檔的上傳 id}，只放內容不同、使用者在檔案清單上選了的那幾處。
+
+        執行順序（W1b §3.1 (j)，編號照施工圖）：1→2→3→4→5→8→6→7→9→…→15。重疊（第 8 步）排在逐檔正規化、封存（第 6 步）之前：內容不同又沒選、選的對不上、
+        3 個以上的檔重疊時馬上擋下，什麼都沒封存；被拿掉列的檔只正規化一次（先剪再正規化）。擋下一律 FolderImportProblem（白話）；量測極限與化驗值的確認照
+        create_snapshot 用合併後的摘要；寫檔前三道核對不過＝程式錯誤（ValueError）。只有一個檔時和上傳同一份檔逐位相同（不排序、source_file 全 0、身分
+        的 upload 是字串）；沒有重疊時紀錄與身分都沒有 overlaps。"""
+        # 1～3：根目錄、資料夾、預覽之後變了沒
+        files = self._folder_files(folder, pattern, expect, environ)
+        # 4
+        parse = dict(sheet=None, header_row=int(header_row), encoding=encoding, delimiter=delimiter)
+        spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
+        content_of, parsed = self._folder_readers(files, expect, parse['header_row'], encoding, delimiter)
+        # 5：讀完整個檔之前先擋（不封存任何東西；一次一個檔，位元組不留）
+        rows, largest_read, total_bytes, headers, bad = 0, 0, 0, {}, []
+        for f in files:
+            content = content_of(f['name'])
+            n = folder_rows(content, parse['header_row'])
+            rows += n
+            total_bytes += len(content)
+            try:
+                headers[f['name']] = folder_header(content, header_row=parse['header_row'], encoding=encoding, delimiter=delimiter)
+                largest_read = max(largest_read, folder_read_bytes(n * len(headers[f['name']]), len(content)))
+            except (ValueError, csv.Error) as exc:
+                bad.append((f['name'], exc))
+            del content
+        if bad:
+            raise _read_problem(bad, encoding) from bad[0][1]
+        ref, info = folder_headers(headers)
+        different = [header_advice(n, info[n], len(ref)) for n in sorted(info) if info[n]['state'] == 'different']
+        if different:
+            more = f'；另有 {len(different) - FOLDER_LIST_MAX} 個檔' if len(different) > FOLDER_LIST_MAX else ''
+            raise FolderImportProblem('header', '這幾個檔的欄名和其他檔不同，不能併在一起：' + '；'.join(different[:FOLDER_LIST_MAX]) + more + '。')
+        too_big = folder_size_problem(rows, len(spec.get('features') or []), largest_read, n_files=len(files), total_bytes=total_bytes)
+        if too_big:
+            raise FolderImportProblem('too_big', too_big)
+        # 8：重疊（一個檔不用做；第一輪有檔讀不出來就跳過，第 6 步會對同一個檔丟錯，而且連其他檔的問題一起收齊）
+        resolutions, cuts, gone = self._folder_overlap_step(files, spec, content_of, parsed, overlap_choices)
+        # 6：逐檔（依檔名）。丟的 ValueError 收齊，N 個檔各有問題時不必按 N 次保存；量測極限與化驗值的確認不在這裡擋（第 10、11 步用合併後的摘要）
+        per, errors, unreadable = [], [], False
+        for f in files:
+            name = f['name']
+            content = content_of(name)  # 第 8 步算出來的範圍只對同一份位元組有效：又不同就是 changed
+            if name in gone:  # 一列都不剩：不解析，只讀位元組封存（overlaps.drop 要找得到檔名、storage 要核對它）
+                self._upload_record(name, FOLDER_SUFFIX, content, [])
+                del content
+                continue
+            raw = None
+            try:
+                raw = parsed(content)
+                if name in cuts:  # 先剪再正規化：摘要、代碼筆數、化驗筆數不會算兩次；壞值只在被拿掉的那段時存得下
+                    raw = _cut_rows(raw, spec, cuts[name])
+                if raw is None:  # 好幾段拼起來才蓋住：一樣只封存、不進第 7 步
+                    self._upload_record(name, FOLDER_SUFFIX, content, [])
+                    del content
+                    continue
+                out, summary = normalize_frame(raw, spec, max_rows=None)
+                lab, lab_summary = normalize_lab(raw, spec, out)
+            except (ValueError, csv.Error) as exc:
+                errors.append((name, exc))
+                unreadable = unreadable or raw is None
+                continue
+            up = self._upload_record(name, FOLDER_SUFFIX, content, [])
+            per.append(dict(name=name, upload=up['id'], out=out, summary=summary, lab=lab, lab_summary=lab_summary,
+                            first=int(out['timestamp'].min().value)))
+            del raw, content, out, lab
+        if errors:
+            raise _read_problem(errors, encoding, form_only=not per and not unreadable) from errors[0][1]
+        # 7：來源檔順序＝各檔留下的列最早的時間、再依上傳 id（和資料夾列出的順序、檔名都無關）；一列都沒留下的檔不進 sources
+        per.sort(key=lambda p: (p['first'], p['upload']))
+        # 9：接起來（只累積數值陣列；接好之後馬上放掉逐檔的表）；多於一個檔時依時間穩定排序，source_file 一起排；只有一個檔時不排序
+        frame = pd.concat([p['out'] for p in per], ignore_index=True)
+        sf = np.concatenate([np.full(len(p['out']), i, dtype=np.int32) for i, p in enumerate(per)])
+        labs = [p['lab'].assign(source_file=np.full(len(p['lab']), i, dtype=np.int32)) for i, p in enumerate(per)]
+        lab = labs[0] if len(labs) == 1 else pd.concat([t for t in labs if len(t)] or labs[:1], ignore_index=True)
+        for p in per:
+            del p['out'], p['lab']
+        del labs
+        if len(per) > 1:
+            ns = _ns(frame['timestamp'], '製程表的時間')
+            if (np.diff(ns) < 0).any():  # 不同機台的檔交錯時才會
+                order = np.argsort(ns, kind='mergesort')
+                frame = frame.take(order).reset_index(drop=True)
+                sf = sf[order]
+            lab = lab.sort_values(['item', 'machine_id', 'sample_time', 'source_file', 'source_row'], kind='mergesort', ignore_index=True)
+            if lab.duplicated(['item', 'machine_id', 'sample_time']).any():
+                raise ValueError('化驗表有同一項目、機台、取樣時間的重複（程式錯誤），未保存。')
+        # 10：列數再核一次；量測極限確認（同 create_snapshot，用合併後的摘要）
+        if len(frame) > FOLDER_MAX_ROWS:
+            raise FolderImportProblem('too_big', folder_size_problem(len(frame), len(spec.get('features') or []), largest_read,
+                                                                     n_files=len(files), total_bytes=total_bytes))
+        summary = _merged_summary(per, frame, spec)
+        suspected = suspected_columns(summary)
+        if suspected and range_confirmed is not True:
+            raise RangeConfirmationRequired(excursion_warning(summary, spec) + ' 如果確定填的是儀表量程（不是規格界限），'
+                                            '請勾選「我確認這是儀表量程，不是規格界限」後再保存。本次未保存。', suspected)
+        if suspected and range_columns is not None and sorted(range_columns) != sorted(suspected):
+            raise RangeConfirmationRequired(
+                f"疑似越過量測極限的參數和剛才提醒時不同（剛才：{'、'.join(sorted(range_columns)) or '無'}；這次："
+                f"{'、'.join(sorted(suspected))}），之前的確認不算數。" + excursion_warning(summary, spec)
+                + ' 如果確定填的是儀表量程（不是規格界限），請再勾選「我確認這是儀表量程，不是規格界限」後保存。本次未保存。',
+                suspected)
+        # 11：化驗值確認（逐檔偵測；句子寫是哪個檔）
+        merged_lab = _merge_lab([p['lab_summary'] for p in per], lab)
+        lab_suspected = lab_suspects(merged_lab)
+        if lab_suspected and lab_confirmed is not True:
+            raise LabConfirmationRequired(lab_warning(merged_lab, files=[(p['name'], p['lab_summary']) for p in per] if len(per) > 1 else None),
+                                          lab_suspected)
+        if merged_lab:
+            summary['lab'] = merged_lab
+        # 12：寫檔前核對（前面幾道都過了，這三道只會因為程式錯誤才擋）
+        why = _merge_problem(frame, sf, lab, len(per))
+        if why:
+            raise ValueError(f'合併的結果和資料檔的格式說明不符（程式錯誤：{why}），這次沒有保存。這不是你的檔有問題，不用重轉；請把這段訊息回報給開發端。')
+        # 13～15：封存資料檔、身分、紀錄（先封存、後寫紀錄）
+        data_path, digest = self._seal(_v2_bytes(frame, spec['features'], lab, source_file=sf if len(per) > 1 else None), '.npz')
+        ids = [p['upload'] for p in per]
+        key = dict(upload=ids if len(ids) > 1 else ids[0], mapping=spec, parse=parse, data_digest=digest)
+        if resolutions:
+            key['overlaps'] = resolutions
+        identity = _digest(_json(key).encode())
+        rec = dict(id=uuid4().hex, identity=identity, schema_version=SNAPSHOT_SCHEMA, created_at=_now(),
+                   title=str(title or '匯入資料').strip()[:100], upload_id=ids[0], sources=ids, mapping=spec, parse=parse,
+                   summary=summary, data_path=data_path, data_sha256=digest, header=ref)
+        if suspected:
+            rec['range_confirmation'] = dict(confirmed=True, columns=suspected)
+        if lab_suspected:
+            rec['lab_confirmation'] = dict(confirmed=True, columns=lab_suspected)
+        if resolutions:
+            rec['overlaps'] = resolutions
+        with self._connect() as con:
+            con.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?,?)', (rec['id'], identity, _json(rec)))
+            row = con.execute('SELECT body FROM snapshots WHERE identity=?', (identity,)).fetchone()
+        return json.loads(row['body'])
+
+    @staticmethod
+    def _first_round(files, spec, content_of, parsed):
+        """第一輪：讀一個放一個，只記起訖與列數（不留原始表，8 GB 的電腦才跑得動）→ ([dict(name, up, spans)], [(檔名, 例外)])。"""
+        first, errors = [], []
+        for f in files:
+            content = content_of(f['name'])
+            try:
+                first.append(dict(name=f['name'], up=_digest((_digest(content) + FOLDER_SUFFIX).encode()),
+                                  spans=overlap_spans(parsed(content), spec)))
+            except (ValueError, csv.Error) as exc:
+                errors.append((f['name'], exc))
+            del content
+        return first, errors
+
+    def _folder_overlap_step(self, files, spec, content_of, parsed, choices):
+        """第 8 步（W1b §3.1 (j)）→ (resolutions, {檔名: [(機台, 起, 迄)]}, {一列都不剩的檔名})。resolutions 依 (machine, start, end, keep, drop) 排（機台
+        出現的先後會隨檔名改變，不排的話同一組檔、同一組選擇會變兩個資料版本）。範圍只看機台與時間，不存列位置（檔變了由第 6 步的 sha256 擋）。"""
+        choices = dict(choices or {})
+        changed = FolderImportProblem('overlap_changed', '你選的重疊和現在的檔或設定對不上（可能改了時間欄位、時區、機台欄，或換了檔），這次沒有保存。'
+                                                         '請重新按「比對重疊的內容」再選一次。')
+        if len(files) < 2:
+            if choices:
+                raise changed
+            return [], {}, set()
+        first, errors = self._first_round(files, spec, content_of, parsed)
+        if errors:
+            return [], {}, set()
+        plan = overlap_plan(first, spec, lambda name: parsed(content_of(name)))
+        conflicts = {o['key']: o for o in plan if o['conflict']}
+        for key, up in choices.items():
+            if key not in conflicts or up not in (conflicts[key]['a_up'], conflicts[key]['b_up']):
+                raise changed
+        missing = [o for o in plan if o['conflict'] and o['key'] not in choices]
+        if missing:
+            zone = spec.get('timezone')
+            more = f'；另有 {len(missing) - FOLDER_LIST_MAX} 處' if len(missing) > FOLDER_LIST_MAX else ''
+            facts = '；'.join(overlap_fact(o, zone) for o in missing[:FOLDER_LIST_MAX])
+            raise FolderImportProblem('overlap_choice', f'這幾處重疊的內容不同，還沒選要用哪一份，這次沒有保存：{facts}{more}。請按檔案清單下面的「比對重疊的內容」，'
+                                                        '每一處選一份，再按一次保存。',
+                                      detail=[{k: o[k] for k in ('key', 'a', 'b', 'a_up', 'b_up')} for o in missing])
+        resolutions, cuts = [], {}
+        for o in plan:
+            if not o['same'] and not o['conflict']:  # a 在交集裡一列都沒有：不衝突，兩份都留，這一處不拿掉、不記
+                continue
+            keep_a = o['same'] or choices[o['key']] == o['a_up']
+            keep, drop = ('a', 'b') if keep_a else ('b', 'a')
+            resolutions.append(dict(machine=o['machine'], keep=o[keep + '_up'], drop=o[drop + '_up'], start=_utc_iso(o['start']),
+                                    end=_utc_iso(o['end']), rows=o['nb'] if keep_a else o['na'], same=bool(o['same'])))
+            cuts.setdefault(o[drop], []).append((o['machine'], o['start'], o['end']))
+        # 同一個檔放兩份時，第三個檔和兩份各比一次，算出同一筆（上傳 id 相同，連 rows、same 都相同）：只記一筆（V2 建議修 1；overlaps 在身分裡）
+        unique = {(r['machine'], r['start'], r['end'], r['keep'], r['drop']): r for r in resolutions}
+        resolutions = [unique[key] for key in sorted(unique)]
+        spans = {f['name']: f['spans'] for f in first}
+        gone = {name for name, ranges in cuts.items()  # 每台機台都有一段範圍蓋住才算（只看其中一台的話，另一台整台不見，寫檔前核對照過）
+                if all(any(m == machine and start <= s['first'] and s['last'] <= end for m, start, end in ranges)
+                       for machine, s in spans[name].items())}
+        return resolutions, cuts, gone
+
+    def folder_overlaps(self, folder, pattern, mapping, *, expect, header_row=1, encoding='utf-8-sig', delimiter=',', environ=None):
+        """檔案清單的「比對重疊的內容」：第一輪、第二輪和 create_folder_snapshot 第 8 步完全相同（兩邊的 key 一定相同），不封存、不寫任何東西。回每一處
+        dict(key, machine, kind, a, b, a_up, b_up, start, end, na, nb, same, conflict, diff, fact, help, fix, a_time, b_time)；a_time、b_time＝檔案時間（只進
+        畫面）。沒選時間欄位或時區，或機台欄與固定機台名都沒填 → ValueError（key 含機台：沒填時兩台機台的列會被當同一台比，算出假的重疊）。"""
+        files = self._folder_files(folder, pattern, expect, environ)
+        if (not mapping.get('timestamp') or not mapping.get('timezone')
+                or not (mapping.get('machine_column') or str(mapping.get('machine') or '').strip())):
+            raise ValueError('先選「時間欄位」與「原始時間的時區」，並填「機台欄位」或「整份資料的固定機台」，才能比對重疊。')
+        spec = canonical_mapping({**mapping, 'header_row': int(header_row)})
+        content_of, parsed = self._folder_readers(files, expect, int(header_row), encoding, delimiter)
+        first, errors = self._first_round(files, spec, content_of, parsed)
+        if errors:
+            raise _read_problem(errors, encoding) from errors[0][1]
+        zone = spec.get('timezone')
+        times = {f['name']: datetime.fromtimestamp(f['mtime_ns'] / 1e9).strftime('%Y-%m-%d %H:%M') for f in files}
+        items = []
+        for o in overlap_plan(first, spec, lambda name: parsed(content_of(name))):
+            fix = overlap_fixes([o], zone, spec.get('sample_seconds'))
+            items.append(dict({k: o[k] for k in ('key', 'machine', 'kind', 'a', 'b', 'a_up', 'b_up', 'start', 'end', 'na', 'nb', 'same',
+                                                 'conflict', 'diff')},
+                              fact=overlap_fact(o, zone), help=overlap_help(o) if o['conflict'] else None, fix=fix[0] if fix else '',
+                              a_time=times[o['a']], b_time=times[o['b']]))
+        return items
+
+    def upload_name(self, upload_id):
+        """上傳紀錄的檔名（第一次封存時的檔名：以內容去重，改名再匯入照樣顯示舊名）；讀不到寫「（找不到原檔紀錄）」，不拋錯。"""
+        try:
+            return self._get('uploads', upload_id)['filename']
+        except (ValueError, KeyError):
+            return '（找不到原檔紀錄）'
+
+    def source_names(self, rec):
+        """資料版本每個來源檔的檔名（依 sources 的順序；畫面用）。"""
+        return [self.upload_name(u) for u in rec.get('sources') or []]
 
     def read_snapshot(self, snapshot_id):
         rec = self._get('snapshots', snapshot_id)
@@ -2021,6 +2997,9 @@ class DataWorkspace:
             return [dict(r) for r in con.execute('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 30')]
 
     def evaluate(self, snapshot_id, registry_path, models_dir, model_id, declaration, *, request_id=None):
+        why = quality_only(self._get('snapshots', snapshot_id))  # D2（W1b Q2 (a)）：先讀紀錄就擋，不建工作紀錄、不讀整份資料
+        if why:
+            raise ValueError(why)
         rec, frame = self.read_snapshot(snapshot_id)
         candidates = read_model_catalog(registry_path, models_dir)
         entry = next((r for r in candidates if r['id'] == model_id), None)

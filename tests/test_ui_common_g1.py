@@ -464,7 +464,9 @@ _OWNERS = {"auto_golden": "_auto_golden", "upload": "receive", "parse": "parse_f
            "api_test": "test", "api_pull": "save", "wiz_api_pull": "_wiz_api_pull", "dataset_preview": "_on_dataset",
            "line_evidence": "_line_evidence",  # L3：產線頁告警列「看這個參數的趨勢」（使用者按的短計算，整頁鎖）
            # 13a UI-G4b WHY：檢查報告選一個時段算參數排行是使用者按的新計算，要有自己的鎖、鎖在對的 callback
-           "report_window": "show_window"}
+           "report_window": "show_window",
+           # D2 加了三個計算中的鎖，要鎖在對的 callback 上（T-K1 原本的 WHY）
+           "folder_scan": "scan_folder", "folder_save": "save_folder_snapshot", "folder_compare": "compare_overlaps"}
 
 
 def _busy_owners():
@@ -559,8 +561,11 @@ def test_tk4_long_and_startup_computations_only_lock_their_own_tool():
     只停用自己的工具，頂端仍寫在算什麼、已等幾秒。短計算（建模）照舊整頁鎖。
     A4b（規格 specs/A4b.md §6、§11 D9）：用原模型檢查（data_check）檢查點 1 實測 114～216 秒（2～4 分鐘），照 G1 §1.1
     長計算列與使用者選擇 #3「超過 1 分鐘的計算不鎖整頁（只停用那個工具）」加進 long_ops——期望值跟著已定的規則走，
-    不是放寬；其餘斷言照舊。"""
-    long_ops = ("segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview", "data_check")
+    不是放寬；其餘斷言照舊。
+    D2（W1b）：期望值跟著已定的規則走（使用者選擇 #3）：資料夾的列出檔案到上限約 45～47 秒、合併保存約 2.5 分鐘（W1b §2.6，
+    開發機），現場約慢 2～3 倍；比對重疊每個檔讀一次原始表，57 個檔時十幾秒；只停用匯入那一區。其餘斷言照舊。"""
+    long_ops = ("segview", "api_test", "api_pull", "wiz_api_pull", "dataset_preview", "data_check",
+                "folder_scan", "folder_save", "folder_compare")
     for op in long_ops:
         assert wb.BUSY_LABELS[op][2] is False, op
     assert all(v[2] for op, v in wb.BUSY_LABELS.items() if op not in long_ops)

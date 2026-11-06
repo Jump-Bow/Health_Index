@@ -1139,6 +1139,8 @@ def _workspace_detail(c: _Ctx, view: dict, pt: dict) -> dict:
         _rec, frame = c.ws.read_snapshot(report["snapshot_id"])
         fmap = report["declaration"]["feature_map"]
         rows = frame.set_index("source_row").loc[list(pt["source_rows"])]
+        if len(rows) != len(pt["source_rows"]):  # W1b：多檔合併的資料版本原檔列號會重複（.loc 會把各檔同列號的列都取進來）；對不上就不猜
+            raise ValueError("報告的原檔列號在這份資料版本裡對不到唯一的列")
         cols = list(bundle.x_columns)
         X = rows[[fmap[col] for col in cols]].to_numpy(dtype=float)
         score = WindowScore(start=int(pt["start"]), end=int(pt["end"]), health_index=pt.get("health_index"),

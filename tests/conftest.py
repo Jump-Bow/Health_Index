@@ -14,6 +14,8 @@ import pytest
 _ROOT = tempfile.mkdtemp(prefix="health_index_pytest_")
 os.environ["HEALTH_INDEX_MODELS_DIR"] = os.path.join(_ROOT, "models")   # 強制覆寫，不用 setdefault
 os.environ["HEALTH_INDEX_DATA_DIR"] = os.path.join(_ROOT, "workspace")  # 開發者 shell 指向真實資料也不能被測試寫入
+# W1b：沒設時預設會算到 %TEMP%\pi，跑出測試暫存夾；開發者 shell 設了匯入資料夾也不能被測試讀到（強制覆寫、不建）
+os.environ["HEALTH_INDEX_IMPORT_ROOT"] = os.path.join(_ROOT, "import")
 atexit.register(shutil.rmtree, _ROOT, True)
 
 PYTEST_STORAGE_ROOT = _ROOT

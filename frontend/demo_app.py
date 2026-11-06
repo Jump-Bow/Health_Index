@@ -1024,7 +1024,9 @@ def _built_results(clicks, bundle):
 def _enter_wizard(_new, _cta, _first=None, snapshot_id=None):
     """進精靈：btn-new＝全新製程（可命名/選源）；build-cta＝為既有製程建模/更換（資料源鎖定）；
     dm-build-first（2026-10 P1-7）＝資料管理「建連續監控的第一個基準（只看製程參數）」（AF3 前叫「用這份資料建第一個基準」）：全新製程、第①關預先選好這份資料版本（第 1 個機台，
-    有多個機台時可在下拉選單改選）。"""
+    有多個機台時可在下拉選單改選）。
+    2026-11 D2（W1b §3.8）：合併的或超過 10 萬列的資料版本這一版只能建品質模型，伺服器端也擋（按鈕在瀏覽器停用之前那一下按得到；_wiz_source 的 bound
+    分支不管選項有沒有標 disabled 都會選上）。"""
     t = ctx.triggered_id
     if not ctx.triggered or not ctx.triggered[0].get("value"):
         return no_update, no_update, no_update
@@ -1032,6 +1034,8 @@ def _enter_wizard(_new, _cta, _first=None, snapshot_id=None):
         return {"mode": "new"}, "wizard", 1
     if t == "dm-build-first":
         if not snapshot_id:
+            return no_update, no_update, no_update
+        if _wsd.quality_only_reason(snapshot_id, _DATA_DIR):
             return no_update, no_update, no_update
         return {"mode": "new", "preset": _wsd.dataset_name(snapshot_id, 1)}, "wizard", 1
     if not isinstance(t, dict) or not any(c for c in (_cta or []) if c):
@@ -1188,7 +1192,9 @@ def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
     選的仍在清單裡就不變；否則選第一項（資料管理還沒有資料版本時清空，第①關會說明先去匯入）。
 
     畫面流程定稿 G2 V8：從「新增產線」進來（wiz-proc 觸發、沒有指定資料版本）一律清空，不沿用上一次選的資料；清單照常
-    列出，第①關請人自己選。"""
+    列出，第①關請人自己選。
+
+    2026-11 D2（W1b §3.8）：第一項可能就是標成不能選的資料版本（合併的或超過 10 萬列的，新的排前面），預設選第一個能選的。"""
     if triggered is None:
         try:
             triggered = ctx.triggered_id
@@ -1213,9 +1219,10 @@ def _wiz_source(source, wp=None, current=None, pulled=None, triggered=None):
         return options, bound
     if triggered == "wiz-proc" and wp.get("mode") != "build":  # G2 V8：從「新增產線」進來（沒有指定資料版本）一律清空，
         return options, None  # 不沿用上一次選的資料（會把新產線建到上一條線的資料上）；要人自己選
-    if current in values:
+    enabled = [o["value"] for o in options if not o.get("disabled")]
+    if current in enabled:
         return options, current
-    return options, (values[0] if values else None)
+    return options, (enabled[0] if enabled else None)
 
 
 @app.callback(Output("wiz-api-box", "style"), Output("wiz-api-spec", "options"), Output("wiz-api-hint", "children"),

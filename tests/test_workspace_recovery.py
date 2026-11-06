@@ -3,6 +3,9 @@
 Crash tests kill a separate Python process at storage boundaries; they do not
 simulate a crash with a catchable exception. Backups here are quiesced copies,
 not a claim that copying a live SQLite database is a supported backup method.
+
+期望值擴充（D2）：資料夾匯入在資料檔封存後、寫紀錄之前／當中／之後被殺掉，都不得出現半套資料版本，重試要拿回同一個身分；
+寫到一半磁碟滿或沒權限，也不得留下看得見的東西。原本的 WHY 不變。
 """
 import errno
 import hashlib
@@ -23,7 +26,7 @@ from test_replay_workspace import ready, case, preview, apply
 from test_candidate_workspace import APPROVAL
 
 
-OPERATIONS = ['upload', 'snapshot', 'evaluate', 'candidate', 'binding_first', 'binding_replace']
+OPERATIONS = ['upload', 'snapshot', 'folder_snapshot', 'evaluate', 'candidate', 'binding_first', 'binding_replace']
 SWITCH_APPROVAL = dict(actor='engineer', note='recovery test: offline replay only', confirmed=True)
 
 
@@ -36,6 +39,21 @@ def _payload(ready, operation):
                 switch_approval=SWITCH_APPROVAL)
     if operation == 'snapshot':
         data['snapshot']['mapping']['machine'] = 'M2'
+    if operation == 'folder_snapshot':  # D2：把 ready 那份原檔依列切成 2 個檔（表頭相同），事先封存（之後 uploads 不會多列）
+        rec = report['snapshot']
+        lines = w._bytes(w._get('uploads', rec['upload_id'])).decode('utf-8-sig').splitlines()
+        middle = 1 + (len(lines) - 1) // 2
+        import_root = root / 'import'
+        folder = import_root / 'f'
+        folder.mkdir(parents=True, exist_ok=True)
+        expect = []
+        for name, body in (('wide_1.csv', lines[1:middle]), ('wide_2.csv', lines[middle:])):
+            content = '\n'.join([lines[0], *body, '']).encode('utf-8-sig')
+            (folder / name).write_bytes(content)
+            w._upload_record(name, '.csv', content, [])
+            expect.append(dict(name=name, size=len(content), sha256=hashlib.sha256(content).hexdigest()))
+        data.update(import_root=str(import_root), folder=str(folder), expect=expect, mapping=rec['mapping'],
+                    parse={k: rec['parse'][k] for k in ('header_row', 'encoding', 'delimiter')})
     if operation.startswith('binding'):
         validation = w.validate(validation_inputs, registry_path=root / 'registry.json', models_dir=root)
         plan = preview(w, validation, root)
@@ -53,6 +71,10 @@ def _operation(w, payload, request_id):
     if op == 'snapshot':
         rec = payload['snapshot']
         return w.create_snapshot(rec['upload_id'], rec['mapping'], title='Recovery snapshot', **rec['parse'])
+    if op == 'folder_snapshot':  # 子程序沒有 conftest，根目錄用 environ 傳
+        return w.create_folder_snapshot(payload['folder'], 'wide_*.csv', payload['mapping'], expect=payload['expect'],
+                                        title='Recovery folder snapshot',
+                                        environ={'HEALTH_INDEX_IMPORT_ROOT': payload['import_root']}, **payload['parse'])
     if op == 'evaluate':
         return w.evaluate(payload['inputs']['snapshot_id'], root / 'registry.json', root, 'old',
                           payload['declaration'], request_id=request_id)
@@ -119,7 +141,7 @@ def sealed(content, suffix):
     op = payload['operation']
     if op == 'upload' and suffix == '.csv':
         state['armed'] = True
-    elif op == 'snapshot' and suffix == '.npz':  # D1（W1 §7）：資料版本的資料檔改成 .npz；WHY 不變（不得留下半套資料版本）
+    elif op in ('snapshot', 'folder_snapshot') and suffix == '.npz':  # D1（W1 §7）：資料版本的資料檔改成 .npz；WHY 不變（不得留下半套資料版本）
         state['armed'] = True
     elif suffix == '.json':
         record = json.loads(content)
@@ -247,7 +269,7 @@ def test_process_kill_never_publishes_partial_evidence_and_retry_is_explicit(rea
     if phase != 'after':
         assert _visible(restarted) == visible
         assert restarted.head(root / 'registry.json', 'P') == old_head
-        if operation not in ['upload', 'snapshot']:
+        if operation not in ['upload', 'snapshot', 'folder_snapshot']:
             assert jobs['interrupted-request']['status'] == 'running'
             assert jobs['interrupted-request']['result_id'] is None
             with pytest.raises(ValueError, match='請求'):
@@ -258,7 +280,7 @@ def test_process_kill_never_publishes_partial_evidence_and_retry_is_explicit(rea
         committed = _visible(restarted)
         result = _operation(restarted, payload, 'interrupted-request')
         assert _visible(restarted) == committed
-        if operation not in ['upload', 'snapshot']:
+        if operation not in ['upload', 'snapshot', 'folder_snapshot']:
             assert jobs['interrupted-request']['status'] == 'complete'
             assert jobs['interrupted-request']['result_id'] == result['id']
     if operation.startswith('binding'):
@@ -270,7 +292,7 @@ def test_process_kill_never_publishes_partial_evidence_and_retry_is_explicit(rea
     _integrity(restarted)
 
 
-@pytest.mark.parametrize('operation', ['upload', 'snapshot', 'evaluate', 'candidate', 'binding_replace'])
+@pytest.mark.parametrize('operation', ['upload', 'snapshot', 'folder_snapshot', 'evaluate', 'candidate', 'binding_replace'])
 @pytest.mark.parametrize('failure', [errno.ENOSPC, errno.EACCES], ids=['ENOSPC', 'PermissionError'])
 @pytest.mark.parametrize('boundary', ['write', 'fsync', 'replace'])
 def test_storage_error_has_no_partial_visibility_and_retry_recovers(ready, monkeypatch, operation, failure, boundary):
@@ -334,7 +356,7 @@ def test_storage_error_has_no_partial_visibility_and_retry_recovers(ready, monke
     assert _visible(restarted) == visible
     assert restarted.head(root / 'registry.json', 'P') == old_head
     assert not list((w.root / 'artifacts').glob('*.tmp'))
-    if operation not in ['upload', 'snapshot']:
+    if operation not in ['upload', 'snapshot', 'folder_snapshot']:
         failed = next(j for j in restarted.jobs() if j['id'] == 'storage-failure')
         assert failed['status'] == 'failed' and failed['result_id'] is None
         assert 'deterministic storage fault' in failed['error']

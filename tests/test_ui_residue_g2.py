@@ -189,13 +189,16 @@ def _calls(register, **kw):
 
 def test_tv3_replay_window_detail_axis_follows_data_timezone(tmp_path, monkeypatch):
     """T-V3 WHY：資料管理「④ 查看單一視窗的參數」圖直接畫資料版本的時間欄；P0 收尾只用測試鎖住了 2 張圖，這張改壞了
-    （例如寫死「UTC」）不會有人發現。"""
+    （例如寫死「UTC」）不會有人發現。
+
+    期望值跟著程式改（W1b §3.9）：window_detail 先依驗證紀錄的機台篩資料，再核對原檔列號取到的列數；真的驗證紀錄一定有 machine
+    （replay_workspace.py:504-505），假紀錄補上同一個值。這張圖的時區斷言照舊。"""
     from frontend import replay_workspace as rw
     from health_index.deploy.replay_workspace import ReplayWorkspace
     report = {"snapshot_id": "s", "results": {"reference": {"points": [
         {"source_rows": [0, 1, 2], "persisted_alarm": False, "raw_alarm": False, "health_index": 0.9,
          "timestamp": None, "end_timestamp": None}]}},
-        "declaration": {"feature_map": {"p": "p"}, "model_units": {"p": "kPa"}}}
+        "declaration": {"machine": "M1", "feature_map": {"p": "p"}, "model_units": {"p": "kPa"}}}
     window_detail = _calls(rw.register, data_dir=tmp_path, registry_path=str(tmp_path / "r.json"),
                            models_dir=str(tmp_path))["window_detail"]
     monkeypatch.setattr(ReplayWorkspace, "validation", lambda self, i: report)
@@ -366,15 +369,21 @@ def test_tv9_step2_build_method_text_is_hidden_for_own_data(monkeypatch):
 
 def test_tv10_data_management_range_confirmation_is_reset_when_period_or_setting_changes():
     """T-V10 WHY（devlog 10-10）：資料管理從 API 抓時，提醒「量測極限可能填成了規格界限」後改時段或設定重新試抓，勾選框
-    還看得到、甚至還勾著——沒看到新提醒就沿用舊確認。比照精靈的 _wiz_api_range_reset：時段、設定或重新試抓時一起收起並清勾。"""
+    還看得到、甚至還勾著——沒看到新提醒就沿用舊確認。比照精靈的 _wiz_api_range_reset：時段、設定或重新試抓時一起收起並清勾。
+
+    篩選跟著程式改（D2，W1b §3.5 (d)；W1b §6 沒列到這一條）：資料夾匯入多了第三顆保存按鈕 dm-folder-save，它的 callback 和 save_snapshot 同樣
+    8 個輸出，也要排除，才找得到「重置」那一個 callback；斷言不變。
+
+    擴充（D2 修正回合，V1 建議修 3）：重新讀取或重新列出（dm-parsed 變了）也一起收起並清勾，同一個 WHY：換了資料，舊的確認不算數。"""
     from frontend import api_sources
     resets = [v for k, v in ui.app.callback_map.items()
               if "dm-range-confirm-box.style@" in k and "dm-range-confirm.value@" in k
-              and not any(i["id"] in ("dm-api-save", "dm-save") for i in v["inputs"])]
+              and not any(i["id"] in ("dm-api-save", "dm-save", "dm-folder-save") for i in v["inputs"])]
     assert len(resets) == 1, [k for k in ui.app.callback_map if "dm-range-confirm" in k]
     triggers = {i["id"] for i in resets[0]["inputs"]}
     assert {"dm-api-from", "dm-api-to", "dm-api-test", "dm-api-existing"} <= triggers
     assert {f"dm-api-{k.replace('_', '-')}" for k in api_sources._FIELDS} <= triggers  # 每個連線設定欄
+    assert "dm-parsed" in triggers
     assert resets[0]["callback"].__wrapped__("x") == ({"display": "none"}, [])
 
 

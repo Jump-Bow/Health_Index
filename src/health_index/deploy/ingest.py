@@ -64,9 +64,9 @@ import pandas as pd
 
 from . import policy
 from .assets import AssetStore, RegistryUnreadable
-from .data_workspace import (MAX_BYTES, MAX_ROWS, DataWorkspace, LabelProblem, RangeConfirmationRequired, TextOnlyColumns,
-                             _clock, _label_problem, _zone, canonical_mapping, label_problem_advice, normalize_frame,
-                             read_table, suspected_columns, zone_display)
+from .data_workspace import (FILE_PATTERN_RULE, MAX_BYTES, MAX_ROWS, DataWorkspace, LabelProblem, RangeConfirmationRequired,
+                             TextOnlyColumns, _clock, _label_problem, _zone, canonical_mapping, check_file_pattern,
+                             label_problem_advice, normalize_frame, read_table, suspected_columns, zone_display)
 
 STREAM_DIR = "streams"
 SUPPORTED_SUFFIXES = (".csv", ".xlsx")
@@ -253,11 +253,12 @@ def _check_file_connection(conn: Any) -> dict:
     if not isinstance(conn, dict):
         raise SourceError("config", "檔案資料來源要填資料夾與檔名規則。")
     folder = str(conn.get("folder") or "").strip()
-    pattern = str(conn.get("pattern") or "").strip()
     if not folder:
         raise SourceError("config", "請填資料夾（例如 \\\\plant-share\\exports\\L1）。")
-    if not pattern or any(s in pattern for s in ("/", "\\")) or ".." in pattern:
-        raise SourceError("config", "檔名規則只能是檔名（可用 * 與 ?，例如 L1_*.csv），不能含路徑或「..」。")
+    try:  # D2（W1b §3.2）：規則與那句話搬到 data_workspace 共用，字與條件不變
+        pattern = check_file_pattern(conn.get("pattern"))
+    except ValueError:
+        raise SourceError("config", FILE_PATTERN_RULE) from None
     parse = dict(conn.get("parse") or {})
     encoding = parse.get("encoding") or "utf-8-sig"
     delimiter = parse.get("delimiter") or ","

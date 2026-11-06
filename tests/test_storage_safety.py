@@ -78,7 +78,8 @@ def test_default_models_dir_is_project_data_not_temp():
 
 
 def test_pytest_never_points_ui_at_real_or_legacy_storage():
-    """T2 WHY：隔離失效時，跑測試就會改寫真實資料，而且沒有任何測試會紅。"""
+    """T2 WHY：隔離失效時，跑測試就會改寫真實資料，而且沒有任何測試會紅。
+    期望值擴充（D2）：隔離失效時，跑測試就會讀到真的 PI 匯出資料夾，而且沒有任何測試會紅（原本的 T2 WHY）。"""
     import conftest
     from frontend import demo_app as ui
     from health_index.deploy import storage
@@ -89,6 +90,7 @@ def test_pytest_never_points_ui_at_real_or_legacy_storage():
         for forbidden in [PROJECT / 'data' / 'models', PROJECT / 'data' / 'workspace', *storage.default_legacy_dirs()]:
             assert real != os.path.normcase(os.path.realpath(forbidden))
     assert ui._MODELS_IS_DEFAULT is False
+    assert os.path.normcase(os.path.realpath(os.environ['HEALTH_INDEX_IMPORT_ROOT'])).startswith(root)
 
 
 # ---------------- T3–T7：使用版本身分＝代號＋建立時間 ----------------

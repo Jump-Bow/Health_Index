@@ -18,7 +18,7 @@ from . import policy as _policy
 from . import validity, validity_context
 from .activation import PERFORMANCE_UNVERIFIED, is_unverified
 from .candidate_workspace import CandidateWorkspace, _range, _descriptor, _summary, _calibration, settings_diff
-from .data_workspace import _digest, _json, _now, score_snapshot, read_model_catalog
+from .data_workspace import _digest, _json, _now, quality_only, score_snapshot, read_model_catalog
 from .data_workspace import interrupted_alarms, rows_text  # interrupted_alarms：2026-10 P0-11 移到 data_workspace 共用
 
 # 資料管理「套用」不是監控設定裡的現役模型，也沒有通過上線驗收（第三步 Q2 裁決）：首頁與確認框一律這樣標示
@@ -486,6 +486,13 @@ class ReplayWorkspace(CandidateWorkspace):
     def validate(self, inputs, *, registry_path, models_dir, request_id=None):
         if inputs.get('confirmed') is not True or not str(inputs.get('actor') or '').strip() or not str(inputs.get('note') or '').strip():
             raise ValueError('請核對對應、填寫核對人與依據後確認。')
+        try:  # D2（W1b §3.3）：不建工作紀錄；找不到資料版本時照舊由後面的 read_snapshot 報，訊息與時機不變
+            snap = self._get('snapshots', inputs.get('snapshot_id'))
+        except ValueError:
+            snap = None
+        why = quality_only(snap) if snap else None
+        if why:
+            raise ValueError(why)
         request_id = request_id or uuid4().hex
         prior = self._begin(dict(operation='replay_validation', inputs=inputs, namespace=self._namespace(registry_path)), request_id, 'validation')
         if prior: return prior

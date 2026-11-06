@@ -478,7 +478,11 @@ def register(app, *, data_dir, registry_path, models_dir):
         try:
             r = store.validation(identity); role, number = value.split(':'); point = r['results'][role]['points'][int(number)]
             _, frame = store.read_snapshot(r['snapshot_id'])
+            # W1b §3.9：先篩報告的機台，不同機台的檔原檔列號相同時照樣畫得出來；同一台機台的多檔合併版原檔列號會重複，對不上就明講、不猜
+            frame = frame[frame.machine_id == r['declaration']['machine']]
             block = frame[frame.source_row.isin(point['source_rows'])]
+            if len(block) != len(point['source_rows']):
+                raise ValueError('這個視窗的原檔列號在這份資料版本裡對不到唯一的列（可能是由多個檔合併的資料版本），無法畫出；請看上方的報告。')
             fig = go.Figure()
             for c, source in r['declaration']['feature_map'].items():
                 fig.add_trace(go.Scatter(x=block.timestamp, y=block[source], name=f"{c} ({r['declaration']['model_units'][c]})"))

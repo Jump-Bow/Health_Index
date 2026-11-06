@@ -403,16 +403,33 @@ def _free_port():
     return port
 
 
-def test_backup_restore_to_another_folder_keeps_process_and_lab_tables(tmp_path, monkeypatch):
+@pytest.mark.parametrize('files', [1, 3])
+def test_backup_restore_to_another_folder_keeps_process_and_lab_tables(tmp_path, monkeypatch, files):
     """T-W1-10 WHY：搬家或從備份還原之後化驗表悄悄讀不到，或被改過的資料檔沒被發現，品質模型就建在錯的資料上（設計 :509、
     審查 B S19）。與既有 test_backup_then_restore_is_not_mistaken_for_missing_data 的差別：那條只驗登錄與使用版本，沒有驗資料
     版本內容；這條是 D2 T-O7 的單檔版本（W1 §3.6），D2 擴充它、不另寫平行的。改壞後讀取拋錯已由
-    test_data_workspace.py::test_corruption_does_not_become_an_empty_catalog_or_valid_snapshot 涵蓋，不重寫。"""
+    test_data_workspace.py::test_corruption_does_not_become_an_empty_catalog_or_valid_snapshot 涵蓋，不重寫。
+
+    期望值擴充（D2，W1b §4.5；設計 T-O7，W1 §3.6 說擴充這一條、不另寫平行的）：多檔合併的資料版本，搬家或從備份還原之後，資料檔、
+    化驗表與每個原檔都要讀得到、摘要相符；原檔壞了 storage 要點名，否則之後要追溯或重新合併時才發現少一份。"""
     from health_index.deploy import storage
     models, root = tmp_path / 'models', tmp_path / 'ws'
     models.mkdir()
     w = dw.DataWorkspace(root)
-    rec = _save(w, _frame(80, Y1={4: '98.5', 44: '-9999', 70: '97.125'}), spec(lab={'Y1': _decl(item='純度')}))
+    frame = _frame(80, Y1={4: '98.5', 44: '-9999', 70: '97.125'})
+    mapping = spec(lab={'Y1': _decl(item='純度')})
+    if files == 1:
+        rec = _save(w, frame, mapping)
+    else:  # 匯入根目錄在 tmp_path 底下、資料工作區之外（根目錄裡的檔只是來源，不在備份裡）
+        folder = tmp_path / 'import' / 'L1'
+        folder.mkdir(parents=True)
+        monkeypatch.setenv('HEALTH_INDEX_IMPORT_ROOT', str(tmp_path / 'import'))
+        expect = []
+        for name, part in (('a.csv', frame.iloc[:30]), ('b.csv', frame.iloc[30:60]), ('c.csv', frame.iloc[60:])):
+            content = part.to_csv(index=False).encode('utf-8-sig')
+            (folder / name).write_bytes(content)
+            expect.append(dict(name=name, size=len(content), sha256=hashlib.sha256(content).hexdigest()))
+        rec = w.create_folder_snapshot(str(folder), '*.csv', mapping, expect=expect)
     _, process = w.read_snapshot(rec['id'])
     lab = dw.read_lab(rec, _data(w, rec))
     ctx = storage.StorageContext(models_dir=str(models), data_dir=str(root), registry_path=str(models / 'registry.json'),
@@ -438,6 +455,20 @@ def test_backup_restore_to_another_folder_keeps_process_and_lab_tables(tmp_path,
     wsd.clear_cache()
     name = wsd.dataset_name(rec['id'], 1)
     assert wsd.check(moved, name) is None and len(wsd.build(name)[0].frame) == len(process)
+    if files == 3:  # _verify_dirs 不核對 sources 裡每個 id 都有紀錄，這裡補上；原檔壞了要點名那個原檔
+        assert len(rec['sources']) == 3
+        for up in rec['sources']:
+            original, stored = w._get('uploads', up), again._get('uploads', up)
+            assert stored == original and again._bytes(stored) == w._bytes(original)
+        assert dw.read_lab(rec2, _data(again, rec2))['source_file'].tolist() == [0, 1, 2]
+        second = again._get('uploads', rec['sources'][1])
+        raw = moved / second['path']
+        damaged = bytearray(raw.read_bytes())
+        damaged[-1] ^= 0x01
+        raw.write_bytes(bytes(damaged))
+        lines = verify()
+        assert any('摘要不符' in x and second['path'] in x for x in lines), lines
+        raw.write_bytes(bytes(damaged[:-1]) + bytes([damaged[-1] ^ 0x01]))  # 改回去，下面照舊核資料檔
     target = moved / rec['data_path']
     broken = bytearray(target.read_bytes())
     broken[-1] ^= 0x01

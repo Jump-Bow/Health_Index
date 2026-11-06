@@ -91,13 +91,29 @@ UNIQUE_OUTPUT = {'next_step': 'dm-check-next.children', 'columns': 'dm-prefill-n
 D1_WIRING = {
     'lab_settings': dict(outputs=['dm-lab.data'], inputs=['dm-y-col.value'],
                          state=['dm-lab.data', 'dm-parsed.data', 'dm-prefill.data'], prevent=False),
-    'reset_lab_confirmation': dict(outputs=['dm-lab-confirm.value'], inputs=['dm-lab.data', 'dm-y-col.value'], state=[],
+    'reset_lab_confirmation': dict(outputs=['dm-lab-confirm.value'], inputs=['dm-lab.data', 'dm-y-col.value', 'dm-parsed.data'], state=[],
                                    prevent=True),
     'prefill_value_kind': dict(outputs=['dm-value-kind.value', 'dm-time-stamp-at.value'], inputs=['dm-prefill.data'],
                                state=[], prevent=True),
     'time_stamp_options': dict(outputs=['dm-time-stamp-at.options', 'dm-time-stamp-note.children'],
                                inputs=['dm-value-kind.value'], state=[], prevent=False),
     'reset_value_kind_confirmation': dict(outputs=['dm-value-kind-confirm.value'], inputs=None, state=[], prevent=True),
+}
+# D2（W1b §3.5 (d)）：資料夾匯入的 callback（save_folder_snapshot 另外比，它的 State 有 pattern）
+D2_WIRING = {
+    'scan_folder': dict(outputs=['dm-parsed.data', 'dm-preview.children', 'dm-parse-message.children', 'dm-folder-choices.children'],
+                        inputs=['dm-folder-scan.n_clicks'],
+                        state=['dm-folder-path.value', 'dm-folder-pattern.value', 'dm-folder-header.value',
+                               'dm-folder-encoding.value', 'dm-folder-delimiter.value']),
+    'folder_files': dict(outputs=['dm-folder-files.children'],
+                         inputs=['dm-parsed.data', 'dm-time.value', 'dm-timezone.value', 'dm-cadence.value', 'dm-machine-col.value'],
+                         state=[]),
+    'compare_overlaps': dict(outputs=['dm-folder-choices.children'], inputs=['dm-folder-compare.n_clicks'],
+                             state=['dm-parsed.data', 'dm-time.value', 'dm-timezone.value', 'dm-machine-col.value',
+                                    'dm-machine-fixed.value']),
+    'folder_root': dict(outputs=['dm-folder-root.children', 'dm-folder-root.style'],
+                        inputs=['dm-source-kind.value', 'dm-folder-scan.n_clicks'], state=[]),
+    'reset_range_confirmation': dict(outputs=['dm-range-confirm.value'], inputs=['dm-units.data', 'dm-parsed.data'], state=[]),
 }
 
 
@@ -594,7 +610,14 @@ def test_tw4e_callback_wiring_matches_the_spec():
     按了沒反應）、漏設 prevent_initial_call、驗證區又接回 dm-last-report，其他測試全部仍會綠。
 
     期望值改變（D1）：保存多帶化驗值設定與取值方式，新 State 與輸出接在最後（既有測試用位置參數直接呼叫，不能插在中間）；
-    新的 5 個 callback 的接線也在這裡鎖，直接呼叫函式的測試看不到接線。"""
+    新的 5 個 callback 的接線也在這裡鎖，直接呼叫函式的測試看不到接線。
+
+    期望值擴充（D2）：直接呼叫函式的測試看不到 Dash 宣告的 State 順序。save_folder_snapshot 有 31 個參數（2.1 版多兩個重疊選擇），
+    順序錯一格值就傳給別的參數，不會報錯——例如兩個確認框對調，勾了「儀表量程」就讓化驗值確認放行，lab_confirmation 照樣存進資料
+    版本（W1b 審查 A 必修 2）。D1 新增 callback 時也是擴充這一條。
+
+    期望值改變（D2 修正回合，V1 建議修 3）：化驗值、量測極限的確認也接在 dm-parsed 上，重新讀取或重新列出就不算數（比照既有的
+    reset_value_kind_confirmation）：換資料夾後帶著舊勾選，新資料從沒被提醒就存下確認紀錄。"""
     found = {}
     for name, unique in UNIQUE_OUTPUT.items():
         hits = [c for c in ui.app._callback_list if unique in _output_parts(c)
@@ -643,3 +666,28 @@ def test_tw4e_callback_wiring_matches_the_spec():
             assert [f"{i['id']}.{i['property']}" for i in c['inputs']] == want['inputs'], name
         assert [f"{i['id']}.{i['property']}" for i in c['state']] == want['state'], name
         assert c['prevent_initial_call'] is want['prevent'], name
+    # D2（W1b）：資料夾匯入的 5 個 callback，依名稱找（各恰好一個）
+    for name in (*D2_WIRING, 'save_folder_snapshot'):
+        hits = [c for c in ui.app._callback_list
+                if ((ui.app.callback_map.get(c['output']) or {}).get('callback') or SimpleNamespace(__name__=''))
+                .__name__ == name]
+        assert len(hits) == 1, name
+        found[name] = hits[0]
+    for name, want in D2_WIRING.items():
+        c = found[name]
+        assert _output_parts(c) == want['outputs'], name
+        assert [f"{i['id']}.{i['property']}" for i in c['inputs']] == want['inputs'], name
+        assert [f"{i['id']}.{i['property']}" for i in c['state']] == want['state'], name
+        assert c['prevent_initial_call'] is True, name
+    folder_save = found['save_folder_snapshot']
+    assert _output_parts(folder_save) == _output_parts(found['save_snapshot'])
+    assert [f"{i['id']}.{i['property']}" for i in folder_save['inputs']] == ['dm-folder-save.n_clicks']
+    assert folder_save['prevent_initial_call'] is True and '@' in folder_save['output']
+    folder_states = [f"{i['id']}.{i['property']}" for i in folder_save['state']]
+    assert folder_states[:6] == ['dm-parsed.data', 'dm-folder-path.value', 'dm-folder-pattern.value', 'dm-folder-header.value',
+                                 'dm-folder-encoding.value', 'dm-folder-delimiter.value']
+    assert len(folder_states) == 30 and folder_states[6:28] == states[6:]  # 兩者都從 dm-title.value 起
+    assert states[6] == 'dm-title.value'
+    assert [json.loads(i['id']) for i in folder_save['state'][28:]] == [{'type': 'dm-overlap', 'key': ['ALL']}] * 2
+    assert [i['property'] for i in folder_save['state'][28:]] == ['value', 'id']
+    assert '@' in found['scan_folder']['output'] and '@' in found['compare_overlaps']['output']
