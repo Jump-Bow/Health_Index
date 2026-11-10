@@ -288,7 +288,8 @@ def model_view(report: dict) -> html.Div:
                                  item=need["item"], unit=need["unit"] or NO_UNIT, tz=zone_display(recipe.batch_rule.timezone),
                                  n=len(need["params"]))),
         html.P(CHANGES_SAVED.format(k=_dash(validation.get("n_changes")), k0=_dash(validation.get("n_changes_at_validation")),
-                                    d=_dash(validation.get("n_settings"))), className="pg-help")]
+                                    d=_dash(validation.get("n_settings"))), className="pg-help"),
+        *bw.method_view(recipe_d)]  # 九關更新 §3.4（檢視 A5、C9）：白話「這個模型的做法」；較早的模型缺鍵時不出現
     if alg == "batch-avm-v1":
         out.append(wb.notice("較早的計算方法", OLD_ALG_NOTE, "warning"))
     out.append(html.Details([html.Summary("工程細節"), html.P(bw.ALGORITHM_LINE.format(text=bw.algorithm_text(alg)))],

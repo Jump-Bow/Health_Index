@@ -32,6 +32,24 @@ def _find(node, wanted):
     return None
 
 
+def _nodes(node):
+    yield node
+    children = getattr(node, 'children', None)
+    for child in children if isinstance(children, (list, tuple)) else [children]:
+        if child is not None and not isinstance(child, str):
+            yield from _nodes(child)
+
+
+def _shown(node):
+    """畫面上直接看得到的字（摺起來的 Details 不算）。"""
+    if isinstance(node, str):
+        return node
+    if type(node).__name__ == 'Details':
+        return ''
+    children = getattr(node, 'children', None)
+    return ' '.join(_shown(c) for c in (children if isinstance(children, (list, tuple)) else [children]) if c is not None)
+
+
 def test_timezone_dropdown_is_curated_and_searchable():
     """WHY：選單裡不能有選了一定報錯、或意思相反的名稱；搜尋台北、UTC+8 要找得到；固定時差選項用直覺的 UTC+08:00 寫法。"""
     zone = _find(view.layout(), 'dm-timezone')
@@ -140,17 +158,25 @@ def test_save_message_lists_per_column_hits_runs_and_new_version(tmp_path):
     第一次保存時沒有『沒宣告的版本』，不提（TF-2 (e)，取代 P0-11 審查 F-S8）。"""
     w = DataWorkspace(tmp_path); calls = _calls(tmp_path)
     u = w.upload('fx3.csv', fx3_frame().to_csv(index=False).encode())
-    message = str(_save(calls, _parsed(u['id']), u['id'], _rows())[0])
+    message_view = _save(calls, _parsed(u['id']), u['id'], _rows())[0]
+    message = str(message_view)
     assert '資料版本已保存' in message
     assert 'PRES 5 筆' in message and '-9999 5 筆' in message and '1 處連續' in message and '最長 5 列' in message
     assert 'TEMP 1 筆' in message and '99999 1 筆' in message
     assert '整個評分時段' in message and '無法判讀' in message
     clean = fx3_frame(); clean.loc[230:234, 'PRES'] = 3.0; clean.loc[262, 'TEMP'] = 50.0
     u2 = w.upload('clean.csv', clean.to_csv(index=False).encode())
-    zero = str(_save(calls, _parsed(u2['id']), u2['id'], _rows())[0])
+    zero_view = _save(calls, _parsed(u2['id']), u2['id'], _rows())[0]
+    zero = str(zero_view)
     # TF-2 (e)：第一次保存時並沒有「沒宣告的版本」，不再說「新的資料版本（和沒宣告的版本不同）」
     assert '新的資料版本' not in zero and '沒宣告的版本' not in zero
     assert '沒有符合' in zero and '沒有任何一筆被標為無效' in zero and '-9999' in zero
+    # 九關更新 §3.4（檢視 D1）WHY：沒有命中時那一長串「已記錄你宣告的代碼…」逐個參數列（60 個參數時約 722 像素高、佔滿一個畫面），
+    # 把上面的「下一步」與下面的按鈕推出畫面；收進「展開看每個參數的代碼」，主畫面只留一句。有命中的那一支照舊攤開（上面的 message）。
+    details = [d for d in _nodes(zero_view) if type(d).__name__ == 'Details']
+    assert len(details) == 1 and str(details[0].children[0].children) == '展開看每個參數的代碼', details
+    assert '-9999' in str(details[0]) and '-9999' not in _shown(zero_view) and '沒有任何一筆被標為無效' in _shown(zero_view)
+    assert not [d for d in _nodes(message_view) if type(d).__name__ == 'Details']
 
 
 def test_suspected_excursion_needs_checkbox_before_save(tmp_path):

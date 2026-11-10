@@ -11,6 +11,7 @@ callback 照 tests/test_batch_onboarding.py 的寫法從 demo_app 取本體直�
 """
 import importlib
 import json
+import os
 import re
 from types import SimpleNamespace
 
@@ -171,8 +172,10 @@ def test_step1_lists_versions_with_lab_values_and_explains_which_clock_routine_t
     assert [o['value'] for o in machines] == ['A', 'B'] and [o['value'] for o in items] == ['Y']
     assert '示範資料每 20 分鐘一筆化驗，已依此帶入；自家資料預設 24 小時。' in _text(note)
     assert '示範資料不分時區' in _text(note)
+    assert bw.NO_VERSION_NOTE not in _text(note)  # 有可選的資料版本時，選示範資料照舊只寫示範的兩句（修正回合 1，V3-S3）
     unset = callback('_bw_source_choices')(None)
     assert unset[:4] == ([], None, [], None) and '請先選資料來源' in _text(unset[4])  # 還沒選：不出錯、不說「找不到」
+    assert '還沒有可以用的資料版本' not in _text(unset[4])  # 有可選的資料版本時照舊（九關更新 §3.4）
     from health_index.deploy import demo as demo_mod
     sources = callback('_bw_sources')
     # 第三輪（程式複驗者 S1）：有示範資料時，示範選項照舊能選（只有這台電腦沒有示範資料時才停用）
@@ -193,6 +196,25 @@ def test_step1_lists_versions_with_lab_values_and_explains_which_clock_routine_t
     monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(ws['root'] / 'empty'))
     wsd.clear_cache()
     assert sources('batchwiz', 'tep_tp')[1] is None  # 沒有示範資料、也沒有可選的資料版本：不預選
+    # 九關更新 §3.4（檢視 B8）WHY：第一次用、還沒在資料管理存好資料版本的人，第①關的下拉是空的（或全灰），畫面只寫「請先選資料來源。」
+    # ——選不了也不知道去哪裡補；要說去資料管理匯入、選化驗值欄位並保存
+    empty_note = _text(callback('_bw_source_choices')(None)[4])
+    assert '還沒有可以用的資料版本：請先到左側「資料管理」匯入資料、選化驗值欄位並保存。' in empty_note, empty_note
+    assert '請先選資料來源' not in empty_note
+    # 修正回合 1（V3-S3）WHY：這台電腦有示範資料時，全新的工作區進精靈，資料來源預設就選了示範資料，第①關只寫示範資料的兩句，
+    # 上面那句要把下拉清空才看得到——從歷史分析「逐步設定批次品質模型」進來的新使用者正好是這樣，不知道自家資料要先去資料管理
+    monkeypatch.setattr(demo_mod, 'demo_data_ready', lambda: True)
+    demo_note = _text(callback('_bw_source_choices')('tep_tp')[4])
+    assert '示範資料不分時區' in demo_note and '目前選的是示範資料。' + bw.NO_VERSION_NOTE in demo_note, demo_note
+    # 修正回合 2（R1-S2 (2)）WHY：只匯入、還沒選化驗值欄位的新使用者正好最需要那句——資料管理裡有資料版本、但沒有一份能選（灰的），
+    # 不能算成「有可以用的資料版本」
+    only_plain = ws['root'] / 'only_plain'
+    fx.own_snapshot(only_plain, fx.process_grid(days=8, start='2025-01-01'), lab={}, title='只有沒化驗的')
+    monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(only_plain))
+    wsd.clear_cache()
+    mine = [o for o in bw.source_options() if str(o['value']).startswith('ws:')]
+    assert len(mine) == 1 and mine[0]['disabled'] is True, mine  # 前提：有一份資料版本、但不能選
+    assert '目前選的是示範資料。' + bw.NO_VERSION_NOTE in _text(callback('_bw_source_choices')('tep_tp')[4])
 
 
 def test_step1_labels_are_required_and_the_data_sets_the_step2_defaults(ws, monkeypatch):
@@ -208,6 +230,8 @@ def test_step1_labels_are_required_and_the_data_sets_the_step2_defaults(ws, monk
     assert '小時' in _text(out[12]) and '暫定' in _text(out[12])
     assert '例行時刻用 Asia/Taipei 算' in _text(out[12]) and '示範資料不分時區' not in _text(out[12])
     assert '當地時間' in msg and '相鄰兩筆化驗相隔時間的常見值' in msg
+    # 九關更新 §3.4（檢視 B8、D1）WHY：使用者問「資料讀進去時有沒有一張可以框選的圖」——那張圖在第②關，載入成功那句沒叫人按下一步
+    assert msg.endswith('。請按「下一步」到第②關看整段資料、框選要用的期間。'), msg
     demo = callback('_bw_load')(1, 'tep_tp', 'M0', 'Y')
     assert demo[0]['unit'] == '分鐘' and demo[6:12] == (20.0, 'fixed', 20.0, 0.0, 3.333, 90.0)
     assert '示範資料不分時區' in _text(demo[12]) and '當地時間' not in demo[1]  # 示範資料不分時區，不寫當地時間
@@ -234,6 +258,70 @@ def test_step1_labels_are_required_and_the_data_sets_the_step2_defaults(ws, monk
     assert bw.labels_ok('L1', 'A', 'P-1') and not bw.labels_ok('L1', ' ', 'P-1')
     # AF4（AF3 留給 AF4）：換了資料來源、機台或化驗項目就要重新載入；舊的「已載入：…」要一起清掉，畫面不能還寫著已載入上一份
     assert _stage_values('bw-q1') == {'bw-q1': None, 'bw-msg1': ''}
+
+
+def test_header_maps_the_nine_steps_to_the_analyst_flow_and_entry_texts_point_the_right_way():
+    """九關更新 §3.4 WHY（使用者 2026-11-10 第一則問分析師那兩句「網頁上是否可以看到」；檢視 F9、C8、A10、C11、D11、F10）：每關的
+    說明只在走到那一關才出現，第一次用的人看不到統計特徵（第⑤關）與 PCA、逐步迴歸、專家（第⑦關）在哪裡——頁首要有一張九關對照分析師
+    9 步的表（收合，不把每一關往下推），表的關名要和步驟列同一組字；第⑦關、第⑨關開頭各一行對到分析師第 5、9 步（第⑨關「X 有沒有偏」
+    在一張標題講預測的卡片裡，卡片標題不改）。另三處指錯路：頁首「改用簡易批次訓練」和歷史分析那張卡把人帶去只有示範資料的頁、小字
+    還叫人「先用簡易設定」；每按一次「下一步」頂端都閃「正在保存批次分析…」，人會以為按錯或已經存了。新字不套括號、不寫「試用」。
+    既有測試沒有覆蓋頁首與這幾句。"""
+    from dash import html
+    from frontend import demo_app as ui, workbench as wb
+    page = bw.layout()
+    nodes = list(_walk(page))
+    [overview] = [d for d in nodes if isinstance(d, html.Details) and isinstance(d.children, (list, tuple))
+                  and _text(d.children[0]) == '第一次用？先看九關各做什麼']
+    assert overview.open is False                                                       # 預設收合
+    assert '九關各做什麼（對照資料分析師的 9 步做法）' in _text(overview)
+    rows = [[_text(td) for td in tr.children] for tr in _walk(overview) if isinstance(tr, html.Tr)
+            and all(isinstance(td, html.Td) for td in tr.children)]
+    assert [r[0] for r in rows] == list(bw._STEP_TITLES)                                # 關名＝步驟列
+    steps = {r[0][0]: r for r in rows}
+    assert '統計' in steps['⑤'][1] and all(w in steps['⑦'][1] for w in ('PCA', '逐步迴歸', '專家')), steps
+    for mark, analyst in (('①', '第 2 步'), ('②', '第 1、2、3 步'), ('④', '第 1 步'), ('⑤', '第 4 步'), ('⑥', '第 3 步'),
+                          ('⑦', '第 5、6 步'), ('⑧', '第 7～9 步')):
+        assert steps[mark][2].startswith(analyst), (mark, steps[mark][2])
+    assert '用已存模型驗證其他資料' in steps['⑧'][2]                                     # 第 7～9 步的另一條路：驗證頁
+    quick = next(n for n in nodes if getattr(n, 'id', None) == 'bw-quick')
+    assert _text(quick) == '簡易批次訓練（只有示範資料）'
+    by_id = {n.id: n for n in nodes if isinstance(getattr(n, 'id', None), str)}
+    p7 = _strings(by_id['bwp7'])
+    assert p7[1].startswith('這一關就是資料分析師做法的第 5 步：系統用 PCA 或逐步迴歸自動挑指標') and '專家調整' in p7[1], p7[:3]
+    assert '指標＝第⑤關算的每批特徵' in p7[1]
+    p9 = [n for n in _walk(by_id['bwp9'])]
+    line9 = next(i for i, n in enumerate(p9) if isinstance(getattr(n, 'children', None), str) and '對照資料分析師做法第 9 步' in n.children)
+    assert line9 < next(i for i, n in enumerate(p9) if getattr(n, 'id', None) == 'bw-score-summary')  # 在三張卡上方
+    assert '製程指標（X）有沒有偏移看第三張卡' in _text(p9[line9]) and bw.CARD_TITLES[2] == '預測能不能信'  # 卡片標題不改
+    busy = wb.BUSY_LABELS['save_batch'][0]
+    # 期望值改變（修正回合 1，V3-S4）：簡易設定頁按「保存分析並完成」也是這個動作，而那一下是真的在保存；簡易設定沒有第⑨關，寫
+    # 「第⑨關按『保存模型』時才會保存」讀起來像沒存。換關不能讀成「正在保存」的意圖不變
+    assert '第⑨關' not in busy and '保存' in busy and not busy.startswith('保存'), busy
+    card = _text(ui._analysis_view())
+    assert ('用自家資料建模：請到「資料管理」選資料版本後按「建品質模型（用化驗值）」，或按下一頁的「逐步設定批次品質模型」；'
+            '簡易設定只有示範資料。') in card and '先用簡易設定' not in card
+    new = [*_strings(overview), p7[1], _text(p9[line9]), _text(quick), busy]
+    assert all(_paren_depth(s) <= 1 for s in new) and not [s for s in new if '試用' in s], new
+
+
+def test_quality_quickstart_page_is_served_from_the_repo_or_says_it_is_not_in_this_version(monkeypatch, tmp_path):
+    """修正回合 1（第 16 點）WHY：圖文手順（docs/guides/quality_quickstart.html，之後才寫）要從畫面連得到，比照既有的「操作手順」
+    （/operator-manual）由程式自己送出——現場網路不連外，不能靠別的伺服器。這一版還沒有那個檔時，點進去要看到一句白話與 404，不能是
+    一頁看不懂的錯誤（或 500）。既有測試沒有覆蓋（新路徑）。檔案在 repo 裡的位置不在這裡建，用暫存檔代替。"""
+    from frontend import demo_app as ui
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(ui.__file__)))
+    assert os.path.normcase(ui.QUICKSTART_PATH) == os.path.normcase(os.path.join(repo, 'docs', 'guides', 'quality_quickstart.html'))
+    client = ui.app.server.test_client()
+    page = tmp_path / 'quality_quickstart.html'
+    page.write_text('<!doctype html><title>手順</title><p>九關怎麼走</p>', encoding='utf-8')
+    monkeypatch.setattr(ui, 'QUICKSTART_PATH', str(page))  # 路徑在每次請求時才讀
+    got = client.get('/guides/quality_quickstart.html')
+    assert got.status_code == 200 and '九關怎麼走' in got.get_data(as_text=True) and 'text/html' in got.content_type
+    got.close()
+    monkeypatch.setattr(ui, 'QUICKSTART_PATH', str(tmp_path / 'missing.html'))
+    gone = client.get('/guides/quality_quickstart.html')
+    assert gone.status_code == 404 and gone.get_data(as_text=True) == '圖文手順還沒有放進這一版。', gone.get_data(as_text=True)
 
 
 # ---------------------------------------------------------------- 第②關
@@ -298,13 +386,26 @@ def test_step2_counts_follow_the_settings_and_the_boxes_and_say_what_a_box_cover
     # 沒有運轉狀態欄時：停機的日子也算在缺例行裡（W3a §4.5）
     from health_index.deploy import workspace_datasets as wsd
     grid = fx.process_grid(days=10, start='2025-01-01')
-    grid, _ = fx.place_lab(grid, fx.samples_at([_m(d) for d in range(10)]))
+    # 修正回合 1（V2-S2 (c)）：第 4～6 天只有 14:00 的加測（連續 3 天缺例行、其間有別的化驗），多一則別的提醒——「怎麼補」只能接在
+    # 「沒有運轉狀態欄」那一則
+    grid, _ = fx.place_lab(grid, fx.samples_at([_m(d) for d in range(10) if d not in (4, 5, 6)]
+                                               + [_m(d, '14:00') for d in (4, 5, 6)]))
     _st, rec, names = fx.own_snapshot(ws['root'] / 'nomode', grid, mode_column=None, title='沒有模式欄')
     monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(ws['root'] / 'nomode'))
     wsd.clear_cache()
     q2 = bw.load_source(f"ws:{rec['id']}", 'L1', '純度')
     nomode = _text(_draft(q2, _settings(q2))[3])
-    assert '停機的日子也算在缺例行裡' in nomode and '含停機或開機穩定期 0' in nomode  # 0 也要寫出來（W3a §1.2 (4)）
+    # 期望值改變（九關更新 §3.3，檢視 F6 (2)）：沒有運轉狀態欄時系統認不出任何停機，寫「0」會被讀成「沒有含停機的批」；改寫「—」
+    # 並說判斷不出（一定看得到這一項的意圖不變，W3a §1.2 (4)）。括號不套括號，裡面那層用〔〕（設計自己的寫法）
+    assert '停機的日子也算在缺例行裡' in nomode and '含停機或開機穩定期 —〔沒有運轉狀態欄，判斷不出〕' in nomode
+    assert '含停機或開機穩定期 0' not in nomode
+    # 九關更新 §3.3：既有的「沒有運轉狀態欄」提醒後面寫怎麼補；沒有運轉狀態欄就沒有停機段那一句，解析度那句改說看走勢線
+    assert bw.NO_MODE_FIX in nomode and '這份資料標了停機' not in nomode and '沒有運轉狀態欄：系統認不出停機' in nomode
+    # 修正回合 1（V2-S2 (c)）WHY：「轉檔時填停機參數再重新匯入」只對「沒有運轉狀態欄」有用；接在缺例行之類的提醒後面，人會照著重新
+    # 匯入、問題卻還在
+    notes = [_text(n) for n in bw.warning_notes(bw.draft_result(q2, _settings(q2), EMPTY))]
+    assert len(notes) >= 2 and any('連續 3 天' in n for n in notes), notes  # 前提：另有一則提醒
+    assert [n for n in notes if '怎麼補' in n] == [n for n in notes if '沒有運轉狀態欄' in n] and nomode.count('怎麼補') == 1, notes
 
 
 def test_step2_boxes_are_read_as_local_time_stored_as_utc_and_deleted_only_by_a_click(ws, monkeypatch):
@@ -376,6 +477,24 @@ def test_step2_picture_uses_local_time_and_shows_each_kind_of_lab_sample(ws):
     fixed = _bo().histogram_figure(bw.draft_result(q1, _settings(q1), box)['overview'], 1440.0, 'UTC+08:00',
                                    unit_minutes=60, unit='小時', demo=False)
     assert '例行時刻用 固定 UTC+08:00（不含日光節約） 算' in str(fixed.layout.annotations)
+    # 修正回合 1（V3-S2）WHY：放大後時間刻度變兩行（例如「00:00」下一行「May 10, 2025」），圖例離圖底的距離照圖高的比例算時，只畫
+    # 1 個參數（預設）的圖矮、圖例離得近，白底蓋住第二行的日期——放大正是第②關教的框法。距離要固定在約 2 行刻度字以下（≥36 像素）
+    # 期望值改變（修正回合 2）WHY：名目 42 像素時，瀏覽器為了放圖例把下邊界撐大、圖區變矮，實際只剩 33.4 像素，1 個參數放大後刻度
+    # 第二行離圖例只剩 2.7 像素（換一台電腦的字型就可能蓋到）。名目改成至少 48 像素，而且鎖「固定像素」：參數幾個都一樣（照圖高的
+    # 比例算時，圖矮就又近了）
+    # 修正回合 3（RV1-S1 (1)）WHY：圖例要從那個位置往下排（yanchor 不寫或 top）；寫成 bottom 時圖例整個往上移一個圖例高，又蓋回刻度
+    # 第二行的日期，上面鎖的距離照樣對
+    # 修正回合 3（RV2-S2）WHY：放大到約 3～5 天寬時 plotly 會自動把刻度字轉 30 度，第二行的日期往下伸進圖例、被圖例的白底蓋住（畫面
+    # 複驗實測蓋到 23～30 像素），加大圖例距離救不了；每一條時間軸的刻度字都要固定水平（tickangle 0）
+    assert _bo().LEGEND_GAP_PX >= 48, _bo().LEGEND_GAP_PX
+    for trend in (('P01',), ('P01', 'P02'), ('P01', 'P02', 'P03', 'P04')):
+        f = _draft(q1, _settings(q1), box, trend=trend)[1]
+        plot_px = f.layout.height - f.layout.margin.t - f.layout.margin.b  # 圖區的高（legend.y 以它為 1）
+        assert f.layout.legend.y < 0 and abs(f.layout.legend.y) * plot_px >= 36, (trend, f.layout.legend.y, plot_px)
+        assert abs(f.layout.legend.y) * plot_px == pytest.approx(_bo().LEGEND_GAP_PX, abs=1e-6), (trend, f.layout.legend.y, plot_px)
+        assert f.layout.legend.yanchor in (None, 'top'), f.layout.legend
+        axes = list(f.select_xaxes())
+        assert axes and all(ax.tickangle == 0 for ax in axes), (trend, [ax.tickangle for ax in axes])
 
 
 def test_step2_picture_with_hundreds_of_stops_draws_in_seconds(monkeypatch):
@@ -410,6 +529,271 @@ def test_step2_picture_with_hundreds_of_stops_draws_in_seconds(monkeypatch):
     assert '停機 330 段，灰底只畫前 100 段' in capped.layout.annotations[0].text
     colors = {t.name: t.marker.color for t in fig.data if str(t.name).startswith('產品')}
     assert colors == {'產品 A': _bo().PRODUCT_COLORS[0], '產品 B': _bo().PRODUCT_COLORS[1]}
+
+
+# ---------------------------------------------------------------- 九關更新 §3.3：第②關「看得到、框得準」
+def _year_source(days, *, mode=None, drop=None, holes=()):
+    """``days`` 天、10 分鐘一列、每天 04:00 一筆例行化驗的 LabSource（只有 P01，約 100）與不選參數的切批結果。``mode``＝
+    {(起列, 迄列): 模式}（沒給＝沒有運轉狀態欄）；``drop``＝那一列的 P01 掉到 0；``holes``＝[(起列, 迄列)] 整列拿掉（空檔）。"""
+    lb = _lb()
+    rc = importlib.import_module('health_index.batch_avm.recipe')
+    t = fx.grid_times(days=days)
+    X = 100.0 + np.random.default_rng(5).normal(size=(len(t), 1))
+    if drop is not None:
+        X[drop, 0] = 0.0
+    m = None
+    if mode is not None:
+        m = np.full(len(t), 'steady', dtype=object)
+        for (a, b), v in mode.items():
+            m[a:b] = v
+    kept = np.ones(len(t), dtype=bool)
+    for a, b in holes:
+        kept[a:b] = False
+    src = fx.direct_source(t[kept], X[kept], params=('P01',), samples=fx.samples_at([_m(d) for d in range(days)]),
+                           mode=None if m is None else m[kept])
+    return src, rc.apply_recipe(src, rc.build_recipe(src, lb.default_rule(src), ()))
+
+
+def _ys(trace):
+    return np.asarray([np.nan if y is None else y for y in trace.y], dtype=float)
+
+
+def test_step2_picture_keeps_short_drops_and_marks_every_stop_on_long_data(monkeypatch):
+    """WHY（九關更新 §3.3；檢視 A3、B1、C17、D3、F5）：使用者要在第②關的整段圖上找出「不小心停機幾分鐘幾小時」再框掉。原本每條
+    線每隔 N 列只取 1 點（1 年 10 分鐘一列時約每 3.5 小時一點）：沒有運轉狀態欄時，掉到 0 的那一列多半沒畫到；有運轉狀態欄時，
+    「運轉狀態」那一格也只用取過的點，短停機常常一個記號都沒有、圖例也沒有「停機」，而且停機先畫、被運轉蓋住。現在每一格畫最低
+    與最高兩點（放在真正發生的時間，停機列改成空之後才取），每一段停機、轉換至少一個記號（滑過寫起訖與多久），畫在運轉上面；
+    資料短時和原本完全相同；點數不超過 2 倍上限。停機段清單用全部資料（超過上限只列最短的幾段並寫明）。驗證頁 ④ 用同一個函式。
+    既有測試沒有覆蓋（未改的程式上紅在走勢線的最小值與停機記號）。"""
+    bo = _bo()
+    drop = 10_005  # 不是每 21 列（舊取法）或每 22 列（新的格頭）的倍數
+    src, res = _year_source(365, drop=drop)
+    line = _bo().overview_figure(src, res, ['P01'], EMPTY).data[0]
+    ys, xs = _ys(line), pd.DatetimeIndex(line.x)
+    assert np.nanmin(ys) == 0.0  # 掉到 0 的那一列畫得到
+    when = bo.local_index(src.frame['timestamp'], TZ)
+    assert xs[int(np.nanargmin(ys))] == when[drop]  # 在它真正發生的時間（滑過讀得到幾點）
+    assert len(xs) <= 2 * bo.MAX_POINTS and xs.is_monotonic_increasing
+    raw, heads = src.frame['P01'].to_numpy(dtype=float), np.arange(0, len(src.frame), bo.bin_rows(len(src.frame)))
+    assert np.isin(np.minimum.reduceat(raw, heads), ys).all() and np.isin(np.maximum.reduceat(raw, heads), ys).all()  # 每一格
+    assert np.nanmax(ys) == float(src.frame['P01'].max())
+    assert '約每 3 小時 40 分鐘一格，每格只畫最高與最低兩點' in bo.resolution_line(src)
+    assert '沒有運轉狀態欄：系統認不出停機' in bo.resolution_line(src) and bo.stop_summary(src) is None
+    # 資料短（沒超過上限）時：每一列照畫、值不變（停機列照舊是空的＝不連線）
+    short, sres = _year_source(10, mode={(300, 303): 'maintenance'})
+    sline = bo.overview_figure(short, sres, ['P01'], EMPTY).data[0]
+    raw = np.where(short.frame['mode'] == 'maintenance', np.nan, short.frame['P01'].to_numpy(dtype=float))
+    assert pd.DatetimeIndex(sline.x).equals(bo.local_index(short.frame['timestamp'], TZ))
+    assert np.array_equal(_ys(sline), raw, equal_nan=True)
+    assert '這張圖每一列都有畫' in bo.resolution_line(short)
+    # 有運轉狀態欄、只有 3 列的停機與 2 列的轉換（都不落在取樣的格頭上）
+    stop, other, trans = (20_000, 20_003), (40_000, 40_006), (30_001, 30_003)
+    msrc, mres = _year_source(365, mode={stop: 'maintenance', other: 'maintenance', trans: 'transition'}, drop=stop[0])
+    fig = bo.overview_figure(msrc, mres, ['P01'], EMPTY)
+    # 停機那一列掉到 0：停機列先改成空再取最低最高，不把停機讀值畫成製程，也不因為選到停機那列把整格斷開
+    assert np.nanmin(_ys(fig.data[0])) > 90 and not np.isnan(_ys(fig.data[0])).any()
+    names = [t.name for t in fig.data]
+    assert names.index('運轉（穩態）') < names.index('轉換') < names.index('停機')  # 停機、轉換畫在運轉上面
+    mwhen = bo.local_index(msrc.frame['timestamp'], TZ)
+
+    def hover(name, rows, span):
+        trace = next(t for t in fig.data if t.name == name)
+        assert trace.showlegend is not False  # 圖例一定出現
+        tx = pd.DatetimeIndex(trace.x)
+        start, end = mwhen[rows[0]], mwhen[rows[1] - 1] + pd.Timedelta(minutes=10)
+        inside = [str(c) for x, c in zip(tx, trace.customdata) if start <= x < end]
+        want = f"{name} {start:%Y-%m-%d %H:%M}～{end:%Y-%m-%d %H:%M}（{span}）"
+        assert inside and all(c == want for c in inside), (inside, want)
+    hover('停機', stop, '30 分鐘')
+    hover('停機', other, '1 小時')
+    hover('轉換', trans, '20 分鐘')
+    gray = [s for s in fig.layout.shapes if s.fillcolor == bo.SHUTDOWN_GRAY]
+    assert len(gray) == 2  # 灰底照舊（顏色字串不變）
+    s = bo.stop_summary(msrc)
+    assert [(i['start'], i['end'], i['minutes']) for i in s['items']] == [
+        (f'{mwhen[a]:%Y-%m-%d %H:%M}', f'{mwhen[b - 1] + pd.Timedelta(minutes=10):%Y-%m-%d %H:%M}', m)
+        for (a, b), m in ((stop, 30), (other, 60))]
+    line = bo.stop_line(s)
+    assert line.startswith('這份資料標了停機 2 段（最短 30 分鐘、最長 1 小時；短於圖上一格〔約 3 小時 40 分鐘〕的 2 段）')
+    assert '轉換（開機後還沒穩，或換線過渡）共 0.3 小時' in line
+    assert '「運轉狀態」那一格的記號' in bo.resolution_line(msrc)
+    monkeypatch.setattr(bo, 'STOP_LIST_MAX', 1)  # 段數超過上限：只列最短的幾段、寫明（不默默少列，Rule 12）
+    few = bo.stop_summary(msrc)
+    assert [i['minutes'] for i in few['items']] == [30] and few['k'] == 2 and few['truncated'] is True
+    # 修正回合 1（V2-S2 (b)）WHY：記號放在「第幾格」的格頭；格頭的列號忘了乘回一格的列數，整條記號擠到最左邊、滑過的字也錯，上面
+    # 只用比一格短的停機查不出來（那幾段的記號來自全部資料找的段頭）。加一段比一格（22 列）長的停機：三種記號的每一點都要落在模式
+    # 相同的真實列上
+    long_src, long_res = _year_source(365, mode={(30_000, 30_030): 'maintenance', (40_000, 40_002): 'transition'})
+    long_fig = bo.overview_figure(long_src, long_res, ['P01'], EMPTY)
+    mode_at = dict(zip(bo.local_index(long_src.frame['timestamp'], TZ), long_src.frame['mode'].astype(str)))
+    kinds = {'運轉（穩態）': 'steady', '轉換': 'transition', '停機': 'maintenance'}
+    marks = {t.name: pd.DatetimeIndex(t.x) for t in long_fig.data if t.name in kinds}
+    assert set(marks) == set(kinds) and len(marks['停機']) >= 2, {k: len(v) for k, v in marks.items()}  # 前提：長停機有格頭
+    for name, xs in marks.items():
+        assert all(mode_at[x] == kinds[name] for x in xs), name
+    # 修正回合 1（V3-S6 第 5 點）WHY：短停機的記號原本是 1 像素寬的灰線、壓在綠色上，要放大約 6 倍才看得到；滑鼠要對到 ±2 像素內，
+    # 滑到附近出來的多半是「運轉」的字。停機、轉換的記號線寬至少 2；「運轉」那條不出滑過的字
+    for t in long_fig.data:
+        if t.name in ('停機', '轉換'):
+            assert t.marker.line.width >= 2, t.name
+            # 修正回合 2（R1-S2 (1)）WHY：滑過看起訖是短停機唯一的入口（圖上只有一個記號）；「運轉」那條不出字，停機、轉換照出
+            assert t.hoverinfo != 'skip' and t.hovertemplate == '%{customdata}<extra></extra>', (t.name, t.hoverinfo)
+        elif t.name == '運轉（穩態）':
+            assert t.hoverinfo == 'skip' and not t.hovertemplate, t.hovertemplate
+
+
+def test_step2_picture_does_not_draw_a_line_across_missing_data():
+    """WHY（九關更新 §3.3 選做；檢視 B1 (c) 與查核）：從資料夾併檔（D2）的資料，檔與檔之間常有空檔；整段圖上一條直線把 15 天沒有
+    資料的地方接起來，看起來像有資料，框建模區間時會框到空的那一段。相隔超過 2 個取樣間隔（而且比圖上一格長，短的缺列在整段圖
+    上本來就看不出來，斷開反而像到處是洞）時不連線。走勢點照舊不超過 2 倍上限，斷點另計、最多上限的 1/10（最長的先斷）。
+    既有測試沒有覆蓋。"""
+    bo = _bo()
+    big, small = (20_000, 20_000 + 15 * 144), (40_000, 40_003)  # 15 天的空檔、3 列（30 分鐘）的缺列
+    src, res = _year_source(365, holes=(big, small))
+    line = bo.overview_figure(src, res, ['P01'], EMPTY).data[0]
+    ys, xs = _ys(line), pd.DatetimeIndex(line.x)
+    when = bo.local_index(src.frame['timestamp'], TZ)
+    after = when[big[0]]  # 拿掉 big 之後，第 big[0] 列就是空檔後的第一列
+    k = int(np.searchsorted(xs, after))
+    assert np.isnan(ys[k - 1]) and when[big[0] - 1] < xs[k - 1] < after  # 空檔裡有一個空值點：線在這裡斷開
+    assert int(np.isnan(ys).sum()) == 1  # 3 列的缺列短於一格（這份約 3 小時 30 分鐘），不斷開
+    assert len(xs) <= 2 * bo.MAX_POINTS and xs.is_monotonic_increasing
+    short, sres = _year_source(10, holes=((300, 330),))  # 資料短時，相隔超過 2 個取樣間隔就斷開
+    sline = bo.overview_figure(short, sres, ['P01'], EMPTY).data[0]
+    assert int(np.isnan(_ys(sline)).sum()) == 1 and len(sline.x) == len(short.frame) + 1
+    # 每天 10:00 起一段 5～6.5 小時的空檔（一天比一天長）、上限 50 格：走勢點剛好每一格都畫滿 2 點。斷點另計、最多上限的 1/10
+    # （5 個），最長的先斷；不能因為 2 倍上限已經用完就一個都不斷
+    many, mres = _year_source(10, holes=[(144 * d + 60, 144 * d + 90 + d) for d in range(10)])
+    tight = bo.overview_figure(many, mres, ['P01'], EMPTY, max_points=50).data[0]
+    gone = pd.DatetimeIndex(tight.x)[np.isnan(_ys(tight))]
+    assert sorted(gone.day) == [6, 7, 8, 9, 10] and len(tight.x) <= 2 * 50 + 50 // bo.BREAK_SHARE
+
+
+def test_step2_and_4_say_what_the_picture_cannot_show_and_what_is_held_out(ws):
+    """WHY（九關更新 §3.3；檢視 B2、B4、B5、B12、D2、D5、F5、F6）：使用者進第②關第一眼要看到圖、框選的按鈕要貼著圖；圖下要說
+    清楚：停機標了幾段（清單有每一段的起訖，照著打就能框掉）、圖的解析度、顏色代表什麼、怎麼放大再框；框進來的最後 2 成會被
+    留去驗證（使用者以為框的全是訓練資料，那一段也要是正常生產）；批內有幾列停機或轉換、合計不到 1 成而照用的批有幾批、是哪幾批
+    （統計量會被那幾列帶著走）——要數真的不是穩態的列，只缺列的批不算（用穩態比例小於 1 判斷會把它算進去）；資料版本記的取樣
+    間隔和資料不同時，每一批都被判成資料不完整，畫面要指到真正的原因。既有測試沒有覆蓋。"""
+    lb, bo = _lb(), _bo()
+    grid = fx.process_grid(days=30, start='2025-01-01',
+                           mode_runs=[(fx.row_of('2025-01-10 10:00'), fx.row_of('2025-01-10 10:30'), 'maintenance'),
+                                      (fx.row_of('2025-01-14 15:00'), fx.row_of('2025-01-14 15:20'), 'transition')],
+                           drop_rows=[(fx.row_of('2025-01-18 09:00'), fx.row_of('2025-01-18 09:30'))])
+    grid, left = fx.place_lab(grid, fx.samples_at([_m(d) for d in range(30)]))
+    assert left == []
+    rec = fx.own_snapshot(ws['root'], grid, title='短停機')[1]
+    loaded = callback('_bw_load')(1, f"ws:{rec['id']}", 'L1', '純度')
+    q1 = loaded[0]
+    assert '上面的圖與批數就重算' in _text(loaded[12])  # 設定移到圖下面，連動的字跟著改
+    assert '預期取樣間隔' not in _text(loaded[1]) and callback('_bw_cadence_warn')(q1) == ''  # 記對時不出現
+    s = _settings(q1)
+    _d, fig, _h, summary, _l = _draft(q1, s)
+    text = _text(summary)
+    res = bw.draft_result(q1, s, EMPTY)
+    sp = lb.time_split(res)
+    assert sp['n_valid_side'] >= 1
+    assert (f"照目前的設定與框選：可用約 {sp['n_candidates']} 批；依取樣時間最後 2 成（約 {sp['n_valid_side']} 批，"
+            f"{bo.local_text(sp['split_time'], TZ)} 以後取樣的）會留著驗證、不拿來建模，所以這一段也要是正常生產。") in text
+    usable_with = '可用的批裡，有 1 批的時窗含停機的列、1 批只含轉換的列（合計不到 1 成，所以照用）；這幾批的平均、最大、最小'
+    assert usable_with in text
+    br = res['batch_rows']
+    only_missing = br[br['local_time'] == '2025-01-19 04:00'].iloc[0]
+    assert bool(only_missing['usable']) and only_missing['steady_frac'] < 1  # 只缺列：照穩態比例判會被算成含停機
+    found = bo.used_with_stops(bw.lab_source_for(q1), res)
+    when = dict(zip(br['sample_id'].astype(str), br['local_time']))
+    assert {when[k]: v for k, v in found.items()} == {'2025-01-11 04:00': (3, 0), '2025-01-15 04:00': (0, 2)}
+    assert '這份資料標了停機 1 段（最短 30 分鐘、最長 30 分鐘；短於圖上一格〔約 20 分鐘〕的 0 段）' in text
+    assert _table(summary).data == [{'start': '2025-01-10 10:00', 'end': '2025-01-10 10:30', 'span': '30 分鐘', 'minutes': 30}]
+    assert '這張圖每條線最多畫 2,500 個時間格：這份資料約每 20 分鐘一格，每格只畫最高與最低兩點；計算一律用全部資料。' in text
+    few = _text(_draft(q1, s, {'modeling': [[bo.to_utc_iso('2025-01-05 00:00', TZ), bo.to_utc_iso('2025-01-08 00:00', TZ)]],
+                               'excluded': []})[3])
+    assert '可用的批太少，留不出驗證批' in few and '會留著驗證' not in few
+    # 第④關：同一句，表的記號欄標出是哪幾批、記號說明有 ▲
+    _tok, msg, *_rest, table = _cut(q1, s, ['P01'])
+    assert usable_with in _text(msg)
+    by_time = {r['time']: r for r in _table(table).data}
+    assert '▲ 批內有 3 列停機或轉換' in by_time['2025-01-11 04:00']['marker']
+    assert '▲ 批內有 2 列停機或轉換' in by_time['2025-01-15 04:00']['marker']
+    assert '▲' not in by_time['2025-01-19 04:00']['marker'] and '▲＝' in _text(table)
+    # 版面：圖在六個設定前面；起訖兩格與兩顆鈕緊貼圖下；顏色說明、放大再框、看停機選哪個參數都在
+    panel = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp2')
+    nodes = list(_walk(panel))
+    ids = [getattr(c, 'id', None) for c in nodes]
+    assert ids.index('bw-overview') < ids.index('bw-box-start') < ids.index('bw-draft-summary') < ids.index('bw-cadence')
+    assert ids.index('bw-cadence') < ids.index('bw-hist') and ids.index('bw-cadence-warn') < ids.index('bw-overview')
+    kids = panel.children.children
+    graph = next(k for k, c in enumerate(kids) if getattr(c, 'id', None) == 'bw-overview')
+    assert 'bw-box-start' in [getattr(c, 'id', None) for c in _walk(kids[graph + 1])]
+    # 期望值改變（修正回合 1，V3-S5 (a)）WHY：1280×900 與 1024×768 進第②關都要先捲動才看得到圖（圖頂在 876／898 像素，被頁尾按鈕列
+    # 蓋住）；圖上面那兩段拖曳、放大的長說明把圖往下推約 125 像素。圖的正上方只留「上圖要看的製程參數」與一句短的，長說明移到起訖
+    # 兩格與兩顆鈕下面：總覽圖 → 起訖兩格與兩顆鈕 → 說明 → 六個設定
+    where = {c.children: i for i, c in enumerate(nodes) if isinstance(getattr(c, 'children', None), str)}
+    assert ids.index('bw-trend-params') < where[bw.DRAG_SHORT] < ids.index('bw-overview')
+    assert ids.index('bw-add-exclude') < where[bw.DRAG_NOTE] < where[bw.ZOOM_NOTE] < ids.index('bw-cadence')
+    above = [c.children for c in nodes[:ids.index('bw-overview')] if isinstance(getattr(c, 'children', None), str)]
+    assert bw.DRAG_SHORT == '在圖上左右拖曳，框出要拿來訓練的期間（怎麼放大再框，看圖下面的說明）。'
+    assert bw.DRAG_NOTE not in above and bw.ZOOM_NOTE not in above and bw.OVERVIEW_COLORS not in above, above
+    page = _text(panel)
+    assert bw.OVERVIEW_COLORS in page and bw.ZOOM_NOTE in page and '要看停機，選主要進料流量' in page
+    assert '切批設定（先用預設值就能往下走；批的範圍、延遲在這裡改）' in page
+    # 修正回合 1（V3-S1）WHY：放大再框那句是暫定字，畫面驗證者用真滑鼠實測：工具列是滑鼠移到圖上才出現的英文按鈕；按「加入建模區間」
+    # 「加入排除區間」或「刪除」後圖會跳回整段、也換回框選；框選時點兩下只取消圖上的框、不會回整段；「線不會變細」容易讀成線條
+    # 粗細。照實測定稿，少一件都會讓人以為放大壞了
+    zoom = bw.ZOOM_NOTE
+    for words in ('滑鼠移到圖上', '英文', '放大鏡（Zoom）', '左右拖曳', '虛線方框（Box Select）', '換回框選', '最右邊的房子（Reset axes）',
+                  '點兩下只會取消圖上的框、不會回到整段', '「加入建模區間」「加入排除區間」或「刪除」後，圖會回到整段、也換回框選',
+                  '要再放大請重按放大鏡', '不會畫得更細', '每格最高、最低兩點', '停機段清單', '直接在上面兩格打起訖'):
+        assert words in zoom, (words, zoom)
+    assert '線不會變細' not in zoom
+    # 兩段長說明移到起訖兩格下面了：「下面兩格」要跟著改成「上面兩格」（不然照字找不到那兩格）
+    assert '下面兩格' not in bw.DRAG_NOTE + zoom and '起訖會填進上面兩格' in bw.DRAG_NOTE
+    # 修正回合 1（V3-S6 第 4 點）WHY：有運轉狀態欄時停機的列先改成空才畫，選進料流量也看不到它掉下去；要說去看「運轉狀態」那一格
+    assert bw.TREND_HELP == ('要看停機，選主要進料流量這類一停就掉下去的參數。資料有運轉狀態欄時，停機的列不畫在線上，請看「運轉狀態」'
+                             '那一格的記號。')
+    # 資料版本記 60 秒、資料實際每 600 秒一列（取樣間隔留在預設）：載入訊息與第②關都寫兩個數字和怎麼改
+    from health_index.deploy.data_workspace import DataWorkspace
+    g60, _left = fx.place_lab(fx.process_grid(days=8, start='2025-01-01'), fx.samples_at([_m(d) for d in range(8)]))
+    mapping = fx.snapshot_mapping(g60, lab={'Y1': {'item': '純度', 'unit': '%', 'invalid_codes': '-9999'}},
+                                  value_kind='time_weighted_average')
+    mapping['sample_seconds'] = 60
+    store = DataWorkspace(ws['root'])
+    r60 = store.create_snapshot(store.upload('sixty.csv', g60.to_csv(index=False).encode('utf-8'))['id'], mapping,
+                                title='記成 60 秒')
+    wrong = callback('_bw_load')(1, f"ws:{r60['id']}", 'L1', '純度')
+    note = ('這份資料版本記的取樣間隔是 60 秒，但資料實際每 600 秒一列：每一批都會被判成資料不完整。請到資料管理用原檔重新保存，'
+            '把「預期取樣間隔」改成 600。')
+    assert note in _text(wrong[1]) and note in _text(callback('_bw_cadence_warn')(wrong[0]))
+    assert callback('_bw_cadence_warn')(None) == ''
+    # 修正回合 1（V2-S2 (f)）：有橘框時，載入成功那句照樣在（只剩橘框時，人不知道到底載入了沒、下一步要做什麼）
+    assert '已載入：記成 60 秒' in _text(wrong[1]) and bw.LOAD_NEXT in _text(wrong[1]), _text(wrong[1])
+    # 修正回合 1（V2-S2 (a)）WHY：「照用但含停機的批」數的是時窗 [起列, 迄列) 裡不是穩態的列；少數第一列、或把不能用的批也算進去，
+    # 那一句與第④關的 ▲ 就會漏掉或多出批（上面的夾具沒有落在時窗頭尾的列、也沒有因停機而不能用的批，查不出來）。轉換剛好在某一批
+    # 時窗的第一列、停機剛好在另一批的最後一列，再加一段 4 小時的停機（超過 1 成，那一批不能用）
+    r = fx.row_of
+    edge_grid = fx.process_grid(days=10, start='2025-01-01',
+                                mode_runs=[(r('2025-01-03 04:00'), r('2025-01-03 04:10'), 'transition'),
+                                           (r('2025-01-05 03:50'), r('2025-01-05 04:00'), 'maintenance'),
+                                           (r('2025-01-07 06:00'), r('2025-01-07 10:00'), 'maintenance')])
+    edge_grid, _left = fx.place_lab(edge_grid, fx.samples_at([_m(d) for d in range(10)]))
+    eq = bw.load_source(f"ws:{fx.own_snapshot(ws['root'], edge_grid, title='時窗頭尾')[1]['id']}", 'L1', '純度')
+    ers = bw.draft_result(eq, _settings(eq), EMPTY)
+    ebr = ers['batch_rows'].set_index('local_time')
+    stamp = bo.local_index(bw.lab_source_for(eq).frame['timestamp'], TZ).strftime('%Y-%m-%d %H:%M')
+    assert stamp[int(ebr.loc['2025-01-04 04:00', 'row_start'])] == '2025-01-03 04:00'      # 前提：轉換是那一批時窗的第一列
+    assert stamp[int(ebr.loc['2025-01-05 04:00', 'row_end']) - 1] == '2025-01-05 03:50'    # 前提：停機是那一批時窗的最後一列
+    assert bool(ebr.loc['2025-01-04 04:00', 'usable']) and bool(ebr.loc['2025-01-05 04:00', 'usable'])
+    assert not bool(ebr.loc['2025-01-08 04:00', 'usable'])                                # 前提：4 小時停機那一批不能用
+    efound = bo.used_with_stops(bw.lab_source_for(eq), ers)
+    ewhen = dict(zip(ers['batch_rows']['sample_id'].astype(str), ers['batch_rows']['local_time']))
+    assert {ewhen[k]: v for k, v in efound.items()} == {'2025-01-04 04:00': (0, 1), '2025-01-05 04:00': (1, 0)}, efound
+    etable = {row['time']: row for row in _table(_cut(eq, _settings(eq), ['P01'])[-1]).data}
+    assert '▲' not in etable['2025-01-08 04:00']['marker'] and etable['2025-01-08 04:00']['used'] == '否'
+    assert '▲ 批內有 1 列停機或轉換' in etable['2025-01-04 04:00']['marker'] and '▲' in etable['2025-01-05 04:00']['marker']
+    # 畫面字的規矩：括號不套括號、不得出現「試用」（新加的字都在這幾段裡）
+    for shown in (text, _text(msg), _text(table), page, _text(wrong[1]), *[str(c) for t in fig.data if t.customdata is not None
+                                                                           for c in t.customdata]):
+        assert _paren_depth(shown) <= 1 and '試用' not in shown, shown
 
 
 # ---------------------------------------------------------------- 第④關
@@ -491,6 +875,74 @@ def test_step4_between_routines_marks_the_segment_after_a_flagged_routine(ws):
     demo = bw.load_source('tep_tp', 'M0', 'Y')
     legend = _text(_cut(demo, bw.settings_defaults(demo), ['xmeas01'])[6])
     assert '「同一時段另有加測」' in legend and '「同一天另有加測」' not in legend
+
+
+# ---------------------------------------------------------------- 九關更新 §3.2：60 個參數時的第③～⑤關
+WIDE = tuple(f'L1-FIC-{1000 + k}.PV' for k in range(1, 61))  # 60 個參數，名稱和現場點位一樣長（14 個字）
+
+
+@pytest.fixture
+def wide_ws(tmp_path, monkeypatch):
+    """60 個參數（WIDE）的自家資料版本（台灣時區、有運轉狀態欄）：2025-01-01 起 14 天、每天 04:00 例行（化驗值 100＋第幾天）；
+    01-06 06:00～14:00 60 個參數全部空格（01-07 那一批 60 個參數都不足）。第 13 個參數有點位描述。可用 12 批（第 1～13 天扣掉
+    01-07）→ 建模用 10、驗證用 2。回 {q1, source}。"""
+    from health_index.deploy import workspace_datasets as wsd
+    root = tmp_path / 'wide'
+    monkeypatch.setenv('HEALTH_INDEX_DATA_DIR', str(root))
+    wsd.clear_cache()
+    holes = [(p, fx.row_of('2025-01-06 06:00'), fx.row_of('2025-01-06 14:00')) for p in WIDE]
+    grid = fx.process_grid(days=14, start='2025-01-01', params=WIDE, holes=holes)
+    grid, left = fx.place_lab(grid, fx.samples_at([_m(d) for d in range(14)], values=[100.0 + d for d in range(14)]))
+    assert left == []
+    rec = fx.own_snapshot(root, grid, descriptions={WIDE[12]: '第二反應器溫度'}, title='60 個參數')[1]
+    source = f"ws:{rec['id']}"
+    yield dict(q1=bw.load_source(source, 'L1', '純度'), source=source)
+    wsd.clear_cache()
+
+
+def test_step3_4_with_sixty_parameters_have_bulk_buttons_short_lists_and_sampling_times_on_hover(wide_ws, monkeypatch):
+    """WHY（九關更新 §3.2；檢視 B13、D12、D10、B7、C12）：60 個參數時，第③關只想留幾個關鍵參數得一個一個點掉 50 幾個——要有
+    「全選」「全不選」。第④關「不足：」後面把 60 個參數名全接上去，第一列高 1,045 像素、切完批第一眼像一大片空白——最多列 3 個、
+    接「…等 N 個」（原因欄同樣），完整的留在滑過的提示框，不少資訊。疊圖滑過只寫「P7」對不到日期：看到某一批掉下去（多半是短暫
+    停機），回不了第②關框掉那一天——以化驗切批時要寫當地取樣時間；固定時長切批（簡易設定）沒有取樣時間，照舊。既有測試沒有
+    覆蓋（舊的第③關沒有這兩顆鈕；第④關的表只用 2 個參數測，不會截；疊圖的滑過字沒有測）。"""
+    q1 = wide_ws['q1']
+    page = {c.id: c for c in _walk(bw.layout()) if isinstance(getattr(c, 'id', None), str)}
+    assert page['bw-params-all'].children == '全選' and page['bw-params-none'].children == '全不選'
+    opts = callback('_bw_load')(1, wide_ws['source'], 'L1', '純度')[2]
+    assert [o['value'] for o in opts] == list(WIDE)
+    bulk = callback('_bw_params_bulk')
+    _press(monkeypatch, 'bw-params-none')
+    assert bulk(0, 1, opts) == []
+    _press(monkeypatch, 'bw-params-all')
+    assert bulk(1, 1, opts) == list(WIDE)  # 照勾選框的順序
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-params-all', triggered=[{'value': 0}]))
+    assert bulk(0, 0, opts) is no_update  # 重新掛上的按鈕（值 0）不是點擊
+    tok, _msg, *_r, table = _cut(q1, _settings(q1), list(WIDE))
+    # 修正回合 1（第 15 點）WHY：疊圖的參數下拉原本只寫點位名，60 個參數時看不出哪個是第二反應器溫度；字和第③、⑤、⑦關同一種
+    src = bw.lab_source_for(q1)
+    ovopts, ovvalue = _r[2], _r[3]
+    assert ovopts == [{'label': bw.bo.param_label(p, src.descriptions, src.units), 'value': p} for p in WIDE] and ovvalue == WIDE[0]
+    assert '第二反應器溫度' in ovopts[12]['label']
+    # 修正回合 2（R2 may_skip 2）WHY：選項換成「名稱（描述，單位）」後，323 像素寬的字在寫死 260 像素的下拉收合時被截成
+    # 「L1-PI-1307.PV（P-101 進料…」；下拉要跟著格子放寬（有上限，不拉滿整列），至少約 360 像素放得下
+    ov = page['bw-ovparam'].style
+    assert '260px' not in ov.values() and ov.get('width') == '100%' and int(ov['maxWidth'].removesuffix('px')) >= 360, ov
+    dt = _table(table)
+    row = next(r for r in dt.data if r['time'] == '2025-01-07 04:00')
+    assert row['used'] == '否' and len(row['counts']) <= 80, (len(row['counts']), row['counts'])
+    assert row['counts'].endswith('…等 60 個') and sum(p in row['counts'] for p in WIDE) == 3, row['counts']
+    assert '…等 60 個）' in row['reason'] and sum(p in row['reason'] for p in WIDE) == 3, row['reason']
+    tip = dt.tooltip_data[dt.data.index(row)]  # 完整的參數名留在滑過的提示框
+    assert all(p in tip['counts']['value'] for p in WIDE) and all(p in tip['reason']['value'] for p in WIDE), tip
+    c = bw._CUT[tok]
+    local = bw.gold_candidates(tok)['local']
+    fig = bw.overlay_figure(tok, WIDE[0], 0)
+    assert [t.hovertemplate for t in fig.data[:len(c['spans'])]] == [
+        f'{t} 取樣的那一批（第 {i} 批）<extra></extra>' for i, t in enumerate(local, 1)]
+    fixed = bw.do_cut('tep_fleet', 'A', None, None, 10)  # 固定時長切批：沒有取樣時間，照舊寫第幾批
+    ffig = bw.overlay_figure(fixed, bw._CUT[fixed]['x_columns'][0], 0)
+    assert ffig.data[0].hovertemplate == 'P1<extra></extra>' and ffig.data[1].hovertemplate == 'P2<extra></extra>'
 
 
 # ---------------------------------------------------------------- 第⑤～⑧關接上切批結果
@@ -773,6 +1225,21 @@ def test_step5_stats_are_chinese_checkboxes_and_count_is_opt_in_with_a_note_that
     titles = [f.layout.title.text for f in figs]
     assert titles == ['P01 的平均（主進料流量）', 'P02 的平均'] and not any('__' in t or 'mean' in t for t in titles)
     assert 'param×stat' not in _text(grid) and 'mean' not in _text(grid)
+    # 九關更新 §3.2（檢視 B10、A6、C8）：使用者拿分析師的原文（mean、std…、X Indicator）問「網頁上看不看得到」——勾選框的字不動
+    # （上面鎖著），框下加一行中英對照；說明寫出這一關就是分析師做法的第 4 步、指標是什麼；統計量其實是對匯入的每一列（例如
+    # 10 分鐘平均）算的，刻度說明不能寫成「原始讀值」。B13：一個統計量都沒勾就按「轉換計算」，原本畫面一點反應都沒有
+    fifth = _text(page['bwp5'])
+    assert bw.STAT_EN_NOTE in fifth and all(f'{bw.STAT_ZH[s]} {s}' in bw.STAT_EN_NOTE for s in bw.STAT_ORDER)
+    assert '資料分析師做法的第 4 步' in fifth and 'X Indicator' in fifth and '第⑦關挑特徵的候選' in fifth
+    assert '原始讀值' not in fifth and '匯入的每一列（例如 10 分鐘平均）' in bw.SCALE_HELP
+    # 修正回合 2（R2 may_skip 4）WHY：畫面整句沒有外引號時用「」（AF5a F14；第⑦關那句已改成「一對一看」），同一個詞在第⑤關寫『』、
+    # 第⑦關寫「」，看起來像兩樣東西
+    for note in (bw.STEP5_ANALYST_NOTE, bw.CHART_SPLIT_NOTE, bw.CHART_X_ONLY_NOTE):
+        assert '『' not in note and '』' not in note, note
+    assert '一個「指標」' in bw.STEP5_ANALYST_NOTE and all('「一對一看」' in n for n in (bw.CHART_SPLIT_NOTE, bw.CHART_X_ONLY_NOTE))
+    need = callback('_bw_need_stats')
+    assert '請至少勾選一種統計量' in _text(need(1, [])) and _red(need(1, [])) and need(1, ['mean']) is no_update
+    assert need(0, []) is no_update  # 重新掛上的按鈕（值 0）不是點擊
 
 
 def test_step5_small_multiples_put_each_parameter_on_its_own_raw_scale_unless_asked_to_zoom(ws):
@@ -806,6 +1273,112 @@ def test_step5_small_multiples_put_each_parameter_on_its_own_raw_scale_unless_as
     assert next(c.figure for c in _walk(zoomed) if hasattr(c, 'figure')).layout.yaxis.range is None
     page = {c.id: c for c in _walk(bw.layout()) if isinstance(getattr(c, 'id', None), str)}
     assert page['bw-chart-scale'].value == 'same'
+
+
+def test_step5_charts_any_twelve_parameters_with_sampling_times_and_the_split_but_never_lab_values(wide_ws, monkeypatch):
+    """WHY（九關更新 §3.2；檢視 A2、B6、B7、D7、E9、F4、C12）：60 個參數原本只畫得到前 12 個，其餘 48 個每批的統計量哪裡都看不到
+    （使用者要「用選項的方式來提供顯示」）。要能選參數、一次最多 12 格；選超過時寫明只畫前 12 個、沒選時說要選，不能默默空白；
+    「上一組／下一組 12 個」不用先刪 12 個再加 12 個。滑過只寫「第 137 批」對不到日期，看到異常回不了第②關——以化驗切批時寫當地
+    取樣時間（記在轉換結果裡、不進存檔）。虛線標出右邊是留著驗證的批，才不會不自覺拿驗證期挑參數。這一關還沒確認合格基準：一畫
+    化驗值就是先看答案，所以每一格只能有這個指標自己的一條線。不給參數（舊的呼叫方式）時畫的和以前相同；切批結果被擠掉、固定
+    時長切批（簡易設定也用同一個函式）沒有分割點與取樣時間：照舊寫第幾批、不畫線、不報錯。新下拉跟著轉換結果一起被清（留著就是
+    選舊的參數），不改「轉換計算」那個 callback 的輸出個數（既有測試照位置解包）。既有測試沒有覆蓋（舊的第⑤關沒有參數選項、
+    滑過只有第幾批、沒有分割線）。"""
+    q1 = wide_ws['q1']
+    tok = _cut(q1, _settings(q1), list(WIDE))[0]
+    job = callback('_bw_convert')(1, tok, list(WIDE), ['mean', 'std'], 0)[0]
+    fill = callback('_bw_chart_params')
+    opts, value = fill(job, tok, list(WIDE))
+    src = bw.lab_source_for(q1)
+    # 選項的字和第③關同一種（名稱（描述，單位））；預設＝前 12 個（＝原本的畫面）
+    assert opts == [{'label': bw.bo.param_label(p, src.descriptions, src.units), 'value': p} for p in WIDE]
+    assert value == list(WIDE[:12]) and fill(None, tok, list(WIDE)) == (no_update, no_update)
+    lay = bw.layout()
+    page = {c.id: c for c in _walk(lay) if isinstance(getattr(c, 'id', None), str)}
+    drop = page['bw-chart-params']
+    assert drop.multi is True and drop.labels == bw.CHART_DROPDOWN_LABELS
+    assert not [v for v in drop.labels.values() if re.search('[A-Za-z]', v.replace('{num_selected}', ''))]  # 字是中文
+    holder = next(c for c in _walk(lay) if getattr(c, 'children', None) is drop)
+    assert holder.className == bw.NO_SELECT_ALL  # 藏起內建的「全選」：一按就選 60 個、只畫 12 個，會誤會
+    assert page['bw-chart-prev'].children == '上一組 12 個' and page['bw-chart-next'].children == '下一組 12 個'
+    _wait_job(job)
+    poll = callback('_bw_poll')
+
+    def figs(grid):
+        return [c.figure for c in _walk(grid) if hasattr(c, 'figure')]
+    later = [WIDE[12], WIDE[39]]
+    grid = poll(1, 'mean', job, 'same', later)[2]
+    assert [f.layout.title.text for f in figs(grid)] == [f'{WIDE[12]} 的平均（第二反應器溫度）', f'{WIDE[39]} 的平均']
+    assert '共 120 個指標' in _text(grid) and '你選的 2 個參數' in _text(grid)
+    zoomed = callback('_bw_chart_scale')('own', 'mean', job, later)  # 換刻度也照選的參數
+    assert [f.layout.title.text for f in figs(zoomed)] == [f.layout.title.text for f in figs(grid)]
+    old = poll(1, 'mean', job, 'same')[2]  # 不給參數：和以前相同，畫前 12 個
+    assert [f.layout.title.text for f in figs(old)] == [f'{p} 的平均' for p in WIDE[:12]]
+    over = poll(1, 'mean', job, 'same', list(WIDE[:13]))[2]
+    assert len(figs(over)) == 12 and '你選了 13 個參數' in _text(over) and '只畫前 12 個' in _text(over)
+    assert [f.layout.title.text for f in figs(over)] == [f'{p} 的平均' for p in WIDE[:12]]
+    none = poll(1, 'mean', job, 'same', [])[2]
+    assert not figs(none) and '請在上面選要看的參數' in _text(none)
+    # 滑過寫當地取樣時間；虛線在建模側最後一批之後；每一格只有這個指標自己的一條線（沒有化驗值）
+    g = bw.gold_candidates(tok)
+    n_train = g['side'].count('train')
+    assert 0 < n_train < len(g['ids']) == 12
+    cells = {(c['param'], c['stat']): c['values'] for c in bw._JOBS[job]['cells']}
+    # 期望值改變（修正回合 1，V3-M1）WHY：小圖只有 230 像素寬（1024 寬時 181），「2025-07-09 04:00 取樣的那一批（第 145 批）：43.05」
+    # 一行約 310 像素，左右各被切掉一截，年份和數值都看不到（原本的「第 N 批：值」放得下）。拆成兩行，最長的樣本每一行也不超過約 22
+    # 個半形字寬
+    tmpl = bw.CHART_HOVER
+    assert '<br>' in tmpl and '%{customdata}' in tmpl and '%{x}' in tmpl and '%{y:.4g}' in tmpl
+    longest = (tmpl.replace('<extra></extra>', '').replace('%{customdata}', '2025-12-31 23:50').replace('%{x}', '999')
+               .replace('%{y:.4g}', format(-0.0001234, '.4g')))
+    assert all(sum(2 if ord(ch) > 0x2E7F else 1 for ch in line) <= 22 for line in longest.split('<br>')), longest
+    for f, p in zip(figs(grid), later):
+        assert len(f.data) == 1 and list(f.data[0].y) == cells[(p, 'mean')]
+        assert list(f.data[0].customdata) == g['local'] and f.data[0].hovertemplate == bw.CHART_HOVER
+        lines = [s for s in f.layout.shapes if s.type == 'line']
+        assert len(lines) == 1 and lines[0].x0 == lines[0].x1 == n_train + 0.5 and lines[0].line.dash == 'dash', lines
+    assert '虛線右邊是留著驗證的批' in _text(grid) and '一對一看' in _text(grid) and '不畫化驗值' in _text(grid)
+    assert 'batch_local' not in bw._JOBS[job]['transform']  # 存檔（transform）不變
+    # 上一組／下一組 12 個（照參數的順序換一組；到頭了不動；沒選時從第一組起）
+    turn = callback('_bw_chart_page')
+    _press(monkeypatch, 'bw-chart-next')
+    assert turn(0, 1, list(WIDE[:12]), opts) == list(WIDE[12:24])
+    assert turn(0, 1, list(WIDE[48:]), opts) is no_update and turn(0, 1, [], opts) == list(WIDE[:12])
+    _press(monkeypatch, 'bw-chart-prev')
+    assert turn(1, 0, list(WIDE[12:24]), opts) == list(WIDE[:12]) and turn(1, 0, list(WIDE[:12]), opts) is no_update
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-chart-next', triggered=[{'value': 0}]))
+    assert turn(0, 0, list(WIDE[:12]), opts) is no_update  # 重新掛上的按鈕（值 0）不是點擊
+    # 新下拉跟著轉換結果一起清；「轉換計算」那個 callback 的輸出個數不變
+    from frontend.demo_app import app
+    chain = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == 'clear_stage'
+                 and 'bw-job' in [o.component_id for o in c['output']])
+    got = dict(zip((f'{o.component_id}.{o.component_property}' for o in chain['output']),
+                   chain['callback'].__wrapped__(*([None] * len(chain['inputs'])))))
+    assert got['bw-chart-params.options'] == [] and got['bw-chart-params.value'] is None, got
+    assert 'bw-cut-token' in [i['id'] for i in chain['inputs']]
+    assert len(_outputs('_bw_convert')) == 4 and not [o for o in _outputs('_bw_convert') if 'bw-chart-params' in o]
+    # 切批結果被擠掉：照樣畫，只是不畫線、不報錯
+    del bw._CUT[tok]
+    gone = poll(1, 'mean', job, 'same', later)[2]
+    assert len(figs(gone)) == 2 and not any(f.layout.shapes for f in figs(gone)) and '虛線' not in _text(gone)
+    # 固定時長切批（簡易設定也用 convert_cells）：沒有取樣時間與分割點，照舊寫第幾批
+    fixed = bw.do_cut('tep_fleet', 'A', None, None, 10)
+    col = bw._CUT[fixed]['x_columns'][0]
+    fjob = {**bw.convert_cells(fixed, [col], ['mean'], 0), 'done': True, 'error': None}
+    assert 'batch_local' not in fjob
+    fgrid = bw.run_charts(fjob, 'mean', 'same', [col])
+    ffig = figs(fgrid)[0]
+    assert ffig.data[0].hovertemplate == '第 %{x} 批：%{y:.4g}<extra></extra>' and ffig.data[0].customdata is None
+    assert not ffig.layout.shapes and '虛線' not in _text(fgrid)
+    # 修正回合 1（V2-S2 (d)）WHY：可用的批太少、留不出驗證批時，全部的批都是建模用的：還畫虛線、寫「虛線右邊是留著驗證的批」就是
+    # 說謊。只框 4 批（第 1～4 天）
+    few = {'modeling': [[_bo().to_utc_iso('2025-01-01 00:00', TZ), _bo().to_utc_iso('2025-01-05 04:00', TZ)]], 'excluded': []}
+    ftok = _cut(q1, _settings(q1), [WIDE[0]], few)[0]
+    assert bw.gold_candidates(ftok)['side'] == ['train'] * 4  # 前提：4 批、留不出驗證批
+    fourth = bw.run_charts({**bw.convert_cells(ftok, [WIDE[0]], ['mean'], 0), 'done': True, 'error': None}, 'mean', 'same',
+                           [WIDE[0]])
+    assert len(figs(fourth)) == 1 and not figs(fourth)[0].layout.shapes
+    assert bw.CHART_X_ONLY_NOTE in _text(fourth) and '虛線' not in _text(fourth)
 
 
 def test_step6_split_is_fixed_before_gold_and_every_usable_batch_starts_as_gold(gold_ws):
@@ -1239,6 +1812,62 @@ def _ready(monkeypatch, q, *, params=('P01', 'P02', 'P03'), stats=('mean', 'std'
     return tok, job, _confirm(monkeypatch, tok)[0]
 
 
+def _pair(stok, job, tok, gold, *, param=None, stat=None, mode=None):
+    """第⑦關「一對一看」（九關更新 §3.1）：照畫面的順序叫三個 callback——算完關係表時填參數的選項與預設（輸入是只在算完新關係表時
+    才換的小訊號，這裡給一份統計量選項）、換參數時填統計量、畫圖。param／stat／mode 給了就當成使用者改選。回 dict：options、param、
+    stats、stat、mode、mode_style、view。"""
+    signal = bw.stat_options(bw._SELECT[stok]) if stok in bw._SELECT else []
+    opts, pval, mval, mstyle = callback('_bw_pair_options')(signal, stok, tok)
+    param = pval if param is None else param
+    sopts, sval = callback('_bw_pair_stats')(param, stok)
+    stat = sval if stat is None else stat
+    mode = mval if mode is None else mode
+    view = callback('_bw_pair_view')(param, stat, mode, stok, job, tok, gold)
+    return dict(options=opts, param=param, stats=sopts, stat=stat, mode=mode, mode_style=mstyle, view=view)
+
+
+def _graphs(view):
+    """畫面裡每一張圖的 figure（依出現順序）。"""
+    from dash import dcc
+    return [c.figure for c in _walk(view) if isinstance(c, dcc.Graph)]
+
+
+def _pair_outputs(stok, job, tok, gold, train):
+    """「一對一看」每一個指標、兩種看法（扣掉各段平均後、原值）的畫面：{(參數, 統計量, 看法): (字, 時間圖 JSON, 散佈圖 JSON,
+    數字表)}。順便查每一張都只畫建模用的批：點數與表的列數＝建模用的批數、時間圖最右邊不晚於最後一個建模用的批、兩張圖的座標都
+    沒有寫死範圍（用全部化驗值定範圍，就是讓驗證批漏進圖裡）。"""
+    last = max(bw.gold_candidates(tok)['local_of'][s] for s in train)
+    out = {}
+    for o in _pair(stok, job, tok, gold)['options']:
+        for so in callback('_bw_pair_stats')(o['value'], stok)[0]:
+            for mode in ('demeaned', 'raw'):
+                key = (o['value'], so['value'], mode)
+                pv = callback('_bw_pair_view')(o['value'], so['value'], mode, stok, job, tok, gold)
+                time_fig, scatter = _graphs(pv)
+                assert len(_marks(scatter)) == len(_marks(time_fig, 'y')) == len(_marks(time_fig, 'y2')) == len(train), key
+                assert len(_table(pv).data) == len(train) and f'只畫建模用的 {len(train)} 批' in _text(pv), key
+                assert max(x for _n, x, _y in _marks(time_fig)) <= last, key
+                for fig, axes in ((time_fig, ('xaxis', 'yaxis', 'yaxis2')), (scatter, ('xaxis', 'yaxis'))):
+                    assert [getattr(fig.layout, a).range for a in axes] == [None] * len(axes), key
+                out[key] = (_text(pv), time_fig.to_json(), scatter.to_json(), _table(pv).data)
+    return out
+
+
+def _marks(fig, axis=None):
+    """圖上每一個點（mode 含 markers 的 trace；None 不算）：[(trace 名稱, x, y)]；axis 給了只取那一格（'y' 上格、'y2' 下格）。"""
+    out = []
+    for tr in fig.data:
+        if 'markers' not in (tr.mode or '') or (axis is not None and (tr.yaxis or 'y') != axis):
+            continue
+        out += [(tr.name, x, y) for x, y in zip(tr.x, tr.y) if x is not None and y is not None]
+    return out
+
+
+def _spearman(points):
+    from scipy.stats import spearmanr
+    return float(spearmanr([x for _n, x, _y in points], [y for _n, _x, y in points])[0])
+
+
 def _outside_details(node):
     """畫面上直接看得到的字（摺起來的「工程細節」不算）。"""
     from dash import html
@@ -1305,13 +1934,44 @@ def test_step7_uses_only_modeling_batches_and_validation_lab_values_change_nothi
         adopted = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value, group)[0]
         am, acols, agx, _agy = bw._MODELS[adopted]
         assert acols == [col for col in cols if col in set(st['groups'][group]['features'])], (group, acols)
+        # 九關更新 §3.1（使用者 2026-11-10：一對一的圖放第⑦關、驗證批不畫）：「一對一看」的兩張圖、圖旁的字與每批一列的數字表也要
+        # 一模一樣。圖一畫到驗證批（或用驗證批決定座標、數字），第⑧關就不是沒看過的考題：點數與表的列數＝建模用的批數，時間圖最右邊
+        # 不晚於最後一個建模用的批；下拉只列關係表裡有的指標（P03 兩個指標在建模用的批裡幾乎不變，不列）。既有測試沒有覆蓋（新功能）
+        # 修正回合 1（V1-M1）：兩種看法都畫（只有一段時兩種相同）；座標範圍一律不寫死（_pair_outputs）
+        pairs = _pair_outputs(stok, job, tok, store, train)
+        assert {f'{p}__{s}' for p, s, _m in pairs} == set(st['kept']) and 'P03' not in {p for p, _s, _m in pairs}
         seen[name] = dict(pre=st['pre'], relation=st['relation'], scores=st['scores'], text=(_text(rel), _text(sc)),
+                          pair=pairs,
                           opts=opts, value=value, cols=cols, gx=gx.tolist(), gy=gy.tolist(),
                           pred=np.asarray(m.ss_.predict(gx), dtype=float).tolist(), train=train,
                           groups=st['groups'], recommend=st['recommend'], group=group,
                           group_opts=polled['bw-sel-group.options'], from_opts=polled['bw-sel-from.options'],
                           adopted=(acols, np.asarray(am.ss_.predict(agx), dtype=float).tolist()))
     assert seen['第⑦關'] == seen['驗證批換掉']
+    # 修正回合 1（V1-M1）WHY：框兩段以上時「一對一看」走另一條路——扣各段平均的值、依段上色、「原值」切換、多的那一句；上面只有
+    # 一段，這條路完全沒被「只改驗證批」比對到：只在兩段以上時用全部化驗值（含驗證批）定散佈圖的縱軸，上面照樣綠。現場一整年有中斷、
+    # 換料，框兩段以上是常態。用兩段的框、兩份只差驗證側化驗值與製程資料的資料版本，每個指標、兩種看法的字、兩張圖與數字表都要相同
+    utc = _bo().to_utc_iso
+    two = {'modeling': [[utc('2025-01-01 00:00', TZ), utc(_local(SEG2_DAY - 1), TZ)],
+                        [utc(_local(SEG2_DAY - 1), TZ), utc('2025-03-03 00:00', TZ)]], 'excluded': []}
+    framed = {}
+    for name, changed in (('兩段', False), ('兩段驗證批換掉', True)):
+        vals = [(60.0 if d >= SEG2_DAY else 50.0) - _wiggle(d) for d in range(GOLD_DAYS)]
+        if changed:
+            vals = [v if d < SPLIT_DAY else (1e6 if d % 2 else -1e6) for d, v in enumerate(vals)]
+
+        def edit(grid, changed=changed):
+            _two_runs_p01(grid)
+            (_validation_process_changed if changed else _p03_flat)(grid)
+        q = gold_ws(name, vals, edit=edit)
+        tok, job, store = _ready(monkeypatch, q, boxes=two)
+        stok = _select(monkeypatch, job, tok, store)[0]
+        rel = bw._SELECT[stok]['relation']
+        assert rel['within'] and rel['available'] and rel['n_segments'] == 2, name  # 前提：走兩段的那條路
+        assert _pair(stok, job, tok, store)['mode_style'] != {'display': 'none'}
+        framed[name] = _pair_outputs(stok, job, tok, store, store['split']['train_ids'])
+    assert framed['兩段'] == framed['兩段驗證批換掉']
+    assert {m for _p, _s, m in framed['兩段']} == {'demeaned', 'raw'}
 
 
 def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_the_scored_set(gold_ws, monkeypatch):
@@ -1338,6 +1998,21 @@ def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_t
     polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))  # 統計量的下拉寫中文、只列這次有的統計量
     assert polled['bw-sel-stat.options'] == [{'label': '平均', 'value': 'mean'}, {'label': '標準差', 'value': 'std'}]
     assert polled['bw-sel-stat.value'] == 'mean'
+    # 九關更新 §3.1「一對一看」的兩個下拉（使用者 2026-11-10：用選項切換）：參數照它在關係表排最前面的那一列排、統計量照它們在關係表
+    # 的先後；只列關係表裡有的；算完後預設＝關係表第一列（圖直接出來）、只有一段時不顯示「扣掉各段平均後／原值」的切換。下拉另排一套
+    # 時，分析師對不起來表和圖（這張圖是拿來檢查表裡排前面的是不是真的）。期望從畫面上的表倒推，不用實作的排序函式。既有測試沒有
+    # 覆蓋（新功能）
+    zh = {v: k for k, v in bw.STAT_ZH.items()}
+    table_order = [(r['name'].split(' 的')[0], zh[r['name'].split(' 的')[1]]) for r in _table(rel).data]
+    first = _pair(stok, job, tok, store)
+    want_params = list(dict.fromkeys(p for p, _s in table_order))
+    assert [o['value'] for o in first['options']] == want_params and (first['param'], first['stat']) == table_order[0]
+    assert first['options'][want_params.index('P01')]['label'].startswith('P01（主進料流量')
+    for p in want_params:
+        sopts, sval = callback('_bw_pair_stats')(p, stok)
+        assert [o['value'] for o in sopts] == [s for q, s in table_order if q == p] and sval == sopts[0]['value'], p
+        assert [o['label'] for o in sopts] == [bw.STAT_ZH[o['value']] for o in sopts]
+    assert first['mode_style'] == {'display': 'none'} and len(_graphs(first['view'])) == 2
     bulk = callback('_bw_sel_bulk')
     means = [c for c in kept if c.endswith('__mean')]
     for button, stat, before, want in (('bw-sel-none', None, kept, []), ('bw-sel-all', None, [], kept),
@@ -1350,10 +2025,22 @@ def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_t
     assert bulk(0, 0, 0, 1, None, kept, opts) is no_update  # 沒選統計量：不動
     chosen = bulk(0, 0, 0, 1, 'std', kept, opts)  # 只留平均
     assert chosen == means
+    # 九關更新 §3.1（D9）：勾選清單上方寫目前勾了幾個指標、幾個參數（120～480 個框裡看不出勾了多少）。還沒算關係表時不寫
+    count = callback('_bw_sel_count')
+    assert count(chosen, opts) == '目前勾了 3 個指標（3 個參數）' and count(kept, opts) == f'目前勾了 {len(kept)} 個指標（3 個參數）'
+    assert count([], []) == ''
     stok2, (prog2, off2, rel2, sc2, opts2, value2) = _select(monkeypatch, job, tok, store, chosen=chosen, base=stok)
     st2 = bw._SELECT[stok2]
     assert st2['scores']['features'] == chosen and st2['relation'] == st['relation'] and st2['kept'] == kept
     assert opts2 is no_update and value2 is no_update  # 重新評分不會把勾選改回全部
+    # 九關更新 §3.1：重新評分也不重設「一對一看」選好的指標（同勾選框）——分析師正對著某個指標看，重新評分只換專家那一組的成績、
+    # 關係表不變；換成同一張圖。重新評分時 bw-select 換了，填選項的 callback 會被叫到，要什麼都不動
+    picked = want_params[-1]
+    mine = _pair(stok, job, tok, store, param=picked)
+    assert all(v is no_update for v in callback('_bw_pair_options')(bw.stat_options(st2), stok2, tok))
+    kept_view = callback('_bw_pair_view')(picked, mine['stat'], mine['mode'], stok2, job, tok, store)
+    assert _text(kept_view) == _text(mine['view'])
+    assert [f.to_json() for f in _graphs(kept_view)] == [f.to_json() for f in _graphs(mine['view'])]
     assert '3 個指標' in _text(sc2) and _text(rel2) == _text(rel)
     fit = callback('_bw_fit')
     model, msg = fit(1, job, tok, [], [], [], '', store, stok2, list(reversed(chosen)))  # 勾選的先後不算改變
@@ -1381,6 +2068,22 @@ def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_t
     store2 = _confirm(monkeypatch, tok, [_sid(5)], {_sid(5): 'manual'})[0]  # 第⑥關重新確認（多排除一批）
     failed, text = fit(1, job, tok, [], [], [], '', store2, stok2, chosen)
     assert failed is None and '計算關係表與成績' in _text(text)
+    # 九關更新 §3.1：「一對一看」用的批也跟著第⑥關的確認走：確認換了、舊的關係表不適用時不畫，寫既有的白話（不丟例外）；快取被擠掉
+    # 時也一樣寫既有的白話。畫了，圖上的批就和關係表算的批不一樣
+    pair_view = callback('_bw_pair_view')
+    ghost = next(bw._token)  # 從沒放進快取的編號（等於被擠掉）
+    gone_cut = next(bw._token)
+    orphan = next(bw._token)  # 轉換結果還在、它的切批結果被擠掉了
+    bw._JOBS[orphan] = {**bw._JOBS[job], 'cut_tok': gone_cut}
+    again_job = next(bw._token)  # 第⑤關重新轉換過（批數一樣、編號不同）：也不是這次關係表用的那一份
+    bw._JOBS[again_job] = dict(bw._JOBS[job])
+    for args, want in (((stok2, job, tok, store2), bw.SELECT_STALE), ((stok2, again_job, tok, store), bw.SELECT_STALE),
+                       ((ghost, job, tok, store), bw.SELECT_MISSING),
+                       ((stok2, ghost, tok, store), bw.JOB_MISSING), ((stok2, orphan, gone_cut, store), bw.CUT_MISSING),
+                       ((stok2, job, tok, {**store, 'cut': ghost}), bw.GOLD_STALE), ((None, job, tok, store), bw.PAIR_PROMPT)):
+        out = pair_view(picked, mine['stat'], 'demeaned', *args)
+        assert want in _text(out) and not _graphs(out) and 'Error' not in _text(out), (want, _text(out))
+    assert bw.PAIR_PROMPT in _text(pair_view(None, None, 'demeaned', stok2, job, tok, store))
     _press(monkeypatch, 'bw-sel-rescore')  # 用舊的關係表重新評分也不行：建模用的批換了，關係表要重算
     none, still, why = callback('_bw_sel_start')(0, 1, job, tok, store2, chosen, stok2)[:3]
     assert none is no_update and _red(why) and '計算關係表與成績' in _text(why)
@@ -1394,6 +2097,28 @@ def test_step7_analyst_unchecks_indicators_rescores_and_the_model_uses_exactly_t
     assert cleared.get('bw-sel-features') == [] and _cleared_by('bw-select').get('bw-model', 'not cleared') is None
     # 算到一半確認被改：輪詢跟著停，停用的兩顆鈕要由這裡恢復（F5）；整批勾選的統計量下拉也清掉（F13）
     assert cleared.get('bw-sel-run') is False and cleared.get('bw-sel-rescore') is False and cleared.get('bw-sel-stat') is None
+    # 九關更新 §3.1：確認一改，「一對一看」的兩個下拉、切換與輸出區也清掉（留著就是畫舊的批）；反過來，這幾個元件只能被清，換一下
+    # 下拉不能清掉模型、關係表、勾選或確認（不能當任何失效鏈的輸入）；填選項另開小 callback，不往輪詢那個多輸出的 callback 加
+    from frontend.demo_app import app
+    chain = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == 'clear_stage'
+                 and [i['id'] for i in c['inputs']] == ['bw-gold'])
+    got = dict(zip((f'{o.component_id}.{o.component_property}' for o in chain['output']), chain['callback'].__wrapped__(None)))
+    assert got['bw-pair-param.options'] == [] and got['bw-pair-param.value'] is None, got
+    assert got['bw-pair-stat.options'] == [] and got['bw-pair-stat.value'] is None, got
+    assert got['bw-pair-out.children'] == bw.PAIR_PROMPT and got['bw-pair-mode.style'] == {'display': 'none'}, got
+    for start in (('bw-pair-param', 'value'), ('bw-pair-stat', 'value'), ('bw-pair-mode', 'value')):
+        assert not {('bw-model', 'data'), ('bw-select', 'data'), ('bw-gold', 'data'),
+                    ('bw-sel-features', 'value')} & _reachable(start), start
+    assert not [i['id'] for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == 'clear_stage'
+                for i in c['inputs'] if str(i['id']).startswith('bw-pair-')]
+    assert not [o for o in _outputs('_bw_sel_poll') if o.startswith('bw-pair-')]
+    # 九關更新 §3.1（E7）：看了散佈圖回第⑥關把「不合趨勢」的批排除，完全無關的參數也會被排成有關——關係表第一行後面寫出建模用的批裡
+    # 有幾批是在第⑥關人工排除的（框選、手動；依化驗值篩選的與驗證用的不算），沒有時不寫
+    store3 = _confirm(monkeypatch, tok, [_sid(5), _sid(10), _sid(54)],
+                      {_sid(5): 'manual', _sid(10): 'outlier', _sid(54): 'box'})[0]
+    rel3 = _select(monkeypatch, job, tok, store3)[1][2]
+    assert '另有 1 批建模用的批在第⑥關被人工排除（框選、手動）。' in _text(rel3)
+    assert '人工排除' not in _text(rel)
 
 
 def _p03_copies_p01(grid):
@@ -1641,6 +2366,13 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(1, stok))
     assert '計算中' in _text(polled['bw-sel-prog.children']) and polled['bw-sel-poll.disabled'] is False
     assert polled['bw-sel-relation.children'] is no_update and polled['bw-sel-features.options'] is no_update
+    # 修正回合 1（V1-S2 (e)）WHY：按「計算關係表與成績」開始算時，舊的關係表不再適用：「一對一看」的選項與切換要清掉（留著就是讓人
+    # 對著上一次的批看圖）；填選項的 callback 只能拿「算完新關係表時才換」的小訊號與編號當輸入，拿整張關係表當輸入，每次重畫表都
+    # 會把選好的指標重設（設計 §3.1）
+    assert callback('_bw_pair_options')(bw.stat_options(bw._SELECT[stok]), stok, tok) == ([], None, 'demeaned', {'display': 'none'})
+    from frontend.demo_app import app
+    [pair_cb] = [c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == '_bw_pair_options']
+    assert [f"{i['id']}.{i['property']}" for i in pair_cb['inputs']] == ['bw-sel-stat.options', 'bw-select.data']
     gate.set()
     _wait_select(stok)
     polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))
@@ -1676,6 +2408,11 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     bad_words = ('GPR', 'PLS', 'golden', 'Ŷ', 'X*', 'Spearman', '前往測試區間')
     shown = _outside_details(rel) + _outside_details(sc)
     assert not [w for w in bad_words + ('CV+',) if w in shown]
+    # 九關更新 §3.1：「一對一看」主畫面上的字也照這條（技術名稱只放收合的說明），也不得出現「試用」；關係表上方指路到「一對一看」
+    pair_shown = _outside_details(_pair(stok, job, tok, store)['view'])
+    assert '只畫建模用的' in pair_shown and not [w for w in bad_words + ('CV+', '試用') if w in pair_shown], pair_shown
+    assert bw.PAIR_HINT in _text(rel) and '一對一看' in bw.PAIR_HINT
+    assert '「一對一看」' in bw.PAIR_HINT and '『' not in bw.PAIR_HINT  # 修正回合 1（第 15 點）：畫面整句沒有外引號，用「」
     # 期望值改變（AF5a 修正回合 F14）：設計原文整句外面有「」、裡面才用『』；畫面上整句沒有外引號，裡面那段改用「」
     assert '相關不等於因果，排行也不等於「調這個就能改品質」。' in _text(rel)
     model, message = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value)
@@ -1693,6 +2430,19 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     assert not [w for w in bad_words + ('映射模型',) if w in seventh]
     assert '計算關係表與成績' in seventh and '重新評分' in seventh and '建立模型' in seventh
     assert '關係表' in bw._STEP_HELP[6] and '⑦' in bw._STEP_TITLES[6]
+    # 九關更新 §3.1：「一對一看」在關係表正下方、成績上面（使用者 2026-11-10 點名放第⑦關）；還沒算時只有一句；再按「計算關係表與
+    # 成績」會清掉勾選、專家那一列與模型，鈕旁要固定寫（C6）；「本步要完成什麼」提到一對一看
+    kids = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bwp7').children.children
+    where = {k.id: i for i, c in enumerate(kids) for k in _walk(c) if isinstance(getattr(k, 'id', None), str)}
+    assert where['bw-sel-relation'] < where['bw-pair-param'] <= where['bw-pair-out'] < where['bw-sel-scores'], where
+    # 修正回合 1（V3-S6 第 1 點）：1024 寬時「統計量：」留在第一列尾、它的下拉掉到第二列——標籤和下拉包成不換行的一組
+    [holder] = [c for c in _walk(bw.layout()) if isinstance(getattr(c, 'children', None), (list, tuple))
+                and any(getattr(k, 'id', None) == 'bw-pair-stat' for k in c.children)]
+    assert _text(holder.children[0]) == '統計量：' and len(holder.children) == 2, holder
+    assert holder.style.get('display') == 'inline-flex' and holder.style.get('flexWrap') == 'nowrap', holder.style
+    assert bw.PAIR_TITLE in seventh and bw.PAIR_PROMPT in seventh and '一對一看' in bw._STEP_HELP[6]
+    assert '已經算過時不用再按：再按一次會清掉你的勾選、專家那一列與已建的模型。' in seventh
+    assert not [w for w in bad_words + ('試用',) if w in seventh]
     # 建模用的批不到 20 批：可信範圍算不出來，要說是建模用的批不夠（原本寫「golden 批的有效 Y 不足 CV+ 門檻——Ŷ 無可信帶」）
     few = {'modeling': [[_bo().to_utc_iso('2025-01-01 00:00', TZ), _bo().to_utc_iso('2025-01-22 00:00', TZ)]],
            'excluded': []}
@@ -1958,9 +2708,332 @@ def test_step7_views_pick_each_sentence_from_the_numbers():
     both = _text(bw.scores_view({**state, 'groups': {**state['groups'], 'expert': expert}, 'prev_expert': s}))
     assert '專家（你調的）' in both and '專家（上一次）' in both and '2 個指標（2 個參數）' in both
     assert '成績會偏樂觀' in both  # 專家照關係表或逐步迴歸挑的指標，挑的時候看過全部建模用批的化驗值
+    # 九關更新 §3.1（E5；使用者 2026-11-10 要的一對一圖）：有了圖以後「看了才挑」會變成主要用法——提醒要提到一對一的圖，也要說照製程
+    # 知識事先決定的不受影響（分析師做法第 5 步本來就要專家加意見）、準不準以第⑧關為準。推薦落在專家組時推薦句後面加一句（現有規則
+    # 下推薦常落在這一組，會被當成系統背書）；推薦別組時不加
+    assert '一對一的圖' in both and '照製程知識事先決定的不受影響' in both and '準不準以第⑧關為準' in both
+    pick_me = _text(bw.scores_view({**state, 'groups': {**state['groups'], 'expert': expert},
+                                    'recommend': {**rec, 'group': 'expert'}}))
+    assert '推薦：專家（你調的）' in pick_me and bw.EXPERT_REC_NOTE in pick_me
+    assert bw.EXPERT_REC_NOTE == '這一組是你調的，成績可能偏樂觀，請以第⑧關為準。'
+    assert bw.EXPERT_REC_NOTE not in both and bw.EXPERT_REC_NOTE not in warn  # 推薦的是「全部」
     # AF5b 修正回合 F11（畫面走查 v2 建議 4）：「專家（上一次）」那一列看得到、卻不能採用（「推薦的三條」那格寫「—」）——要說為什麼、
     # 怎麼用它
     assert '專家（上一次）只當對照：不能直接採用、也不列入推薦；要用它，請把那些指標勾回來再按「重新評分」。' in both
+
+
+SEG2_DAY = 25  # 「一對一看」兩段夾具：第②關框兩段、第 24 天 04:00 起是第 2 段（第 1～24 天的批在第 1 段、第 25 天起在第 2 段）
+
+
+def _wiggle(d):
+    """第 d 天那一批的小變動（−2.5～2.5，11 種）。"""
+    return 0.5 * ((d * 37) % 11 - 5)
+
+
+def _two_runs_p01(grid):
+    """兩段夾具的製程：P01 在每一批的時窗（前一天 04:00 起 24 小時）是一個水準——第 1 段 10、第 2 段 40——加這一批的小變動（再加
+    0.001 × d，兩批不同值）與一點雜訊。化驗值見測試：同一段裡 P01 高的批化驗值低（段內負相關），第 2 段整體高 10（全期正相關）。"""
+    rng = np.random.default_rng(7)
+    for d in range(1, GOLD_DAYS):
+        rows = grid.index[fx.row_of(_local(d - 1)):fx.row_of(_local(d))]
+        grid.loc[rows, 'P01'] = (40.0 if d >= SEG2_DAY else 10.0) + _wiggle(d) + 0.001 * d + 0.3 * rng.normal(size=len(rows))
+
+
+def _g(v):
+    """關係表那一格在畫面上的樣子（DataTable 照數字原樣顯示；−0 顯示成 0）。"""
+    return '—' if v is None else format(0.0 if v == 0 else v, 'g')
+
+
+def test_step7_pair_charts_tell_the_same_story_as_the_relation_table(gold_ws, monkeypatch):
+    """WHY（九關更新 §3.1，E2、C3、F2；使用者 2026-11-10：一對一顯示化驗值和統計特徵）：圖和表對不上時人會信圖。關係表在框了兩段
+    以上時是扣掉各段平均後算的；圖若只畫原值，段與段之間的高低差會讓圖和表的正負號相反（實算例：原值 +0.53、表 −0.89）。所以：只有
+    一段時，散佈圖上全部的點、前半期那一色、後半期那一色各自重算等級相關，要等於表的全期、前半期、後半期；兩段以上、全期與段內方向
+    相反的資料上，預設（扣掉各段平均後）全部的點重算要等於表的「全期扣各段平均後」，切到原值要等於「全期等級相關」、顏色換成第幾段
+    並多一句「合起來的走向可能相反」；時間對照圖的上格一律畫原值、段與段之間與長空檔不連線；圖旁印的數字和表的那一列同一個來源、
+    同樣位數。等級相關在這裡用 scipy 另算，不信實作。既有測試沒有覆蓋（新功能）。
+    修正回合 2（R2-M1）WHY：時間圖上格的小標（完整的指標名）是 12 級字、約 15 像素高，貼在上格正上方；圖例要整個在它上面（圖例的
+    底邊離上格頂端至少 18 像素，用像素算、不用圖高的比例），不然兩行字疊在一起（實測重疊 3～4.5 像素）。修正回合 3（RV2-S1）：圖例
+    改成釘在整張圖的上緣，原因見 legend_above_title。"""
+    q = gold_ws('一對一一段')
+    tok, job, store = _ready(monkeypatch, q)
+    stok = _select(monkeypatch, job, tok, store)[0]
+    st = bw._SELECT[stok]
+    rel = st['relation']
+    assert rel['available'] and not rel['within'] and rel['n_segments'] == 1  # 前提
+    rows = {r['column']: r for r in rel['rows']}
+    table = {r['name']: r for r in _table(bw.relation_view(st)).data}
+    seen = 0
+    from dash import dcc
+
+    def legend_above_title(fig):
+        """修正回合 2（R2-M1）：圖例要整個在上格的小標（約 15 像素高、貼在上格頂端）上面。
+        修正回合 3（RV2-S1）WHY：圖例改成釘在整張圖的上緣（yref container、y 1、yanchor top），上邊界放得下一列圖例（約 29 像素）
+        加小標（約 15 像素）再留 8 像素。原本照圖區的高算位置（底邊在上格頂端之上 22 像素），視窗先縮到約 880 寬以下、圖例折成兩列，
+        再拉寬變回一列時，plotly 仍用舊的上邊界放圖例，圖例整個壓在小標上、兩行字都讀不出來（畫面複驗實測重疊 16.2 像素，要換一次
+        參數才恢復）。這個毛病要在瀏覽器改視窗大小才重現，單元測試重現不了，所以鎖寫法；原本鎖「(legend.y − 1) × 圖區的高 ≥ 18」的
+        斷言跟著換掉——它鎖的正是會出這個毛病的寫法。"""
+        lay = fig.layout
+        assert lay.legend.yref == 'container' and lay.legend.y == 1 and lay.legend.yanchor == 'top', lay.legend
+        assert lay.margin.t >= 29 + 15 + 8, lay.margin  # 一列圖例＋小標＋留白
+    # 修正回合 1（V1-S2 (c)）WHY：下拉選項的字照第③、⑤關（名稱（描述，單位））、不在後面加任何標記——加「★可能有關」就是叫人照著
+    # 化驗值挑指標（設計 §4 不做）
+    src = bw.lab_source_for(q)
+    options = _pair(stok, job, tok, store)['options']
+    assert [o['label'] for o in options] == [bw.bo.param_label(o['value'], src.descriptions, src.units) for o in options]
+    assert '主進料流量' in options[[o['value'] for o in options].index('P01')]['label']
+    for o in options:
+        for so in callback('_bw_pair_stats')(o['value'], stok)[0]:
+            p = _pair(stok, job, tok, store, param=o['value'], stat=so['value'])
+            col = f"{o['value']}__{so['value']}"
+            row, cell = rows[col], table[bw._indicator_name(col)]
+            assert p['mode_style'] == {'display': 'none'}, col
+            time_fig, scatter = _graphs(p['view'])
+            # 修正回合 1（V1-S2 (c)）WHY：設計明講不可以的三件事——工具列回來（框選、套索：這張圖不能被當成可以排除批的圖）、散佈圖
+            # 多一條趨勢線（與直線的 R²）
+            configs = [c.config for c in _walk(p['view']) if isinstance(c, dcc.Graph)]
+            assert len(configs) == 2 and all(c['displayModeBar'] is False for c in configs), col
+            assert scatter.data and all(tr.mode == 'markers' for tr in scatter.data), col
+            # 修正回合 1（V3-S6 第 2 點）WHY：上格的縱軸標題用整個指標名時，那一格只有約 150 像素高，字往上凸出圖外、往下伸進下格；
+            # 縱軸只寫「指標（單位）」，完整的名稱放上格的小標
+            # 修正回合 2（R1-S2 (3)）：單位不能掉（_ready 的統計量是平均、標準差，都和原始讀值同單位；P01 的平均＝「指標（t/h）」）
+            assert so['value'] in ('mean', 'std'), so  # 前提
+            assert time_fig.layout.yaxis.title.text == f"指標（{src.units[o['value']]}）", time_fig.layout.yaxis.title.text
+            assert [a.text for a in time_fig.layout.annotations] == [scatter.layout.xaxis.title.text], col  # 一段：散佈圖是原值
+            legend_above_title(time_fig)
+            pts = _marks(scatter)
+            front = [m for m in pts if m[0].split('（')[0] == '前半期']
+            back = [m for m in pts if m[0].split('（')[0] == '後半期']
+            assert len(front) == rel['n_first'] and len(back) == rel['n_second'] == len(pts) - len(front), col
+            assert _spearman(pts) == pytest.approx(row['rho'], abs=1e-9), col
+            assert _spearman(front) == pytest.approx(row['rho_first'], abs=1e-9), col
+            assert _spearman(back) == pytest.approx(row['rho_second'], abs=1e-9), col
+            text = _text(p['view'])
+            for label, key in (('全期等級相關', 'rho'), ('前半期', 'first'), ('後半期', 'second'), ('同向強度', 'strength')):
+                assert f'{label} {_g(cell[key])}' in text, (col, label, text)
+            assert f"前後期同向：{cell['stable']}" in text and '全期扣各段平均後' not in text, col
+            # 修正回合 1（V1-S2 (d)）：圖旁第 3 行的提醒一定在；建模用的批不到 50 批（這裡 48 批）時第 1 行多一句（照整句比）
+            assert rel['n'] < bw.GOLD_SUGGEST_MIN and f"只畫建模用的 {rel['n']} 批；驗證用的批不畫（留給第⑧關考試）。" + bw.PAIR_FEW in text
+            assert bw.PAIR_WARN in text, col
+            assert all(None not in tr.x for tr in time_fig.data if tr.mode == 'lines'), col  # 一段、沒有長空檔：一路連著
+            seen += 1
+    assert seen == len(rel['rows'])
+    assert src.units['P01'] == 't/h' and 'P01__mean' in rows  # 前提：上面的迴圈比過 P01 的平均是「指標（t/h）」
+    # 相隔 7 天以上（select_gap_days_warn）的兩批之間不連線：把後 2/3 的批往後挪 10 天
+    data = bw.pair_data(stok, 'P01', 'mean', job, tok, store)
+    t = pd.DatetimeIndex(data['times'])
+    far = bw.pair_time_figure({**data, 'times': t.where(np.arange(len(t)) < len(t) // 3, t + pd.Timedelta(days=10))})
+    assert [list(tr.x).count(None) for tr in far.data if tr.mode == 'lines'] == [1, 1]
+    # 兩段、全期與段內方向相反
+    utc = _bo().to_utc_iso
+    two = {'modeling': [[utc('2025-01-01 00:00', TZ), utc(_local(SEG2_DAY - 1), TZ)],
+                        [utc(_local(SEG2_DAY - 1), TZ), utc('2025-03-03 00:00', TZ)]], 'excluded': []}
+    q2 = gold_ws('一對一兩段', [(60.0 if d >= SEG2_DAY else 50.0) - _wiggle(d) for d in range(GOLD_DAYS)], edit=_two_runs_p01)
+    tok2, job2, store2 = _ready(monkeypatch, q2, boxes=two)
+    stok2 = _select(monkeypatch, job2, tok2, store2)[0]
+    st2 = bw._SELECT[stok2]
+    rel2 = st2['relation']
+    row = next(r for r in rel2['rows'] if r['column'] == 'P01__mean')
+    assert rel2['within'] and rel2['available'] and row['rho'] > 0.3 and row['rho_demeaned'] < -0.3, row  # 前提：方向相反
+    cell = next(r for r in _table(bw.relation_view(st2)).data if r['name'] == 'P01 的平均')
+    p = _pair(stok2, job2, tok2, store2, param='P01', stat='mean')
+    assert p['mode'] == 'demeaned' and p['mode_style'] != {'display': 'none'}  # 預設＝和關係表同一種看法
+    time_fig, scatter = _graphs(p['view'])
+    pts = _marks(scatter)
+    assert _spearman(pts) == pytest.approx(row['rho_demeaned'], abs=1e-9)
+    assert {n.split('（')[0] for n, _x, _y in pts} == {'前半期', '後半期'}
+    assert '和這一段的平均差多少' in scatter.layout.xaxis.title.text and '和這一段的平均差多少' in scatter.layout.yaxis.title.text
+    inp = bw.select_inputs(job2, tok2, store2)
+    raw_x = inp['X'][:, inp['columns'].index('P01__mean')]
+    assert sorted(y for _n, _x, y in _marks(time_fig, 'y')) == sorted(raw_x.tolist())  # 上格一律原值
+    assert sorted(y for _n, _x, y in _marks(time_fig, 'y2')) == sorted(inp['y'].tolist())
+    assert [list(tr.x).count(None) for tr in time_fig.data if tr.mode == 'lines'] == [1, 1]  # 兩段之間不連線
+    # 修正回合 1（V1-S2 (a)(b)）WHY：每批一列的數字表與時間圖的點，是「一筆化驗值配它那一批的統計量」的另一種讀法；化驗值換成別的數、
+    # 統計量整欄錯位、每個統計量都顯示同一欄、前後半標反、橫軸換成 UTC、點下面那條灰線畫錯值，畫面照樣「看起來對」，人就照錯的數字
+    # 判斷。逐列對回第⑥關的取樣時間、夾具的化驗值、select_inputs 的每批統計量（只有建模用的批）
+    vals2 = [(60.0 if d >= SEG2_DAY else 50.0) - _wiggle(d) for d in range(GOLD_DAYS)]
+    day_of = {_local(d): d for d in range(GOLD_DAYS)}
+    g2 = bw.gold_candidates(tok2)
+    train2 = store2['split']['train_ids']
+    stats = ('mean', 'std')  # _ready 的統計量
+    assert {f'P01__{s}' for s in stats} <= {r['column'] for r in rel2['rows']}  # 前提：兩個都在關係表裡
+    want = [{'time': g2['local_of'][sid], 'y': vals2[day_of[g2['local_of'][sid]]],
+             'half': '前半期' if i < rel2['n_first'] else '後半期',
+             'seg': '建模區間 1' if day_of[g2['local_of'][sid]] < SEG2_DAY else '建模區間 2',
+             **{f's_{s}': float(inp['X'][i, inp['columns'].index(f'P01__{s}')]) for s in stats}}
+            for i, sid in enumerate(train2)]
+    shown = _table(p['view']).data
+    assert len(shown) == len(want) == rel2['n'] and {w['seg'] for w in want} == {'建模區間 1', '建模區間 2'}
+    for got, exp in zip(shown, want):
+        assert set(got) == set(exp) and [got[k] for k in ('time', 'half', 'seg')] == [exp[k] for k in ('time', 'half', 'seg')], got
+        assert [got[k] for k in ('y', 's_mean', 's_std')] == pytest.approx([exp[k] for k in ('y', 's_mean', 's_std')], rel=1e-5), got
+    for axis, key in (('y', 's_mean'), ('y2', 'y')):
+        assert sorted(x for _n, x, _y in _marks(time_fig, axis)) == [w['time'] for w in want], axis  # 當地取樣時間
+        [line] = [tr for tr in time_fig.data if tr.mode == 'lines' and (tr.yaxis or 'y') == axis]
+        drawn = [(x, y) for x, y in zip(line.x, line.y) if x is not None and y is not None]
+        assert [x for x, _y in drawn] == [w['time'] for w in want], axis
+        assert [y for _x, y in drawn] == pytest.approx([w[key] for w in want], rel=1e-9), axis  # 灰線＝同一批的值
+    text = _text(p['view'])
+    for label, key in (('全期等級相關', 'rho'), ('前半期（扣各段平均後）', 'first'), ('後半期（扣各段平均後）', 'second'),
+                       ('全期扣各段平均後', 'demeaned'), ('同向強度', 'strength')):
+        assert f'{label} {_g(cell[key])}' in text, (label, text)
+    assert cell['sign'] == '負（全期方向相反）' and '全期方向相反' in text and '可能有關，還不是確定' in text
+    assert bw.PAIR_MIXED not in text
+    raw = _pair(stok2, job2, tok2, store2, param='P01', stat='mean', mode='raw')
+    raw_time, raw_scatter = _graphs(raw['view'])
+    rpts = _marks(raw_scatter)
+    assert _spearman(rpts) == pytest.approx(row['rho'], abs=1e-9)
+    assert {n.split('（')[0] for n, _x, _y in rpts} == {'建模區間 1', '建模區間 2'}  # 原值時顏色＝第幾段
+    assert bw.PAIR_MIXED in _text(raw['view']) and raw_time.to_json() == time_fig.to_json()  # 時間圖不跟著切換
+    # 修正回合 2（第一輪 V1 的 v32、v41、v42）WHY：滑過是使用者「看更多細項」的入口——看到哪一點怪，滑過去讀那一批的取樣時間、原值
+    # 與在哪一段，再回第②關或第⑥關查。滑過的字寫成別一批的前後半與段、把「和這一段平均差」當成原值寫、把參數名拼進樣板（名稱裡的 %
+    # 或大括號會被當成格式），圖照樣「看起來對」。樣板逐字比；照每批數字表的同一列核對第一批、中間一批、最後一批
+    tmpl_top, tmpl_bot = '指標 %{y:.4g}｜%{customdata}<extra></extra>', '化驗值 %{y:.4g}<extra></extra>'
+    tops = [tr for tr in time_fig.data if 'markers' in (tr.mode or '') and (tr.yaxis or 'y') == 'y']
+    bots = [tr for tr in time_fig.data if 'markers' in (tr.mode or '') and tr.yaxis == 'y2']
+    assert tops and bots and {tr.hovertemplate for tr in tops} == {tmpl_top}, [tr.hovertemplate for tr in tops]
+    assert {tr.hovertemplate for tr in bots} == {tmpl_bot}, [tr.hovertemplate for tr in bots]
+    tag_at = {x: c for tr in tops for x, c in zip(tr.x, tr.customdata)}
+    picks = [want[0], want[len(want) // 2], want[-1]]
+    assert len({(w['half'], w['seg']) for w in picks}) >= 2  # 前提：三批的前後半或段不全相同
+    for w in picks:
+        assert tag_at[w['time']] == f"{w['half']}｜{w['seg']}", (w, tag_at[w['time']])
+    dev_tmpl = ('%{customdata[0]}<br>指標 %{customdata[1]:.4g}，和這一段平均差 %{customdata[2]:+.4g}<br>化驗值 %{customdata[3]:.4g}，'
+                '和這一段平均差 %{customdata[4]:+.4g}<br>%{customdata[5]}<extra></extra>')
+    raw_tmpl = '%{customdata[0]}<br>指標 %{customdata[1]:.4g}<br>化驗值 %{customdata[3]:.4g}<br>%{customdata[5]}<extra></extra>'
+    for fig, tmpl in ((scatter, dev_tmpl), (raw_scatter, raw_tmpl)):
+        assert fig.data and {tr.hovertemplate for tr in fig.data} == {tmpl}, [tr.hovertemplate for tr in fig.data]
+        hover = {c[0]: c for tr in fig.data for c in tr.customdata}
+        assert sorted(hover) == [w['time'] for w in want]  # 每一點滑過的第一行＝那一批的當地取樣時間
+        # 修正回合 3（RV1-S1 (2)）WHY：滑過的數字要就是那一點畫的位置——預設（扣各段平均後）的點畫在「和這一段平均差」上，滑過的兩個差
+        # 值是 customdata[2]、[4]；原值的點畫在原值上，是 [1]、[3]。兩個差值對調時，上面只核對原值的斷言照樣綠
+        for tr in fig.data:
+            for x, y, c in zip(tr.x, tr.y, tr.customdata):
+                assert [x, y] == pytest.approx([c[2], c[4]] if fig is scatter else [c[1], c[3]]), c
+        for w in picks:
+            c = hover[w['time']]
+            assert [c[1], c[3]] == pytest.approx([w['s_mean'], w['y']], rel=1e-5), (w, c)  # 指標與化驗值都是原值
+            assert c[5] == f"{w['half']}｜{w['seg']}", (w, c)
+    # 修正回合 1（V1-S3 第 1 點）WHY：收合說明原本在範圍後面寫「差約 N%」（全距除以平均）：平均接近 0 的指標印出「差約 15131%」，
+    # 攝氏溫度這類零點是人定的單位時百分比也沒有意義。只寫原值的範圍
+    centered = {**data, 'x': data['x'] - float(np.mean(data['x'])) + 1e-3}
+    how = ' '.join(bw._pair_how(centered))
+    lo, hi = float(np.min(centered['x'])), float(np.max(centered['x']))
+    assert f'從 {lo:.4g} 到 {hi:.4g}' in how and '差約' not in how and '差不到' not in how and '%' not in how, how
+    # 修正回合 1（V1-S1）WHY：建模用的批不到 10 批時判不出前後半，關係表只列「全期等級相關」（原值）、圖旁也只印這一個數；這時還
+    # 顯示「扣掉各段平均後／原值」切換、預設畫扣平均後的值，圖和唯一印出來的數字對不上（實測：圖 0.429、圖旁 0.491），收合說明還講
+    # 表裡沒有的「前半期、後半期各半自己扣平均」。框兩段、建模用 8 批：不顯示切換、散佈圖畫原值（全部的點重算＝全期等級相關）
+    tiny2 = {'modeling': [[utc('2025-01-01 00:00', TZ), utc(_local(6), TZ)], [utc(_local(6), TZ), utc('2025-01-12 00:00', TZ)]],
+             'excluded': []}
+    ttok, tjob, tstore = _ready(monkeypatch, q, boxes=tiny2)
+    tsel = _select(monkeypatch, tjob, ttok, tstore)[0]
+    trel = bw._SELECT[tsel]['relation']
+    assert trel['within'] and not trel['available'] and trel['n'] == 8, trel['n']  # 前提：兩段、判不出前後半
+    tcells = {r['name']: r for r in _table(bw.relation_view(bw._SELECT[tsel])).data}
+    for mode in (None, 'demeaned', 'raw'):  # None＝預設（填選項的 callback 給的）
+        tp = _pair(tsel, tjob, ttok, tstore, mode=mode)
+        trow = next(r for r in trel['rows'] if r['column'] == f"{tp['param']}__{tp['stat']}")
+        assert tp['mode_style'] == {'display': 'none'}, mode
+        ttime, tscatter = _graphs(tp['view'])
+        # 修正回合 2（R2-M1）：不到 10 批時圖例只有「建模用（8 批）」一項，正好壓在小標正上方（實測重疊 4.5 像素）
+        assert [t.name for t in ttime.data if t.showlegend] == ['建模用（8 批）'], mode
+        legend_above_title(ttime)
+        assert _spearman(_marks(tscatter)) == pytest.approx(trow['rho'], abs=1e-9), mode
+        assert '和這一段的平均差多少' not in tscatter.layout.xaxis.title.text, mode
+        ttext = _text(tp['view'])
+        cell = tcells[bw._indicator_name(trow['column'])]
+        assert f"關係表裡這一列：全期等級相關 {_g(cell['rho'])}。" in ttext and bw.PAIR_FEW_HALVES in ttext, ttext
+        assert '各半自己扣平均' not in ttext and bw.PAIR_HOW_SEGS not in ttext and bw.PAIR_MIXED not in ttext, ttext
+
+
+def test_step7_pair_reading_picks_one_of_six_sentences_from_the_table_row():
+    """WHY（九關更新 §3.1 圖旁第 2 行；E1 查核者補的洞）：圖旁那一句判讀只讀關係表那一列、六種情況擇一，數字照表的位數。照只有四句的
+    寫法，「前半期、後半期方向一樣，只是有一段太弱」的列（完全無關的資料裡約四成五）會被寫成「方向相反」，圖上兩種顏色卻是同一個
+    方向——圖和字又對不上；判同向但沒有高過完全無關時的最高值的，不能寫成可能有關；批太少時只能印全期那個數。既有測試沒有覆蓋（新
+    功能）。實作者擇定（偏離設計，見回報）：同向強度是 0、但前半期與後半期同號（是全期那一個方向不同）時，不寫「前半期和後半期的方向
+    相反」，改寫實際的情況。"""
+    base = {'column': 'P01__mean', 'n': 40, 'rho': 0.5, 'rho_first': 0.4, 'rho_second': 0.45, 'rho_demeaned': 0.3,
+            'stable': True, 'strength': 0.3}
+    rel = {'rows': [base], 'n': 40, 'n_first': 20, 'n_second': 20, 'n_segments': 1, 'within': False, 'available': True,
+           'k': 1, 't0': 0.25, 'max_strength': 0.3, 'strong': ['P01__mean'], 'beats_t0': True, 'min_abs_rho': 0.2}
+    words = {'strong': '可能有關，還不是確定', 'stable': '不能只憑這張圖當成有關', 'weak': '至少有一段的關係太弱',
+             'opposite': '前半期和後半期的方向相反', 'missing': '有一段算不出等級相關', 'few': '判不出前後期是不是同向'}
+
+    def said(row, r=rel, gap=None):
+        text = bw.pair_verdict(row, r, gap)
+        return [k for k, w in words.items() if w in text], text
+
+    hits, text = said(base)
+    assert hits == ['strong'] and '同向強度 0.3 高過完全無關時的最高值 0.25' in text and bw.REL_YES_ONE_SEG in text, text
+    gap = {'days': 9.0, 'start': '2025-01-20 04:00', 'end': '2025-01-29 04:00', 'framed': False}
+    assert bw.REL_YES_ONE_SEG not in said(base, gap=gap)[1]  # 有空檔提示時那句已經講了要分開框（同 relation_view）
+    hits, text = said(base, {**rel, 'strong': [], 't0': 0.35})
+    assert hits == ['stable'] and '同向強度 0.3 沒有高過完全無關時的最高值 0.35' in text and '可能有關' not in text, text
+    weak = {**base, 'rho_first': 0.15, 'stable': False, 'strength': 0.15}
+    hits, text = said(weak, {**rel, 'strong': []})
+    assert hits == ['weak'] and '等級相關不到 0.2' in text and '相反' not in text, text  # 方向一樣但太弱≠方向相反
+    hits, text = said({**base, 'rho_first': -0.4, 'stable': False, 'strength': 0.0}, {**rel, 'strong': []})
+    assert hits == ['opposite'], text
+    hits, text = said({**base, 'rho_demeaned': -0.3, 'stable': False, 'strength': 0.0}, {**rel, 'strong': []})
+    assert hits == [] and '前半期、後半期方向一樣，但全期的方向和它們不同，不算前後期同向' in text, text
+    # 修正回合 1（V1-S3 第 2 點）WHY：前半期或後半期的等級相關照畫面位數是 0 時，圖旁印「後半期 0」卻接「前半期和後半期的方向相反」
+    # ——0 沒有方向，和同一行印的數字對不上（完全無關的亂數資料裡約 579／41,782 列，多半是同值多、批少的指標）
+    zero = '前半期或後半期看不出方向（等級相關是 0），不算前後期同向。'
+    for r2 in (0.0, 0.0004, -0.0004):
+        hits, text = said({**base, 'rho_second': r2, 'stable': False, 'strength': 0.0}, {**rel, 'strong': []})
+        assert hits == [] and zero in text and '相反' not in text and '方向一樣' not in text, (r2, text)
+        assert '後半期 0、' in bw.pair_numbers({**base, 'rho_second': r2}, rel)  # 前提：畫面上印的就是 0
+    hits, text = said({**base, 'rho_first': 0.0, 'rho_second': -0.45, 'stable': False, 'strength': 0.0}, {**rel, 'strong': []})
+    assert hits == [] and zero in text, text
+    # 修正回合 2（R1-S1＝R2-S1）WHY：畫面印的是 0，0 沒有方向。後端算出來的「0」常是浮點誤差的極小值（例如 1.7e-17），和另外兩個數
+    # 同號時，後端的同向強度是極小的正數、不是 0——上面手填 strength 0 的列照不到這種列，畫面卻印「前半期 0」又接「前半期、後半期
+    # 方向一樣，但…太弱」（後端關係表 279 列裡 75 列）。同向強度照後端的算式（fs._strength）算，不手填
+    one_seg = {**rel, 'strong': []}
+    three_seg = {**rel, 'strong': [], 'within': True, 'n_segments': 3}
+    for r1, r2, rd, whole, r in ((1.7e-17, 0.552, 0.372, 0.372, one_seg), (-1e-17, -0.314, -0.182, -0.409, three_seg),
+                                 (-0.0004, -0.314, -0.182, -0.409, three_seg)):
+        strength = float(bw.fs._strength(np.array([r1]), np.array([r2]), np.array([rd]))[0])
+        assert strength > 0 and not bw.fs._stable(np.array([r1]), np.array([r2]), np.array([rd]), 0.2)[0]  # 前提：後端給的列
+        row = {**base, 'rho': whole, 'rho_first': r1, 'rho_second': r2, 'rho_demeaned': rd, 'stable': False, 'strength': strength}
+        assert re.search('前半期(（扣各段平均後）)? 0、', bw.pair_numbers(row, r)), bw.pair_numbers(row, r)  # 前提：畫面印的是 0
+        text = bw.pair_verdict(row, r)
+        assert text == bw.PAIR_ZERO and '方向一樣' not in text and '相反' not in text, (r1, text)
+    # 修正回合 3（RV1-S1 (3)(4)）WHY：「看不出方向」排在「太弱」「相反」前面，「什麼算 0」的邊界要緊：照畫面的位數（3 位）不是 0 的
+    # （0.004、−0.004）照樣是太弱或相反，照 2 位判就會被說成「等級相關是 0」、和畫面印的 0.004 對不上；全期那個數是 0、前後半都有
+    # 方向時，不能說「前半期或後半期看不出方向」
+    for r1, expect in ((0.004, 'weak'), (-0.004, 'opposite')):
+        strength = float(bw.fs._strength(np.array([r1]), np.array([0.3]), np.array([0.25]))[0])
+        row = {**base, 'rho_first': r1, 'rho_second': 0.3, 'rho_demeaned': 0.25, 'stable': False, 'strength': strength}
+        hits, text = said(row, one_seg)
+        assert hits == [expect] and not text.startswith(bw.PAIR_ZERO), (r1, text)
+    strength = float(bw.fs._strength(np.array([0.3]), np.array([0.25]), np.array([1e-17]))[0])
+    row = {**base, 'rho_first': 0.3, 'rho_second': 0.25, 'rho_demeaned': 1e-17, 'stable': False, 'strength': strength}
+    assert not bw.pair_verdict(row, three_seg).startswith(bw.PAIR_ZERO), bw.pair_verdict(row, three_seg)
+    # 修正回合 1（V1-S2 (d)）：「可能有關」「沒高過」兩句與圖旁第 3 行的提醒照整句比（改一個字就可能把相關講成因果、或叫人隨意排除批）
+    assert bw.PAIR_STRONG == '前後期同向，同向強度 {a} 高過完全無關時的最高值 {b}：可能有關，還不是確定，要和下面依時間的成績一起看。'
+    assert bw.PAIR_STABLE == ('前後期同向，但同向強度 {a} 沒有高過完全無關時的最高值 {b}：完全無關的資料也常出現這麼像的圖，不能只憑'
+                              '這張圖當成有關。')
+    assert bw.PAIR_WARN == ('提醒：看圖挑出來的指標，這一關的成績會偏好看，準不準以第⑧關為準。離群的批請先查紀錄，查得到原因才回第⑥關'
+                            '排除；只因為不合趨勢就排除，連無關的參數也會被排成有關。')
+    assert bw.PAIR_FEW == '點少時巧合也會排成一條斜線，這張圖只能當參考。'
+    hits, text = said({**base, 'rho_second': None, 'stable': False, 'strength': 0.0}, {**rel, 'strong': []})
+    assert hits == ['missing'], text
+    few = {**rel, 'available': False, 't0': None, 'strong': [], 'beats_t0': None}
+    hits, text = said({**base, 'stable': False}, few)
+    assert hits == ['few'] and '點少時巧合也會排成一條斜線' in text, text
+    assert bw.pair_numbers(base, few) == '關係表裡這一列：全期等級相關 0.5。'
+    assert bw.pair_numbers(base, rel) == ('關係表裡這一列：全期等級相關 0.5、前半期 0.4、後半期 0.45、前後期同向：是、同向強度 0.3，'
+                                          '完全無關時最高 0.25。')
+    # 兩段以上：數字照表的欄名、多「全期扣各段平均後」；表上那一列標「全期方向相反」時多一句同樣的白話
+    flip = {**base, 'rho': 0.6, 'rho_first': -0.4, 'rho_second': -0.5, 'rho_demeaned': -0.45, 'strength': 0.4}
+    within = {**rel, 'within': True, 'n_segments': 2}
+    hits, text = said(flip, within)
+    assert hits == ['strong'] and '全期方向相反' in text and bw.REL_YES_ONE_SEG not in text, text
+    # 修正回合 1（第 15 點）：預設的散佈圖是扣各段平均後的，「只看全部的點」會被讀成那一張；寫明是原值的全部的點
+    assert '只看原值的全部的點會把方向看反' in text and '只看全部的點' not in text, text
+    assert '全期方向相反' not in said(base, within)[1]
+    assert bw.pair_numbers(flip, within) == ('關係表裡這一列：全期等級相關 0.6、前半期（扣各段平均後） -0.4、後半期（扣各段平均後） -0.5、'
+                                             '全期扣各段平均後 -0.45、前後期同向：是、同向強度 0.4，完全無關時最高 0.25。')
+    assert bw.pair_numbers({**base, 'rho_demeaned': -0.0001}, within).count('全期扣各段平均後 0、') == 1  # 位數同表（3 位）
 
 
 LINE_DAYS = 150   # 「像這條線」格點版：150 天、6 段操作點（每段 25 天）
@@ -2454,7 +3527,20 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     saved = _finish(monkeypatch, model, vtok, values, title=name)
     # 期望值改變（修正回合 F11、F12，V2 建議 5、6）：_batch_finish 多兩個輸出——存好時清掉歷史分析頁上一次的保存訊息（切過去時
     # 不先顯示上一次的），頁尾上方的 bw-navmsg 也清掉
-    assert saved[0] == 'analysis' and saved[2:] == ('', '', '', ''), saved
+    # 期望值改變（九關更新 §3.4，檢視 C10）：第⑨關的訊息（saved[3]，bw-finish-message）不再是空字串——再進精靈時落在第⑨關、「保存
+    # 模型」還能按，不寫的話人不知道存過了沒、再按會不會多一版、要建新模型從哪裡開始；步驟不設回第①關（資料都還在）
+    assert saved[0] == 'analysis' and saved[2] == '' and saved[4:] == ('', ''), saved
+    # 期望值改變（修正回合 1，V2-M1）WHY：bw-finish-message 那一格的樣式固定是紅字（「保存未完成」靠它變紅）；存好的那句寫成純文字
+    # 放進來，就是一行位置、顏色都和保存失敗一樣的紅字，人會以為沒存成功。成功那一句要帶自己的顏色，不能是純字串、不能套紅字
+    assert not isinstance(saved[3], str) and not _red(saved[3]) and saved[3].style.get('color'), saved[3]
+    assert 'red' not in str(saved[3].style.get('color')).lower(), saved[3].style
+    # 修正回合 2（R1-S2 (4)）：上一行只擋得住寫成 red 的；換成紅色的色碼（例如 #b42332）也是紅字。照 workbench.css 的綠比
+    assert saved[3].style == {'color': 'var(--green)'}, saved[3].style
+    assert _text(saved[3]) == ('這次的結果已保存為模型 v1。再按一次不會多存；改了名稱或保存人再按，才會另存內容一樣的下一版。'
+                               '要建新模型請回第①關重新選資料。'), saved[3]
+    # 修正回合 1（V2-S1）WHY：「再按一次不會多存」是記在那一次驗證結果上的：回第⑧關再按一次「驗證」（模型沒換）就是新的驗證結果，
+    # 這時再按「保存模型」會多存一版（下面 v3 那一段就是這樣）——驗證結果一換，這句要清掉，不能留著說反話
+    assert _cleared_by('bw-score-token').get('bw-finish-message') == ''
     rid = saved[1]
     report = archive.read_report(folder, rid)
     assert (report['schema_version'], report['kind'], report['version']) == (2, 'batch_model', 1)
@@ -2476,9 +3562,11 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     np.testing.assert_array_equal(xs[[where[s] for s in res['sample_ids']]], restored['results']['_xstar'])
     rescored = bw.score_batches(restored['model'][0], restored['results']['_xstar'])
     assert [b['yhat'] for b in rescored['batches']] == [b['yhat'] for b in report['results']['batches']]
-    assert _finish(monkeypatch, model, vtok, values, title=name)[1] == rid                    # 連按兩下：同一份
+    again_saved = _finish(monkeypatch, model, vtok, values, title=name)
+    assert again_saved[1] == rid and _text(again_saved[3]) == _text(saved[3])                # 連按兩下：同一份、訊息照舊寫 v1
     other = _finish(monkeypatch, model, vtok, _screen(q, tok, job, store, save_by='李小華'), title=name)
     assert other[1] != rid and archive.read_report(folder, other[1])['version'] == 2         # 換了保存人：新的一版
+    assert _text(other[3]).startswith('這次的結果已保存為模型 v2。'), other[3]
     p2 = _finish(monkeypatch, model, vtok, _screen(q, tok, job, store, part='P-2'), title=name)
     assert p2[1] not in (rid, other[1]) and archive.read_report(folder, p2[1])['version'] == 1
     vtok2, _shown2 = _validate(monkeypatch, model, tok, job, store)
@@ -2489,6 +3577,9 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     # 期望值改變（AF7，施工圖 W3c §6 第 3、5 條）：清單與報告標題標計算方法（白話），模型版號寫「模型 v3」和「計算方法第 2 版」
     # 分開（「（v3）」容易和計算方法的版本混；主代理擇定 3）
     assert value == v3[1] and ' · 模型 v3 · ' in labels[v3[1]] and message.startswith(f'已保存模型 v3：{name}。'), message
+    # 九關更新 §3.4（檢視 F10、C10）WHY：使用者要的是「訓練完接著測試資料」，存好之後這一頁沒有指到測試資料那一頁
+    assert ('下一步：要拿這個模型測試別段時間或別條線的資料，按上面的「用已存模型驗證其他資料」，在 ① 確認選到的是這個模型。'
+            in message), message
     assert labels[v1_id].endswith(' · ' + archive.LEGACY_TAG)
     view, error = callback('_batch_open')(v1_id)
     assert error == '' and archive.LEGACY_NOTE in _text(view)
@@ -2499,6 +3590,32 @@ def test_step9_saves_a_versioned_model_that_recomputes_the_same_xstar_and_reopen
     assert error3 == '' and '（模型 v3）' in text3 and '結論：' in main3 and '看過驗證成績後改設定' in main3, text3
     assert not [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE') if w in main3], main3
     assert '下一步' not in text3 and '第⑨關' not in text3, text3
+    # 九關更新 §3.4（檢視 A5、C9）WHY：配方記下了做法，但歷史分析只把整份配方印成 JSON、驗證頁 ① 只寫「製程參數 n 個」——指南 6.3 與
+    # 試點清單 Q16 要使用者回答「那個參數在不在模型的指標裡」，只能翻 JSON 或回想第⑦關。兩處都要有一段白話「這個模型的做法」（只讀
+    # 配方）；較早版本存的模型缺鍵時這一段不出現、其餘照舊打得開（不能因為多了這一段，舊模型就打不開）
+    from frontend import batch_audit as bat
+    rep3 = archive.read_report(folder, v3[1])
+    rec3 = rep3['recipe']
+    adopted = bw.GROUP_NAMES[rec3['selection']['adopted']]
+    for view in (view3, bat.model_view(rep3)):
+        shown = _outside_details(view)
+        assert '這個模型的做法' in shown and '化驗前固定 24 小時' in shown and '統計量：平均、標準差' in shown, shown
+        assert '例行間隔 24 小時，例行時刻前後 4 小時內算例行' in shown, shown  # 修正回合 1（V2-S2 (e)）：容許＝間隔的 1/6
+        assert f'第⑦關採用「{adopted}」那一組，共 {len(cols)} 個指標：' in shown and bw._indicator_name(cols[0]) in shown, shown
+        assert f"建模用 {rec3['model']['n_train']} 批、驗證用 {rec3['validation']['current']['n_valid']} 批" in shown, shown
+        assert f"製程參數 {len(rec3['features']['params'])} 個" in shown
+        method = [s for s in _strings(view) if s.startswith(('批的範圍：', '統計量：', '第⑦關採用', '建模區間'))]
+        assert len(method) == 4 and all(_paren_depth(s) <= 1 for s in method), method
+        assert not [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE', '下一步', '第⑨關') if any(w in s for s in method)]
+    old = json.loads(json.dumps(rep3))
+    del old['recipe']['selection']['adopted']                                              # 較早版本存的：selection 沒有 adopted
+    for view in (archive.model_report_view(old), bat.model_view(old)):
+        assert '這個模型的做法' not in _text(view) and '化驗前固定' not in _text(view)
+    assert '（模型 v3）' in _text(archive.model_report_view(old))                          # 其餘照舊
+    many = json.loads(json.dumps(rec3))                                                    # 60 個參數時：只列前 10 個
+    many['features']['selected'] = [f'P{i:02d}__mean' for i in range(60)]
+    line = bw.method_lines(many)[2]
+    assert 'P09 的平均' in line and 'P10 的平均' not in line and line.endswith('…等 60 個。'), line
 
 
 def _rr(rmse, r2, n):
@@ -2799,6 +3916,9 @@ def test_save_failures_say_what_happened_and_what_to_do(gold_ws, monkeypatch, va
     assert str(e.value) == archive.SAVE_BUSY_TEXT
     busy = _finish(monkeypatch, model, vtok, values)
     assert busy[3] == '保存未完成：另一個人正在保存或驗證，請稍後再按一次保存。結果仍保留在此頁，可修正後重試。'
+    # 修正回合 1（V2-M1）：保存失敗那一支照舊是純字串，靠 bw-finish-message 那一格的樣式變紅（成功那句才帶自己的顏色）
+    finish_box = next(c for c in _walk(bw.layout()) if getattr(c, 'id', None) == 'bw-finish-message')
+    assert isinstance(busy[3], str) and finish_box.className == 'pg-inline-feedback'
     # 修正回合 F12（V2 建議 6）：頁尾是固定的，捲到下面按「保存模型」時看不到上方的紅字，像按了沒反應；同一句也寫進頁尾上方的
     # bw-navmsg（不出現「。。」）；歷史分析頁的保存訊息不動
     assert busy[5] == busy[3] and busy[4] is no_update and busy[:3] == (no_update,) * 3

@@ -85,6 +85,19 @@ def operator_manual():
     return send_file(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "docs", "operator_manual.html")))
 
 
+# 九關更新修正回合 1（第 16 點）：品質建模的圖文手順（之後才寫進 repo）。比照 /operator-manual 由這個程式送出（現場網路不連外）；
+# 這一版還沒有那個檔時回 404 與一句白話。路徑在每次請求時才讀（測試換成暫存檔）
+QUICKSTART_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "docs", "guides", "quality_quickstart.html"))
+QUICKSTART_MISSING = "圖文手順還沒有放進這一版。"
+
+
+@app.server.route("/guides/quality_quickstart.html")
+def quality_quickstart():
+    if not os.path.isfile(QUICKSTART_PATH):
+        return QUICKSTART_MISSING, 404, {"Content-Type": "text/plain; charset=utf-8"}
+    return send_file(QUICKSTART_PATH)
+
+
 app.index_string = """<!DOCTYPE html>
 <html><head>{%metas%}<meta name="viewport" content="width=device-width, initial-scale=1">{%favicon%}{%css%}
 <style>@media (max-width:640px){.pg-grid{grid-template-columns:1fr !important}}
@@ -217,7 +230,9 @@ def _analysis_view():
                 html.P("用每批或固定時段的參數與量測，建立品質模型，再用較晚資料驗證。"),
                 html.Div([html.Small("你會得到"), html.Strong("批次模型與可回看的驗證報告")], className="pg-tool-output"),
                 wb.button("訓練批次品質模型", "home-build-batch", primary=True),
-                html.Small("先用簡易設定；需要逐批挑選資料時，再切換逐步設定。")], className="pg-analysis-tool"),
+                # 九關更新 §3.4（檢視 A9、C11、D13）：這顆鈕先到簡易設定（只有示範資料），只改字、不改導頁
+                html.Small("用自家資料建模：請到「資料管理」選資料版本後按「建品質模型（用化驗值）」，或按下一頁的「逐步設定批次品質模型」；"
+                           "簡易設定只有示範資料。")], className="pg-analysis-tool"),
             # 2026-11 AF7（施工圖 W3c §3.8）：審查頁（畫面叫「驗證」）
             html.Section([html.Span("品質模型驗證", className="pg-tool-label"), html.H3("已存的品質模型在別段時間、別條線準不準？"),
                 html.P("拿已保存的品質模型，驗證建模時沒用到的資料：製程指標有沒有超出建模範圍、預測準不準。"),

@@ -282,7 +282,9 @@ def test_quick_save_returns_to_analysis_and_selects_the_saved_report(monkeypatch
                                          [], '', 1, None, None, '')
     # 期望值改變（AF6 修正回合 F11、F12）：_batch_finish 多兩個輸出（歷史分析頁的保存訊息、精靈頁尾上方的訊息），只有精靈那一支會
     # 寫；簡易設定這一支兩個都不動（W3b §9：簡易設定照舊）
-    assert finished == ('analysis', 'saved-new', '', '', no_update, no_update)
+    # 期望值改變（九關更新修正回合 1，第 15 點）：第 4 個（精靈第⑨關的 bw-finish-message）也不動——精靈存好後那句「已保存為模型 v1…」
+    # 寫在那裡，簡易設定按保存時清成空的，回精靈第⑨關就看不到存過了沒
+    assert finished == ('analysis', 'saved-new', '', no_update, no_update, no_update)
     reports = [dict(id=id, title=id, created_at='2026-09-22', metadata=dict(transform=dict(machine='A')))
                for id in ('saved-old', 'saved-new')]
     monkeypatch.setattr(archive, 'list_reports', lambda *args, **kwargs: reports)

@@ -558,7 +558,9 @@ BUSY_LABELS = {
     "fit": ("建立批次模型", None, True),
     "score": ("用驗證用的批驗證模型", None, True),  # 2026-11 AF6：批次精靈第⑧關「驗證」（op 名不變，_bw_validate 接手）
     "quick": ("建立批次品質模型", None, True),
-    "save_batch": ("保存批次分析", None, True),
+    # 九關更新 §3.4（檢視 D11）：精靈每按一次「下一步」都會觸發這個動作（真的保存只在第⑨關），字要換關與保存都說得通。
+    # 修正回合 1（V3-S4）：簡易設定按「保存分析並完成」也是這個動作、而且真的在保存（簡易設定沒有第⑨關），字不提第⑨關
+    "save_batch": ("處理（精靈換關不會保存，按保存鈕時才保存）", None, True),
     "data_check": ("檢查這份資料", "2.8 萬～10 萬列的檔約 2～4 分鐘", False),  # 出處：檢查點 1 實測 114～216 秒（checkpoints/A4_result.md §6）；A4b D9：超過 1 分鐘只鎖自己的工具
     "candidate_fit": ("建立候選模型", None, True),
     "candidate_compare": ("比較候選與原模型", None, True),

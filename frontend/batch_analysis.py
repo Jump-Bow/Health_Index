@@ -270,6 +270,7 @@ def model_report_view(report):
         html.P(f"資料：{data.get('title') or data.get('dataset')}·機台 {data.get('machine')}；建模用 {res.get('n_train')} 批"
                f"（{span[0]}～{span[1]}）、驗證用 {res['holdout']['n_valid']} 批；保存人 {labels['created_by']}；保存時間 "
                f"{wb.shown_time(labels['created_at'])}", className='pg-help'),
+        *bw.method_view(recipe),  # 九關更新 §3.4（檢視 A5、C9）：白話「這個模型的做法」；較早的模型缺鍵時不出現
         # 修正回合 F3：這一頁沒有「下一步」也沒有第⑨關；P2-B1 修正回合 1 R4：傳配方，工程細節的批名用 split.train_ids 對回取樣時間
         bw.validation_view(res, report['validation'], saved=True, recipe=recipe),
         html.Details([html.Summary('查看配方（切批與每批特徵的做法）'),

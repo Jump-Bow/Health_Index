@@ -196,6 +196,84 @@ def test_save_builds_lab_mapping_and_gates_on_confirmation(tmp_path):
     assert [o.get('disabled') for o in options] == [True, True] and '沒有區間' in note
 
 
+# ---------------- 九關更新 §3.4（檢視 A9、B8、B12、D1、F8） ----------------
+def test_save_message_points_to_quality_modeling_and_warns_when_the_declared_cadence_is_wrong(tmp_path):
+    """九關更新 §3.4 WHY（使用者 11/06 就卡在資料管理）：存好有化驗值的資料版本時，畫面唯一的大按鈕指去連續監控，使用者找不到
+    「可以框選的整段資料圖」（在品質建模的第②關）：保存訊息最上面要先指路，而且只在「建品質模型（用化驗值）」按得下去時才寫
+    （沒有化驗值、沒有記時區時指過去是死路）。原句「再選既有模型檢查」有測試鎖，只能加句子。另一個死路：「預期取樣間隔」留在預設
+    60 秒、資料其實每 600 秒一列也存得進去，到精靈卻寫「可用 0 批、資料不完整」，照畫面怎麼調都沒用——保存當下就要寫實際每幾秒
+    一列、要改成幾秒（資料比填的密時不是「不完整」，是應有筆數算錯，不能寫錯原因）。時間曲線那張圖不能框選，旁邊要說框選在哪裡。
+    既有的保存測試（T-W1-14、P0-11）沒有覆蓋這幾點。"""
+    w = dw.DataWorkspace(tmp_path)
+    calls = _calls(tmp_path)
+    units = [dict(source=c, unit=UNITS[c], codes='', low='', high='', description='') for c in FEATURES]
+    twa = dict(value_kind='time_weighted_average', time_stamp_at='start', value_kind_confirm=['confirmed'])
+    lab = [_lab_row('Y1', item='純度')]
+    f = _frame(60, Y1={4: '98.5', 30: '97.25'})
+    u = _upload(w, f)
+    parsed = dict(upload_id=u['id'], parse=dict(PARSE))
+    good = _save(calls, parsed, u['id'], ['Y1'], units, lab_rows=lab, **twa)
+    text = _text(good[0])
+    assert calls['build_quality_state'](good[1]) == (False, '')                     # 按鈕按得下去 → 指路
+    assert text.startswith('下一步（建品質模型）：按下面「② 查看已保存的資料」的「建品質模型（用化驗值）」'), text
+    assert '先填線別、產品別、料號別並按「載入這份資料」，再按「下一步」' in text and '第②關就是整段資料的圖' in text
+    assert '框掉停機與例外' in text and '再選既有模型檢查' in text                    # 原句留著（tests/test_data_workspace_folder_ui.py:369）
+    assert '預期取樣間隔' not in text                                                   # 填對時不出現
+    plain = _save(calls, parsed, u['id'], [], units, **twa)                             # 沒有化驗值：按鈕不能按，不指過去
+    assert calls['build_quality_state'](plain[1])[0] is True and '資料版本已保存' in _text(plain[0])
+    assert '下一步（建品質模型）' not in _text(plain[0])
+    rec = next(r for r in w.snapshots() if r['id'] == good[1])                          # 沒有記時區（舊版本）：同樣不指
+    assert '下一步（建品質模型）' not in _text(view.save_message({**rec, 'mapping': {**rec['mapping'], 'timezone': None}}))
+
+    def save_at(frame, cadence, name):
+        up = _upload(w, frame, name)
+        return calls['save_snapshot'](1, dict(upload_id=up['id'], parse=dict(PARSE)), up['id'], None, 1, 'utf-8-sig', ',', 'FX3',
+                                      '時間', 'Asia/Taipei', cadence, '機台', None, '產品', None, None, 'steady', None, ['Y1'],
+                                      list(FEATURES), units, lab_rows=lab, **twa)
+
+    def orange(out):
+        return [p for p in _walk(out[0]) if isinstance(p, html.P) and '預期取樣間隔' in str(p.children)]
+    sparse = f.copy()
+    sparse['時間'] = pd.date_range('2026-09-01 08:00', periods=len(sparse), freq='10min').strftime('%Y-%m-%d %H:%M:%S')
+    sparse_out = save_at(sparse, 60, 'sparse.csv')
+    [warn] = orange(sparse_out)                                                          # 填 60、實際 600
+    assert warn.style == {'color': view.ORANGE, 'fontWeight': 600}
+    assert warn.children == ('這份資料實際每 600 秒一列，但「預期取樣間隔」填的是 60 秒：品質建模會把每一批判成資料不完整。'
+                             '請改成 600 後重新保存。'), warn.children
+    # 修正回合 1（V3-S6 第 3 點）WHY：取樣間隔記錯時，橘字原本排在最後、最上面仍是粗體的「下一步（建品質模型）…」——照著走會到精靈
+    # 的「可用 0 批」。橘字要排在指路那段的前面
+    nodes = list(_walk(sparse_out[0]))
+    at_warn = next(i for i, c in enumerate(nodes) if c is warn)
+    at_next = next(i for i, c in enumerate(nodes) if isinstance(c, html.P) and str(c.children).startswith('下一步（建品質模型）'))
+    assert at_warn < at_next, (at_warn, at_next)
+    # 修正回合 2（R1-S2 (5)）WHY：橘字和「建品質模型」按不按得下去無關——沒有化驗值欄的資料版本照樣拿去做連續監控，取樣間隔記錯
+    # 一樣會算錯應有筆數；不能因為沒有指路那段就連橘字一起拿掉
+    up = _upload(w, sparse, 'sparse_nolab.csv')
+    nolab = calls['save_snapshot'](1, dict(upload_id=up['id'], parse=dict(PARSE)), up['id'], None, 1, 'utf-8-sig', ',', 'FX3',
+                                   '時間', 'Asia/Taipei', 60, '機台', None, '產品', None, None, 'steady', None, [],
+                                   list(FEATURES), units, **twa)
+    assert '下一步（建品質模型）' not in _text(nolab[0]) and calls['build_quality_state'](nolab[1])[0] is True  # 前提：按不下去
+    [warn0] = orange(nolab)
+    assert warn0.style == {'color': view.ORANGE, 'fontWeight': 600} and '實際每 600 秒一列' in warn0.children, warn0.children
+    # 修正回合 1（V2-S2 (f)）WHY：同一個檔有兩台機台時，實際的取樣間隔要照同一台機台相鄰兩列算；照整份資料相鄰兩列算，兩台錯開 5 分鐘
+    # 就會寫成每 300 秒一列、叫人改成錯的值
+    later = sparse.assign(機台='R-102', 時間=pd.date_range('2026-09-01 08:05', periods=len(sparse), freq='10min')
+                          .strftime('%Y-%m-%d %H:%M:%S'))
+    both = pd.concat([sparse, later]).sort_values('時間', kind='stable').reset_index(drop=True)
+    assert set(both['機台']) == {'R-101', 'R-102'}  # 前提
+    [warn2] = orange(save_at(both, 60, 'two_machines.csv'))
+    assert '實際每 600 秒一列' in warn2.children and '填的是 60 秒' in warn2.children and '請改成 600' in warn2.children, warn2.children
+    [dense] = orange(save_at(f, 600, 'dense.csv'))                                      # 填 600、實際 60：比填的密
+    assert '實際每 60 秒一列' in dense.children and '填的是 600 秒' in dense.children and '應有筆數會算錯' in dense.children
+    assert '不完整' not in dense.children
+    page = view.layout()
+    assert '這張圖一次只看一個參數、不能框選；要框選請按上面的「建品質模型（用化驗值）」' in _text(page)
+    [section] = [s for s in _walk(page) if isinstance(s, html.Section) and isinstance(s.children, (list, tuple))
+                 and getattr(s.children[0], 'children', None) == '接下來要做什麼？']
+    radio = next(i for i, c in enumerate(section.children) if isinstance(c, dcc.RadioItems))
+    assert '建品質模型（用化驗值）' in _text(list(section.children[1:radio]))           # 選項上面先講品質建模在哪
+
+
 # ---------------- T-W1-15 ----------------
 def test_same_header_prefill_carries_lab_and_value_kind_but_not_confirmations(tmp_path):
     """T-W1-15 WHY：同一個 PI 範本每月的檔不必重填（G4 B5-3）；但「我確認過」是對這一份檔的聲明，帶過去等於系統替人確認

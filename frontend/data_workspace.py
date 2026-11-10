@@ -26,6 +26,7 @@ from health_index.deploy import data_workspace as dw  # 2026-11 D2（W1b）：�
 from health_index.deploy.replay_workspace import reason_text
 from health_index.deploy.bundle import load
 from health_index.deploy import demo
+from health_index.config import DEFAULT  # 九關更新 §3.4：取樣間隔不符時判斷「不完整」用的有效資料門檻（同精靈）
 
 try:
     from frontend import workbench as wb
@@ -68,6 +69,58 @@ BUILD_QUALITY_NO_LAB = ('這份資料版本沒有化驗值，不能建品質模�
 # 進精靈後值會被換成別份資料）
 BUILD_QUALITY_NO_ZONE = ('這份資料版本沒有記錄時區，判斷不出每天幾點取樣，不能建品質模型；請用原檔重新保存，並選「原始時間的時區」'
                          '（會成為新的資料版本，舊的不變）。')
+# 九關更新 §3.4（檢視 A9、B8、D1、F8）：保存訊息最上面的指路（只在「建品質模型」按得下去時寫，條件同 quality_block）；
+# 時間曲線旁、「接下來要做什麼？」各一句
+QUALITY_NEXT = ('下一步（建品質模型）：按下面「② 查看已保存的資料」的「建品質模型（用化驗值）」。進去後先填線別、產品別、料號別並按'
+                '「載入這份資料」，再按「下一步」——第②關就是整段資料的圖，可以在圖上框選要拿來訓練的期間、框掉停機與例外。')
+CURVE_HINT = '這張圖一次只看一個參數、不能框選；要框選請按上面的「建品質模型（用化驗值）」。'
+NEXT_QUALITY_LINE = '要建品質模型：按上面「② 查看已保存的資料」的「建品質模型（用化驗值）」。下面三項是連續監控用的。'
+CODES_DETAIL = '展開看每個參數的代碼'
+# 九關更新 §3.4（檢視 B12）：保存時「預期取樣間隔」和資料實際相隔明顯不符（時間間隔不連續的處數超過列數一半）時的橘字。資料比填的稀、
+# 而且少到不足「每個參數至少要有多少有效資料」時每一批都會被判成資料不完整；其他情況是應有筆數算錯（同精靈第①關 cadence_warning）
+CADENCE_WRONG = '這份資料實際每 {act} 秒一列，但「預期取樣間隔」填的是 {rec} 秒：{what}。請改成 {act} 後重新保存。'
+CADENCE_TOL = 0.01  # 相差不到 1%（至少 1 秒）算相同（同精靈第①關）
+
+
+def quality_block(rec) -> str:
+    """「建品質模型（用化驗值）」為什麼不能按（能按時 ''）：沒有有效的化驗值、或沒有記時區（和精靈第①關同一個條件）。
+    build_quality_state 與保存訊息的指路共用（九關更新 §3.4：指路只在按鈕按得下去時寫）。"""
+    lab = ((rec or {}).get('summary') or {}).get('lab') or {}
+    if not any(d.get('samples') for d in lab.values()):
+        return BUILD_QUALITY_NO_LAB
+    if not ((rec or {}).get('mapping') or {}).get('timezone'):  # 和精靈第①關同一個條件（batch_wizard.source_options）
+        return BUILD_QUALITY_NO_ZONE
+    return ''
+
+
+def actual_seconds(workspace, rec):
+    """保存後核對取樣間隔用（九關更新 §3.4，檢視 B12）：時間間隔不連續的處數超過列數一半時，讀回這份資料版本、算同一台機台相鄰兩列
+    實際相隔的中位數（秒）；沒有明顯不符、讀不到或不到 2 列時 None。只在明顯不符時才讀整份資料。"""
+    summary = (rec or {}).get('summary') or {}
+    rows = int(summary.get('rows') or 0)
+    if rows < 2 or int(summary.get('cadence_breaks') or 0) <= rows / 2:
+        return None
+    try:
+        _rec, frame = workspace.read_snapshot(rec['id'])
+        gaps = [np.diff(pd.DatetimeIndex(g['timestamp']).as_unit('ns').asi8) for _m, g in frame.groupby('machine_id', sort=False)]
+        gaps = [d for d in gaps if len(d)]
+        return float(np.median(np.concatenate(gaps))) / 1e9 if gaps else None
+    except Exception:  # 只是提醒：讀不到時不寫，不擋保存結果
+        return None
+
+
+def cadence_note(rec, actual):
+    """取樣間隔明顯不符時的橘字（一個 html.P）；``actual`` 是 None 或和填的差不到 1%（至少 1 秒）時 None。"""
+    declared = ((rec or {}).get('summary') or {}).get('sample_seconds')
+    if actual is None or not declared or not actual:
+        return None
+    rec_s, act = float(declared), float(actual)
+    if abs(act - rec_s) <= max(1.0, CADENCE_TOL * rec_s):
+        return None
+    what = ('品質建模會把每一批判成資料不完整' if rec_s / act < float(DEFAULT.lab_per_param_min)
+            else '品質建模算每一批的應有筆數會算錯')
+    return html.P(CADENCE_WRONG.format(act=f'{round(act, 1):g}', rec=f'{round(rec_s, 1):g}', what=what),
+                  style={'color': ORANGE, 'fontWeight': 600})
 
 # ---------- 2026-10 P0-11：時區下拉（使用者裁決 Q6）與逐參數無效值宣告（Q1）----------
 DEFAULT_CODES_TEXT = '-9999、-99999、99999'  # 預先帶入（不含 9999）；是否套用由匯入者決定，可逐參數刪改
@@ -256,15 +309,21 @@ def undeclared_text_note(summary, zone):
             '如果不是，請向資料來源的負責人確認。')
 
 
-def save_message(rec):
+def save_message(rec, actual=None):
     """保存成功的訊息（2026-10 P0-11）：逐參數列出各代碼命中筆數、處數與最長連續長度；0 命中也講明是新版本；
     超過一半被標為無效、或量測極限疑似填成規格界限時，醒目提醒。P1-M7：API 抓回的資料有沒宣告的文字（Q-M3 當無效值）
-    → 另加醒目提醒，寫出參數、文字與位置。"""
+    → 另加醒目提醒，寫出參數、文字與位置。
+    九關更新 §3.4：「建品質模型」按得下去時（quality_block）最上面加指路 QUALITY_NEXT（原本的句子都留著）；``actual``（actual_seconds
+    的結果，新參數接在最後、預設 None＝不核對）和填的取樣間隔明顯不符時加橘字 CADENCE_WRONG——修正回合 1（V3-S6 第 3 點）：排在最前面、
+    指路那段之前（排在最後時，照最上面的指路走會到精靈的「可用 0 批」）。"""
     summary, mapping = rec['summary'], rec['mapping']
+    head = [p for p in [cadence_note(rec, actual)] if p is not None]
+    if not quality_block(rec):
+        head.append(html.P(QUALITY_NEXT, style={'fontWeight': 600}))
     note = undeclared_text_note(summary, mapping.get('timezone'))
     if note:
-        return html.Div([_save_message(rec), wb.notice(UNDECLARED_TITLE, note, 'warning')])
-    return _save_message(rec)
+        return html.Div([*head, _save_message(rec), wb.notice(UNDECLARED_TITLE, note, 'warning')])
+    return html.Div([*head, _save_message(rec)]) if head else _save_message(rec)
 
 
 def _save_message(rec):
@@ -286,8 +345,10 @@ def _save_message(rec):
     if parts:
         body = ('依你的宣告標為無效：' + '、'.join(parts) + '。每一處無效值都會讓「包含它的整個評分時段」顯示「無法判讀」：'
                 '不算健康也不算告警，也不能拿來建立新的正常基準。原始檔保留原值，隨時可以查。')
-    else:
-        body = (f'已記錄你宣告的{declared_text(mapping)}；這份資料裡沒有符合的數值，沒有任何一筆被標為無效。')  # TF-2 (e)
+    else:  # TF-2 (e)；九關更新 §3.4（檢視 D1）：逐個參數的代碼清單（60 個參數時佔滿一個畫面）收進「展開看每個參數的代碼」
+        body = ['已記錄你的宣告；這份資料裡沒有符合的數值，沒有任何一筆被標為無效。',
+                html.Details([html.Summary(CODES_DETAIL), html.P(f'已記錄你宣告的{declared_text(mapping)}。')],
+                             className='pg-help')]
     items = [wb.notice('資料版本已保存', body)]
     rows = max(1, int(summary.get('rows') or 1))
     for col, d in declared.items():
@@ -858,10 +919,12 @@ def layout():
                      style={'margin': '6px 0'}),
             _field('要看的參數', _select('dm-curve-param', placeholder='選擇曲線')),
             html.P('曲線依資料時間顯示；長序列僅圖形降採樣，評分使用全部資料。', className='pg-help'),
+            html.P(CURVE_HINT, className='pg-help'),  # 九關更新 §3.4（檢視 B8）
             dcc.Graph(id='dm-curve', figure=go.Figure(), responsive=True, config=wb.GRAPH_CONFIG),
         ], className='dm-section', id='dm-source-preview'),
         html.Section([
             html.H2('接下來要做什麼？'),
+            html.P(NEXT_QUALITY_LINE, className='pg-help'),  # 九關更新 §3.4（檢視 D1）：下面三項都是連續監控
             dcc.RadioItems(id='dm-action', options=[
                 dict(label='用原模型檢查｜看這份資料是否有偏移', value='check'),
                 dict(label='建立候選並比較｜用這份資料建立新基準（候選）', value='candidate'),
@@ -1602,7 +1665,8 @@ def register(app, *, data_dir, registry_path, models_dir):
             rec = store().create_snapshot(upload_id, spec, title=title, range_confirmed='confirmed' in (range_confirm or []),
                                           lab_confirmed='confirmed' in (lab_confirm or []), **parse)
             # 保存後收起勾選框並清掉確認：下一次保存要重新確認（量測極限與化驗值欄都一樣）
-            return (html.Div([save_message(rec), wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])]), rec['id'], uuid4().hex,
+            return (html.Div([save_message(rec, actual_seconds(store(), rec)), wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])]),
+                    rec['id'], uuid4().hex,
                     snapshot_choices(store().snapshots()), {'display': 'none'}, [], {'display': 'none'}, [])
         except RangeConfirmationRequired as exc:  # 使用者裁決 Q5：醒目提醒＋顯示勾選框，沒勾不保存
             return (wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {},
@@ -1718,7 +1782,8 @@ def register(app, *, data_dir, registry_path, models_dir):
             workspace = store()
             why = dw.quality_only(rec)
             after = html.P(why, className='pg-help') if why else wb.next_buttons('save', ref=rec['id'], snapshot=rec['id'])
-            return (html.Div([save_message(rec), *source_lines(rec, workspace.source_names(rec), workspace.upload_name), after]), rec['id'], uuid4().hex,
+            return (html.Div([save_message(rec, actual_seconds(workspace, rec)), *source_lines(rec, workspace.source_names(rec), workspace.upload_name),
+                              after]), rec['id'], uuid4().hex,
                     snapshot_choices(workspace.snapshots()), {'display': 'none'}, [], {'display': 'none'}, [])
         except RangeConfirmationRequired as exc:
             return (wb.notice('尚未保存：量測極限可能填成了規格界限', str(exc), 'warning'), no_update, no_update, no_update, {},
@@ -1823,12 +1888,8 @@ def register(app, *, data_dir, registry_path, models_dir):
             rec = next((r for r in store().snapshots() if r['id'] == snapshot_id), None)
         except Exception as exc:  # 目錄讀不到：照實寫、不能按
             return True, f'無法讀取這份資料版本：{exc}'
-        lab = ((rec or {}).get('summary') or {}).get('lab') or {}
-        if not any(d.get('samples') for d in lab.values()):
-            return True, BUILD_QUALITY_NO_LAB
-        if not ((rec or {}).get('mapping') or {}).get('timezone'):  # 和精靈第①關同一個條件（batch_wizard.source_options）
-            return True, BUILD_QUALITY_NO_ZONE
-        return False, ''
+        why = quality_block(rec)  # 九關更新 §3.4：條件抽成 quality_block（保存訊息的指路共用），行為不變
+        return (True, why) if why else (False, '')
 
     @app.callback(Output('dm-curve', 'figure'), Input('dm-snapshot', 'value'), Input('dm-curve-param', 'value'))
     def curve(snapshot_id, param):

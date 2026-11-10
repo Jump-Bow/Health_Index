@@ -22,6 +22,18 @@ _RELEASED = '找不到剛才{what}（可能同時開了太多份分析、較早�
 # 精靈第⑨關那一支：模型或它的驗證結果被擠掉時（CacheMiss）。不寫「結果仍保留在此頁」（交接 AF3；W3b §3.10）
 SAVE_RELEASED_TEXT = ("找不到這個模型或它的驗證結果（可能同時開了太多份分析、較早的已被釋放，或程式重新啟動過）：請回第⑦關重新建立模型、"
                       "到第⑧關按「驗證」，再保存。")
+# 九關更新 §3.4（檢視 F10、C10）：歷史分析「已保存模型 v{n}…」後面接的下一步
+SAVED_NEXT = "下一步：要拿這個模型測試別段時間或別條線的資料，按上面的「用已存模型驗證其他資料」，在 ① 確認選到的是這個模型。"
+SAVED_COLOR = "var(--green)"  # 修正回合 1（V2-M1）：精靈第⑨關存好的那句（workbench.css 的綠，和步驟列「做完」同一色）
+
+
+def _saved_note(folder, saved_id) -> str:
+    """精靈第⑨關存好後的訊息（九關更新 §3.4）：版號從剛存好的報告讀；存好了卻讀不回版號時照樣說存好了，只是不寫版號（不能寫成保存失敗）。"""
+    try:
+        version = archive.read_report(folder, saved_id)['version']
+    except Exception:
+        return bw.SAVED_NOTE.replace(' v{n}', '')
+    return bw.SAVED_NOTE.format(n=version)
 
 
 def _released(what, demo):
@@ -285,12 +297,16 @@ def register(app, folder):
                     raise ValueError('基準確認已變更，請重新建立與驗證。')
                 model, score = result['model'], result['score']
                 saved = archive.save_analysis(folder, model, score, title)
-                return 'analysis', saved, '', '', no_update, no_update
+                # 九關更新修正回合 1（第 15 點）：精靈第⑨關那句「已保存為模型 v1…」不動（原本清成空的，回精靈就看不到存過了沒）
+                return 'analysis', saved, '', no_update, no_update, no_update
             # AF6（W3b §3.10；審查 A 必修 1）：精靈那一支不先用 is_lab_model 擋，直接交給 save_lab_model——它比對畫面上的設定和
             # 模型的配方、要有對上這個模型的驗證；模型被擠掉時丟 CacheMiss（先擋會把原因說錯）
             saved = archive.save_lab_model(folder, model, score, advanced_snapshot(values), title=advanced_title,
                                            log_dir=bw.VAL_LOG_DIR)
-            return 'analysis', saved, '', '', '', ''
+            # 九關更新 §3.4（檢視 C10）：再進精靈時落在第⑨關、「保存模型」還能按——第⑨關寫存成第幾版、再按會怎樣（步驟不設回第①關）。
+            # 修正回合 1（V2-M1）：bw-finish-message 那一格的樣式固定是紅字（失敗訊息靠它變紅，className 不改）；成功這句帶自己的顏色，
+            # 不然存好了卻是一行和「保存未完成」一樣的紅字。失敗那一支照舊是純字串
+            return 'analysis', saved, '', html.Span(_saved_note(folder, saved), style={'color': SAVED_COLOR}), '', ''
         except Exception as e:
             if quick and result and (result['model'] not in bw._MODELS or result['score'] not in bw._SCORES):
                 return (no_update, no_update, '保存未完成：' + _released('的計算結果', result.get('demo')), no_update,
@@ -319,7 +335,9 @@ def register(app, folder):
             ids = [o['value'] for o in options]
             value = saved if saved in ids else selected if selected in ids else None
             just = next((r for r in reports if r['id'] == saved), None)
+            # 九關更新 §3.4（檢視 F10、C10）：品質模型那句後面接「下一步」（測試資料那一頁在同一頁上方的工具區）
             message = (f"已保存模型 v{just['version']}：{just['labels']['name']}。可在下方重新查看；還沒有接到現場監控。"
+                       + SAVED_NEXT
                        if just is not None and just.get('kind') == 'batch_model' else
                        '已保存模型與驗證結果。可在下方重新查看；尚未上線。' if saved in ids else
                        '尚無分析。按上方「訓練批次品質模型」即可開始。' if not ids else '')

@@ -220,6 +220,40 @@ NO_DEMO_LABEL = "這台電腦沒有示範資料"
 # 精靈裡選好的資料版本後來找不到時（AF3 留給 AF4）：留成一個不能選的選項，瀏覽器的下拉才不會自己把值清掉、第①關寫得出原因。
 # 資料管理畫面沒有刪除鈕，找不到通常是資料夾（HEALTH_INDEX_DATA_DIR）換了或從備份還原過
 GONE_LABEL = "找不到這份資料版本（資料管理的資料夾可能換了，或從備份還原過）：請改選其他資料來源"
+# 九關更新 §3.4（檢視 B8、D1）：第①關沒有可選的資料版本時、載入成功那句的最後
+NO_VERSION_NOTE = "還沒有可以用的資料版本：請先到左側「資料管理」匯入資料、選化驗值欄位並保存。"
+# 修正回合 1（V3-S3）：沒有可用的資料版本、目前選的是示範資料（這台電腦有示範資料時的預設）時，接在示範資料那兩句後面
+DEMO_PICKED = "目前選的是示範資料。"
+LOAD_NEXT = "請按「下一步」到第②關看整段資料、框選要用的期間。"
+# 九關更新 §3.4（檢視 F9、C8、C11、A10、C10）：頁首九關總覽（收合）、第⑦⑨關開頭對到分析師做法的一行、保存成功時第⑨關的訊息。
+# 分析師的 9 步原文在 docs/handoff/designs/analyst_flow/requirements_v1.md §1；對照照設計 §3.4（③ 沒有對應的一步）
+QUICK_LABEL = "簡易批次訓練（只有示範資料）"
+OVERVIEW_SUMMARY = "第一次用？先看九關各做什麼"
+OVERVIEW_TITLE = "九關各做什麼（對照資料分析師的 9 步做法）"
+OVERVIEW_HEAD = ("關", "你做什麼", "對到資料分析師做法第幾步")
+OVERVIEW_ROWS = (
+    ("選資料版本、機台與化驗項目，填線別、產品別、料號別，按「載入這份資料」。",
+     "第 2 步：輸入產品別、料號別等資訊"),
+    ("看整段資料的圖：框出要拿來訓練的穩定期間、框掉停機與例外；設定每筆化驗配它之前多長的製程資料。",
+     "第 1、2、3 步：綁批、看整段資料、先框掉不要的期間"),
+    ("勾選要用的製程參數。", "沒有對應的一步：先挑要用的參數"),
+    ("每一筆例行化驗值配它之前一段製程資料當一批；每一筆都列出用或不用、為什麼。",
+     "第 1 步：一筆化驗值和一段製程資料綁成一批"),
+    ("選統計量（統計特徵：平均 mean、標準差 std…），把每一批的一段製程資料變成每批一個數字＝指標（X Indicator）。",
+     "第 4 步：選統計特徵"),
+    ("看化驗值走勢，排除不合格或不正常的批，填確認依據與確認人。", "第 3 步：選哪些批當合格基準"),
+    ("系統用 PCA 或逐步迴歸自動挑指標，你也可以在「專家調整」勾選加入；依時間考成績，選一組建立模型。",
+     "第 5、6 步：挑指標、訓練模型"),
+    ("用最後 2 成驗證用的批考一次第⑦關建的模型。",
+     "第 7～9 步：用沒看過的資料測模型；別段時間、別條線的資料用歷史分析的「用已存模型驗證其他資料」"),
+    ("看每一批的結果與三張卡，填模型名稱與保存人，按「保存模型」；保存時標示線別、產品別、料號別與版本。",
+     "第 9 步：看製程指標與化驗值有沒有偏移"),
+)
+STEP7_ANALYST_NOTE = ("這一關就是資料分析師做法的第 5 步：系統用 PCA 或逐步迴歸自動挑指標，你也可以在下面「專家調整」勾選加入自己的"
+                      "意見；指標＝第⑤關算的每批特徵。")
+STEP9_ANALYST_NOTE = "對照資料分析師做法第 9 步：製程指標（X）有沒有偏移看第三張卡；化驗值（Y）本身有沒有偏只在工程細節（未校準）。"
+SAVED_NOTE = ("這次的結果已保存為模型 v{n}。再按一次不會多存；改了名稱或保存人再按，才會另存內容一樣的下一版。"
+              "要建新模型請回第①關重新選資料。")
 NO_ZONE_TEXT = ("這份資料版本沒有記錄時區（原檔時間有寫時差時可以不選），判斷不出每天幾點取樣；請到資料管理用原檔"
                 "重新保存，並選「原始時間的時區」（會成為新的資料版本，舊的不變）。")
 DELAY_HELP = ("可能差 4～8 小時（待確認），可在這裡調整。設了延遲，每一批的時窗整段往前移這麼久"
@@ -230,6 +264,41 @@ BOX_NOTE = ("框選框的是每一批的時窗（化驗前那一段製程資料�
 # AF5b 擇定（設計 §2.6 第 3 點；現場審查）：第⑦關把一段建模區間當成一種操作條件（扣各段平均、前後半各半自扣都以段為準）
 BOX_SEGMENT_NOTE = ("每一段建模區間請框操作條件相同的期間，例如開機穩定後到下次停機前；中間調過設定值或換過產品，就分成兩段框。只用排除"
                     "區間挖掉停機時，前後仍算同一段。")
+# 九關更新 §3.3（檢視 B4、D2、D4、D5、D6、F6）：第②關圖上下的字。修正回合 1（V3-S5 (a)）：圖的正上方只留參數下拉與 DRAG_SHORT，
+# 拖曳與放大的長說明（DRAG_NOTE、ZOOM_NOTE）移到起訖兩格與兩顆鈕的下面，所以兩句裡的「下面兩格」改成「上面兩格」。
+# 修正回合 1（V3-S1）：放大再框那句照畫面驗證者的實測定稿（按鈕是英文、加入或刪除後圖回整段、點兩下只取消框）
+DRAG_SHORT = "在圖上左右拖曳，框出要拿來訓練的期間（怎麼放大再框，看圖下面的說明）。"
+DRAG_NOTE = ("在圖上左右拖曳框出一段時間，起訖會填進上面兩格（當地時間，可手改）；再按「加入建模區間」或「加入排除區間」。"
+             "可以加好幾段。")
+ZOOM_NOTE = ("要框得準：滑鼠移到圖上，右上角會出現一排英文按鈕；按放大鏡（Zoom），在圖上左右拖曳要放大的那一段，再按虛線方框"
+             "（Box Select）換回框選。要回到整段，按最右邊的房子（Reset axes）；框選時在圖上點兩下只會取消圖上的框、不會回到整段。"
+             "按「加入建模區間」「加入排除區間」或「刪除」後，圖會回到整段、也換回框選，要再放大請重按放大鏡。放大後圖不會畫得更細"
+             "（還是每格最高、最低兩點）；短的停機照記號或停機段清單上的時間，直接在上面兩格打起訖。")
+TREND_LABEL = "上圖要看的製程參數（1～4 個；選超過 4 個只畫前 4 個）"
+# 修正回合 1（V3-S6 第 4 點）：有運轉狀態欄時停機的列先改成空才畫（overview_figure），選進料流量也看不到它掉下去
+TREND_HELP = ("要看停機，選主要進料流量這類一停就掉下去的參數。資料有運轉狀態欄時，停機的列不畫在線上，請看「運轉狀態」那一格的"
+              "記號。")
+# 圖例名稱不改（檢視 D5 查核）。設計寫「最下面那一條」，但資料有兩種以上產品時最下面是產品色帶，所以寫「運轉狀態」那一條
+OVERVIEW_COLORS = ("灰底＝停機；綠底＝建模區間；紅底＝排除區間；「運轉狀態」那一條：綠＝運轉、橘＝轉換（開機後還沒穩，或換線過渡）、"
+                   "灰＝停機，資料有運轉狀態欄才有灰底與這一條。灰色菱形＝加測，常是出貨、轉料或重量時多量的，可以當換料的線索"
+                   "（不一定是）。")
+SETTINGS_TITLE = "切批設定（先用預設值就能往下走；批的範圍、延遲在這裡改）"
+# 接在後端「這份資料沒有運轉狀態欄…要靠框選排除。」那句提醒後面（第②④關；檢視 F6 (2)、A4 查核的改寫）
+NO_MODE_FIX = ("怎麼補：轉檔時填停機參數再重新匯入（試點指南 2.4 節）；不補的話，停機與開機後那幾天請自己框成排除區間。")
+SPLIT_PREVIEW = ("照目前的設定與框選：可用約 {n} 批；依取樣時間最後 {tenths} 成（約 {k} 批，{time} 以後取樣的）會留著驗證、不拿來"
+                 "建模，所以這一段也要是正常生產。")
+SPLIT_PREVIEW_NONE = "照目前的設定與框選：可用約 {n} 批；可用的批太少，留不出驗證批。"
+STOP_LIST_HEAD = "看每一段停機的起訖（{k} 段；點「分鐘」欄名可以依長度排序）"
+STOP_LIST_CUT = "共 {k} 段，這裡只列最短的 {m} 段。"
+STOP_COLUMNS = (("start", "起（當地）"), ("end", "迄（當地，不含）"), ("span", "停多久"), ("minutes", "分鐘"))
+USED_STOP_MARK = "▲ 批內有 {n} 列停機或轉換"
+USED_STOP_LEGEND = ("▲＝可用的批，但時窗裡有幾列停機或轉換：合計不到 {tenths} 成所以照用，這幾列也算進這一批的平均、最大、最小、全距、"
+                    "標準差；不想用，回第②關把那段時間框成排除區間。")
+# 第①關載入時比資料版本記的取樣間隔和製程列實際相隔的中位數（檢視 B12）：記錯時每一批都被判成資料不完整，畫面卻叫人調第②③關
+CADENCE_TITLE = "取樣間隔和資料對不上"
+CADENCE_TEXT = ("這份資料版本記的取樣間隔是 {rec} 秒，但資料實際每 {act} 秒一列：{what}。請到資料管理用原檔重新保存，"
+                "把「預期取樣間隔」改成 {act}。")
+CADENCE_TOL = 0.01  # 相差不到 1%（至少 1 秒）算相同
 BETWEEN_PREV_TEXT = "這一段從上一筆例行化驗（{prev}）算起，那一筆帶{name}記號；若那時選錯例行，這一段的起點也會差幾十分鐘。"
 EARLIER_TEXT = "這筆例行之前 {close}內還有別筆化驗（重量可能在前面，選到的是後面那筆）。"
 KIND_ZH = {"routine": "例行", "extra": "加測", "invalid": "無效值代碼", "unclassified": "判斷不出"}
@@ -240,6 +309,10 @@ CUT_COLUMNS = (("time", "取樣時間（當地）"), ("value", "化驗值"), ("k
 CUT_WIDTHS = {"time": 130, "value": 80, "kind": 64, "used": 48, "reason": 280, "marker": 280, "window": 150,
               "counts": 130, "steady": 64}
 ZERO_CUT_TEXT = "{mark}切出 0 個可用的批：請回第②關調整設定或框選的建模區間，或在第③關換參數。"
+NAMES_SHOWN = 3  # 第④關「不足：」後面最多列幾個參數名，其餘寫「…等 N 個」、全文在滑過的提示框（九關更新 §3.2，檢視 D10）
+# 以化驗切批時，第④關疊圖與第⑤關小圖滑過寫那一批的當地取樣時間（九關更新 §3.2，檢視 B7、C12：只寫「P137」「第 137 批」對不到
+# 日期，看到異常回不了第②關框掉那一天）；固定時長切批（簡易設定）沒有取樣時間，照舊寫第幾批
+BATCH_HOVER = "{time} 取樣的那一批（第 {n} 批）"
 
 
 def zone_note(timezone, *, demo: bool) -> str:
@@ -331,6 +404,11 @@ def _spec_text(info: dict, item: str) -> str:
     return "沒有規格上下限"
 
 
+def _any_usable_version() -> bool:
+    """資料管理裡有沒有至少一份第①關可以選的資料版本（有化驗值、有記時區；source_options 不停用的 ws: 那幾個）。"""
+    return any(not o.get("disabled") for o in source_options() if str(o["value"]).startswith(_WS))
+
+
 def source_choices(dataset) -> dict:
     """第①關選了資料來源之後的「機台」「化驗項目」選項與說明（自家資料只讀資料版本的紀錄，不讀整份資料）。
 
@@ -342,10 +420,14 @@ def source_choices(dataset) -> dict:
         machines = [{"label": f" {m['machine']}｜{m['n_rows']:,} 列｜化驗 {m['n_y']:,} 筆｜"
                               f"{m['first'][:16].replace('T', ' ')} ～ {m['last'][:16].replace('T', ' ')}",
                      "value": m["machine"]} for m in machines_in_interval(ds.frame)]
+        # 修正回合 1（V3-S3）：全新的工作區進精靈時預設就選了示範資料，沒有可用的資料版本時也要看得到去哪裡補（有可用版本時不變）
+        none = [] if _any_usable_version() else [DEMO_PICKED + NO_VERSION_NOTE]
         return dict(machines=machines, machine=machines[0]["value"] if machines else None,
-                    items=[{"label": "Y（示範資料的化驗值）", "value": "Y"}], item="Y", note=[DEMO_NOTE, DEMO_ZONE_NOTE])
+                    items=[{"label": "Y（示範資料的化驗值）", "value": "Y"}], item="Y", note=[DEMO_NOTE, DEMO_ZONE_NOTE, *none])
     if not dataset:
-        return dict(machines=[], machine=None, items=[], item=None, note=["請先選資料來源。"])
+        # 九關更新 §3.4（檢視 B8）：沒有任何一份可以選的資料版本時，說去哪裡補（下拉是空的或全灰，只寫「請先選」會卡住）
+        return dict(machines=[], machine=None, items=[], item=None,
+                    note=["請先選資料來源。" if _any_usable_version() else NO_VERSION_NOTE])
     info = _snapshot_of(dataset)
     if info is None:
         return dict(machines=[], machine=None, items=[], item=None,
@@ -409,7 +491,26 @@ def load_source(dataset, machine, item) -> dict:
             "unit_minutes": unit_minutes, "unit": "小時" if unit_minutes == 60.0 else "分鐘",
             "rows": int(len(src.frame)), "n_valid": int(valid.sum()), "n_invalid": int((~valid).sum()),
             "first": bo.local_text(times.min(), str(src.timezone)) if len(times) else "—",
-            "last": bo.local_text(times.max(), str(src.timezone)) if len(times) else "—"}
+            "last": bo.local_text(times.max(), str(src.timezone)) if len(times) else "—",
+            # 九關更新 §3.3（檢視 B12）：資料版本記的取樣間隔與製程列實際相隔的中位數（秒；只在畫面比對，不進配方）
+            "sample_seconds": float(src.sample_seconds),
+            "actual_seconds": bo.row_seconds(src.frame, src.sample_seconds) if len(times) >= 2 else None}
+
+
+def cadence_warning(q1) -> str | None:
+    """第①關載入訊息與第②關頂端的橘框（九關更新 §3.3，檢視 B12）：資料版本記的取樣間隔和製程列實際相隔的中位數不同時的白話；
+    相同、示範資料、或舊的 q1 沒有這兩個數時 None。資料比記的稀（例如記 60 秒、實際 600 秒）而且少到不足九成時，每一批都會被判成
+    資料不完整（照預設的「每個參數至少要有多少有效資料」）；其他不同時寫應有筆數會算錯。"""
+    q1 = q1 or {}
+    rec, act = q1.get("sample_seconds"), q1.get("actual_seconds")
+    if q1.get("kind") == "demo" or rec is None or act is None or not rec or not act:
+        return None
+    rec, act = float(rec), float(act)
+    if abs(act - rec) <= max(1.0, CADENCE_TOL * rec):
+        return None
+    what = ("每一批都會被判成資料不完整" if rec / act < float(DEFAULT.lab_per_param_min)
+            else "每一批的應有筆數會算錯")
+    return CADENCE_TEXT.format(rec=f"{round(rec, 1):g}", act=f"{round(act, 1):g}", what=what)
 
 
 def lab_source_for(q1: dict):
@@ -544,8 +645,18 @@ def _minutes_text(minutes: float) -> str:
     return f"{m / 60:g} 小時" if m >= 60 and m % 60 == 0 else f"{round(m, 1):g} 分鐘"
 
 
-def _counts_text(row, params: list) -> str:
-    """每個參數的有效筆數／應有筆數（第④關；6 個參數以內全列，多的只列最少的與不足的，全部放在提示框）。"""
+def _names_text(names, *, short: bool = True) -> str:
+    """第④關「不足：」後面的參數名（九關更新 §3.2，檢視 D10：60 個參數都不足時全部接上去，那一列高 1,045 像素、表看起來像空的）：
+    最多列 NAMES_SHOWN 個，接「…等 N 個」（N＝全部幾個）；``short=False`` 全列（滑過的提示框用，不少資訊）。"""
+    names = [str(n) for n in names]
+    if not short or len(names) <= NAMES_SHOWN:
+        return "、".join(names)
+    return "、".join(names[:NAMES_SHOWN]) + f"…等 {len(names)} 個"
+
+
+def _counts_text(row, params: list, *, short: bool = True) -> str:
+    """每個參數的有效筆數／應有筆數（第④關；6 個參數以內全列，多的只列最少的與不足的，全部放在提示框）。不足的參數名最多列
+    3 個（``_names_text``）；``short=False`` 是提示框的全文。"""
     counts, expected = row["param_counts"] or {}, f"{float(row['expected_rows']):g}"
     full = "、".join(f"{p} {int(counts.get(p, 0))}/{expected}" for p in params)
     if len(params) <= 6:
@@ -553,13 +664,14 @@ def _counts_text(row, params: list) -> str:
     low = min(params, key=lambda p: counts.get(p, 0))
     text = f"最少 {low} {int(counts.get(low, 0))}/{expected}"
     if row["incomplete_params"]:
-        text += "；不足：" + "、".join(row["incomplete_params"])
+        text += "；不足：" + _names_text(row["incomplete_params"], short=short)
     return text
 
 
-def cut_rows(result: dict) -> list:
+def cut_rows(result: dict, stops: dict | None = None) -> list:
     """第④關的結果表（設計 §2.3）：每筆化驗一列＋每個缺例行的時段一列，依時間排。原因一律用後端的 reason_text；
-    「同一天另有加測」的說明一律用後端的 extra_text（EXTRA_TEXT）；兩次例行化驗之間時，上一筆例行帶記號的那一段另標 ◇。"""
+    「同一天另有加測」的說明一律用後端的 extra_text（EXTRA_TEXT）；兩次例行化驗之間時，上一筆例行帶記號的那一段另標 ◇。
+    ``stops``（``bo.used_with_stops``）：可用、但時窗含停機或轉換列的批另標 ▲（九關更新 §3.3，檢視 B2）。"""
     rule = lb.LabRule.from_dict(result["rule"])
     tz, params = rule.timezone, list(result["params"])
     br, slots = result["batch_rows"], result["slots"]
@@ -571,11 +683,14 @@ def cut_rows(result: dict) -> list:
         routine = b["kind"] == "routine"
         formed = routine and not pd.isna(b["window_start"])
         reason = lb.reason_text(str(b["reason"]), rule, gap_hours=_finite_or_none(b["gap_hours"]), rows=int(b["rows"]))
+        reason_tip = reason  # 滑過的提示框：參數名全列（九關更新 §3.2，D10）
         if routine and b["reason"] == "incomplete" and b["incomplete_params"]:
-            reason += "（不足：" + "、".join(b["incomplete_params"]) + "）"
+            reason += "（不足：" + _names_text(b["incomplete_params"]) + "）"
+            reason_tip += "（不足：" + _names_text(b["incomplete_params"], short=False) + "）"
         others = [r for r in (b["reasons"] if routine else []) if r != b["reason"]]
         if others:
-            reason += "；另有：" + "；".join(lb.reason_text(r, rule, rows=int(b["rows"])) for r in others)
+            more = "；另有：" + "；".join(lb.reason_text(r, rule, rows=int(b["rows"])) for r in others)
+            reason, reason_tip = reason + more, reason_tip + more
         marks = []
         if bool(b["extra_same_period"]):
             marks.append("◆ " + str(b["extra_text"]))
@@ -584,6 +699,9 @@ def cut_rows(result: dict) -> list:
             marks.append("◇ " + BETWEEN_PREV_TEXT.format(prev=marked[str(prev)], name=name))
         if routine and bool(b["earlier_close"]):
             marks.append("△ " + EARLIER_TEXT.format(close=close))
+        in_window = (stops or {}).get(str(b["sample_id"]))
+        if in_window:
+            marks.append(USED_STOP_MARK.format(n=sum(in_window)))
         value = _finite_or_none(b["value"])
         steady = _finite_or_none(b["steady_frac"])
         row = {"time": str(b["local_time"]), "value": "—（無效值代碼）" if value is None else format(value, "g"),
@@ -593,6 +711,10 @@ def cut_rows(result: dict) -> list:
                           if formed else "—"),
                "counts": _counts_text(b, params) if formed and params else "—",
                "steady": "—" if not formed or steady is None else f"{steady:.0%}"}
+        if formed and params:  # 不顯示的欄（表格只畫 CUT_COLUMNS）：提示框的全文（九關更新 §3.2，D10）
+            row["counts_tip"] = _counts_text(b, params, short=False)
+        if reason_tip != reason:
+            row["reason_tip"] = reason_tip
         out.append((int(pd.Timestamp(b["sample_time"]).value), 0, row))
     day = rule.cadence_minutes == 1440.0
     tol = _minutes_text(rule.tol_frac * rule.cadence_minutes)
@@ -620,18 +742,68 @@ def rule_text(result: dict, unit_minutes: float, unit: str) -> str:
 def warning_notes(result: dict) -> list:
     """切批的提醒（後端的 warnings 與配方相容提醒），原句照列。"""
     items = list(result.get("warnings") or []) + list(result.get("recipe_warnings") or [])
-    return [wb.notice("請留意", w["text"], "warning") for w in items]
+    # 九關更新 §3.3（檢視 F6 (2)）：「沒有運轉狀態欄」的提醒後面寫怎麼補（原句照列，只接一句）
+    return [wb.notice("請留意", w["text"] + (NO_MODE_FIX if w.get("code") == "no_mode_column" else ""), "warning")
+            for w in items]
+
+
+def split_preview(result: dict) -> str:
+    """第②關批數那幾句的「最後 2 成留著驗證」（九關更新 §3.3，檢視 B5）：用草稿結果呼叫和第④、⑥關同一個 ``lb.time_split``；這一關
+    還沒逐個參數檢查完整度，第④關可能差一兩批，所以寫「約」。時間是這份資料的當地時間。"""
+    sp = lb.time_split(result)
+    if sp["split_time"] is None:
+        return SPLIT_PREVIEW_NONE.format(n=sp["n_candidates"])
+    return SPLIT_PREVIEW.format(n=sp["n_candidates"], tenths=f"{float(sp['valid_frac']) * 10:g}", k=sp["n_valid_side"],
+                                time=bo.local_text(sp["split_time"], result["rule"]["timezone"]))
+
+
+def stop_view(source, result: dict) -> list:
+    """第②關圖下的字（九關更新 §3.3；檢視 C17、D3、F5）：解析度一句；有運轉狀態欄時，停機段一句＋收合的清單（當地時間的起訖、
+    停多久；可依長度排序；超過上限只列最短的幾段並寫明）。用全部資料，不是圖上取樣到的點。"""
+    out: list = [html.P(bo.resolution_line(source), className="pg-help")]
+    s = bo.stop_summary(source, result["rule"]["timezone"])
+    if s is None:
+        return out
+    out.append(html.P(bo.stop_line(s)))
+    if s["k"]:
+        rows = [{"start": i["start"], "end": i["end"], "span": i["span"], "minutes": i["minutes"]}
+                for i in s["items"]]
+        table = dash_table.DataTable(
+            data=rows, columns=[{"name": label, "id": key, **({"type": "numeric"} if key == "minutes" else {})}
+                                for key, label in STOP_COLUMNS],
+            page_size=20, sort_action="native", style_table={"overflowX": "auto"},
+            style_cell={"textAlign": "left", "fontSize": "12px"})
+        cut = [html.P(STOP_LIST_CUT.format(k=s["k"], m=len(rows)))] if s["truncated"] else []
+        out.append(html.Details([html.Summary(STOP_LIST_HEAD.format(k=s["k"])), *cut, table],
+                                className="pg-optional-tools pg-help"))
+    return out
+
+
+def batch_local_times(c: dict) -> list | None:
+    """每一個可用批的當地取樣時間（照批的順序，也就是 ``c["spans"]`` 的順序；和第⑥關的候選批同一份）。只有以化驗切批的結果有
+    （``batch_rows`` 與 ``batch_ids``）；固定時長切批（簡易設定也用）回 None，畫面照舊寫第幾批（九關更新 §3.2）。"""
+    br, ids = c.get("batch_rows"), c.get("batch_ids")
+    if br is None or ids is None or len(ids) != len(c["spans"]):
+        return None
+    local_of = {str(s): str(t) for s, t in zip(br["sample_id"], br["local_time"])}
+    if any(str(s) not in local_of for s in ids):
+        return None
+    return [local_of[str(s)] for s in ids]
 
 
 def overlay_figure(cut_tok: int, param: str, trim_pct: float) -> go.Figure:
-    """④ 疊圖：全批 trace + 中位/分位帶（display-only resample）+ trim 區。"""
+    """④ 疊圖：全批 trace + 中位/分位帶（display-only resample）+ trim 區。以化驗切批時滑過寫那一批的當地取樣時間（九關更新
+    §3.2）；固定時長切批照舊寫「P{n}」。"""
     c = _CUT[cut_tok]
     j = c["x_columns"].index(param)
     ov = batch_temporal_overlay(c["X"], c["spans"], param=j, trim_frac=trim_pct / 100.0, resample_n=100)
+    local = batch_local_times(c)
     fig = go.Figure()
     for tr in ov.traces:
+        n = tr["batch"] + 1
+        tip = f"P{n}" if local is None else BATCH_HOVER.format(time=local[tr["batch"]], n=n)
         fig.add_scatter(x=tr["t"], y=tr["values"], mode="lines", line={"width": 1, "color": "rgba(67,56,202,0.25)"},
-                        name=f"P{tr['batch'] + 1}", showlegend=False, hovertemplate=f"P{tr['batch'] + 1}<extra></extra>")
+                        name=f"P{n}", showlegend=False, hovertemplate=f"{tip}<extra></extra>")
     if ov.median is not None:
         fig.add_scatter(x=ov.grid, y=ov.band_hi, mode="lines", line={"width": 0}, showlegend=False, hoverinfo="skip")
         fig.add_scatter(x=ov.grid, y=ov.band_lo, mode="lines", line={"width": 0}, fill="tonexty",
@@ -648,7 +820,8 @@ def convert_cells(cut_tok: int, params: list, stats: list, trim_pct: float, prog
     """⑤ 指標轉換核心：每批特徵＝每個參數 × 每個統計量（含進度回呼）。回 {cells, xs_cols, xs, …}。
 
     另回 raw_range（每個參數在各批時窗裡原始讀值的最小、最大，第⑤關小倍數圖「同一刻度」用）與 descriptions（點位描述，
-    圖的標題用；只有以化驗切批的有）——都不在 transform 裡，簡易設定存的分析檔不變（AF4）。勾了筆數（count）就和其他統計量
+    圖的標題用；只有以化驗切批的有）、batch_local（每批的當地取樣時間；只有以化驗切批的有，九關更新 §3.2）——都不在 transform
+    裡，簡易設定存的分析檔不變（AF4）。勾了筆數（count）就和其他統計量
     一樣進特徵欄（設計 §0.2）。"""
     c = _CUT[cut_tok]
     cols = [p for p in c["x_columns"] if p in set(params)]
@@ -672,10 +845,15 @@ def convert_cells(cut_tok: int, params: list, stats: list, trim_pct: float, prog
         v = v[np.isfinite(v)]
         raw_range[p] = [float(v.min()), float(v.max())] if v.size else None
     descriptions = ((c.get("recipe") or {}).get("features") or {}).get("descriptions") or {}
-    return {"cells": cells, "xs_cols": feat_cols, "xs": xs, "cut_tok": cut_tok, "raw_range": raw_range,
-            "descriptions": dict(descriptions),
-            "transform": {"version": 1, "params": cols, "stats": list(stats), "trim_pct": float(trim_pct),
-                          "batch_minutes": c["batch_minutes"], "dataset": c["dataset"], "machine": c["machine"]}}
+    out = {"cells": cells, "xs_cols": feat_cols, "xs": xs, "cut_tok": cut_tok, "raw_range": raw_range,
+           "descriptions": dict(descriptions),
+           "transform": {"version": 1, "params": cols, "stats": list(stats), "trim_pct": float(trim_pct),
+                         "batch_minutes": c["batch_minutes"], "dataset": c["dataset"], "machine": c["machine"]}}
+    # 每一批的當地取樣時間（九關更新 §3.2：第⑤關小圖滑過用）：有才帶（固定時長切批沒有）；不在 transform 裡，存檔不變
+    local = batch_local_times(c)
+    if local is not None:
+        out["batch_local"] = local
+    return out
 
 
 COUNT_NOTES = {  # 筆數的說明跟著這次切批的「批的範圍」換（設計 §0.2）
@@ -721,21 +899,94 @@ def indicator_range(stat: str, raw) -> list | None:
 
 SCALE_OPTIONS = [{"label": " 同一刻度（小變化看起來就小）", "value": "same"},
                  {"label": " 各自縮放（放大看細節）", "value": "own"}]
-SCALE_HELP = ("同一刻度：平均、中位數、最大、最小畫在這個參數原始讀值的範圍上，標準差、全距從 0 畫起，很小的變化看起來就小。"
-              "各自縮放：每一格放大到自己的範圍，很小的變化也會看起來很大，只用來看細節。")
+SCALE_HELP = ("同一刻度：平均、中位數、最大、最小畫在這個參數匯入的每一列（例如 10 分鐘平均）的範圍上，標準差、全距從 0 畫起，"
+              "很小的變化看起來就小。各自縮放：每一格放大到自己的範圍，很小的變化也會看起來很大，只用來看細節。")
+# 第⑤關的字（九關更新 §3.2；檢視 B10、A6、C8）：使用者拿分析師的原文（mean、std…；X Indicator）問「網頁上看不看得到」。勾選框的
+# 字不動（STAT_ZH 也用在小圖標題、統計量下拉與第⑦關，指南逐字引用），框下加一行對照
+STAT_EN_NOTE = "平均 mean、最大 max、最小 min、中位數 median、標準差 std、全距 range、變異係數 cv、筆數 count"
+STEP5_ANALYST_NOTE = ("這一關就是資料分析師做法的第 4 步：選統計特徵，把每一批的一段製程資料變成每批一個數字。每個參數配一種統計量＝"
+                      "一個「指標」（單點製程參數，X Indicator），是第⑦關挑特徵的候選。統計量是對匯入的每一列（例如 10 分鐘平均）算的。")
+STATS_NONE = "請至少勾選一種統計量。"  # 一個都沒勾就按「轉換計算」（B13：原本畫面一點反應都沒有）
+# 第⑤關小圖可選參數（九關更新 §3.2；檢視 A2、B6、D7、E9、F4）：一次最多 CHART_MAX 格（12 張小圖已 118～259 KB，F4 試算）。下拉
+# 內建的「全選」一按就選 60 個、只畫 12 個，會誤會：外層套 NO_SELECT_ALL 藏起動作鈕，字也寫成中文（樣式失效時看得出按了會怎樣）
+CHART_MAX = 12
+CHART_PARAMS_LABEL = "圖上要看的製程參數（可打字找；一次最多 12 個）"
+CHART_DROPDOWN_LABELS = {"select_all": "全選（只會畫前 12 個）", "deselect_all": "全不選", "selected_count": "已選 {num_selected} 個參數",
+                         "search": "打參數名或點位描述找", "clear_search": "清除搜尋", "clear_selection": "全部清掉",
+                         "no_options_found": "找不到符合的參數"}
+CHART_PICK = "請在上面選要看的參數。"
+# 以化驗切批。修正回合 1（V3-M1）：小圖只有 181～230 像素寬，一行寫完會把年份和數值切掉——拆成兩行（第④關疊圖夠寬，BATCH_HOVER 不改）
+CHART_HOVER = "%{customdata} 取樣<br>第 %{x} 批：%{y:.4g}<extra></extra>"
+CHART_HOVER_PLAIN = "第 %{x} 批：%{y:.4g}<extra></extra>"  # 固定時長切批：沒有取樣時間，照舊
+# 以化驗切批而且找得到切批結果時，每格在建模側最後一批之後畫一條虛線（檢視 E9：每格只有 120 像素高，說明只寫一次）
+CHART_SPLIT_NOTE = ("這裡只畫每個製程指標自己每一批的走勢，不畫化驗值；虛線右邊是留著驗證的批。要對著化驗值看：到第⑦關的"
+                    "「一對一看」。")
+CHART_X_ONLY_NOTE = "這裡只畫每個製程指標自己每一批的走勢，不畫化驗值。要對著化驗值看：到第⑦關的「一對一看」。"  # 畫不出虛線時
+_CHART_SPLIT_LINE = {"dash": "dash", "width": 1, "color": "#64748b"}
 
 
-def run_charts(job: dict, stat: str, scale: str = "same") -> html.Div:
-    """第⑤關的小倍數圖（每個參數一格，畫選的那個統計量；最多 12 格）。scale＝'same'（預設，同一刻度）或 'own'（各自縮放）。"""
+def chart_param_options(cut_tok, params) -> list:
+    """第⑤關「圖上要看的製程參數」的選項：這次轉換的參數（和 convert_cells 同一個規則：照資料的欄序），字和第③關一樣用
+    ``bo.param_label``（名稱（描述，單位））。切批結果找不到時是空的。"""
+    c = _CUT.get(cut_tok) if cut_tok is not None else None
+    if c is None:
+        return []
+    feats = (c.get("recipe") or {}).get("features") or {}
+    desc, units = feats.get("descriptions") or {}, feats.get("units") or {}
+    return [{"label": bo.param_label(p, desc, units), "value": p} for p in c["x_columns"] if p in set(params or [])]
+
+
+def chart_page(value, options, step: int) -> list | None:
+    """「上一組 12 個」（step＝−1）／「下一組 12 個」（step＝+1）：照參數的順序（選項的順序）每 12 個一組，從目前選的第一個參數
+    所在的那一組換到前一組或後一組；沒選時兩顆都換到第一組。已經是第一組（或最後一組）時回 None（不動）。"""
+    order = [o["value"] for o in options or []]
+    if not order:
+        return None
+    at = [order.index(v) for v in value or [] if v in order]
+    if not at:
+        group = 0
+    else:
+        group = min(at) // CHART_MAX + int(step)
+        if group < 0 or group * CHART_MAX >= len(order):
+            return None
+    return order[group * CHART_MAX:(group + 1) * CHART_MAX]
+
+
+def chart_split(job: dict) -> int | None:
+    """第⑤關小圖的分割線：建模用的批有幾批（依取樣時間排在前面；和第⑥關的候選批同一份、同一個順序）。以化驗切批、找得到切批
+    結果、而且留得出驗證用的批時才有；固定時長切批、切批結果被擠掉、留不出驗證批時回 None——不畫線、不報錯（檢視 E9）。"""
+    try:
+        side = gold_candidates(job.get("cut_tok"))["side"]
+    except (KeyError, ValueError):  # CacheMiss 是 KeyError；不是以化驗切批是 ValueError
+        return None
+    cells = job.get("cells") or []
+    k = side.count("train")
+    if not cells or len(cells[0]["values"]) != len(side) or not 0 < k < len(side):
+        return None
+    return k
+
+
+def run_charts(job: dict, stat: str, scale: str = "same", params=None) -> html.Div:
+    """第⑤關的小倍數圖（每個參數一格，畫選的那個統計量；最多 CHART_MAX 格）。scale＝'same'（預設，同一刻度）或 'own'（各自縮放）。
+    params＝「圖上要看的製程參數」選的參數（九關更新 §3.2）：照選的先後、只畫前 CHART_MAX 個並寫明，空的時候說要選；沒給（None）
+    時照舊畫這次轉換的前 CHART_MAX 個。以化驗切批時滑過寫當地取樣時間、建模側最後一批之後畫一條虛線；只畫製程指標，不畫化驗值
+    （這一關還沒確認合格基準，畫了就是先看答案）。"""
     stat = stat or "mean"
-    cells = [c for c in job["cells"] if c["stat"] == stat]
-    shown = cells[:12]
+    have = list(dict.fromkeys(c["param"] for c in job["cells"]))
+    picked = None if params is None else [p for p in dict.fromkeys(params) if p in set(have)]
+    order = have if picked is None else picked
+    by_param = {c["param"]: c for c in job["cells"] if c["stat"] == stat}
+    shown = [by_param[p] for p in order[:CHART_MAX] if p in by_param]
     raw, desc = job.get("raw_range") or {}, job.get("descriptions") or {}
+    local = list(job.get("batch_local") or [])  # 有才帶（固定時長切批沒有）
+    split = chart_split(job)
     charts = []
     for c in shown:
         xs_axis = list(range(1, len(c["values"]) + 1))
+        timed = bool(local) and len(local) == len(c["values"])
         f = go.Figure(go.Scatter(x=xs_axis, y=c["values"], mode="lines+markers", marker={"size": 5},
-                                 hovertemplate="第 %{x} 批：%{y:.4g}<extra></extra>"))
+                                 customdata=local if timed else None,
+                                 hovertemplate=CHART_HOVER if timed else CHART_HOVER_PLAIN))
         yaxis: dict[str, Any] = {"tickfont": {"size": 9}}
         if scale != "own":
             rng = indicator_range(stat, raw.get(c["param"]))
@@ -743,16 +994,31 @@ def run_charts(job: dict, stat: str, scale: str = "same") -> html.Div:
                 yaxis["range"] = rng
             elif stat not in LEVEL_STATS:
                 yaxis["rangemode"] = "tozero"
+        shapes = ([{"type": "line", "xref": "x", "yref": "paper", "x0": split + 0.5, "x1": split + 0.5, "y0": 0, "y1": 1,
+                    "line": _CHART_SPLIT_LINE}] if split is not None else [])
         f.update_layout(height=120, margin={"l": 34, "r": 6, "t": 22, "b": 18},
                         title={"text": indicator_title(c["param"], stat, desc), "font": {"size": 11}},
-                        xaxis={"visible": False}, yaxis=yaxis)
+                        xaxis={"visible": False}, yaxis=yaxis, shapes=shapes)
         charts.append(dcc.Graph(figure=f, config={**wb.GRAPH_CONFIG, "displayModeBar": False}))
-    n_params = len({c["param"] for c in job["cells"]})
+    n_params = len(have)
     n_stats = len({c["stat"] for c in job["cells"]})
-    note = (f"✓ 轉換完成：{n_params} 個參數 × {n_stats} 個統計量，共 {len(job['cells'])} 張。這裡畫「{STAT_ZH.get(stat, stat)}」"
-            + (f"的前 {len(shown)} 個參數（共 {n_params} 個）" if n_params > len(shown) else "")
-            + "；要看其他統計量，用上方的下拉切換。每一格的橫軸是批（依取樣時間）。")
-    return html.Div([html.Div(note, style={"fontSize": "12px", "color": "#51607a"}),
+    name = STAT_ZH.get(stat, stat)
+    head = f"✓ 轉換完成：{n_params} 個參數 × {n_stats} 個統計量，共 {len(job['cells'])} 個指標。"
+    if not order:
+        pick = f"這裡畫「{name}」：{CHART_PICK}"
+    elif not shown:  # 統計量下拉被清空、退回「平均」，而這次沒算平均（檢視 B13）
+        pick = f"這次轉換沒有算「{name}」：請在上面選一種統計量。"
+    elif picked is not None and len(picked) > CHART_MAX:
+        pick = (f"這裡畫「{name}」：你選了 {len(picked)} 個參數，一次最多畫 {CHART_MAX} 個，只畫前 {CHART_MAX} 個；換參數或統計量"
+                "用上面的選項。每一格的橫軸是批（依取樣時間）。")
+    else:
+        pick = f"這裡畫「{name}」：你選的 {len(shown)} 個參數；換參數或統計量用上面的選項。每一格的橫軸是批（依取樣時間）。"
+    lines = [head + pick]
+    if split is not None:
+        lines.append(CHART_SPLIT_NOTE)
+    elif is_lab_transform(job.get("transform") or {}):
+        lines.append(CHART_X_ONLY_NOTE)
+    return html.Div([*[html.Div(t, style={"fontSize": "12px", "color": "#51607a"}) for t in lines],
                      html.Div(charts, className="pg-grid",
                               style={"display": "grid", "gridTemplateColumns": "repeat(3,1fr)", "gap": "6px"})])
 
@@ -1558,8 +1824,14 @@ STEP_TECH = ("逐步迴歸：進入 p < {enter:g}、移出 p > {remove:g}（暫�
 # AF5b 修正回合 F10：「…挑了：…」那幾行在這句的上面（原本寫「下面列的指標」）
 NESTED_HELP = ("PCA 代表參數與逐步迴歸的成績，是每一輪只看其他 4 塊重挑一次、再考這一塊算的（考題那一塊不參與挑參數）；交錯切、依月份分組"
                "也一樣每一輪重挑。各組那一行「…挑了：…」列的指標，是用全部建模用的批挑的，也就是用這一組建模時會用的那幾個。")
-EXPERT_NOTE = ("專家組的成績是固定這一組指標考的：如果這一組是照上面的關係表或逐步迴歸挑的，挑的時候已經看過全部建模用批的化驗值，成績"
-               "會偏樂觀。")
+# 九關更新 §3.1（E5）：有了一對一的圖，「看了才挑」會變成主要用法；照製程知識事先決定的不受影響（分析師做法第 5 步本來就要專家加意見）
+EXPERT_NOTE = ("專家組的成績是固定這一組指標考的。如果這一組是看了上面的關係表、一對一的圖或逐步迴歸的結果才挑的，挑的時候已經看過全部"
+               "建模用批的化驗值，成績會偏樂觀；照製程知識事先決定的不受影響。準不準以第⑧關為準。")
+EXPERT_REC_NOTE = "這一組是你調的，成績可能偏樂觀，請以第⑧關為準。"  # 推薦落在專家組時，接在推薦句後面（九關更新 §3.1，E5）
+# 九關更新 §3.1（C6）：再按一次會不帶上一次的結果重算——專家組設回空的、勾選回到「全部」、模型清掉；只改字，不改鈕
+SELECT_RERUN_NOTE = "已經算過時不用再按：再按一次會清掉你的勾選、專家那一列與已建的模型。"
+SELECT_COUNT = "目前勾了 {k} 個指標（{m} 個參數）"  # 專家勾選清單上方（九關更新 §3.1，D9）
+REL_MANUAL = "另有 {m} 批建模用的批在第⑥關被人工排除（框選、手動）。"  # 關係表第一行後面，M > 0 時（九關更新 §3.1，E7）
 EXPERT_PENDING = "專家（你調的）：還沒評分——在下面勾選指標、按「重新評分」，會和上面幾組並列。"
 _EXPERT_SKIPPED_WHY = ("你調的那一組是從「逐步迴歸」挑的指標出發的：逐步迴歸挑指標時看過全部建模用批的化驗值，固定這一組考出來的成績會"
                        "偏樂觀（「逐步迴歸」那一列才是每一輪只看其他塊重挑、再考的），所以不列入推薦；")
@@ -2041,7 +2313,7 @@ def start_select_job(job_tok, cut_tok, gold, features=None, *, base=None, start=
     inputs = select_inputs(job_tok, cut_tok, gold)
     state: dict = {"progress": 0, "done": False, "error": None, "context": inputs["context"],
                    "descriptions": inputs["descriptions"], "kind": "table" if base is None else "rescore", "history": [],
-                   "gap": _long_gap(inputs)}
+                   "gap": _long_gap(inputs), "manual_out": _manual_out(cut_tok, gold)}  # manual_out：九關更新 §3.1，只是顯示
     chosen = None
     if base is not None:
         prev = _SELECT[base]
@@ -2130,6 +2402,16 @@ def _sign_text(r: dict, within: bool, thr: float) -> str:
     return word
 
 
+def relation_order(rel: dict) -> list:
+    """關係表的列順序（設計 §2.6；九關更新 §3.1 從 relation_view 抽出、行為不變，表與「一對一看」的下拉共用同一個排序）：前後期同向的
+    在前，再依同向強度（前後兩半夠批時才比）、全期 |等級相關| 由大到小，同分照原順序；全期算不出的排在後面。"""
+    rows = rel["rows"]
+    halves = bool(rel["available"])
+    return sorted(range(len(rows)), key=lambda i: (not rows[i]["stable"],
+                                                   -(rows[i].get("strength") or 0.0) if halves else 0.0,
+                                                   -abs(rows[i]["rho"]) if rows[i]["rho"] is not None else 1.0, i))
+
+
 def relation_view(state: dict) -> html.Div:
     """參數與化驗值的關係表（設計 §2.6 第 1 點；AF5b 擇定第 2、3 點）：表頭「前後期同向 k 個指標（完全無關時最多約 M 個、平均約 m
     個；只當參考）」與最強的同向強度 vs T0、白話結論（有指標同向而且高過 T0 才說「可能有關」並列出是哪幾個，只框一段時提醒先分開框；
@@ -2142,8 +2424,9 @@ def relation_view(state: dict) -> html.Div:
         return html.Div()
     null, desc = rel["null"], state.get("descriptions") or {}
     within = bool(rel.get("within"))
-    lines = [html.P(f"只用建模用的 {rel['n']} 批（第⑥關確認的合格基準裡、分割點以前的批）；驗證用的批不看。",
-                    className="pg-help")]
+    manual = int(state.get("manual_out") or 0)  # 九關更新 §3.1（E7）：只是顯示
+    lines = [html.P(f"只用建模用的 {rel['n']} 批（第⑥關確認的合格基準裡、分割點以前的批）；驗證用的批不看。"
+                    + (REL_MANUAL.format(m=manual) if manual > 0 else ""), className="pg-help")]
     halves = bool(rel["available"])  # 前後兩半各夠批：判前後期同向、比前後半排行（不夠時只列全期，修正回合 F10）
     times = len(null["shifts"]) or DEFAULT.rank_null_shifts
     gap = state.get("gap")
@@ -2207,11 +2490,8 @@ def relation_view(state: dict) -> html.Div:
             pairs += f"…等 {len(items)} 個（全部寫在表裡「幾乎一樣」那一欄）"
         lines.append(html.P(REL_DUP.format(thr=DEFAULT.select_dup_min_abs_r, pairs=pairs), className="pg-help"))
     opposite = False
-    order = sorted(range(len(rows)), key=lambda i: (not rows[i]["stable"],
-                                                    -(rows[i].get("strength") or 0.0) if halves else 0.0,
-                                                    -abs(rows[i]["rho"]) if rows[i]["rho"] is not None else 1.0, i))
     data = []
-    for i in order:
+    for i in relation_order(rel):
         r = rows[i]
         param = str(r["column"]).rpartition("__")[0]
         sign = _sign_text(r, within and halves, rel["min_abs_rho"])
@@ -2235,8 +2515,403 @@ def relation_view(state: dict) -> html.Div:
     notes = [html.P(REL_RHO_HELP, className="pg-help")]
     if within and halves:
         notes.append(html.P(REL_OPPOSITE if opposite else REL_OPPOSITE.split("。")[0] + "。", className="pg-help"))
-    return html.Div([*lines, *notes, table, html.P(REL_BLANK if halves else REL_BLANK_FULL, className="pg-help"),
+    return html.Div([*lines, *notes, html.P(PAIR_HINT, className="pg-help"), table,
+                     html.P(REL_BLANK if halves else REL_BLANK_FULL, className="pg-help"),
                      html.P(REL_FOOT, style={"fontWeight": 600, "marginTop": "6px"})])
+
+
+# ---------- 第⑦關：一對一看（九關更新 §3.1；使用者 2026-11-10：一對一顯示化驗值和統計特徵、放第⑦關、驗證批不畫） ----------
+# 一個指標對著化驗值看：時間對照（上下兩格、共用時間軸）、散佈圖（每點一批）與每批一列的數字表。資料只從 select_inputs 取（只有建模
+# 用的批）：驗證用的批的化驗值與製程資料不進這一區的任何圖、表與數字（第⑧關才是沒看過的考題）。圖旁的數字與判讀只讀第⑦關那次計算
+# 存下來的關係表那一列，畫圖時不另算相關；「扣掉各段平均後」和後端算「全期扣各段平均後」那一欄同一個算式（fs._demean、
+# fs._segment_index，src 不動）。不畫趨勢線、不印直線的 R²、不裁離群點；不留工具列（不能框選：這張圖不能被當成可以排除批的圖）。
+PAIR_TITLE = "一對一看：一個指標和化驗值"
+PAIR_PROMPT = "算完關係表後，可以在這裡選一個指標，對著化驗值看圖和每一批的數字。"
+PAIR_HINT = "想對著化驗值看某一個指標的圖：往下到「一對一看」。"  # 關係表上方（修正回合 1：畫面整句沒有外引號，用「」）
+PAIR_NOT_IN_TABLE = "這個指標不在上面的關係表裡（在建模用的批裡算不出來或幾乎不變）：請在上面重新選一個。"
+PAIR_MODE_OPTIONS = [{"label": " 扣掉各段平均後（和關係表同一種看法）", "value": "demeaned"}, {"label": " 原值", "value": "raw"}]
+PAIR_HIDDEN = {"display": "none"}  # 兩段以上而且判得出前後半才顯示切換（pair_by_segment），其餘用這個藏起來
+PAIR_SHOWN = {"fontSize": "13px", "margin": "4px 0"}
+PAIR_DROPDOWN_LABELS = {"search": "打參數名或點位描述找", "clear_search": "清除搜尋", "no_options_found": "找不到符合的參數"}
+PAIR_ONLY_TRAIN = "只畫建模用的 {n} 批；驗證用的批不畫（留給第⑧關考試）。"
+PAIR_FEW = "點少時巧合也會排成一條斜線，這張圖只能當參考。"  # 建模用的批少於 GOLD_SUGGEST_MIN 時
+# 判讀（只讀關係表那一列，擇一）。查核者補的洞（E1）：「方向一樣、只是有一段太弱」的列不得寫成方向相反
+PAIR_STRONG = "前後期同向，同向強度 {a} 高過完全無關時的最高值 {b}：可能有關，還不是確定，要和下面依時間的成績一起看。"
+PAIR_STABLE = ("前後期同向，但同向強度 {a} 沒有高過完全無關時的最高值 {b}：完全無關的資料也常出現這麼像的圖，不能只憑這張圖當成"
+               "有關。")
+PAIR_WEAK = "前半期、後半期方向一樣，但至少有一段的關係太弱（等級相關不到 {thr:g}），不算前後期同向。"
+PAIR_OPPOSITE = "前半期和後半期的方向相反：圖上看起來的關係，前後對不上。"
+# 實作者擇定（偏離設計的六句，待主代理確認）：同向強度是 0、前半期與後半期卻同號時，不同的是全期（扣各段平均後）那一個；照設計寫「前半
+# 期和後半期的方向相反」就和同一行印的數字對不上
+PAIR_WHOLE_OFF = "前半期、後半期方向一樣，但{whole}的方向和它們不同，不算前後期同向。"
+PAIR_MISSING = "這個指標有一段算不出等級相關，判不出。"
+# 修正回合 1（V1-S3 第 2 點）：前半期或後半期照畫面位數是 0 時（0 沒有方向）；不寫「方向相反」，也不寫「方向一樣」
+PAIR_ZERO = "前半期或後半期看不出方向（等級相關是 0），不算前後期同向。"
+PAIR_FEW_HALVES = "建模用的批太少，判不出前後期是不是同向；點少時巧合也會排成一條斜線。"
+# 修正回合 1（第 15 點）：預設的散佈圖是扣各段平均後的，「只看全部的點」會被讀成那一張；寫明是原值的
+PAIR_FLIP = ("表上這一列標「全期方向相反」：不扣段平均時（全期）的方向剛好相反，段與段之間的水準差和段內的關係方向不同，只看原值的"
+             "全部的點會把方向看反。")
+PAIR_WARN = ("提醒：看圖挑出來的指標，這一關的成績會偏好看，準不準以第⑧關為準。離群的批請先查紀錄，查得到原因才回第⑥關排除；只因為"
+             "不合趨勢就排除，連無關的參數也會被排成有關。")
+PAIR_MIXED = "各種顏色合起來的走向，可能和同一種顏色裡面的走向相反；關係表比的是同一段裡面。"  # 兩段以上、散佈圖畫原值時
+PAIR_HOW_MOVE = ("兩格一起升降不一定有關：很多參數會一起跟著負載、季節或開停機變。兩格同一天前後一起跳一階，多半是換了操作條件，請回"
+                 "第②關把前後分開框。")
+# 修正回合 1（V1-S3 第 1 點）：只寫原值範圍（原本另寫「差約 N%」：平均接近 0 時印出上萬 %，零點是人定的單位時也沒有意義）
+PAIR_HOW_SCALE = "兩格的刻度各自放大，小變化看起來也會很大：變化多大請看座標上的數字。這個指標在建模用的批裡從 {lo} 到 {hi}。"
+PAIR_HOW_COLOR = "顏色與形狀：藍色圓點＝前半期（較早的 {a} 批）、橘色菱形＝後半期（較晚的 {b} 批），切法和關係表的前半期、後半期相同。"
+PAIR_HOW_ONE_COLOR = "建模用的批太少、判不出前後半，點都是同一種顏色。"
+PAIR_HOW_SEGS = "散佈圖選「原值」時，顏色改成第②關的第幾段建模區間，灰色＝不在任何建模區間；形狀照樣是前半期圓點、後半期菱形。"
+PAIR_HOW_WITHIN = ("框了兩段以上：關係表的前半期、後半期兩個數字是各半自己扣平均算的；跨前後半的那一段如果自己在漂，圖上兩種顏色和表"
+                   "的這兩個數字會差比較多。散佈圖選「扣掉各段平均後」時，全部的點一起算就是表的「全期扣各段平均後」。")
+PAIR_TABLE_HEAD = "只列建模用的 {n} 批（驗證用的批不列）；和上面兩張圖同一份資料。點欄名可以排序。"
+# 前半期／後半期（判不出時單色）：名稱、顏色、形狀
+_PAIR_HALF = {"first": ("前半期", "#2563eb", "circle"), "second": ("後半期", "#ea580c", "diamond"), None: ("建模用", _ACCENT, "circle")}
+_PAIR_OFF_SEG = "#94a3b8"  # 不在任何建模區間（段號 −1）
+
+
+def pair_choices(state: dict) -> dict:
+    """「一對一看」兩個下拉的內容（九關更新 §3.1）：只列關係表裡有的指標；參數照它在關係表排最前面的那一列的先後，每個參數的統計量
+    照它們在關係表的先後（``relation_order``）。回 {參數: [統計量…]}（順序就是下拉的順序）；還沒有關係表時是空的。"""
+    rel = state.get("relation") or {}
+    rows = rel.get("rows") or []
+    out: dict = {}
+    if rows:
+        for i in relation_order(rel):
+            param, _, stat = str(rows[i]["column"]).rpartition("__")
+            out.setdefault(param, []).append(stat)
+    return out
+
+
+def pair_param_options(state: dict, units: dict | None = None) -> list:
+    """「製程參數」下拉的選項：字用 ``bo.param_label``（名稱（描述，單位））、不在後面加任何標記。"""
+    desc = state.get("descriptions") or {}
+    return [{"label": bo.param_label(p, desc, units or {}), "value": p} for p in pair_choices(state)]
+
+
+def pair_stat_options(state: dict, param) -> list:
+    """「統計量」下拉的選項：這個參數在關係表裡有的統計量（中文），照表的先後；第一個就是這個參數排最前面的那一種。"""
+    return [{"label": STAT_ZH.get(s, s), "value": s} for s in pair_choices(state).get(param, [])]
+
+
+def _pair_units(cut_tok) -> dict:
+    """參數的單位（配方記的）；切批結果被擠掉時沒有單位（選項照樣列）。"""
+    c = _CUT.get(cut_tok) if cut_tok is not None else None
+    return dict((((c or {}).get("recipe") or {}).get("features") or {}).get("units") or {})
+
+
+def pair_data(select_tok, param, stat, job_tok, cut_tok, gold) -> dict:
+    """「一對一看」的資料（九關更新 §3.1）：**只有建模用的批**——從 ``select_inputs`` 取（驗證用的批的化驗值與製程資料不進來），而且
+    要和第⑦關這次計算（``_SELECT[select_tok]``）用的是同一批：context 不同就寫 SELECT_STALE、不畫。不另算相關：數字只讀這次計算存下來
+    的關係表那一列。
+
+    Returns:
+        dict：column、param、stat、row（關係表那一列）、rel（關係表）、gap（長空檔提示）、n、x（指標原值）、y（化驗值）、x_dev、y_dev
+        （和所在那一段平均的差：和後端算「全期扣各段平均後」同一個算式 ``fs._demean``，段照 ``fs._segment_index``）、half（每批 'first'／
+        'second'，切法同後端：前 ``n_first`` 批；判不出前後半時 None）、seg（第②關的第幾個建模區間，0 起；−1＝不在任何建模區間）、
+        framed、times（取樣時間，UTC）、local（當地 YYYY-MM-DD HH:MM）、clock（時間的說明）、stats（這個參數在關係表裡有的統計量）、
+        others（統計量 → 每批的值，數字表用）、descriptions、unit（參數的單位）、lab_unit（化驗值的單位）。
+
+    Raises:
+        ValueError、CacheMiss：還沒算出關係表或沒選指標（PAIR_PROMPT）、這次計算被擠掉（SELECT_MISSING）、第⑤⑥關改過（SELECT_STALE）、
+        指標不在關係表裡（PAIR_NOT_IN_TABLE）；其餘照 ``select_inputs``（CUT_MISSING、JOB_MISSING、GOLD_STALE…）。
+    """
+    if select_tok is None:
+        raise ValueError(PAIR_PROMPT)
+    st = _SELECT[select_tok]
+    rel = st.get("relation")
+    if rel is None or not param or not stat:
+        raise ValueError(PAIR_PROMPT)
+    inputs = select_inputs(job_tok, cut_tok, gold)
+    if st.get("context") != inputs["context"]:
+        raise ValueError(SELECT_STALE)
+    col = f"{param}__{stat}"
+    row = next((r for r in rel["rows"] if str(r["column"]) == col), None)
+    pos = {str(c): j for j, c in enumerate(inputs["columns"])}
+    if row is None or col not in pos:
+        raise ValueError(PAIR_NOT_IN_TABLE)
+    y = np.asarray(inputs["y"], dtype=float)
+    n = int(y.size)
+    if n != int(rel["n"]):  # context 相同時一定相同（防呆）
+        raise ValueError(SELECT_STALE)
+    X = inputs["X"]
+    x = np.asarray(X[:, pos[col]], dtype=float)
+    seg = [int(s) for s in inputs["segments"]]
+    groups = fs._segment_index(np.asarray(seg), n)
+    h = int(rel["n_first"])
+    stats = [s for s in pair_choices(st).get(str(param), []) if f"{param}__{s}" in pos]
+    c = _CUT.get(cut_tok) or {}
+    times = pd.DatetimeIndex(inputs["times"])
+    return {"column": col, "param": str(param), "stat": str(stat), "row": row, "rel": rel, "gap": st.get("gap"), "n": n,
+            "x": x, "y": y, "x_dev": fs._demean(x, groups), "y_dev": fs._demean(y, groups),
+            "half": [("first" if i < h else "second") if rel["available"] else None for i in range(n)],
+            "seg": seg, "framed": bool(inputs.get("framed")), "times": times,
+            "local": [str(t) for t in bo.local_index(times, inputs["timezone"]).strftime("%Y-%m-%d %H:%M")],
+            "clock": _clock(c), "stats": stats,
+            "others": {s: np.asarray(X[:, pos[f"{param}__{s}"]], dtype=float) for s in stats},
+            "descriptions": dict(inputs.get("descriptions") or {}), "unit": _pair_units(cut_tok).get(str(param)),
+            "lab_unit": (c.get("source") or {}).get("unit")}
+
+
+def _pair_num(v) -> str:
+    """關係表那一格的數字，照畫面的位數（``_r``，3 位；DataTable 照數字原樣顯示，−0 顯示成 0）。"""
+    if v is None:
+        return "—"
+    r = _r(v)
+    return format(0.0 if r == 0 else r, "g")
+
+
+def pair_numbers(row: dict, rel: dict) -> str:
+    """圖旁第 2 行的前半：關係表裡這一列的數字（同一個來源、同樣位數、同樣的欄名）。前後兩半批數不夠時只有全期那個數。"""
+    if not rel.get("available"):
+        return f"關係表裡這一列：全期等級相關 {_pair_num(row['rho'])}。"
+    within = bool(rel.get("within"))
+    names = REL_WITHIN_NAMES if within else {}
+    parts = [f"全期等級相關 {_pair_num(row['rho'])}", f"{names.get('first', '前半期')} {_pair_num(row['rho_first'])}",
+             f"{names.get('second', '後半期')} {_pair_num(row['rho_second'])}"]
+    if within:
+        parts.append(f"{names['demeaned']} {_pair_num(row['rho_demeaned'])}")
+    parts += [f"前後期同向：{'是' if row['stable'] else '否'}",
+              f"同向強度 {_pair_num(row.get('strength'))}，完全無關時最高 {_pair_num(rel.get('t0'))}"]
+    return "關係表裡這一列：" + "、".join(parts) + "。"
+
+
+def pair_verdict(row: dict, rel: dict, gap=None) -> str:
+    """圖旁第 2 行的判讀：只讀關係表那一列（後端判好的 stable、strong、strength），擇一——批數不夠判不出、有一段算不出、可能有關
+    （建模用的批只落在一段而且沒有空檔提示時接 REL_YES_ONE_SEG，同 relation_view）、判同向但沒高過完全無關時的最高值、前半期或後半期
+    照畫面位數是 0（PAIR_ZERO，修正回合 1；修正回合 2 移到「太弱」前面：後端算出的 0 常是浮點誤差的極小值，和另兩個數同號時同向強度
+    是極小的正數，排在後面就被「方向一樣」接走，和畫面印的 0 對不上；判同向的列每個數都至少 0.2，不受影響）、方向一樣但太弱、前後半
+    方向相反（前後半同號、不同的是全期那一個時改寫 PAIR_WHOLE_OFF）；表上那一列標「全期方向相反」時再多一句。"""
+    if not rel.get("available"):
+        return PAIR_FEW_HALVES
+    r1, r2, rd = row.get("rho_first"), row.get("rho_second"), row.get("rho_demeaned")
+    a, b = _pair_num(row.get("strength")), _pair_num(rel.get("t0"))
+    if r1 is None or r2 is None or rd is None:
+        text = PAIR_MISSING
+    elif str(row["column"]) in {str(c) for c in rel.get("strong") or []}:
+        text = PAIR_STRONG.format(a=a, b=b) + (REL_YES_ONE_SEG if rel.get("n_segments") == 1 and not gap else "")
+    elif row.get("stable"):
+        text = PAIR_STABLE.format(a=a, b=b)
+    elif _r(r1) == 0 or _r(r2) == 0:  # 修正回合 1（V1-S3）：照畫面位數（_pair_num 同一個 _r）是 0：沒有方向（修正回合 2 移到這裡）
+        text = PAIR_ZERO
+    elif float(row.get("strength") or 0.0) > 0:
+        text = PAIR_WEAK.format(thr=rel["min_abs_rho"])
+    elif r1 != 0 and r2 != 0 and (r1 > 0) == (r2 > 0):
+        text = PAIR_WHOLE_OFF.format(whole="全期扣各段平均後" if rel.get("within") else "全期")
+    else:
+        text = PAIR_OPPOSITE
+    if _sign_text(row, bool(rel.get("within")), rel["min_abs_rho"]).endswith("（全期方向相反）"):
+        text += PAIR_FLIP
+    return text
+
+
+def _pair_unit(d: dict) -> str | None:
+    """指標的單位：平均、中位數、最大、最小、標準差、全距和原始讀值同單位；變異係數沒有單位；筆數是筆。"""
+    if d["stat"] in LEVEL_STATS + SPREAD_STATS:
+        return d.get("unit") or None
+    return "筆" if d["stat"] == "count" else None
+
+
+def _pair_axis(d: dict) -> str:
+    unit = _pair_unit(d)
+    return f"{d['param']} 的{STAT_ZH.get(d['stat'], d['stat'])}" + (f"（{unit}）" if unit else "")
+
+
+def _pair_lab_axis(d: dict) -> str:
+    return "化驗值" + (f"（{d['lab_unit']}）" if d.get("lab_unit") else "")
+
+
+def _pair_seg_name(seg: int, framed: bool) -> str:
+    if not framed:
+        return "整份資料一段"
+    return f"建模區間 {seg + 1}" if seg >= 0 else "不在任何建模區間"
+
+
+def _pair_tag(d: dict, i: int) -> str:
+    """滑過時寫的「前半期｜建模區間 1」（參數名與描述不拼進 hovertemplate：名稱裡的 % 或大括號會被當成格式）。"""
+    half = _PAIR_HALF[d["half"][i]][0] if d["half"][i] else ""
+    return "｜".join(t for t in (half, _pair_seg_name(d["seg"][i], d["framed"])) if t)
+
+
+def _pair_halves(d: dict) -> list:
+    """[(前半期／後半期／建模用, 這一組批的位置)]，判不出前後半時只有一組。"""
+    keys = ("first", "second") if d["rel"].get("available") else (None,)
+    return [(k, [i for i in range(d["n"]) if d["half"][i] == k]) for k in keys]
+
+
+def _pair_half_name(key, count: int) -> str:
+    word = {"first": "較早的 ", "second": "較晚的 "}.get(key or "", "")
+    return f"{_PAIR_HALF[key][0]}（{word}{count} 批）"
+
+
+def pair_time_figure(d: dict) -> go.Figure:
+    """圖 1 時間對照（九關更新 §3.1）：上格＝這個指標每一批的值（一律原值、原單位），下格＝化驗值，共用一條取樣時間軸（當地）；點加
+    細線，段與段之間、相隔 ``select_gap_days_warn`` 天以上（和第⑦關的空檔提示同一個門檻）不連線；顏色與形狀＝前半期／後半期（判不出
+    時單色）。資料只有建模用的批，所以右端就是最後一個建模用的批。滑過某一批時兩格同時標出那一批：兩格用同一條 x 軸、兩個疊著的
+    y 軸（hovermode x unified＋hoversubplots axis；畫面 NOT VERIFIED）。"""
+    n = int(d["n"])
+    t = pd.DatetimeIndex(d["times"])
+    days = np.diff(t.asi8) / 86_400e9 if n > 1 else np.zeros(0)
+    warn = float(DEFAULT.select_gap_days_warn) - 1e-9
+    lx: list = []
+    ltop: list = []
+    lbot: list = []
+    for i in range(n):
+        if i and (d["seg"][i] != d["seg"][i - 1] or days[i - 1] >= warn):
+            lx.append(None)
+            ltop.append(None)
+            lbot.append(None)
+        lx.append(d["local"][i])
+        ltop.append(float(d["x"][i]))
+        lbot.append(float(d["y"][i]))
+    fig = go.Figure()
+    for vals, axis in ((ltop, "y"), (lbot, "y2")):
+        fig.add_trace(go.Scatter(x=lx, y=vals, mode="lines", line={"color": "#cbd5e1", "width": 1}, hoverinfo="skip",
+                                 showlegend=False, xaxis="x", yaxis=axis))
+    for key, idx in _pair_halves(d):
+        _word, color, symbol = _PAIR_HALF[key]
+        name = _pair_half_name(key, len(idx))
+        tags = [_pair_tag(d, i) for i in idx]
+        for vals, axis, tmpl in ((d["x"], "y", "指標 %{y:.4g}｜%{customdata}<extra></extra>"),
+                                 (d["y"], "y2", "化驗值 %{y:.4g}<extra></extra>")):
+            fig.add_trace(go.Scatter(x=[d["local"][i] for i in idx], y=[float(vals[i]) for i in idx], mode="markers", name=name,
+                                     legendgroup=str(key), showlegend=axis == "y", customdata=tags, hovertemplate=tmpl,
+                                     marker={"color": color, "symbol": symbol, "size": 7, "opacity": 0.75},
+                                     xaxis="x", yaxis=axis))
+    # 修正回合 1（V3-S6 第 2 點）：上格只有約 150 像素高，整個指標名當縱軸標題會凸出圖外、伸進下格——縱軸只寫「指標（單位）」，
+    # 完整的指標名放上格的小標
+    # 修正回合 2（R2-M1）：小標（12 級字、約 15 像素高）貼在上格正上方，圖例原本在 y＝1.1 往下排、和小標的字疊 3～4.5 像素；上邊界加大
+    # 放圖例。修正回合 3（RV2-S1）：圖例釘在整張圖的上緣（yref container、y 1、往下排），不跟圖區的高走——照圖區的高算位置時，視窗先
+    # 窄後寬、圖例由兩列變回一列後 plotly 仍用舊的上邊界放圖例，整個壓到小標。上邊界 56 放得下一列圖例（約 29 像素）加小標；圖例折成
+    # 兩列時 plotly 自己把上邊界撐大
+    unit = _pair_unit(d)
+    height, margin = 440, {"l": 64, "r": 10, "t": 56, "b": 40}
+    fig.update_layout(height=height, hovermode="x unified", hoversubplots="axis", margin=margin,
+                      xaxis={"anchor": "y2", "title": {"text": "取樣時間" + str(d.get("clock") or "")},
+                             "hoverformat": "%Y-%m-%d %H:%M"},
+                      yaxis={"domain": [0.56, 1.0], "title": {"text": "指標" + (f"（{unit}）" if unit else "")}},
+                      yaxis2={"domain": [0.0, 0.44], "anchor": "x", "title": {"text": _pair_lab_axis(d)}},
+                      legend={"orientation": "h", "x": 0, "yref": "container", "y": 1, "yanchor": "top"},
+                      annotations=[{"text": _pair_axis(d), "xref": "paper", "yref": "paper", "x": 0, "y": 1.0,
+                                    "xanchor": "left", "yanchor": "bottom", "showarrow": False, "font": {"size": 12}}])
+    return fig
+
+
+def pair_by_segment(rel: dict) -> bool:
+    """「一對一看」要不要照段來看（切換、扣各段平均後、依段上色、段的說明）：兩段以上**而且**判得出前後半——和關係表的 ``within and
+    halves`` 同一個條件（修正回合 1，V1-S1）。判不出前後半時關係表只列「全期等級相關」（原值），圖也只畫原值、單色。"""
+    return bool(rel.get("within")) and bool(rel.get("available"))
+
+
+def pair_scatter_figure(d: dict, mode: str | None = "demeaned") -> go.Figure:
+    """圖 2 散佈圖（九關更新 §3.1）：每點一批，橫軸這個指標、縱軸化驗值；點半透明、不裁離群點、不畫趨勢線。只有一段（或判不出前後
+    半，``pair_by_segment``）：原值，顏色與形狀＝前半期／後半期（判不出時單色）。兩段以上、``mode`` 不是 "raw"（預設）：兩軸都是「和
+    所在那一段平均的差」（和後端「全期扣各段平均後」同一個算式），顏色與形狀＝前半期／後半期。兩段以上、"raw"：原值，顏色＝第幾段
+    建模區間（8 色輪流；不在任何建模區間是灰色），形狀照樣是前半期／後半期。"""
+    n = int(d["n"])
+    within = pair_by_segment(d["rel"])
+    dev = within and mode != "raw"
+    xs, ys = (d["x_dev"], d["y_dev"]) if dev else (d["x"], d["y"])
+    groups: list = []  # (名稱, 顏色, 每點的形狀, 位置)
+    if within and not dev:
+        for s in sorted(set(d["seg"]), key=lambda k: (k < 0, k)):
+            idx = [i for i in range(n) if d["seg"][i] == s]
+            color = bo.PRODUCT_COLORS[s % len(bo.PRODUCT_COLORS)] if s >= 0 else _PAIR_OFF_SEG
+            groups.append((f"{_pair_seg_name(s, d['framed'])}（{len(idx)} 批）", color,
+                           [_PAIR_HALF[d["half"][i]][2] for i in idx], idx))
+    else:
+        for key, idx in _pair_halves(d):
+            groups.append((_pair_half_name(key, len(idx)), _PAIR_HALF[key][1], [_PAIR_HALF[key][2]] * len(idx), idx))
+    tmpl = ("%{customdata[0]}<br>指標 %{customdata[1]:.4g}" + ("，和這一段平均差 %{customdata[2]:+.4g}" if dev else "")
+            + "<br>化驗值 %{customdata[3]:.4g}" + ("，和這一段平均差 %{customdata[4]:+.4g}" if dev else "")
+            + "<br>%{customdata[5]}<extra></extra>")
+    fig = go.Figure()
+    for name, color, symbols, idx in groups:
+        fig.add_trace(go.Scatter(x=[float(xs[i]) for i in idx], y=[float(ys[i]) for i in idx], mode="markers", name=name,
+                                 marker={"color": color, "symbol": symbols, "size": 8, "opacity": 0.6},
+                                 customdata=[[d["local"][i], float(d["x"][i]), float(d["x_dev"][i]), float(d["y"][i]),
+                                              float(d["y_dev"][i]), _pair_tag(d, i)] for i in idx],
+                                 hovertemplate=tmpl))
+    gap = "：和這一段的平均差多少"
+    fig.update_layout(height=400, margin={"l": 64, "r": 10, "t": 36, "b": 48}, legend={"orientation": "h", "x": 0, "y": 1.12},
+                      xaxis={"title": {"text": _pair_axis(d) + (gap if dev else "")}},
+                      yaxis={"title": {"text": _pair_lab_axis(d) + (gap if dev else "")}})
+    return fig
+
+
+def _pair_how(d: dict) -> list:
+    """「怎麼看這兩張圖」（收合）的每一段。"""
+    x = np.asarray(d["x"], dtype=float)
+    lo, hi = float(x.min()), float(x.max())
+    unit = _pair_unit(d)
+    rel = d["rel"]
+    lines = [PAIR_HOW_MOVE, PAIR_HOW_SCALE.format(lo=f"{lo:.4g}", hi=f"{hi:.4g}" + (f" {unit}" if unit else "")),
+             PAIR_HOW_COLOR.format(a=rel["n_first"], b=rel["n_second"]) if rel.get("available") else PAIR_HOW_ONE_COLOR]
+    if pair_by_segment(rel):  # 修正回合 1（V1-S1）：判不出前後半時表裡沒有「各半自己扣平均」的兩欄，不寫
+        lines += [PAIR_HOW_SEGS, PAIR_HOW_WITHIN]
+    return lines + [REL_FOOT]
+
+
+def _pair_table(d: dict):
+    """每批一列的數字表（收合；「一對一」的另一種讀法：一筆化驗值配它那一批的統計量）：只列建模用的批，每頁 20 列、可排序、不加匯出。"""
+    def sig(v) -> float:
+        return float(f"{float(v):.6g}")
+
+    stats = list(d["stats"])
+    cols = ([("time", "取樣時間" + str(d.get("clock") or "")), ("y", _pair_lab_axis(d)), ("half", "前半期或後半期"),
+             ("seg", "第幾段")] + [(f"s_{s}", f"{d['param']} 的{STAT_ZH.get(s, s)}") for s in stats])
+    data = []
+    for i in range(int(d["n"])):
+        item: dict = {"time": d["local"][i], "y": sig(d["y"][i]),
+                      "half": _PAIR_HALF[d["half"][i]][0] if d["half"][i] else "—",
+                      "seg": _pair_seg_name(d["seg"][i], d["framed"])}
+        item.update({f"s_{s}": sig(d["others"][s][i]) for s in stats})
+        data.append(item)
+    return dash_table.DataTable(
+        data=data, columns=[{"name": name, "id": key, **({"type": "numeric"} if key == "y" or key.startswith("s_") else {})}
+                            for key, name in cols],
+        page_size=20, sort_action="native", style_table={"overflowX": "auto"},
+        style_cell={"textAlign": "left", "whiteSpace": "normal", "height": "auto", "fontSize": "12px", "minWidth": "56px"})
+
+
+def pair_view(d: dict, mode: str | None = "demeaned") -> html.Div:
+    """「一對一看」的輸出區（九關更新 §3.1）：圖旁常駐三行（只畫哪些批；關係表這一列的數字與一句判讀；看圖挑指標與排除批的提醒）、
+    時間對照與散佈圖（上下排、不留工具列）、兩段以上畫原值時的一句、「怎麼看這兩張圖」與「看這個參數每一批的數字」（都收合）。"""
+    rel, n = d["rel"], int(d["n"])
+    framed = pair_by_segment(rel)  # 修正回合 1（V1-S1）：判不出前後半時一律畫原值、不寫段的那一句
+    dev = framed and mode != "raw"
+    head = PAIR_ONLY_TRAIN.format(n=n) + (PAIR_FEW if n < GOLD_SUGGEST_MIN and rel.get("available") else "")
+    out: list = [html.P(head, className="pg-help"),
+                 html.P(pair_numbers(d["row"], rel) + pair_verdict(d["row"], rel, d.get("gap")), style=PAIR_SHOWN),
+                 html.P(PAIR_WARN, className="pg-help"),
+                 dcc.Graph(figure=pair_time_figure(d), config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
+                 dcc.Graph(figure=pair_scatter_figure(d, mode), config={**wb.GRAPH_CONFIG, "displayModeBar": False},
+                           style={"maxWidth": "560px"})]
+    if framed and not dev:
+        out.append(html.P(PAIR_MIXED, className="pg-help"))
+    out.append(html.Details([html.Summary("怎麼看這兩張圖"), *[html.P(t) for t in _pair_how(d)]],
+                            className="pg-optional-tools pg-help"))
+    out.append(html.Details([html.Summary("看這個參數每一批的數字"), html.P(PAIR_TABLE_HEAD.format(n=n)), _pair_table(d)],
+                            className="pg-optional-tools pg-help"))
+    return html.Div(out)
+
+
+def selection_count(chosen, options) -> str:
+    """專家勾選清單上方「目前勾了 N 個指標（M 個參數）」（九關更新 §3.1，D9）；還沒算關係表（清單是空的）時不寫。"""
+    if not options:
+        return ""
+    cols = [str(c) for c in chosen or []]
+    return SELECT_COUNT.format(k=len(cols), m=len({c.rpartition("__")[0] for c in cols}))
+
+
+def _manual_out(cut_tok, gold) -> int:
+    """第⑥關被人工排除（框選、手動）的批裡，建模側（分割點以前）有幾批（九關更新 §3.1，E7；只是顯示）。依化驗值篩選、曲線不平穩的
+    與驗證側的不算。"""
+    why = dict((gold or {}).get("excluded") or {})
+    if not why:
+        return 0
+    g = gold_candidates(cut_tok)
+    side = dict(zip(g["ids"], g["side"]))
+    return sum(1 for s, r in why.items() if r in ("box", "manual") and side.get(str(s)) == "train")
 
 
 def _vs(model: float, base: float) -> str:
@@ -2339,6 +3014,8 @@ def scores_view(state: dict) -> html.Div:
         name = GROUP_NAMES.get(rec.get("group") or "", "")
         text = (RECOMMEND_TEXT.format(name=name, reason=rec["reason"]) if rec.get("group")
                 else RECOMMEND_NONE.format(reason=rec["reason"]))
+        if rec.get("group") == "expert":  # 九關更新 §3.1（E5）：只改字，不改推薦規則
+            text += EXPERT_REC_NOTE
         out.append(wb.notice("推薦", text, "info" if rec.get("kind") == "predictive" else "warning"))
         if "expert" in (rec.get("skipped") or []):
             # AF5b 修正回合 F6：有推薦的組時「採用哪一組建模」預設推薦的那一組；沒有時照舊預設這一組（見 default_group）
@@ -2994,6 +3671,59 @@ def model_recipe(res: dict, meta: dict, *, labels: dict, validation: dict) -> Ba
                               "n_features": mi["n_features"], "reduced": mi["reduced"],
                               "algorithm": mi.get("algorithm", "batch-avm-v1")},
                        labels=labels, validation=validation)
+
+
+# 九關更新 §3.4（檢視 A5、C9）：歷史分析的模型報告與驗證頁 ① 的「這個模型的做法」（只讀配方）
+METHOD_TITLE = "這個模型的做法"
+METHOD_RULE = ("批的範圍：{extent}（延遲 {delay}）；例行間隔 {cadence}，例行時刻前後 {tol}內算例行；每個參數至少 {per:.0%} 有效、"
+               "至少 {steady:.0%} 在穩態。")
+METHOD_FEATURES = "統計量：{stats}；製程參數 {n} 個，每個參數配一種統計量＝一個指標。"
+METHOD_ADOPTED = "第⑦關採用「{group}」那一組，共 {k} 個指標：{names}。"
+METHOD_MORE = "…等 {k} 個"
+METHOD_SHOWN = 10  # 指標列前幾個
+METHOD_BOXES = "建模區間：{a}；排除區間 {b} 段；建模用 {n_train} 批、驗證用 {n_valid} 批。"
+METHOD_WHOLE = "沒有框，整份資料都算"
+
+
+def method_lines(recipe_d: dict) -> list[str] | None:
+    """存好的模型的配方 → 「這個模型的做法」幾句白話（九關更新 §3.4）：批的範圍與長度、延遲、例行間隔（單位照第①關：例行間隔 1 小時
+    以上用小時）、統計量（中文）、參數幾個、第⑦關採用哪一組與幾個指標（列前 METHOD_SHOWN 個）、建模區間與排除區間各幾段、建模用與
+    驗證用各幾批。只讀配方的 batch_rule、features、intervals、selection.adopted、model.n_train、validation.current.n_valid；較早版本
+    存的模型缺任何一個鍵（或型別不對）→ None（這一段不出現，其餘畫面照舊）。"""
+    try:
+        r, f = recipe_d["batch_rule"], recipe_d["features"]
+        u = 60.0 if float(r["cadence_minutes"]) >= 60 else 1.0
+        unit = "小時" if u == 60.0 else "分鐘"
+
+        def shown(minutes) -> str:
+            return f"{round(float(minutes) / u, 2):g} {unit}"
+        extent = f"化驗前固定 {shown(r['window_minutes'])}" if r["extent"] == "fixed" else "兩次例行化驗之間"
+        stats = [str(s) for s in f["stats"]]
+        stat_text = "、".join(STAT_ZH.get(s, s) for s in STAT_ORDER if s in stats)
+        selected = [str(c) for c in f["selected"]]
+        names = "、".join(_indicator_name(c) for c in selected[:METHOD_SHOWN])
+        if len(selected) > METHOD_SHOWN:
+            names += METHOD_MORE.format(k=len(selected))
+        adopted = recipe_d["selection"]["adopted"]
+        modeling, excluded = recipe_d["intervals"]["modeling"], recipe_d["intervals"]["excluded"]
+        return [METHOD_RULE.format(extent=extent, delay=shown(r["delay_minutes"]), cadence=shown(r["cadence_minutes"]),
+                                   tol=shown(float(r["tol_frac"]) * float(r["cadence_minutes"])),
+                                   per=float(r["per_param_min"]), steady=float(r["min_steady"])),
+                METHOD_FEATURES.format(stats=stat_text, n=len(f["params"])),
+                METHOD_ADOPTED.format(group=GROUP_NAMES.get(adopted, str(adopted)), k=len(selected), names=names),
+                METHOD_BOXES.format(a=f"{len(modeling)} 段" if modeling else METHOD_WHOLE, b=len(excluded or []),
+                                    n_train=int(recipe_d["model"]["n_train"]),
+                                    n_valid=int(recipe_d["validation"]["current"]["n_valid"]))]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def method_view(recipe_d: dict) -> list:
+    """「這個模型的做法」小標＋method_lines 的每一句（html.P）；缺鍵的較早模型 → []（這一段不出現）。"""
+    lines = method_lines(recipe_d)
+    if lines is None:
+        return []
+    return [html.H5(METHOD_TITLE, style={"margin": "10px 0 4px"}), *[html.P(s, className="pg-help") for s in lines]]
 
 
 def seen_of(res: dict, *, entry_id: str, by: str) -> dict:
@@ -3683,17 +4413,33 @@ _STEP_TITLES = ("① 選資料與標籤", "② 整段資料總覽", "③ 選擇�
                 "⑥ 確認合格基準", "⑦ 挑特徵、建立模型", "⑧ 依時間驗證", "⑨ 查看結果並保存模型")
 
 _STEP_HELP = ("選資料來源、機台與化驗項目，填線別、產品別、料號別，再按「載入這份資料」。",
-              "看整段資料，框出要用的期間與要排除的例外；切批設定也在這裡，一改就重算每段有幾批。",
+              "看整段資料，框出要用的期間與要排除的例外；切批設定在圖的下面，一改就重算每段有幾批。",
               "選擇要分析的製程參數；之後的每批特徵、模型與品質檢查使用相同參數。",
               "按「切批」：每一筆例行化驗值配它之前一段製程資料當一批；每一筆化驗都列出用或不用、為什麼。",
               "將每批曲線整理成平均值、波動等特徵，讓模型可以學習。按「轉換計算」後等待完成。",
               "分割點已依時間定好；第④關的可用批先全部帶進來當合格基準。看化驗值走勢、檢查資料，排除不合格或不正常的批，"
               "再填確認依據與確認人並確認。",
-              "只用建模用的批：按「計算關係表與成績」，看每個參數和化驗值的關係表，與全部、PCA 代表參數、逐步迴歸、你調的那一組"
-              "依時間的成績和推薦；可以從任一組出發勾選再按「重新評分」；最後選一組建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
+              "只用建模用的批：按「計算關係表與成績」，看每個參數和化驗值的關係表（在「一對一看」選一個指標，對著化驗值看圖與每一批"
+              "的數字），與全部、PCA 代表參數、逐步迴歸、你調的那一組依時間的成績和推薦；可以從任一組出發勾選再按「重新評分」；最後選"
+              "一組建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
               "按「驗證」：用第⑥關分割點以後的驗證用的批，考一次第⑦關建的模型，和兩個最簡單的猜法比；看完結論再到第⑨關保存。"
               "這份資料每一次驗證都記在伺服器上，看過成績再回頭改設定，次數會被記下來。",
               "看每一批的結果，確認模型名稱與保存人，按頁尾「保存模型」。")
+
+
+def nine_step_overview() -> html.Details:
+    """頁首「九關各做什麼」（九關更新 §3.4，檢視 F9）：9 列的表（關｜你做什麼｜對到資料分析師做法第幾步），預設收合；關名就是步驟列
+    的 _STEP_TITLES。取代原本的「查看流程與使用時機（原九步訓練）」。"""
+    cell = {"padding": "4px 8px", "verticalAlign": "top", "borderTop": "1px solid #e3e8ef"}
+    head = html.Tr([html.Th(h, style={**cell, "textAlign": "left"}) for h in OVERVIEW_HEAD])
+    body = [html.Tr([html.Td(title, style={**cell, "whiteSpace": "nowrap"}), html.Td(what, style=cell), html.Td(step, style=cell)])
+            for title, (what, step) in zip(_STEP_TITLES, OVERVIEW_ROWS)]
+    return html.Details([
+        html.Summary(OVERVIEW_SUMMARY),
+        html.P(OVERVIEW_TITLE, style={"fontWeight": 600, "margin": "6px 0"}),
+        html.Table([html.Thead(head), html.Tbody(body)], style={"borderCollapse": "collapse", "fontSize": "13px"}),
+        html.P("簡易批次訓練照舊用固定分鐘數切批，只有示範資料；兩者不會自動互相帶入尚未保存的設定。"),
+    ], open=False, className="pg-optional-tools pg-help")
 
 
 def result_summary(res, *, interactive=True):
@@ -3747,13 +4493,15 @@ def _interval_list(intervals, result, timezone) -> list:
                                   className="pg-button")], className="pg-toolbar") for it in items]
 
 
-def cut_table(result: dict) -> html.Div:
+def cut_table(result: dict, stops: dict | None = None) -> html.Div:
     """第④關的結果表（每筆化驗一列＋缺例行的時段；可點欄名排序）與記號說明。表頭下的篩選列拿掉（修正回合 F9：英文提示、
-    又占欄寬）；原因與記號欄給夠寬，放不下時表格左右捲動。"""
-    rows = cut_rows(result)
+    又占欄寬）；原因與記號欄給夠寬，放不下時表格左右捲動。``stops``：見 ``cut_rows``。"""
+    rows = cut_rows(result, stops)
     name = bo.marker_name(result)
     legend = (f"◆＝{name}（每一列的「記號」欄寫了是哪一筆）；◇＝只在「兩次例行化驗之間」：上一筆例行帶這個記號，這一段的起點"
               "可能也差幾十分鐘；△＝這筆例行之前不久還有別筆化驗。點欄名可以排序（例如點「使用」，不用的排在一起）。")
+    if stops:  # 九關更新 §3.3（檢視 B2）
+        legend += USED_STOP_LEGEND.format(tenths=f"{round((1.0 - float(result['rule']['min_steady'])) * 10, 3):g}")
     table = dash_table.DataTable(
         data=rows, columns=[{"name": label, "id": key} for key, label in CUT_COLUMNS], page_size=20,
         sort_action="native", style_table={"overflowX": "auto"},
@@ -3761,7 +4509,9 @@ def cut_table(result: dict) -> html.Div:
                     "minWidth": "48px", "maxWidth": "420px"},
         style_cell_conditional=[{"if": {"column_id": key}, "minWidth": f"{px}px", "width": f"{px}px"}
                                 for key, px in CUT_WIDTHS.items()],
-        tooltip_data=[{"counts": {"value": r["counts"], "type": "text"}} for r in rows], tooltip_duration=None)
+        tooltip_data=[{"counts": {"value": r.get("counts_tip", r["counts"]), "type": "text"},
+                       **({"reason": {"value": r["reason_tip"], "type": "text"}} if "reason_tip" in r else {})}
+                      for r in rows], tooltip_duration=None)
     return html.Div([html.P(legend, className="pg-help"), table])
 
 
@@ -3788,8 +4538,25 @@ def layout() -> list:
             _bbtn("載入這份資料", "bw-load", primary=True),
             html.Div(id="bw-msg1", style={"fontSize": "13px"}),
         ])),
+        # 九關更新 §3.3（檢視 D2）：進第②關第一眼就是圖，框選的起訖與按鈕緊貼圖下；六個設定與直方圖移到下面（元件 id 不動）
         html.Div(id="bwp2", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[1], style={"margin": "0 0 8px"}),
+            html.Div(id="bw-cadence-warn"),  # 取樣間隔記錯的橘框（_bw_cadence_warn，檢視 B12）
+            _labeled(TREND_LABEL, dcc.Dropdown(id="bw-trend-params", options=[], value=[], multi=True), TREND_HELP),
+            html.P(DRAG_SHORT, className="pg-help"),  # 修正回合 1（V3-S5 (a)）：圖的正上方只留這一句短的
+            dcc.Graph(id="bw-overview", figure=go.Figure(), config=wb.GRAPH_CONFIG),
+            html.Div([dcc.Input(id="bw-box-start", type="text", placeholder="起：YYYY-MM-DD HH:MM（當地）"),
+                      dcc.Input(id="bw-box-end", type="text", placeholder="迄：YYYY-MM-DD HH:MM（當地，不含）"),
+                      _bbtn("加入建模區間", "bw-add-model"), _bbtn("加入排除區間", "bw-add-exclude")], className="pg-toolbar"),
+            html.Div(id="bw-interval-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_intervals）
+            html.P(DRAG_NOTE, className="pg-help"),  # 拖曳與放大的長說明：起訖兩格與兩顆鈕的下面（加入後的訊息仍緊貼按鈕）
+            html.P(ZOOM_NOTE, className="pg-help"),
+            html.Div(id="bw-interval-list"),
+            html.Div(id="bw-draft-summary", role="status", style={"fontSize": "13px", "margin": "8px 0"}),
+            html.P(OVERVIEW_COLORS, className="pg-help"),
+            html.P(BOX_NOTE, className="pg-help"),
+            html.P(BOX_SEGMENT_NOTE, className="pg-help"),
+            html.H5(SETTINGS_TITLE, style={"margin": "16px 0 4px"}),
             html.Div(id="bw-unit-note", className="pg-help"),
             html.Div(style=row, children=[
                 _labeled("例行間隔（暫定）", _number("bw-cadence"), "預設是「相鄰兩筆化驗相隔多久」的常見值。"),
@@ -3801,25 +4568,13 @@ def layout() -> list:
                 _labeled("例行時刻前後多久內算例行（暫定）", _number("bw-tol"), "預設是例行間隔的 1/6（24 小時 → 4 小時）。"),
                 _labeled("每個參數至少要有多少有效資料（%，暫定）", _number("bw-perparam")),
             ]),
-            _labeled("上圖要看的製程參數（1～4 個；選超過 4 個只畫前 4 個）",
-                     dcc.Dropdown(id="bw-trend-params", options=[], value=[], multi=True)),
-            dcc.Graph(id="bw-overview", figure=go.Figure(), config=wb.GRAPH_CONFIG),
-            html.P("長序列只在圖上降採樣，計算一律用全部資料。", className="pg-help"),
-            html.P("在圖上左右拖曳框出一段時間，起訖會填進下面兩格（當地時間，可手改）；再按「加入建模區間」或「加入排除區間」。"
-                   "可以加好幾段。", className="pg-help"),
-            html.P(BOX_NOTE, className="pg-help"),
-            html.P(BOX_SEGMENT_NOTE, className="pg-help"),
-            html.Div([dcc.Input(id="bw-box-start", type="text", placeholder="起：YYYY-MM-DD HH:MM（當地）"),
-                      dcc.Input(id="bw-box-end", type="text", placeholder="迄：YYYY-MM-DD HH:MM（當地，不含）"),
-                      _bbtn("加入建模區間", "bw-add-model"), _bbtn("加入排除區間", "bw-add-exclude")], className="pg-toolbar"),
-            html.Div(id="bw-interval-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_intervals）
-            html.Div(id="bw-interval-list"),
-            html.Div(id="bw-draft-summary", role="status", style={"fontSize": "13px", "margin": "8px 0"}),
             dcc.Graph(id="bw-hist", figure=go.Figure(), config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
         ])),
         html.Div(id="bwp3", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[2], style={"margin": "0 0 8px"}),
             html.Div("勾選要分析的製程參數（括號裡是點位描述與單位）。", className="pg-help"),
+            # 九關更新 §3.2（檢視 B13、D12）：60 個參數時只想留幾個，原本得一個一個點掉 50 幾個
+            html.Div([_bbtn("全選", "bw-params-all"), _bbtn("全不選", "bw-params-none")], className="pg-toolbar"),
             dcc.Checklist(id="bw-params", options=[], value=[], inline=True,
                           style={"fontSize": "13px", "maxHeight": "160px", "overflowY": "auto"}),
         ])),
@@ -3831,7 +4586,8 @@ def layout() -> list:
             html.Div(id="bw-msg4", style={"fontSize": "13px", "margin": "6px 0"}),
             html.Div(id="bw-cut-table"),
             html.H5("每批曲線疊圖", style={"marginTop": "16px"}),
-            dcc.Dropdown(id="bw-ovparam", options=[], style={"width": "260px"}),
+            # 修正回合 2：選項是「名稱（描述，單位）」，寫死 260 像素時收合後的字被截掉；跟著格子放寬、最寬 420 像素
+            dcc.Dropdown(id="bw-ovparam", options=[], style={"width": "100%", "maxWidth": "420px"}),
             dcc.Graph(id="bw-overlay", config={**wb.GRAPH_CONFIG, "displayModeBar": False}),
             # 第⑥關的候選批＝全部可用批（拿掉「基準候選」勾選與前 60% 預選，設計 §2.0；第⑥關照舊讀這兩個元件）
             dcc.Checklist(id="bw-batches", options=[], value=[], style={"display": "none"}),
@@ -3841,8 +4597,10 @@ def layout() -> list:
             html.H4(_STEP_TITLES[4], style={"margin": "0 0 8px"}),
             html.Div("勾選每一批要算哪些統計量（每個製程參數各算一次），再按「轉換計算」。完成後可以切換統計量，看每一批的變化。",
                      style={"fontSize": "13px", "color": "#51607a"}),
+            html.P(STEP5_ANALYST_NOTE, className="pg-help"),  # 九關更新 §3.2（B10、A6、C8）
             dcc.Checklist(id="bw-stats", value=["mean", "std"], inline=True, style={"fontSize": "13px"},
                           options=[{"label": f" {STAT_ZH[s]}", "value": s} for s in STAT_ORDER]),
+            html.Div(STAT_EN_NOTE, className="pg-help"),  # 勾選框的字不動，框下一行中英對照
             html.Div(count_note(None), id="bw-count-note", className="pg-help"),
             html.Div(style={"display": "flex", "gap": "8px", "alignItems": "center", "margin": "8px 0"}, children=[
                 _bbtn("轉換計算", "bw-convert", primary=True),
@@ -3851,6 +4609,15 @@ def layout() -> list:
             dcc.Interval(id="bw-poll", interval=500, disabled=True),
             html.Div(style=row, children=[
                 _labeled("圖上畫哪一個統計量", dcc.Dropdown(id="bw-chart-stat", options=[], style={"width": "180px"})),
+                # 九關更新 §3.2：選項由 _bw_chart_params 在這次轉換的參數清單確定時填（預設前 12 個）；跟著轉換結果一起被清
+                html.Div([html.Label(CHART_PARAMS_LABEL, htmlFor="bw-chart-params",
+                                     style={"display": "block", "fontSize": "13px"}),
+                          html.Div(dcc.Dropdown(id="bw-chart-params", options=[], value=None, multi=True, searchable=True,
+                                                placeholder="選要看的參數", labels=CHART_DROPDOWN_LABELS),
+                                   className=NO_SELECT_ALL),
+                          html.Div([_bbtn("上一組 12 個", "bw-chart-prev"), _bbtn("下一組 12 個", "bw-chart-next")],
+                                   className="pg-toolbar")],
+                         style={"minWidth": "260px", "flex": "2 1 320px"}),
                 _labeled("刻度", dcc.RadioItems(id="bw-chart-scale", value="same", options=SCALE_OPTIONS,
                                                 style={"fontSize": "13px"}), SCALE_HELP),
             ]),
@@ -3900,15 +4667,32 @@ def layout() -> list:
         ])),
         html.Div(id="bwp7", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[6], style={"margin": "0 0 8px"}),
-            html.Div(SELECT_INTRO, style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
+            html.P(STEP7_ANALYST_NOTE, className="pg-help"),  # 九關更新 §3.4（檢視 F9 (c)、C8）
+            html.Div(SELECT_INTRO,style={"fontSize": "13px", "color": "#51607a", "marginBottom": "6px"}),
             html.Div(style={"display": "flex", "gap": "8px", "alignItems": "center", "margin": "8px 0"}, children=[
                 _bbtn("計算關係表與成績", "bw-sel-run", primary=True),
                 html.Div(SELECT_PROMPT, id="bw-sel-prog", role="status", style={"fontSize": "13px"}),
             ]),
+            html.P(SELECT_RERUN_NOTE, className="pg-help"),  # 九關更新 §3.1（C6）：不改鈕的字與樣式
             dcc.Interval(id="bw-sel-poll", interval=500, disabled=True),
             html.Div(id="bw-sel-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_sel_start）
             html.H5("參數與化驗值的關係", style={"marginTop": "12px"}),
             html.Div(id="bw-sel-relation"),
+            # 九關更新 §3.1（使用者 2026-11-10）：一對一看——關係表正下方、成績上面。兩個下拉的選項由 _bw_pair_options、_bw_pair_stats
+            # 填（不往 _bw_sel_poll 加輸出）；這幾個元件只當失效鏈的輸出
+            html.H5(PAIR_TITLE, style={"marginTop": "16px"}),
+            html.Div([html.Span("製程參數：", style={"fontSize": "13px"}),
+                      dcc.Dropdown(id="bw-pair-param", options=[], value=None, clearable=False, searchable=True,
+                                   placeholder="選一個製程參數（可打字找）", labels=PAIR_DROPDOWN_LABELS,
+                                   style={"minWidth": "260px"}),
+                      # 修正回合 1（V3-S6 第 1 點）：標籤和下拉包成不換行的一組（1024 寬時標籤留在第一列尾、下拉掉到第二列）
+                      html.Div([html.Span("統計量：", style={"fontSize": "13px"}),
+                                dcc.Dropdown(id="bw-pair-stat", options=[], value=None, clearable=False, searchable=False,
+                                             placeholder="選一種統計量")],
+                               style={"display": "inline-flex", "flexWrap": "nowrap", "alignItems": "center", "gap": "6px"})],
+                     className="pg-toolbar"),
+            dcc.RadioItems(id="bw-pair-mode", options=PAIR_MODE_OPTIONS, value="demeaned", inline=True, style=PAIR_HIDDEN),
+            html.Div(PAIR_PROMPT, id="bw-pair-out", style={"fontSize": "13px", "marginTop": "6px"}),
             html.H5("成績（依時間考）", style={"marginTop": "16px"}),
             html.Div(id="bw-sel-scores"),
             html.H5("專家調整：勾選要用的指標", style={"marginTop": "16px"}),
@@ -3926,8 +4710,9 @@ def layout() -> list:
                       _bbtn("勾選這種統計量", "bw-sel-add"), _bbtn("取消這種統計量", "bw-sel-drop")],
                      className="pg-toolbar"),
             html.P(BULK_HELP, className="pg-help"),
-            dcc.Checklist(id="bw-sel-features", options=[], value=[], inline=True,
-                          style={"fontSize": "13px", "maxHeight": "180px", "overflowY": "auto"}),
+            html.Div(id="bw-sel-count", role="status", style={"fontSize": "13px"}),  # 九關更新 §3.1（D9）
+            dcc.Checklist(id="bw-sel-features", options=[], value=[], inline=True,  # 高度 180 → 360（九關更新 §3.1，D9）
+                          style={"fontSize": "13px", "maxHeight": "360px", "overflowY": "auto"}),
             html.Div(id="bw-sel-dirty", className="pg-help", role="status"),  # 建好模型後又改勾選（修正回合 F14）
             _bbtn("重新評分", "bw-sel-rescore"),
             html.H5("建立模型", style={"marginTop": "16px"}),
@@ -3962,6 +4747,7 @@ def layout() -> list:
                          SAVE_BY_HELP),
             ]),
             html.Div(id="bw-finish-message", role="status", className="pg-inline-feedback"),
+            html.P(STEP9_ANALYST_NOTE, className="pg-help"),  # 九關更新 §3.4（檢視 A10）：三張卡上方；卡片標題不改
             html.Div(RESULT_PROMPT, id="bw-score-summary"),
             html.Label("選一批看細節", htmlFor="bw-inspect"),
             dcc.Dropdown(id="bw-inspect", options=[], placeholder="驗證後選擇批次", clearable=False),
@@ -3985,14 +4771,8 @@ def layout() -> list:
                       html.P("每一筆例行化驗值配它之前一段製程資料當一批，挑合格批次、整理每批特徵，再建立品質預測模型與驗證。",
                              className="pg-help"),
                       html.P("完成後：模型與驗證報告保存在「歷史分析」，不會替換監控中的模型。", className="pg-help"),
-                      wb.button('改用簡易批次訓練', 'bw-quick'),
-                      html.Details([
-                          html.Summary("查看流程與使用時機（原九步訓練）"),
-                          html.P("這就是原本的九步批次訓練，第①～④關改成以化驗切批：選資料與化驗項目、看整段資料框出要用的期間、"
-                                 "選參數、切批；之後確認合格基準、訓練模型，再驗證；最後按「保存模型」保留結果。"),
-                          html.P("第⑧關用分割點以後的驗證用的批考一次第⑦關建的模型，第⑨關保存模型（線別、產品別、料號別與版本）。"
-                                 "簡易批次訓練照舊用固定分鐘數切批。兩者不會自動互相帶入尚未保存的設定。"),
-                      ], className="pg-optional-tools pg-help")]),
+                      wb.button(QUICK_LABEL, 'bw-quick'),  # 九關更新 §3.4（檢視 C11）：只改字
+                      nine_step_overview()]),
         ]),
         html.Div([html.Aside(html.Ol(id="bw-stepbar", className="pg-stepper")),
             html.Div([wb.notice("本步要完成什麼", html.Div(id="bw-step-help")), *panels,
@@ -4092,17 +4872,33 @@ def register(app, *, val_log_dir) -> None:
                    f"化驗太少，算不出建議的例行間隔，先用預設的 {s['cadence']:g} {q1['unit']}（第②關可以改）。")
         msg = (f"已載入：{q1['title']}·機台 {q1['machine']}·化驗項目 {q1['item']}：製程資料 {q1['rows']:,} 列"
                f"（{q1['first']} ～ {q1['last']}，{clock}），有效化驗值 {q1['n_valid']:,} 筆"
-               + (f"（另有無效值代碼 {q1['n_invalid']:,} 筆）" if q1["n_invalid"] else "") + f"。{cadence}")
+               + (f"（另有無效值代碼 {q1['n_invalid']:,} 筆）" if q1["n_invalid"] else "") + f"。{cadence}"
+               + LOAD_NEXT)  # 九關更新 §3.4（檢視 B8）：那張可以框選的圖在第②關
+        wrong = cadence_warning(q1)  # 九關更新 §3.3（檢視 B12）：取樣間隔記錯時載入訊息就寫（記對時訊息照舊是一句字）
+        shown = html.Div([html.Div(msg), wb.notice(CADENCE_TITLE, wrong, "warning")]) if wrong else msg
+        # 九關更新 §3.3：設定移到圖與批數的下面，「一改就重算」那句跟著改
         unit_note = [html.Div(f"以下時間的單位是「{q1['unit']}」（例行間隔 1 小時以上用小時，以下用分鐘）。設定都是暫定，"
-                              "可以改；一改，下面的批數就重算。"),
+                              "可以改；一改，上面的圖與批數就重算。"),
                      html.Div(zone_note(q1["timezone"], demo=q1["kind"] == "demo"))]
-        return (q1, msg, popts, list(src.x_columns), topts, list(src.x_columns[:1]),
+        return (q1, shown, popts, list(src.x_columns), topts, list(src.x_columns[:1]),
                 s["cadence"], s["extent"], s["window"], s["delay"], s["tol"], s["perparam"], unit_note,
                 {"modeling": [], "excluded": []}, "", "")
 
     @app.callback(Output("bw-machine", "data"), Input("bw-machine-radio", "value"), prevent_initial_call=True)
     def _bw_machine(v):
         return v
+
+    # ---- 第③關：全選、全不選（九關更新 §3.2，檢視 B13、D12） ----
+    @app.callback(Output("bw-params", "value", allow_duplicate=True),
+                  Input("bw-params-all", "n_clicks"), Input("bw-params-none", "n_clicks"), State("bw-params", "options"),
+                  prevent_initial_call=True)
+    def _bw_params_bulk(_all, _none, options):
+        """第③關的「全選」「全不選」：照勾選框的順序（和第⑦關的整批勾選同一個函式）。重新掛上的按鈕（值 0）不是點擊。勾選一改，
+        照舊經失效鏈要重新切批。"""
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update
+        action = {"bw-params-all": "all", "bw-params-none": "none"}.get(str(ctx.triggered_id))
+        return no_update if action is None else bulk_choice(action, None, None, options)
 
     # ---- 第②關：整段資料總覽、框選、切批設定（AF3，設計 §2.2） ----
     @app.callback(Output("bw-window", "disabled"), Input("bw-extent", "value"))
@@ -4150,6 +4946,12 @@ def register(app, *, val_log_dir) -> None:
         store[kind] = store[kind] + [[a, b]]
         return store, ("已加入建模區間。" if kind == "modeling" else "已加入排除區間。")
 
+    @app.callback(Output("bw-cadence-warn", "children"), Input("bw-q1", "data"))
+    def _bw_cadence_warn(q1):
+        """第②關頂端的橘框（九關更新 §3.3，檢視 B12）：資料版本記的取樣間隔和資料實際相隔不同時寫；換了資料（q1 清掉）就收起。"""
+        text = cadence_warning(q1)
+        return wb.notice(CADENCE_TITLE, text, "warning") if text else ""
+
     @app.callback(Output("bw-draft", "data"), Output("bw-overview", "figure"), Output("bw-hist", "figure"),
                   Output("bw-draft-summary", "children"), Output("bw-interval-list", "children"),
                   Input("bw-q1", "data"), Input("bw-cadence", "value"), Input("bw-extent", "value"),
@@ -4169,7 +4971,10 @@ def register(app, *, val_log_dir) -> None:
         fig = bo.overview_figure(src, res, trend or [], intervals or EMPTY_INTERVALS)
         hist = bo.histogram_figure(res["overview"], res["rule"]["cadence_minutes"], q1["timezone"],
                                    unit_minutes=q1["unit_minutes"], unit=q1["unit"], demo=q1["kind"] == "demo")
-        summary = html.Div([*[html.P(line) for line in bo.counts_lines(res)], *warning_notes(res)])
+        # 九關更新 §3.3：批數那幾句加最後 2 成留著驗證、照用但含停機的批；圖下加解析度、停機段與清單（全部資料）
+        used = bo.used_with_stops_line(bo.used_with_stops(src, res), res)
+        summary = html.Div([*[html.P(line) for line in bo.counts_lines(res)], html.P(split_preview(res)),
+                            *([html.P(used)] if used else []), *warning_notes(res), *stop_view(src, res)])
         return ({"ok": True, "name": q1["name"], "n_usable": int(res["summary"]["by_reason"].get("usable", 0))},
                 fig, hist, summary, _interval_list(intervals, res, q1["timezone"]))
 
@@ -4292,6 +5097,7 @@ def register(app, *, val_log_dir) -> None:
             settings = dict(cadence=cadence, extent=extent, window=window, delay=delay, tol=tol, perparam=perparam)
             tok = do_lab_cut(q1, settings, intervals, params)
             c = _CUT[tok]
+            stops = bo.used_with_stops(lab_source_for(q1), c)  # 九關更新 §3.3（檢視 B2）：照用但含停機的批
         except Exception as e:
             return None, f"無法切批：{e}", [], [], [], None, ""
         opts = [{"label": f"P{i + 1}", "value": i} for i in range(len(c["spans"]))]
@@ -4300,9 +5106,13 @@ def register(app, *, val_log_dir) -> None:
                 else ZERO_CUT_TEXT.format(mark="⚠ "))
         msg = html.Div([html.P(head, style={"fontWeight": 600}),
                         html.P(rule_text(c, q1["unit_minutes"], q1["unit"]), className="pg-help"),
-                        *[html.P(line) for line in bo.counts_lines(c)], *warning_notes(c)])
-        ovopts = [{"label": p, "value": p} for p in c["params"]]
-        return tok, msg, opts, [o["value"] for o in opts], ovopts, (c["params"] or [None])[0], cut_table(c)
+                        *[html.P(line) for line in bo.counts_lines(c)],
+                        *[html.P(line) for line in [bo.used_with_stops_line(stops, c)] if line], *warning_notes(c)])
+        # 修正回合 1（第 15 點）：疊圖的參數下拉和第③、⑤、⑦關同一種字（名稱（描述，單位））
+        feats = (c.get("recipe") or {}).get("features") or {}
+        ovopts = [{"label": bo.param_label(p, feats.get("descriptions") or {}, feats.get("units") or {}), "value": p}
+                  for p in c["params"]]
+        return tok, msg, opts, [o["value"] for o in opts], ovopts, (c["params"] or [None])[0], cut_table(c, stops)
 
     @app.callback(Output("bw-overlay", "figure"),
                   Input("bw-ovparam", "value"), Input("bw-trim", "value"), Input("bw-cut-token", "data"),
@@ -4336,12 +5146,44 @@ def register(app, *, val_log_dir) -> None:
         c = _CUT.get(tok) if tok is not None else None
         return count_note((c or {}).get("rule"))
 
+    @app.callback(Output("bw-prog", "children", allow_duplicate=True), Input("bw-convert", "n_clicks"),
+                  State("bw-stats", "value"), prevent_initial_call=True)
+    def _bw_need_stats(n, stats):
+        """一個統計量都沒勾就按「轉換計算」（九關更新 §3.2，檢視 B13：原本畫面一點反應都沒有，人會以為沒按到）。不改
+        ``_bw_convert`` 的輸出個數（既有測試照位置解包）；重新掛上的按鈕（值 0）不是點擊。"""
+        if not n or stats:
+            return no_update
+        return html.Span(STATS_NONE, className="pg-inline-feedback")
+
+    @app.callback(Output("bw-chart-params", "options"), Output("bw-chart-params", "value"),
+                  Input("bw-job", "data"), State("bw-cut-token", "data"), State("bw-params", "value"),
+                  prevent_initial_call=True)
+    def _bw_chart_params(job, tok=None, params=None):
+        """第⑤關「圖上要看的製程參數」（九關更新 §3.2）：按下「轉換計算」、這次轉換的參數清單一確定（bw-job 一換）就填選項，預設
+        前 CHART_MAX 個（＝原本的畫面）；不等背景算完。bw-job 被清掉時由失效鏈清這個下拉，這裡不動。"""
+        if job is None:
+            return no_update, no_update
+        opts = chart_param_options(tok, params)
+        return opts, [o["value"] for o in opts[:CHART_MAX]]
+
+    @app.callback(Output("bw-chart-params", "value", allow_duplicate=True),
+                  Input("bw-chart-prev", "n_clicks"), Input("bw-chart-next", "n_clicks"),
+                  State("bw-chart-params", "value"), State("bw-chart-params", "options"), prevent_initial_call=True)
+    def _bw_chart_page(_prev, _next, value, options):
+        """「上一組 12 個」「下一組 12 個」（檢視 E9：預設 12 個、上限 12 個時，換一組原本得先刪 12 個再加 12 個）。到頭了不動；
+        重新掛上的按鈕（值 0）不是點擊。"""
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
+            return no_update
+        step = {"bw-chart-prev": -1, "bw-chart-next": 1}.get(str(ctx.triggered_id))
+        out = None if step is None else chart_page(value, options, step)
+        return no_update if out is None else out
+
     @app.callback(Output("bw-prog", "children"), Output("bw-poll", "disabled", allow_duplicate=True),
                   Output("bw-runcharts", "children"),
                   Input("bw-poll", "n_intervals"), Input("bw-chart-stat", "value"),
-                  State("bw-job", "data"), State("bw-chart-scale", "value"),
+                  State("bw-job", "data"), State("bw-chart-scale", "value"), State("bw-chart-params", "value"),
                   prevent_initial_call=True)
-    def _bw_poll(_n, chart_stat, job, scale="same"):
+    def _bw_poll(_n, chart_stat, job, scale="same", params=None):
         j = _JOBS.get(job or -1)
         if not j and job is not None:  # 被擠掉了：停止輪詢並說明，不要一直顯示「計算中」（設計 §2.11）
             return JOB_MISSING, True, no_update
@@ -4351,16 +5193,18 @@ def register(app, *, val_log_dir) -> None:
             return f"轉換沒有完成：{j['error']}", True, no_update
         if not j["done"]:
             return f"計算中… {j['progress']}%", False, no_update
-        return "✓ 100%", True, run_charts(j, chart_stat or "mean", scale or "same")
+        return "✓ 100%", True, run_charts(j, chart_stat or "mean", scale or "same", params)
 
     @app.callback(Output("bw-runcharts", "children", allow_duplicate=True), Input("bw-chart-scale", "value"),
-                  State("bw-chart-stat", "value"), State("bw-job", "data"), prevent_initial_call=True)
-    def _bw_chart_scale(scale, chart_stat, job):
-        """切換「同一刻度／各自縮放」（試用回報 R-25 ①）：只重畫小倍數圖；轉換還沒完成時不動。"""
+                  State("bw-chart-stat", "value"), State("bw-job", "data"), Input("bw-chart-params", "value"),
+                  prevent_initial_call=True)
+    def _bw_chart_scale(scale, chart_stat, job, params=None):
+        """切換「同一刻度／各自縮放」（試用回報 R-25 ①）或換「圖上要看的製程參數」（九關更新 §3.2）：只重畫小倍數圖；轉換還沒
+        完成時不動。"""
         j = _JOBS.get(job or -1)
         if not j or not j.get("done") or j.get("error"):
             return no_update
-        return run_charts(j, chart_stat or "mean", scale or "same")
+        return run_charts(j, chart_stat or "mean", scale or "same", params)
 
     @app.callback(Output("bw-dqi-out", "children"), Output("bw-reviewed", "data"), Output("bw-auto-summary", "children"),
                   Output("bw-apply-auto", "disabled"),
@@ -4519,6 +5363,52 @@ def register(app, *, val_log_dir) -> None:
         if adopted and group is not None and group != adopted:
             return SELECT_GROUP_DIFF.format(name=GROUP_NAMES.get(adopted, adopted))
         return ""
+
+    @app.callback(Output("bw-sel-count", "children"), Input("bw-sel-features", "value"),
+                  State("bw-sel-features", "options"), prevent_initial_call=True)
+    def _bw_sel_count(chosen, options):
+        """專家勾選清單上方「目前勾了 N 個指標（M 個參數）」（九關更新 §3.1，D9）。"""
+        return selection_count(chosen, options)
+
+    # ---- 第⑦關：一對一看（九關更新 §3.1）：選項另開小 callback 填，不往 _bw_sel_poll 加輸出；三個元件與輸出區只當失效鏈的輸出 ----
+    @app.callback(Output("bw-pair-param", "options"), Output("bw-pair-param", "value"), Output("bw-pair-mode", "value"),
+                  Output("bw-pair-mode", "style"),
+                  Input("bw-sel-stat", "options"), Input("bw-select", "data"), State("bw-cut-token", "data"),
+                  prevent_initial_call=True)
+    def _bw_pair_options(_signal, sel, cut=None):
+        """「製程參數」下拉的選項與預設（＝關係表第一列的參數；統計量由 _bw_pair_stats 接著填成那一列的統計量，圖直接出來）。輸入不拿
+        整張關係表：``bw-sel-stat`` 的選項只在算完新的關係表時換（_bw_sel_poll 的 fresh 分支）、``bw-select`` 是編號。「重新評分」
+        （bw-select 換成 kind＝rescore 的那一次）什麼都不動——不重設選好的指標；按「計算關係表與成績」開始算時清掉（舊的關係表不再
+        適用），算完再填。兩段以上而且判得出前後半（``pair_by_segment``：關係表的 within 與 available）才顯示「扣掉各段平均後／原值」，
+        預設扣掉各段平均後。"""
+        st = _SELECT.get(sel) if sel is not None else None
+        if st is not None and st.get("kind") == "rescore":
+            return (no_update,) * 4
+        if st is None or not st.get("done") or st.get("relation") is None:
+            return [], None, "demeaned", PAIR_HIDDEN
+        opts = pair_param_options(st, _pair_units(cut))
+        # 修正回合 1（V1-S1）：判不出前後半時不顯示切換（關係表只列全期等級相關，圖一律畫原值）
+        return (opts, opts[0]["value"] if opts else None, "demeaned",
+                PAIR_SHOWN if pair_by_segment(st["relation"]) else PAIR_HIDDEN)
+
+    @app.callback(Output("bw-pair-stat", "options"), Output("bw-pair-stat", "value"),
+                  Input("bw-pair-param", "value"), State("bw-select", "data"), prevent_initial_call=True)
+    def _bw_pair_stats(param, sel):
+        """「統計量」下拉：只列這個參數在關係表裡有的統計量，換參數時預設成它排最前面的那一種。"""
+        st = _SELECT.get(sel) if sel is not None else None
+        opts = pair_stat_options(st, param) if st is not None and param else []
+        return opts, (opts[0]["value"] if opts else None)
+
+    @app.callback(Output("bw-pair-out", "children"),
+                  Input("bw-pair-param", "value"), Input("bw-pair-stat", "value"), Input("bw-pair-mode", "value"),
+                  State("bw-select", "data"), State("bw-job", "data"), State("bw-cut-token", "data"), State("bw-gold", "data"),
+                  prevent_initial_call=True)
+    def _bw_pair_view(param, stat, mode, sel, job, tok, gold):
+        """畫「一對一看」：只用建模用的批（``pair_data``）。還沒算、快取被擠掉、第⑤⑥關改過時寫既有的白話、不畫、不丟例外。"""
+        try:
+            return pair_view(pair_data(sel, param, stat, job, tok, gold), mode)
+        except (ValueError, CacheMiss) as e:
+            return html.Div(str(e), className="pg-help", role="status")
 
     @app.callback(Output("bw-model", "data"), Output("bw-fit-out", "children"),
                   Input("bw-fit", "n_clicks"),
@@ -4825,7 +5715,9 @@ def register(app, *, val_log_dir) -> None:
                       ("bw-msg4", "children", "請按「切批」。"), ("bw-cut-table", "children", "")])  # 第一次進來也寫這句（F15）
     invalidate_stage([("bw-cut-token", "data"), ("bw-trim", "value"), ("bw-stats", "value")],
                      [("bw-job", "data", None), ("bw-runcharts", "children", ""),
-                      ("bw-prog", "children", "請按「轉換計算」。")])
+                      ("bw-prog", "children", "請按「轉換計算」。"),
+                      # 九關更新 §3.2：「圖上要看的製程參數」跟著轉換結果一起清（留著就是選上一次轉換的參數）
+                      ("bw-chart-params", "options", []), ("bw-chart-params", "value", None)])
     invalidate_stage([("bw-job", "data"), ("bw-batches", "value")],
                      [("bw-reviewed", "data", None), ("bw-dqi-out", "children", "請按「檢查資料」。"),
                       ("bw-auto-summary", "children", ""), ("bw-apply-auto", "disabled", True)])
@@ -4846,7 +5738,11 @@ def register(app, *, val_log_dir) -> None:
                       ("bw-sel-features", "value", []), ("bw-sel-run", "disabled", False),
                       ("bw-sel-rescore", "disabled", False), ("bw-sel-stat", "options", []),
                       ("bw-sel-stat", "value", None), ("bw-sel-group", "options", []), ("bw-sel-group", "value", None),
-                      ("bw-sel-from", "options", []), ("bw-sel-from", "value", None), ("bw-sel-start", "data", None)])
+                      ("bw-sel-from", "options", []), ("bw-sel-from", "value", None), ("bw-sel-start", "data", None),
+                      # 九關更新 §3.1：一對一看的兩個下拉、切換與輸出區（留著就是畫舊的批）
+                      ("bw-pair-param", "options", []), ("bw-pair-param", "value", None), ("bw-pair-stat", "options", []),
+                      ("bw-pair-stat", "value", None), ("bw-pair-mode", "value", "demeaned"),
+                      ("bw-pair-mode", "style", PAIR_HIDDEN), ("bw-pair-out", "children", PAIR_PROMPT)])
     invalidate_stage([("bw-select", "data")], [("bw-model", "data", None)])
     # AF6（W3b §3.8）：模型一換，第⑧關的驗證結果與第⑨關的畫面就清掉（測試區間的設定拿掉了）。看過驗證成績後改設定的紀錄在
     # 伺服器上（W3b §4.6），不在任何失效鏈裡
@@ -4854,3 +5750,6 @@ def register(app, *, val_log_dir) -> None:
                      [("bw-score-token", "data", None), ("bw-score-summary", "children", RESULT_PROMPT),
                       ("bw-scoregraph", "figure", go.Figure), ("bw-detail", "children", ""),
                       ("bw-val-out", "children", VALIDATE_PROMPT), ("bw-finish-message", "children", "")])
+    # 九關更新修正回合 1（V2-S1）：「存過沒有」記在那一次驗證結果上——回第⑧關重新驗證（模型沒換）就是新的驗證結果，第⑨關那句
+    # 「已保存為模型 v…。再按一次不會多存」要清掉（這時再按會另存一版）。保存不會換 bw-score-token，存好時那句不會被清掉
+    invalidate_stage([("bw-score-token", "data")], [("bw-finish-message", "children", "")])
