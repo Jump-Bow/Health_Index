@@ -1,0 +1,2046 @@
+{
+ "generated_at": "2026-11-10T19:16:58.817Z",
+ "base": "http://127.0.0.1:8921",
+ "quality": 85,
+ "width": 1280,
+ "max_kb": 150,
+ "marks_file": "<tool>\\annotations.json",
+ "mask_note": "畫面上的暫存路徑（含使用者名稱）在截圖前換成示意路徑 D:\\HI_trial\\…（只改畫面上的字，不送給伺服器）；有換的那幾張 masked > 0。",
+ "shots": [
+  {
+   "file": "01_dm_folder_list.webp",
+   "core": true,
+   "step": "資料管理｜從本機資料夾匯入：列出檔案",
+   "title": "選「從本機資料夾匯入」、貼資料夾、列出檔案",
+   "actions": [
+    {
+     "do": "打開網頁，左側按「資料管理」；頁首「目前使用者」填 A01",
+     "sec": 11.9
+    },
+    {
+     "do": "「① 加入另一份資料」選「從本機資料夾匯入（CSV，多個檔併成一份）」",
+     "sec": 0.9
+    },
+    {
+     "do": "「資料夾」貼上放 wide_*.csv 的資料夾，按「列出檔案並讀取欄位」",
+     "sec": 3.3
+    },
+    {
+     "do": "「預期取樣間隔（秒）」改成 600（先改這格，檔案清單才判斷接不接得上）",
+     "sec": 1.1
+    }
+   ],
+   "region": {
+    "top": 451,
+    "height": 1245
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [
+    "可以讀的資料夾：D:\\HI_trial\\pi（start_ui.cmd 設的 HEALTH_INDEX_IMPORT_ROOT）。下面填它底下的資料夾，例如 D:\\HI_trial\\pi\\L1\\converted。",
+    "D:\\HI_trial\\pi\\L1_2025-02\\converted"
+   ],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-folder-root",
+     "text": "可以讀的資料夾：D:\\HI_trial\\pi（start_ui.cmd 設的 HEALTH_INDEX_IMPORT_ROOT）。下面填它底下的資料夾，例如 D:\\HI_trial\\pi\\L1\\converted。"
+    },
+    {
+     "from": "dm-folder-files",
+     "text": "檔名\t大小（MB）\t列數\t第一筆（Asia/Taipei）\t最後一筆\t和前一個檔\t表頭\t用這組設定讀取\nwide_20250203_20250612.csv\t8.99\t18,720\t2025-02-03 00:00\t2025-06-12 23:50\t—\t相同\t可以\n依時間：2025-02-03 00:00～2025-06-12 23:50（Asia/Taipei）；檔與檔之間都接得上。"
+    },
+    {
+     "from": "dm-parse-message",
+     "text": "檔案清單已就緒\n1 個檔、共 18,720 列、64 欄；下方「確認資料的意義」照填；選好時間欄位與時區後，上方的檔案清單會寫出每個檔的時間範圍與接不接得上。"
+    }
+   ],
+   "bytes": 109078,
+   "kb": 106.5,
+   "quality": 85,
+   "width": 1280,
+   "height": 1245,
+   "over_budget": false,
+   "marked_file": "01_dm_folder_list.marked.webp",
+   "marked_kb": 109.7,
+   "marks": [
+    {
+     "text": "從本機資料夾匯入",
+     "within": "dm-source-kind",
+     "tag": "label",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "dm-folder-path",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "dm-folder-scan",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "dm-folder-files",
+     "n": 4,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "02_dm_meaning.webp",
+   "core": true,
+   "step": "資料管理｜確認資料的意義（上半）",
+   "title": "名稱、時間欄位、時區、取樣間隔 600、固定機台 L1、模式欄",
+   "actions": [
+    {
+     "do": "「確認資料的意義」：資料版本名稱 L1 第1份、時間欄位「時間」、時區 Asia/Taipei、整份資料的固定機台 L1、固定產品 A、操作模式欄位「模式」",
+     "sec": 1.2
+    }
+   ],
+   "region": {
+    "top": 2042,
+    "height": 853
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-title",
+     "text": "（輸入格的值）L1 第1份"
+    },
+    {
+     "from": "dm-cadence",
+     "text": "（輸入格的值）600"
+    },
+    {
+     "from": "dm-machine-fixed",
+     "text": "（輸入格的值）L1"
+    },
+    {
+     "from": "dm-product-fixed",
+     "text": "（輸入格的值）A"
+    }
+   ],
+   "bytes": 67314,
+   "kb": 65.7,
+   "quality": 85,
+   "width": 1280,
+   "height": 853,
+   "over_budget": false,
+   "marked_file": "02_dm_meaning.marked.webp",
+   "marked_kb": 69.2,
+   "marks": [
+    {
+     "id": "dm-title",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "dm-time",
+     "n": 2,
+     "pos": "right",
+     "found": true
+    },
+    {
+     "id": "dm-timezone",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "dm-cadence",
+     "n": 4,
+     "found": true
+    },
+    {
+     "id": "dm-machine-fixed",
+     "n": 5,
+     "found": true
+    },
+    {
+     "id": "dm-product-fixed",
+     "n": 6,
+     "found": true
+    },
+    {
+     "id": "dm-mode-col",
+     "n": 7,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "03_dm_lab.webp",
+   "core": true,
+   "step": "資料管理｜取值方式與化驗值欄",
+   "title": "取值方式（預設）＋確認勾選、化驗值欄位與化驗值設定表",
+   "actions": [
+    {
+     "do": "「化驗值欄位」選 L1-LAB-Y1、L1-LAB-Y2；化驗值設定表的「化驗項目名稱」改成 Y1、Y2、單位填 %、ppm；勾「我已對照 PI 匯出設定…」",
+     "sec": 3.2,
+     "note": "化驗值設定表用程式填（等同雙擊儲存格打字）"
+    }
+   ],
+   "region": {
+    "top": 3393,
+    "height": 1021
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-lab",
+     "text": "化驗值欄（原檔）\n\t\n化驗項目名稱\n\t\n單位（必填）\n\t\n規格下限（選填）\n\t\n規格上限（選填）\n\t\n無效值代碼（可填多個，用「、」分開）\n\t\n有值的列\n\t\n原檔最小（列）\n\t\n原檔最大（列）\n\t\n點位描述（選填）\nL1-LAB-Y1\tY1\t%\t\t\t-9999、-99999、99999\t144／18,720\t-9999（wide_20250203_20250612.csv 第 5786 列）\t95.96（wide_20250203_20250612.csv 第 17306 列）\t\nL1-LAB-Y2\tY2\tppm\t\t\t-9999、-99999、99999\t142／18,720\t-9999（wide_20250203_20250612.csv 第 5786 列）\t165.4（wide_20250203_20250612.csv 第 13851 列）"
+    }
+   ],
+   "bytes": 128378,
+   "kb": 125.4,
+   "quality": 85,
+   "width": 1280,
+   "height": 1021,
+   "over_budget": false,
+   "marked_file": "03_dm_lab.marked.webp",
+   "marked_kb": 126,
+   "marks": [
+    {
+     "id": "dm-value-kind-confirm",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "dm-y-col",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "dm-lab",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "04_dm_units.webp",
+   "core": true,
+   "step": "資料管理｜製程參數與單位表",
+   "title": "選製程參數、填單位表（一頁 12 列，共 5 頁）",
+   "actions": [
+    {
+     "do": "「製程參數 X」選 60 個製程點位（不選時間、模式、化驗值欄）；單位表逐列填單位與點位描述（照 units_L1.csv）",
+     "sec": 2.5,
+     "note": "單位表用程式填（等同在單位表雙擊儲存格打字，或從 Excel 貼一整欄）"
+    }
+   ],
+   "region": {
+    "top": 4394,
+    "height": 1300
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-units",
+     "text": "原始參數欄\n\t\n資料單位（點選儲存格填寫）\n\t\n儀表無效值代碼（可填多個，用「、」分開）\n\t\n原檔最小（列）\n\t\n原檔最大（列）\n\t\n量測下限（儀表量程）\n\t\n量測上限（儀表量程）\n\t\n點位描述（選填）\nL1-FIC-1101.PV\tt/h\t-9999、-99999、99999\t-0.925421（wide_20250203_20250612.csv 第 7741 列）\t49.9477（wide_20250203_20250612.csv 第 17294 列）\t\t\tR-101 進料流量\nL1-FIC-1102.PV\tt/h\t-9999、-99999、99999\t-0.340448（wide_2"
+    }
+   ],
+   "bytes": 139776,
+   "kb": 136.5,
+   "quality": 80,
+   "width": 1280,
+   "height": 1300,
+   "over_budget": false,
+   "marked_file": "04_dm_units.marked.webp",
+   "marked_kb": 138.6,
+   "marks": [
+    {
+     "id": "dm-features",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "dm-units",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "05_dm_saved.webp",
+   "core": true,
+   "step": "資料管理｜保存後",
+   "title": "按「合併並保存成一個資料版本」；保存訊息最上面的「下一步（建品質模型）」與「建品質模型（用化驗值）」鈕",
+   "actions": [
+    {
+     "do": "按「合併並保存成一個資料版本」",
+     "sec": 5.2
+    }
+   ],
+   "region": {
+    "top": 5877,
+    "height": 1057
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-save-message",
+     "text": "下一步（建品質模型）：按下面「② 查看已保存的資料」的「建品質模型（用化驗值）」。進去後先填線別、產品別、料號別並按「載入這份資料」，再按「下一步」——第②關就是整段資料的圖，可以在圖上框選要拿來訓練的期間、框掉停機與例外。\n資料版本已保存\n已記錄你的宣告；這份資料裡沒有符合的數值，沒有任何一筆被標為無效。\n展開看每個參數的代碼\n化驗值：Y1（%）143 筆、Y2（ppm）141 筆；Y1另有 1 筆是無效值代碼（-9999 1 筆）；Y2另有 1 筆是無效值代碼（-9999 1 筆），保存了時間、沒有數值。化驗時間是那一列的時間，只精確到每列的間隔（600 秒）。\n取值方式：時間加權平均，時間標在區間起點（匯入者已確認）。\n下一步：用原模型檢查這份資料"
+    },
+    {
+     "from": "dm-snapshot-info",
+     "text": "L1 第1份\n18,720 列 · 資料時間 2025-02-03 00:00 ～ 2025-06-12 23:50（Asia/Taipei）＝ UTC 2025-02-02 16:00 ～ 2025-06-12 15:50 · 取樣間隔 600 秒 · 時間間隔不連續 0 處（中斷達停機門檻才切段，較短的掉筆不切段） · 無效 X 儲存格 1909 個。原始檔保留；尚未判定品質。\n化驗值：Y1（%）143 筆、Y2（ppm）141 筆；Y1另有 1 筆是無效值代碼（-9999 1 筆）；Y2另有 1 筆是無效值代碼（-9999 1 筆），保存了時間、沒有數值。化驗時間是那一列的時間，只精確到每列的間隔（600 秒）。\n取值方式：時間加權平均，時間標在區間起點（匯入者已確認）。"
+    }
+   ],
+   "bytes": 105534,
+   "kb": 103.1,
+   "quality": 85,
+   "width": 1280,
+   "height": 1057,
+   "over_budget": false,
+   "marked_file": "05_dm_saved.marked.webp",
+   "marked_kb": 104.9,
+   "marks": [
+    {
+     "id": "dm-folder-save",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "下一步（建品質模型）",
+     "within": "dm-save-message",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "dm-build-quality",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "06_w1_loaded.webp",
+   "core": true,
+   "step": "精靈 第①關 選資料與標籤",
+   "title": "填線別、產品別、料號別，按「載入這份資料」",
+   "actions": [
+    {
+     "do": "「② 查看已保存的資料」按「建品質模型（用化驗值）」",
+     "sec": 4.5
+    },
+    {
+     "do": "第①關：產品別填 A、料號別填 P-1（線別已帶 L1），按「載入這份資料」",
+     "sec": 6.5
+    }
+   ],
+   "region": {
+    "top": 203,
+    "height": 1029
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-msg1",
+     "text": "已載入：L1 第1份·機台 L1·化驗項目 Y1：製程資料 18,720 列（2025-02-03 00:00 ～ 2025-06-12 23:50，當地時間），有效化驗值 143 筆（另有無效值代碼 1 筆）。建議的例行間隔 24 小時（相鄰兩筆化驗相隔時間的常見值），已帶入第②關。請按「下一步」到第②關看整段資料、框選要用的期間。"
+    },
+    {
+     "from": "bw-src-note",
+     "text": "例行時刻用 Asia/Taipei 算：這是匯入時填的「原始時間的時區」（原檔時間沒寫時差時用的時區），不一定是工廠的時鐘；第②④關的圖與表都用這個時區的當地時間。"
+    }
+   ],
+   "bytes": 83170,
+   "kb": 81.2,
+   "quality": 85,
+   "width": 1280,
+   "height": 1029,
+   "over_budget": false,
+   "marked_file": "06_w1_loaded.marked.webp",
+   "marked_kb": 84.8,
+   "marks": [
+    {
+     "id": "bw-product",
+     "n": 1,
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "bw-part",
+     "n": 2,
+     "pos": "right",
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "bw-load",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "bw-msg1",
+     "n": 4,
+     "found": true
+    },
+    {
+     "id": "bw-next",
+     "n": 5,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "07_w2_overview.webp",
+   "core": true,
+   "step": "精靈 第②關 整段資料總覽（整體）",
+   "title": "一進第②關就是整段資料的圖",
+   "actions": [
+    {
+     "do": "按「下一步」到第②關（整段資料總覽）",
+     "sec": 4.8
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1542
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-interval-list",
+     "text": "還沒有框任何區間：整份資料都算建模區間、沒有排除。"
+    },
+    {
+     "from": "bw-draft-summary",
+     "text": "例行化驗 124 筆（可用 117、停機中取樣 1、資料不完整 1、含停機或開機穩定期 5）；加測 19 筆，一律不用；無效值代碼 1 筆；缺例行 5 天。\n系統估的例行時刻：每天約 04:00（當地時間）。\n帶「同一天另有加測」記號的例行批 19 批（說明見第④關每一列）。\n這裡還沒選製程參數：「資料不完整」只看每一批的列數；第④關會逐個參數檢查。\n照目前的設定與框選：可用約 117 批；依取樣時間最後 2 成（約 23 批，2025-05-21 04:00 以後取樣的）會留著驗證、不拿來建模，所以這一段也要是正常生產。\n這張圖每條線最多畫 2,500 個時間格：這份資料約每 1 小時 20 分鐘一格，每格只畫最高與最低兩點；計算一律用全部資料。短的停機看「運轉狀態」那一格的記號（滑過有起訖時間），或看下面的停機段清單。\n這份資料標了停機 2 段（最短 4 小時、最長 62 小時 30 分鐘；短於圖上一格〔約 1 小時 20 分鐘〕的 0 段），轉換（開機後還沒穩，或換線過渡）共 96 小時。\n看每一段停機的起訖（2 段；點「分鐘」欄名可以依長度排序）"
+    }
+   ],
+   "bytes": 147032,
+   "kb": 143.6,
+   "quality": 85,
+   "width": 1280,
+   "height": 1542,
+   "over_budget": false,
+   "marked_file": "07_w2_overview.marked.webp",
+   "marked_kb": 145.2,
+   "marks": [
+    {
+     "id": "bw-trend-params",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-overview",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "08_w2_drag.webp",
+   "core": true,
+   "step": "精靈 第②關 在圖上拖曳框選",
+   "title": "拖曳後圖上有框、起訖兩格自動填入",
+   "actions": [
+    {
+     "do": "在圖上用滑鼠從 2025-03-05 08:00（調設定值之後）拖到資料最後（真的拖曳：視窗座標 716,263 → 1168,263）",
+     "sec": 1.5,
+     "note": "下面兩格自動填入 2025-03-05 13:58～2025-06-13 15:58"
+    }
+   ],
+   "region": {
+    "top": 707,
+    "height": 1018
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-box-start",
+     "text": "（輸入格的值）2025-03-05 13:58"
+    },
+    {
+     "from": "bw-box-end",
+     "text": "（輸入格的值）2025-06-13 15:58"
+    }
+   ],
+   "bytes": 89450,
+   "kb": 87.4,
+   "quality": 85,
+   "width": 1280,
+   "height": 1018,
+   "over_budget": false,
+   "marked_file": "08_w2_drag.marked.webp",
+   "marked_kb": 91.2,
+   "marks": [
+    {
+     "id": "bw-overview",
+     "n": 1,
+     "note": "按住左鍵左右拖曳",
+     "found": true
+    },
+    {
+     "id": "bw-box-start",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "bw-box-end",
+     "n": 3,
+     "pos": "below",
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "09_w2_added.webp",
+   "core": true,
+   "step": "精靈 第②關 加入建模區間後",
+   "title": "綠底＝建模區間；清單與批數（最後 2 成留著驗證）跟著重算",
+   "actions": [
+    {
+     "do": "起訖兩格改成整點：2025-03-05 08:00、2025-06-13 00:00（不含），按「加入建模區間」",
+     "sec": 4.7
+    }
+   ],
+   "region": {
+    "top": 805,
+    "height": 1378
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-interval-list",
+     "text": "建模區間 1：2025-03-05 08:00 ～ 2025-06-13 00:00（例行 93 筆、可用 87 批）\n刪除"
+    },
+    {
+     "from": "bw-draft-summary",
+     "text": "例行化驗 124 筆（可用 87、不在建模區間 31、停機中取樣 1、含停機或開機穩定期 5）；加測 19 筆，一律不用；無效值代碼 1 筆；缺例行 5 天。\n系統估的例行時刻：每天約 04:00（當地時間）。\n帶「同一天另有加測」記號的例行批 19 批（說明見第④關每一列）。\n這裡還沒選製程參數：「資料不完整」只看每一批的列數；第④關會逐個參數檢查。\n照目前的設定與框選：可用約 87 批；依取樣時間最後 2 成（約 17 批，2025-05-27 04:10 以後取樣的）會留著驗證、不拿來建模，所以這一段也要是正常生產。\n這張圖每條線最多畫 2,500 個時間格：這份資料約每 1 小時 20 分鐘一格，每格只畫最高與最低兩點；計算一律用全部資料。短的停機看「運轉狀態」那一格的記號（滑過有起訖時間），或看下面的停機段清單。\n這份資料標了停機 2 段（最短 4 小時、最長 62 小時 30 分鐘；短於圖上一格〔約 1 小時 20 分鐘〕的 0 段），轉換（開機後還沒穩，或換線過渡）共 96 小時。\n看每一段停機的起訖（2 段；點「分鐘」欄名可以依長度排序）"
+    }
+   ],
+   "bytes": 125418,
+   "kb": 122.5,
+   "quality": 85,
+   "width": 1280,
+   "height": 1378,
+   "over_budget": false,
+   "marked_file": "09_w2_added.marked.webp",
+   "marked_kb": 124.4,
+   "marks": [
+    {
+     "id": "bw-add-model",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-interval-list",
+     "n": 2,
+     "found": true
+    },
+    {
+     "text": "照目前的設定與框選",
+     "within": "bw-draft-summary",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "10_w2_stops.webp",
+   "core": true,
+   "step": "精靈 第②關 停機段摘要與清單",
+   "title": "解析度一句、停機段摘要；展開「看每一段停機的起訖」",
+   "actions": [
+    {
+     "do": "打開圖下面的「看每一段停機的起訖」",
+     "sec": 1.5
+    }
+   ],
+   "region": {
+    "top": 1897,
+    "height": 399
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "這張圖每條線最多畫",
+     "text": "這張圖每條線最多畫 2,500 個時間格：這份資料約每 1 小時 20 分鐘一格，每格只畫最高與最低兩點；計算一律用全部資料。短的停機看「運轉狀態」那一格的記號（滑過有起訖時間），或看下面的停機段清單。"
+    },
+    {
+     "from": "這份資料標了停機",
+     "text": "這份資料標了停機 2 段（最短 4 小時、最長 62 小時 30 分鐘；短於圖上一格〔約 1 小時 20 分鐘〕的 0 段），轉換（開機後還沒穩，或換線過渡）共 96 小時。"
+    },
+    {
+     "from": "__guide_stops",
+     "text": "看每一段停機的起訖（2 段；點「分鐘」欄名可以依長度排序）\n起（當地）\n\t\n迄（當地，不含）\n\t\n停多久\n\t\n分鐘\n2025-03-27 10:00\t2025-03-30 00:30\t62 小時 30 分鐘\t3750\n2025-05-10 15:00\t2025-05-10 19:00\t4 小時\t240"
+    }
+   ],
+   "bytes": 40222,
+   "kb": 39.3,
+   "quality": 85,
+   "width": 1280,
+   "height": 399,
+   "over_budget": false,
+   "marked_file": "10_w2_stops.marked.webp",
+   "marked_kb": 41.8,
+   "marks": [
+    {
+     "text": "這張圖每條線最多畫",
+     "within": "bwp2",
+     "tag": "p",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "這份資料標了停機",
+     "within": "bwp2",
+     "tag": "p",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "__guide_stops",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "11_w2_zoom.webp",
+   "core": true,
+   "step": "精靈 第②關 放大再框（圖右上角的英文按鈕）",
+   "title": "放大鏡（Zoom）放大、虛線方框（Box Select）換回框選、房子（Reset axes）回到整段；短停機看運轉狀態那一格的記號",
+   "actions": [
+    {
+     "do": "滑鼠移到圖上，按右上角的放大鏡（Zoom），在圖上從 2025-05-07 15:00 拖到 2025-05-13 19:00（最短那一段停機 2025-05-10 15:00～2025-05-10 19:00 前後各 3 天；真的滑鼠：視窗座標 1003,263 → 1031,263），再按虛線方框（Box Select）換回框選",
+     "sec": 7.5,
+     "note": "放大後的時間軸範圍 2025-05-07 19:50:30.2568 ～ 2025-05-13 18:34:20.9204"
+    }
+   ],
+   "region": {
+    "top": 805,
+    "height": 606
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [],
+   "bytes": 36306,
+   "kb": 35.5,
+   "quality": 85,
+   "width": 1280,
+   "height": 606,
+   "over_budget": false,
+   "marked_file": "11_w2_zoom.marked.webp",
+   "marked_kb": 37.2,
+   "marks": [
+    {
+     "selector": "#bw-overview .modebar-btn[data-title=\"Zoom\"]",
+     "n": 1,
+     "pos": "below",
+     "pad": 2,
+     "found": true
+    },
+    {
+     "selector": "#bw-overview .modebar-btn[data-title=\"Box Select\"]",
+     "n": 2,
+     "pos": "below",
+     "pad": 2,
+     "found": true
+    },
+    {
+     "selector": "#bw-overview .modebar-btn[data-title=\"Reset axes\"]",
+     "n": 3,
+     "pos": "below",
+     "pad": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "12_w3_params.webp",
+   "core": false,
+   "step": "精靈 第③關 選擇製程參數",
+   "title": "預設全勾；有「全選」「全不選」",
+   "actions": [
+    {
+     "do": "按最右邊的房子（Reset axes）回到整段",
+     "sec": 1
+    },
+    {
+     "do": "按「下一步」到第③關（60 個參數預設全勾）",
+     "sec": 2.4
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1092
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-step-help",
+     "text": "選擇要分析的製程參數；之後的每批特徵、模型與品質檢查使用相同參數。"
+    }
+   ],
+   "bytes": 112396,
+   "kb": 109.8,
+   "quality": 85,
+   "width": 1280,
+   "height": 1092,
+   "over_budget": false,
+   "marked_file": "12_w3_params.marked.webp",
+   "marked_kb": 111,
+   "marks": [
+    {
+     "id": "bw-params",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-next",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "13_w4_cut.webp",
+   "core": true,
+   "step": "精靈 第④關 切批結果",
+   "title": "每一筆化驗一列：用或不用、為什麼",
+   "actions": [
+    {
+     "do": "按「下一步」到第④關，按「切批」",
+     "sec": 7.1
+    },
+    {
+     "do": "表格翻到第 2 頁（2025-03-05 前後：時窗沒有整段落在建模區間的、可用的都看得到）",
+     "sec": 1.2
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1462
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-msg4",
+     "text": "✓ 切出 87 個可用的批，全部帶到第⑥關當候選。\n這次照：批的範圍＝化驗前固定 24 小時（延遲 0 小時）；例行間隔 24 小時，例行時刻前後 4 小時內算例行；每個參數至少 90% 有效、至少 90% 在穩態（全部暫定）。\n例行化驗 124 筆（可用 87、不在建模區間 31、停機中取樣 1、資料不完整 1、含停機或開機穩定期 4）；加測 19 筆，一律不用；無效值代碼 1 筆；缺例行 5 天。\n系統估的例行時刻：每天約 04:00（當地時間）。\n帶「同一天另有加測」記號的例行批 19 批（說明見第④關每一列）。"
+    }
+   ],
+   "bytes": 151530,
+   "kb": 148,
+   "quality": 85,
+   "width": 1280,
+   "height": 1462,
+   "over_budget": false,
+   "marked_file": "13_w4_cut.marked.webp",
+   "marked_kb": 151,
+   "marks": [
+    {
+     "id": "bw-cut",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-msg4",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "bw-cut-table",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "14_w5_convert.webp",
+   "core": true,
+   "step": "精靈 第⑤關 計算每批特徵",
+   "title": "勾統計量、轉換計算、選要看的參數",
+   "actions": [
+    {
+     "do": "按「下一步」到第⑤關，統計量用預設的「平均」「標準差」，按「轉換計算」",
+     "sec": 6.4
+    },
+    {
+     "do": "「圖上要看的製程參數」改選 6 個：L1-FIC-1101.PV、L1-TIC-1201.PV、L1-PIC-1301.PV、L1-TI-1205.PV、L1-TI-1206.PV、L1-FI-1104.PV",
+     "sec": 3.7,
+     "note": "下拉用程式設值（等同點開下拉逐一點選）"
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1251
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-runcharts",
+     "text": "✓ 轉換完成：60 個參數 × 2 個統計量，共 120 個指標。這裡畫「平均」：你選的 6 個參數；換參數或統計量用上面的選項。每一格的橫軸是批（依取樣時間）。\n這裡只畫每個製程指標自己每一批的走勢，不畫化驗值；虛線右邊是留著驗證的批。要對著化驗值看：到第⑦關的「一對一看」。\n40\n45\n50\nL1-FIC-1101.PV 的平均（R-101 進料流量）\n180\n185\nL1-TIC-1201.PV 的平均（R-101 反應溫度）\n12\n12.5\n13\nL1-PIC-1301.PV 的平均（R-101 反應壓力）\n85\n90\n95\n100\nL1-TI-1205.PV 的平均（E-201 出口"
+    }
+   ],
+   "bytes": 124198,
+   "kb": 121.3,
+   "quality": 85,
+   "width": 1280,
+   "height": 1251,
+   "over_budget": false,
+   "marked_file": "14_w5_convert.marked.webp",
+   "marked_kb": 123.8,
+   "marks": [
+    {
+     "id": "bw-stats",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-convert",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "bw-chart-params",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "bw-runcharts",
+     "n": 4,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "15_w6_gold.webp",
+   "core": true,
+   "step": "精靈 第⑥關 確認合格基準（上半：分割點與化驗值走勢）",
+   "title": "分割點已定；化驗值走勢圖可以框選排除",
+   "actions": [
+    {
+     "do": "按「下一步」到第⑥關，按「檢查資料（製程特徵、批長、化驗值、曲線平穩）」",
+     "sec": 6
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1167
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-split-note",
+     "text": "依第②關框選的穩定期間帶入：第④關切出的可用批（例行化驗、資料夠完整、運轉中、單一產品）全部先當成合格基準（Gold），你只要排除不合格或不正常的批。\n分割點：2025-05-27 04:10（當地時間）。依取樣時間排序，最後 2 成（暫定）留著驗證：在這之前取樣的 70 批是「建模用」、之後的 17 批是「驗證用」。分割點在確認合格基準之前就定好，只看取樣時間、不看化驗值；之後依化驗值算的界限（依化驗值篩選、資料檢查的化驗值離群）與製程特徵的基準都只用建模用的批。\n驗證用的批也要是合格的；驗證期排除的批會寫在確認結果裡（驗證期排除越多，驗證越不公正）。例如每批 24 小時時，在第②關框掉驗證期的一整天會讓 2 批不能用（那天取樣的，和隔天時窗涵蓋那天的），候選少 2 批、分割點也往前 1～2 批；這幾批會算進確認結果的「驗證期人工排除（框選）」。"
+    },
+    {
+     "from": "bw-gold-draft",
+     "text": "目前合格基準（Gold）87 批：建模用 70 批、驗證用 17 批；排除 0 批。這還不是確認：要按下方「已核對紀錄：確認合格基準」才算。"
+    }
+   ],
+   "bytes": 118868,
+   "kb": 116.1,
+   "quality": 85,
+   "width": 1280,
+   "height": 1167,
+   "over_budget": false,
+   "marked_file": "15_w6_gold.marked.webp",
+   "marked_kb": 118.3,
+   "marks": [
+    {
+     "id": "bw-split-note",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-gold-chart",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "16_w6_check.webp",
+   "core": false,
+   "step": "精靈 第⑥關 檢查資料的結果表",
+   "title": "按「檢查資料」後每一批一列（✓／⚠）",
+   "actions": [],
+   "region": {
+    "top": 1560,
+    "height": 1092
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-dqi-out",
+     "text": "共 87 批（建模用 70、驗證用 17）。✓＝沒問題、⚠＝要留意、—＝這一項沒算。\n製程特徵異常：這一批的每批特徵和建模用的批差很多就標 ⚠（基準只用建模用的 70 批）。\n批長異常：這一批的製程資料列數和多數批差很多。\n化驗值離群：中位數 95.06 ± 1.742，超出就標 ⚠（離中位數超過 5 倍穩健標準差；穩健標準差＝1.4826 × MAD，資料接近常態時約等於標準差；界限只用建模用的批算）。\n化驗值卡值：連續 3 批以上的化驗值完全相同就標 ⚠（可能是儀器或紀錄卡住；建模用、驗證用分開數，不跨過分割點）。\n取樣時間\n\t\n建模用／驗證用\n\t\n化驗值\n\t\n製程資料筆數\n\t\n批長異常\n\t\n製程特徵異常\n\t\n化驗值離群\n\t\n化驗值卡值\n\t\n曲線平穩\n2025-03-07 04:10\t建模用\t95.71\t144\t✓\t✓\t✓\t✓\t無法判斷\n2025-03-08 04:00\t建模用\t95.43\t144\t✓\t✓\t✓\t✓\t不適用\n2025-03-09 04:00\t建模用\t94.79\t144\t✓\t✓\t✓\t✓\t無法判斷\n2025-03-10 04:00\t建模用\t95.58\t144\t✓\t✓\t✓\t"
+    }
+   ],
+   "bytes": 82882,
+   "kb": 80.9,
+   "quality": 85,
+   "width": 1280,
+   "height": 1092,
+   "over_budget": false,
+   "marked_file": "16_w6_check.marked.webp",
+   "marked_kb": 81.5,
+   "marks": [
+    {
+     "id": "bw-dqi-btn",
+     "n": 1,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "17_w6_confirm.webp",
+   "core": true,
+   "step": "精靈 第⑥關 確認合格基準（下半：填確認依據與確認人、確認）",
+   "title": "自動判斷的說明、確認依據、確認人、確認後的結果",
+   "actions": [
+    {
+     "do": "「確認依據／紀錄編號」填「化驗紀錄 LAB-2025-練習」、「確認人」填 A01，按「已核對紀錄：確認合格基準」",
+     "sec": 3.8
+    }
+   ],
+   "region": {
+    "top": 2909,
+    "height": 633
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-auto-summary",
+     "text": "自動判斷不適用這種批：判得出的 71 批裡有 71 批被判曲線不平穩（超過 50%；這次每批約 144 筆製程資料），多半是判斷方法不適合這種批（例如每批只有幾十筆資料），不是這些批真的都不正常，所以這次不提供一鍵排除。請看第④關的疊圖或第②關的走勢自己決定；要排除的批，在上面的化驗值走勢圖框選排除。\n另有 16 批有缺值或太短，自動判斷不了是否平穩，不列入：2025-03-07 04:10、2025-03-09 04:00、2025-03-13 04:10、2025-03-17 04:00、2025-03-22 04:00、2025-03-25 04:00、2025-04-09 04:00、2025-04-19 04:00、2025-04-22 04:00、2025-05-09 04:00、2025-05-21 04:00、2025-05-29 04:00、2025-06-04 04:10、2025-06-05 04:00、2025-06-06 04:10、2025-06-11 04:00。"
+    },
+    {
+     "from": "bw-eligible-summary",
+     "text": "✓ 已確認合格基準：Gold 87 批 → 建模用 70 批、驗證用 17 批（建模用 2025-03-07 04:10 ～ 2025-05-26 04:00、驗證用 2025-05-27 04:10 ～ 2025-06-12 04:10；當地時間）。確認人 A01；確認依據：化驗紀錄 LAB-2025-練習。\n驗證期人工排除 0 批（框選 0 批、Gold 0 批）。\n驗證批來自：建模區間 1（建模資料裡有）。"
+    }
+   ],
+   "bytes": 73578,
+   "kb": 71.9,
+   "quality": 85,
+   "width": 1280,
+   "height": 633,
+   "over_budget": false,
+   "marked_file": "17_w6_confirm.marked.webp",
+   "marked_kb": 74.6,
+   "marks": [
+    {
+     "id": "bw-review-note",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-confirm-by",
+     "n": 2,
+     "pos": "right",
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "bw-confirm-quality",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "bw-eligible-summary",
+     "n": 4,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "18_w7_relation.webp",
+   "core": true,
+   "step": "精靈 第⑦關 參數與化驗值的關係表",
+   "title": "只用建模用的批；每個指標的等級相關、前後期同向",
+   "actions": [
+    {
+     "do": "按「下一步」到第⑦關，按「計算關係表與成績」",
+     "sec": 5.9
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1392
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-sel-prog",
+     "text": "✓ 完成（只用建模用的批）"
+    },
+    {
+     "from": "bw-sel-relation",
+     "text": "只用建模用的 70 批（第⑥關確認的合格基準裡、分割點以前的批）；驗證用的批不看。\n前後期同向 25 個指標（完全無關時最多約 18 個、平均約 3.2 個；只當參考）\n最強的同向強度 0.73；完全無關時 19 次裡最高的是 0.42。\n結論\n有 15 個指標前後期同向，而且同向強度高過完全無關時的最高值（0.42）：L1-TI-1205.PV 的平均（E-201 出口溫度）、L1-AI-1605.PV 的平均（冷卻水導電度）、L1-FIC-1103.PV 的平均（D-301 回流流量）、L1-LIC-1402.PV 的平均（D-301 塔底液位）、L1-SI-1502.PV 的平均（P-101 進料泵轉速）、L1-TI-1206.PV 的平均（E-202 出口溫度）、L1-AI-1602.PV 的平均（排氣 CO 濃度）、L1-PI-1309.PV 的平均（排氣管壓力）、L1-FI-1107.PV 的平均（排氣流量）、L1-PI-1305.PV 的平均（D-301 塔底壓力）、L1-TI-1209.PV 的平均（冷卻水回水溫度）、L1-FIC-1108.PV 的平均（產品出料流量）、L1-TIC-1201.PV 的平均（R-101 反應溫度）、L1-FIC-1101.PV 的平均（R-101 進料流量）、L1-FV-1101.OP 的平均（R-101 進料閥開度）。這幾個可能和化驗值有關，要和下面依時間的成績一起看。這段期間裡如果停過機或換過操作條件，請先在第②關分開框，再算一次（沒有分段時，無關的參數也比較容易被判前後期同向）。\n其他標「是」的 10 個沒有高過完全無關時的最高值，不能只憑這張表就當成和化驗值有關。\n「前後期同向」三條都要符合（暫定）：依時間前一半、後一半各算一次等級相關，正負號相同、兩次都至少 0.2；扣掉各段（第②關框的建模區間）的平均後全期再算一次，仍同號而且至少 0.2。以指標計：同一個參數的平均、標準差各算一個。「同向強度」＝這三個等級相關裡最小的絕對值（三個不同號時算 0）。「完全無關時」：把化驗值整串依時間錯開 19 次（保留化驗值前"
+    }
+   ],
+   "bytes": 141540,
+   "kb": 138.2,
+   "quality": 75,
+   "width": 1280,
+   "height": 1392,
+   "over_budget": false,
+   "marked_file": "18_w7_relation.marked.webp",
+   "marked_kb": 139.5,
+   "marks": [
+    {
+     "id": "bw-sel-run",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "bw-sel-prog",
+     "n": 2,
+     "pos": "right",
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "19_w7_pair.webp",
+   "core": true,
+   "step": "精靈 第⑦關 一對一看（兩張圖）",
+   "title": "選一個參數與統計量，對著化驗值看時間圖與散佈圖",
+   "actions": [],
+   "region": {
+    "top": 2548,
+    "height": 1377
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-pair-out",
+     "text": "只畫建模用的 70 批；驗證用的批不畫（留給第⑧關考試）。\n關係表裡這一列：全期等級相關 0.795、前半期 0.735、後半期 0.851、前後期同向：是、同向強度 0.735，完全無關時最高 0.419。前後期同向，同向強度 0.735 高過完全無關時的最高值 0.419：可能有關，還不是確定，要和下面依時間的成績一起看。這段期間裡如果停過機或換過操作條件，請先在第②關分開框，再算一次（沒有分段時，無關的參數也比較容易被判前後期同向）。\n提醒：看圖挑出來的指標，這一關的成績會偏好看，準不準以第⑧關為準。離群的批請先查紀錄，查得到原因才回第⑥關排除；只因為不合趨勢就排除，連無關的參數也會被排成有關。\n90\n95\nMar 92025\nMar 23\nApr 6\nApr 20\nMay 4\nMay 18\n94.5\n95\n95.5\n前半期（較早的 35 批）\n後半期（較晚的 35 批）\n取樣時間（當地時間）\n指標（℃）\n化驗值（%）\nL1-TI-1205.PV 的平均（℃）\n88\n90\n92\n94\n96\n94.4\n94.6\n94.8\n95\n95.2\n95.4\n95.6\n95.8\n前半期（較早的 35 批）\n後半期（較晚的 35 批）\nL1-TI-1205.PV 的平均（℃）\n化驗值（%）\n怎麼看這兩張圖\n看這個參數每一批的數字"
+    }
+   ],
+   "bytes": 91752,
+   "kb": 89.6,
+   "quality": 85,
+   "width": 1280,
+   "height": 1377,
+   "over_budget": false,
+   "marked_file": "19_w7_pair.marked.webp",
+   "marked_kb": 92.4,
+   "marks": [
+    {
+     "selector": ".pg-toolbar:has(#bw-pair-param)",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "只畫建模用的",
+     "within": "bw-pair-out",
+     "n": 2,
+     "found": true
+    },
+    {
+     "text": "關係表裡這一列",
+     "within": "bw-pair-out",
+     "n": 3,
+     "found": true
+    },
+    {
+     "text": "提醒：看圖挑出來的指標",
+     "within": "bw-pair-out",
+     "n": 4,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "20_w7_pair_table.webp",
+   "core": false,
+   "step": "精靈 第⑦關 一對一看（每一批的數字表）",
+   "title": "只列建模用的批；每頁 20 列、可排序",
+   "actions": [
+    {
+     "do": "「一對一看」下面打開「看這個參數每一批的數字」",
+     "sec": 1.5
+    }
+   ],
+   "region": {
+    "top": 3742,
+    "height": 949
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "#bw-pair-out details[open]",
+     "text": "看這個參數每一批的數字\n只列建模用的 70 批（驗證用的批不列）；和上面兩張圖同一份資料。點欄名可以排序。\n取樣時間（當地時間）\n\t\n化驗值（%）\n\t\n前半期或後半期\n\t\n第幾段\n\t\nL1-TI-1205.PV 的平均\n\t\nL1-TI-1205.PV 的標準差\n2025-03-07 04:10\t95.71\t前半期\t建模區間 1\t93.6514\t1.11129\n2025-03-08 04:00\t95.43\t前半期\t建模區間 1\t93.4871\t1.04479\n2025-03-09 04:00\t94.79\t前半期\t建模區間 1\t90.9758\t0.9808\n2025-03-10 04:00\t95.58\t前半期\t建模區間 1\t94.5441\t1.68218\n2025-03-11 04:10\t95.13\t前半期\t建模區間 1\t91.3652\t1.72662\n2025-03-12 04:00\t94."
+    }
+   ],
+   "bytes": 78836,
+   "kb": 77,
+   "quality": 85,
+   "width": 1280,
+   "height": 949,
+   "over_budget": false,
+   "marked_file": "20_w7_pair_table.marked.webp",
+   "marked_kb": 77.9,
+   "marks": [
+    {
+     "text": "看這個參數每一批的數字",
+     "tag": "summary",
+     "n": 1,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "21_w7_scores.webp",
+   "core": true,
+   "step": "精靈 第⑦關 成績（依時間考）與推薦",
+   "title": "三組＋專家那一組並列；推薦句",
+   "actions": [
+    {
+     "do": "收起數字表；「專家調整」的「從哪一組出發」選「逐步迴歸」、按「帶入這一組的指標」，再多勾「L1-PIC-1301.PV 的平均」，按「重新評分」",
+     "sec": 7,
+     "note": "勾選清單是虛擬捲動的長清單，用程式設值（等同捲到那一列點勾）"
+    }
+   ],
+   "region": {
+    "top": 3827,
+    "height": 920
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-sel-scores",
+     "text": "兩個最簡單的猜法（每一組都一樣，用同一組 5 塊算）：前一批化驗值 RMSE 0.4031、R² -0.87；全期平均 RMSE 0.2979、R² -0.02。建模用 70 批，最早那一批沒有上一批，都不算它（共評 69 批）。\n哪一組\t指標數（參數數）\t依時間 5 塊 RMSE\t依時間 5 塊 R²\t比前一批化驗值\t比全期平均\t交錯切 R²\t依月份分組 R²\t穩定度\t推薦的三條\n全部\t120 個指標（60 個參數）\t0.09533\t0.90\t小 76%\t小 67%\t0.90\t0.81\t5 塊裡 5 塊贏過兩個基準中較好的那個\t成績 ✓、穩定 ✓、不必降維 ✗\nPCA 代表參數（不看化驗值）\t14 個指標（14 個參數）\t0.1357\t0.79\t小 66%\t小 54%\t0.75\t0.79\t前後半挑到的參數 11% 相同\t成績 ✓、穩定 ✗、不必降維 ✓\n逐步迴歸（推薦）\t7 個指標（7 個參數）\t0.1263\t0.82\t小 68%\t小 57%\t0.85\t-0.01\t前後半挑到的參數 0% 相同\t成績 ✓、穩定 ✗、不必降維 ✓\n專家（你調的）\t8 個指標（8 個參數）\t0.08783\t0.91\t小 78%\t小 70%\t0.92\t0.92\t5 塊裡 5 塊贏過兩個基準中較好的那個\t成績 ✓、穩定 ✓、不必降維 ✓（不列入推薦）\nRMSE＝平均猜錯多少（化驗值的單位，越小越好）；R²＝比「猜被評估那些批的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）。前一批化驗值＝每一批猜上一批的實測值；全期平均＝猜其他塊的平均。「比前一批化驗值」「比全期平均」＝這一組的 RMSE 比它小（或大）幾 %。交錯切＝第 1、6、11…批放同一折再考一次（相鄰幾批同時出現在建模與考題裡，類似隨機切）；依月份分組＝同一個月的批放同一組輪流當考題。這兩欄都只當對照，上線後要預測的是沒看過的期間，請看依時間的成績。\n推薦\n推薦：逐步迴歸。這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。\n你調的那一組是從「逐步迴歸」挑的指標出發的：逐步迴歸挑指標時看過全部建模用批的化驗值，固定這一組考出來的成績會偏樂觀（「逐步迴歸」那一列才是每一輪只看其他塊重挑、再考的），所以不列入推薦；仍可以在「採用哪一組建模」選它。\n推薦規則（暫定）：三條都要符合——(a) 成績：依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上；(b) 穩定：PCA 代表參數、逐步迴歸前後半挑到的參數至少一半相同，全部、專家 5 塊裡至少 4 塊贏過；(c) 不必降維：建模用的批至少是指標數的 2 倍（下鑽指得出參數）。符合的組裡取誤差最小的，同分取參數少的。都不符合時，在 (c) 成立的組裡推薦依時"
+    }
+   ],
+   "bytes": 116318,
+   "kb": 113.6,
+   "quality": 85,
+   "width": 1280,
+   "height": 920,
+   "over_budget": false,
+   "marked_file": "21_w7_scores.marked.webp",
+   "marked_kb": 115.3,
+   "marks": [
+    {
+     "text": "推薦：逐步迴歸",
+     "within": "bw-sel-scores",
+     "n": 1,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "22_w7_build.webp",
+   "core": true,
+   "step": "精靈 第⑦關 專家勾選、採用哪一組、建立模型",
+   "title": "專家清單（目前勾了幾個）、採用哪一組、建立模型",
+   "actions": [
+    {
+     "do": "「採用哪一組建模」維持預設（推薦的「逐步迴歸」），按「建立模型」",
+     "sec": 2.9
+    }
+   ],
+   "region": {
+    "top": 5436,
+    "height": 1412
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-sel-count",
+     "text": "目前勾了 8 個指標（8 個參數）"
+    },
+    {
+     "from": "bw-sel-group",
+     "text": "（選中：逐步迴歸（7 個指標）　← 推薦）\n全部（120 個指標）\nPCA 代表參數（不看化驗值）（14 個指標）\n逐步迴歸（7 個指標）　← 推薦\n專家（你調的）（8 個指標）"
+    },
+    {
+     "from": "bw-fit-out",
+     "text": "✓ 模型建立完成：7 個指標、建模用 70 批（分割點以前、確認過的合格基準）。模型種類：能抓曲線關係的模型（指標 30 個以內、批數 1000 以內時用）。\n✓ 可信範圍：用建模用的批依時間分 5 塊算（時間前後相依時，這個範圍沒有理論保證）；驗證用的批實際有幾成落在範圍內，第⑧關會寫。\n「指標之間的關係」與「指標整體離中心多遠」的界限都用建模用的批輪流留出來考（依時間切成 20 段連續的批，每次用其他段建、考留出的那一段），取留出測試中最大的那一批的值；不用建模用的批自己考自己，新的正常批比較不會被標出。\n建模已完成。請按「下一步」到第⑧關，用驗證用的批（分割點以後，建模時完全沒用到）考一次這個模型。上面的成績是只用建模用的批、依時間 5 塊算的。\n工程細節"
+    }
+   ],
+   "bytes": 110400,
+   "kb": 107.8,
+   "quality": 85,
+   "width": 1280,
+   "height": 1412,
+   "over_budget": false,
+   "marked_file": "22_w7_build.marked.webp",
+   "marked_kb": 112.1,
+   "marks": [
+    {
+     "id": "bw-sel-from",
+     "n": 1,
+     "pos": "tl",
+     "found": true
+    },
+    {
+     "id": "bw-sel-from-btn",
+     "n": 2,
+     "pos": "right",
+     "found": true
+    },
+    {
+     "id": "bw-sel-count",
+     "n": 3,
+     "found": true
+    },
+    {
+     "id": "bw-sel-rescore",
+     "n": 4,
+     "found": true
+    },
+    {
+     "id": "bw-sel-group",
+     "n": 5,
+     "found": true
+    },
+    {
+     "id": "bw-fit",
+     "n": 6,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "23_w8_validate.webp",
+   "core": true,
+   "step": "精靈 第⑧關 依時間驗證",
+   "title": "一行結論、預測值、和兩個最簡單的猜法比",
+   "actions": [
+    {
+     "do": "按「下一步」到第⑧關，按「驗證（用驗證用的批考一次）」",
+     "sec": 5.6
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 1141
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-val-out",
+     "text": "結論：有預測力（驗證 R² 0.94，≥ 0.5）\n請留意\n驗證用只有 17 批（少於 20 批，暫定）：批數少，結論只能當參考。\n預測值：兩個最簡單的猜法都贏 10% 以上（誤差至少小 10%，暫定），之後驗證其他資料與即時會顯示預測值。\n製程與品質的關係有沒有變：未觸發——可判斷 17／17 批。\n\t誤差 RMSE（%）\tR²\t批數\n模型\t0.07648\t0.94\t17\n前一批化驗值\t0.4148\t-0.73\t17\n全期平均（建模用的批的平均）\t0.3184\t-0.02\t17\n模型的誤差比「前一批化驗值」小 81%、比「全期平均」小 75%。\nR²＝比「猜驗證批自己的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）；三列用同一組驗證批、同一個分母。全期平均猜的是建模用的批的平均、不是驗證批自己的平均，所以它的 R² 通常是負的。10% 與 R² 0.5 都是暫定的判斷值。\n建模用的批上（第⑦關）：依時間 5 塊 R² 0.82、交錯切（類似隨機切）R² 0.85。\n可信範圍：驗證用的 17 批裡有 16 批的化驗值落在範圍內（94%；17 批時差 1 批就差 6 個百分點）。範圍是照「蓋住 90%」算的；時間前後相依時，這個範圍沒有理論保證。範圍平均寬約是建模用的批化驗值標準差的 0.9 倍。\n正常的驗證批被標出：驗證用的批都是確認過的合格基準，其中 0 批（0%）被標「製程指標超出建模範圍」。\n驗證期人工排除 0 批（框選 0 批、Gold 0 批），占驗證期 17 批的 0%。\n看過驗證成績後改設定：0 次（這份資料在這台伺服器上共驗證 1 次，設定都相同；之後改了設定再驗證，次數會寫在這裡，也會存進模型）。\n看完結論，按「下一步」到第⑨關看每一批並保存模型。\n工程細節"
+    }
+   ],
+   "bytes": 123978,
+   "kb": 121.1,
+   "quality": 85,
+   "width": 1280,
+   "height": 1141,
+   "over_budget": false,
+   "marked_file": "23_w8_validate.marked.webp",
+   "marked_kb": 122.4,
+   "marks": [
+    {
+     "id": "bw-val-run",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "結論：",
+     "within": "bw-val-out",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "24_w9_save.webp",
+   "core": true,
+   "step": "精靈 第⑨關 查看結果並保存模型",
+   "title": "模型名稱、保存人、三張摘要卡；頁尾按「保存模型」",
+   "actions": [
+    {
+     "do": "按「下一步」到第⑨關；「保存人（必填）」填 A01（模型名稱用預設）",
+     "sec": 3.8
+    }
+   ],
+   "region": {
+    "top": 493,
+    "height": 847
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-analysis-name",
+     "text": "（輸入格的值）L1／A／P-1／Y1／2025-03-07～2025-05-26"
+    },
+    {
+     "from": "bw-score-summary",
+     "text": "這個模型能不能預測化驗值\n有預測力（驗證 R² 0.94，≥ 0.5）\n兩個最簡單的猜法都贏 10% 以上（誤差至少小 10%，暫定），之後驗證其他資料與即時會顯示預測值。\n製程與品質的關係有沒有變\n未觸發\n可判斷 17／17 批。\n預測能不能信\n製程指標都在建模範圍內\n預測值超出建模時的範圍：2 批。（建模用 70 批時，正常批也約有 3% 會落在這個範圍外，暫定規則）\n工程細節"
+    }
+   ],
+   "bytes": 77094,
+   "kb": 75.3,
+   "quality": 85,
+   "width": 1280,
+   "height": 847,
+   "over_budget": false,
+   "marked_file": "24_w9_save.marked.webp",
+   "marked_kb": 77.6,
+   "marks": [
+    {
+     "id": "bw-analysis-name",
+     "n": 1,
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "bw-save-by",
+     "n": 2,
+     "pos": "right",
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "bw-next",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "25_ha_saved.webp",
+   "core": true,
+   "step": "歷史分析｜已保存的模型",
+   "title": "「已保存模型 v1」與下一步；報告裡的「這個模型的做法」",
+   "actions": [
+    {
+     "do": "按頁尾「保存模型」（自動跳到「歷史分析」）",
+     "sec": 4.2
+    }
+   ],
+   "region": {
+    "top": 304,
+    "height": 1450
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "batch-saved-message",
+     "text": "已保存模型 v1：L1／A／P-1／Y1／2025-03-07～2025-05-26。可在下方重新查看；還沒有接到現場監控。下一步：要拿這個模型測試別段時間或別條線的資料，按上面的「用已存模型驗證其他資料」，在 ① 確認選到的是這個模型。"
+    },
+    {
+     "from": "batch-history-report",
+     "text": "L1／A／P-1／Y1／2025-03-07～2025-05-26（模型 v1）\n計算方法第 2 版\n模型用途與限制\n這是品質模型與它的驗證結果，還沒有接到現場監控。成績只對建模與驗證那段時間的操作條件成立；每批的統計量看不到批內各參數之間的關係（那由連續監控負責）；「化驗值本身有沒有偏」這項檢查還沒有校準，可能常誤報。\n線別 L1　產品別 A　料號別 P-1　化驗項目 Y1\n資料：L1 第1份·機台 L1；建模用 70 批（2025-03-07～2025-05-26）、驗證用 17 批；保存人 A01；保存時間 2026-11-11 03:20（台灣時間）\n這個模型的做法\n批的範圍：化驗前固定 24 小時（延遲 0 小時）；例行間隔 24 小時，例行時刻前後 4 小時內算例行；每個參數至少 90% 有效、至少 90% 在穩態。\n統計量：平均、標準差；製程參數 60 個，每個參數配一種統計量＝一個指標。\n第⑦關採用「逐步迴歸」那一組，共 7 個指標：L1-FIC-1101.PV 的平均、L1-FI-1105.PV 的平均、L1-TIC-1201.PV 的平均、L1-LIC-1402.PV 的平均、L1-TV-1207.OP 的標準差、L1-PV-1304.OP 的標準差、L1-AI-1605.PV 的標準差。\n建模區間：1 段；排除區間 0 段；建模用 70 批、驗證用 17 批。\n結論：有預測力（驗證 R² 0.94，≥ 0.5）\n請留意\n驗證用只有 17 批（少於 20 批，暫定）：批數少，結論只能當參考。\n預測值：兩個最簡單的猜法都贏 10% 以上（誤差至少小 10%，暫定），之後驗證其他資料與即時會顯示預測值。\n製程與品質的關係有沒有變：未觸發——可判斷 17／17 批。\n\t誤差 RMSE（%）\tR²\t批數\n模型\t0.07648\t0.94\t17\n前一批化驗值\t0.4148\t-0.73\t17\n全期平均（建模用的批的平均）\t0.3184\t-0.02\t17\n模型的誤差比「前一批化驗值」小 81%、比「全期平均」小 75%。\nR²＝比「猜驗證批自己的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）；三列用同一組驗證批、同一個分母。全期平均猜的是建模用的批的平均、不是驗證批自己的平均，所以它的 R² 通常是負的。10% 與 R² 0.5 都是暫定的判斷值。\n建模用的批上（第⑦關）：依時間 5 塊 R² 0.82、交錯切（類似隨機切）R² 0.85。\n可信範圍：驗證用的 17 批裡有 16 批的化驗值落在範圍內（94%；17 批時差 1 批就差 6 個百分點）。範圍是照「蓋住 90%」算的；時間前後相依時，這個範圍沒有理論保證。範圍平均寬約是建模用的批化驗值標準差的 0.9 倍。\n正常的驗證批被標出：驗證用的批都是確認過的合格基準，其中 0 批（0%）被標「製程指標超出建模範圍」。\n驗證期人工排除 0 批（框選 0 批、Gold 0 批），占驗證期 17 批的 0%。\n看過驗證成績後改設定：0 次（這份資料在這台伺服器上共驗證 1 次，設定都相同；之後改了設定再驗證，次數會寫在這裡，也會存進模型）。\n工程細節\n查看配方（切批與每批特徵的做法）"
+    }
+   ],
+   "bytes": 124918,
+   "kb": 122,
+   "quality": 85,
+   "width": 1280,
+   "height": 1450,
+   "over_budget": false,
+   "marked_file": "25_ha_saved.marked.webp",
+   "marked_kb": 124.5,
+   "marks": [
+    {
+     "id": "batch-saved-message",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "nav-batchaudit",
+     "n": 2,
+     "note": "下一步按這裡",
+     "found": true
+    },
+    {
+     "text": "這個模型的做法",
+     "within": "batch-history-report",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "26_w9_saved.webp",
+   "core": false,
+   "step": "精靈 第⑨關 保存後再進來",
+   "title": "保存成功的綠字：存成第幾版、再按會怎樣",
+   "actions": [
+    {
+     "do": "（另拍）左側「歷史分析」→ 按「訓練批次品質模型」→ 按「逐步設定批次品質模型」，回到精靈",
+     "sec": 6.2
+    }
+   ],
+   "region": {
+    "top": 604,
+    "height": 462
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "bw-finish-message",
+     "text": "這次的結果已保存為模型 v1。再按一次不會多存；改了名稱或保存人再按，才會另存內容一樣的下一版。要建新模型請回第①關重新選資料。"
+    }
+   ],
+   "bytes": 50888,
+   "kb": 49.7,
+   "quality": 85,
+   "width": 1280,
+   "height": 462,
+   "over_budget": false,
+   "marked_file": "26_w9_saved.marked.webp",
+   "marked_kb": 50.4,
+   "marks": [
+    {
+     "id": "bw-finish-message",
+     "n": 1,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "27_dm2_prefill.webp",
+   "core": false,
+   "step": "資料管理｜第 2 份：帶入第 1 份的欄位設定",
+   "title": "表頭相同時自動帶入，要逐欄核對",
+   "actions": [
+    {
+     "do": "按 F5 重新整理（指南 3.4）；頁首「目前使用者」再填一次 A01；左側「資料管理」",
+     "sec": 14.6
+    },
+    {
+     "do": "選「從本機資料夾匯入」，貼第 2 份的資料夾，按「列出檔案並讀取欄位」",
+     "sec": 4.1
+    }
+   ],
+   "region": {
+    "top": 2087,
+    "height": 360
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-prefill-note",
+     "text": "已從「L1 第1份」帶入欄位設定，請逐欄核對。\n這份檔案的欄位名稱與順序，和這份已保存的資料版本完全相同，所以帶入了它的：時間、機台、產品、操作模式、生產段欄位的選擇，化驗值欄位與各化驗值欄的設定（項目名稱、單位、規格上下限、無效值代碼、描述），選了哪些製程參數，各參數的單位、儀表無效值代碼與點位描述，以及取值方式與時間標記。沒有帶入、請自己確認：資料版本名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、無模式欄位時的模式、量測下限與上限、取值方式的確認勾選。逐欄核對後，勾選保存按鈕上方的「我已逐欄核對帶入的欄位角色、參數、單位與無效值代碼」才能保存；再讀一次欄位時，只要帶入的參數還在，這段提醒與勾選框都會留著。"
+    }
+   ],
+   "bytes": 53132,
+   "kb": 51.9,
+   "quality": 85,
+   "width": 1280,
+   "height": 360,
+   "over_budget": false,
+   "marked_file": "27_dm2_prefill.marked.webp",
+   "marked_kb": 53,
+   "marks": [
+    {
+     "id": "dm-prefill-note",
+     "n": 1,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "28_dm2_saved.webp",
+   "core": false,
+   "step": "資料管理｜第 2 份（測試用）保存後",
+   "title": "帶入設定的核對勾選、保存訊息",
+   "actions": [
+    {
+     "do": "名稱 L1 第2份、預期取樣間隔 600、固定機台 L1、固定產品 A（這幾格不會帶入）；勾取值方式的確認與「我已逐欄核對帶入的…」；按「合併並保存成一個資料版本」",
+     "sec": 7.9
+    }
+   ],
+   "region": {
+    "top": 6005,
+    "height": 492
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "dm-prefill-note",
+     "text": "已從「L1 第1份」帶入欄位設定，請逐欄核對。\n這份檔案的欄位名稱與順序，和這份已保存的資料版本完全相同，所以帶入了它的：時間、機台、產品、操作模式、生產段欄位的選擇，化驗值欄位與各化驗值欄的設定（項目名稱、單位、規格上下限、無效值代碼、描述），選了哪些製程參數，各參數的單位、儀表無效值代碼與點位描述，以及取值方式與時間標記。沒有帶入、請自己確認：資料版本名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、無模式欄位時的模式、量測下限與上限、取值方式的確認勾選。逐欄核對後，勾選保存按鈕上方的「我已逐欄核對帶入的欄位角色、參數、單位與無效值代碼」才能保存；再讀一次欄位時，只要帶入的參數還在，這段提醒與勾選框都會留著。"
+    },
+    {
+     "from": "dm-save-message",
+     "text": "下一步（建品質模型）：按下面「② 查看已保存的資料」的「建品質模型（用化驗值）」。進去後先填線別、產品別、料號別並按「載入這份資料」，再按「下一步」——第②關就是整段資料的圖，可以在圖上框選要拿來訓練的期間、框掉停機與例外。\n資料版本已保存\n已記錄你的宣告；這份資料裡沒有符合的數值，沒有任何一筆被標為無效。\n展開看每個參數的代碼\n化驗值：Y1（%）155 筆、Y2（ppm）154 筆。化驗時間是那一列的時間，只精確到每列的間隔（600 秒）。\n取值方式：時間加權平均，時間標在區間起點（匯入者已確認）。\n下一步：用原模型檢查這份資料"
+    }
+   ],
+   "bytes": 44772,
+   "kb": 43.7,
+   "quality": 85,
+   "width": 1280,
+   "height": 492,
+   "over_budget": false,
+   "marked_file": "28_dm2_saved.marked.webp",
+   "marked_kb": 45.6,
+   "marks": [
+    {
+     "id": "dm-prefill-confirm",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "dm-folder-save",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "dm-save-message",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "29_va_model.webp",
+   "core": true,
+   "step": "驗證頁 ① 選模型",
+   "title": "預設選最新的模型；下面寫這個模型需要什麼、這個模型的做法",
+   "actions": [
+    {
+     "do": "左側「歷史分析」→ 按「用已存模型驗證其他資料」",
+     "sec": 4.4
+    }
+   ],
+   "region": {
+    "top": 203,
+    "height": 672
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "ba-model-info",
+     "text": "建模用 70 批（2025-03-07～2025-05-26）、驗證用 17 批；建模時的結論：有預測力（驗證 R² 0.94，≥ 0.5）。保存人 A01，2026-11-11 03:20（台灣時間）。\n這個模型需要：取樣間隔 600 秒；取值方式：時間加權平均，時間標在區間起點；化驗項目「Y1」（%）；例行時刻用 Asia/Taipei 算；製程參數 60 個（各參數的單位見 ③ 的對應表）。\n這個模型保存時的紀錄：看過驗證成績後改設定 0 次（驗證當下 0 次）、試過 1 組不同設定。這是以建模那份資料為單位記的（誰驗證的都算），用來提醒建模時的驗證成績可能偏好看，不是說這個模型改了幾次才得到。\n這個模型的做法\n批的範圍：化驗前固定 24 小時（延遲 0 小時）；例行間隔 24 小時，例行時刻前後 4 小時內算例行；每個參數至少 90% 有效、至少 90% 在穩態。\n統計量：平均、標準差；製程參數 60 個，每個參數配一種統計量＝一個指標。\n第⑦關採用「逐步迴歸」那一組，共 7 個指標：L1-FIC-1101.PV 的平均、L1-FI-1105.PV 的平均、L1-TIC-1201.PV 的平均、L1-LIC-1402.PV 的平均、L1-TV-1207.OP 的標準差、L1-PV-1304.OP 的標準差、L1-AI-1605.PV 的標準差。\n建模區間：1 段；排除區間 0 段；建模用 70 批、驗證用 17 批。\n工程細節"
+    }
+   ],
+   "bytes": 82890,
+   "kb": 80.9,
+   "quality": 85,
+   "width": 1280,
+   "height": 672,
+   "over_budget": false,
+   "marked_file": "29_va_model.marked.webp",
+   "marked_kb": 82.6,
+   "marks": [
+    {
+     "id": "ba-model",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "這個模型的做法",
+     "within": "ba-model-info",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "30_va_data.webp",
+   "core": true,
+   "step": "驗證頁 ② 選資料（＋③ 參數對應的開頭）",
+   "title": "選第 2 份資料、載入；③ 同名參數自動對上",
+   "actions": [
+    {
+     "do": "② 資料來源選「L1 第2份」（機台 L1、化驗項目 Y1、三格標籤自動帶模型的值），按「載入這份資料」",
+     "sec": 3.9
+    }
+   ],
+   "region": {
+    "top": 915,
+    "height": 1050
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "ba-source-note",
+     "text": "這份資料記錄的時區和模型的時區相同，都是 Asia/Taipei：④ 的圖與表、起訖格都用這個時區的時間。"
+    },
+    {
+     "from": "ba-load-msg",
+     "text": "已載入：L1 第2份·機台 L1·化驗項目 Y1：製程資料 18,720 列、有效化驗值 155 筆；資料時間 2025-06-13 00:00 ～ 2025-10-20 23:50，是這份資料記錄的時區 Asia/Taipei 的時間。"
+    }
+   ],
+   "bytes": 96608,
+   "kb": 94.3,
+   "quality": 85,
+   "width": 1280,
+   "height": 1050,
+   "over_budget": false,
+   "marked_file": "30_va_data.marked.webp",
+   "marked_kb": 96.1,
+   "marks": [
+    {
+     "id": "ba-dataset",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "ba-load",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "ba-load-msg",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "31_va_period.webp",
+   "core": true,
+   "step": "驗證頁 ④ 選時段",
+   "title": "綠底＝要驗證的時段；藍底、橘底＝模型建模與驗證用的批的期間",
+   "actions": [
+    {
+     "do": "④ 在圖上用滑鼠拖曳框出第 2 份的整段（視窗座標 685,270 → 1157,270）",
+     "sec": 1.5,
+     "note": "兩格自動填入 2025-06-13 09:44～2025-10-21 16:48"
+    },
+    {
+     "do": "起訖改成 2025-06-13 00:00、2025-10-21 00:00，按「加入要驗證的時段」",
+     "sec": 3
+    }
+   ],
+   "region": {
+    "top": 4507,
+    "height": 1395
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.8,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "ba-period-help",
+     "text": "框選要驗證的時段（可以多段），也可以加排除區間；不框＝整份資料。時間照模型的時區 Asia/Taipei。綠底＝要驗證的時段、紅底＝排除；同一台機台時，藍底＝模型建模用的批的期間、橘底＝模型驗證用的批的期間（照批的取樣時間推的，近似）。"
+    },
+    {
+     "from": "ba-interval-list",
+     "text": "要驗證的時段 1：2025-06-13 00:00 ～ 2025-10-21 00:00（例行 128 筆、可用 123 批）\n刪除"
+    },
+    {
+     "from": "ba-draft-summary",
+     "text": "這份資料有例行化驗 128 筆：時窗不在選的時段或碰到排除區間 1 批、停機中取樣 1 批、前面沒有例行或相隔太久 0 批，未使用；其餘 126 批的時窗在選的時段內——每個參數的資料夠不夠完整、建模時用過幾批、指標算不出來幾批，按「驗證這段資料」才算。加測 27 筆未使用。"
+    }
+   ],
+   "bytes": 109738,
+   "kb": 107.2,
+   "quality": 85,
+   "width": 1280,
+   "height": 1395,
+   "over_budget": false,
+   "marked_file": "31_va_period.marked.webp",
+   "marked_kb": 109.4,
+   "marks": [
+    {
+     "id": "ba-overview",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "ba-add-period",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "ba-interval-list",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "32_va_result.webp",
+   "core": true,
+   "step": "驗證頁 ⑤ 驗證這段資料",
+   "title": "最上面兩行並列：建模時的驗證、這次的資料",
+   "actions": [
+    {
+     "do": "⑤ 按「驗證這段資料」",
+     "sec": 3.2
+    }
+   ],
+   "region": {
+    "top": 5941,
+    "height": 982
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "ba-out",
+     "text": "建模時的驗證（後 2 成，17 批）：有預測力（驗證 R² 0.94，≥ 0.5）\n這次的資料（124 批）：有預測力（驗證 R² 0.91，≥ 0.5）\n例行化驗 128 筆：拿來驗證 125 批（其中批內含停機或開機穩定期 2 批、跨產品 — 批，照算、結果僅供參考）；建模時用過 0 批（不算進驗證）；指標算不出來 0 批；未使用：停機中取樣 1 批、製程資料不完整 1 批、不在選的時段或碰到排除區間 1 批、前面沒有例行或相隔太久 0 批；加測 27 筆未使用。\n這份資料只有一種產品、或沒有產品欄：分不出跨產品的批（上面寫「—」）。\n這段資料上的預測成績（和兩個最簡單的猜法比；不受建模時的結論影響）\n\t誤差 RMSE（%）\tR²\t批數\n模型\t0.1523\t0.91\t124\n前一批化驗值\t0.665\t-0.62\t124\n全期平均（建模用的批的平均）\t0.5233\t-0.00\t124\n模型的誤差比「前一批化驗值」小 77%、比「全期平均」小 70%。\nR²＝比「猜驗證批自己的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）；三列用同一組驗證批、同一個分母。全期平均猜的是建模用的批的平均、不是驗證批自己的平均，所以它的 R² 通常是負的。10% 與 R² 0.5 都是暫定的判斷值。\n每一段連續的時段（排除區間會把時段切開）的第一批（2025-06-14 04:10）在這段資料裡沒有前一批，只當下一批的「前一批化驗值」，不評。\n可信範圍：這段資料的 125 批裡有 107 批的化驗值落在範圍內（86%）。範圍是照「蓋住 90%」算的；時間前後相依時，這個範圍沒有理論保證。範圍平均寬約是建模用的批化驗值標準差的 1.0 倍。\n「製程與品質的關係有沒有變」做不做，照建模時的驗證結論（有預測力）決定，不看這段資料的成績。\n這個模型能不能預測化驗值\n建模時：有預測力（驗證 R² 0.94，≥ 0.5）\n建模時兩個最簡單的猜法都贏 10% 以上，這一頁顯示預測值。\n製程與品質的關係有沒有變\n需確認\n殘差（化驗值減預測值）相對建模時已偏移（可判斷 119／125 批；6 批的製程指標和建模資料差太多，殘差不可信）。第一次告警在 2025-07-14 04:00 那批（化驗值比預測值偏高）。\n預測能不能信\n6 批的製程指標超出建模範圍\n預測值超出建模時的範圍：5 批。（建模用 70"
+    }
+   ],
+   "bytes": 114956,
+   "kb": 112.3,
+   "quality": 85,
+   "width": 1280,
+   "height": 982,
+   "over_budget": false,
+   "marked_file": "32_va_result.marked.webp",
+   "marked_kb": 114.6,
+   "marks": [
+    {
+     "id": "ba-run",
+     "n": 1,
+     "found": true
+    },
+    {
+     "text": "建模時的驗證（後 2 成",
+     "within": "ba-out",
+     "n": 2,
+     "found": true
+    },
+    {
+     "text": "這次的資料（",
+     "within": "ba-out",
+     "n": 3,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "33_va_chart.webp",
+   "core": false,
+   "step": "驗證頁 ⑤ 下面的走勢圖",
+   "title": "每一批的化驗值與預測值；下拉選一批看細節",
+   "actions": [],
+   "region": {
+    "top": 6917,
+    "height": 465
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.81,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [],
+   "bytes": 37342,
+   "kb": 36.5,
+   "quality": 85,
+   "width": 1280,
+   "height": 465,
+   "over_budget": false,
+   "marked_file": "33_va_chart.marked.webp",
+   "marked_kb": 37.7,
+   "marks": [
+    {
+     "id": "ba-graph",
+     "n": 1,
+     "found": true
+    },
+    {
+     "id": "ba-inspect",
+     "n": 2,
+     "found": true
+    }
+   ]
+  },
+  {
+   "file": "34_va_saved.webp",
+   "core": true,
+   "step": "驗證頁 ⑥ 保存這次驗證",
+   "title": "保存後的訊息；到「歷史分析」可以重新打開",
+   "actions": [
+    {
+     "do": "⑥「保存人（必填）」填 A01（名稱不填），按「保存這次驗證」",
+     "sec": 3.2
+    }
+   ],
+   "region": {
+    "top": 8029,
+    "height": 300
+   },
+   "masked_on_page": 4,
+   "masked_in_shot": [],
+   "privacy_hits": [],
+   "idle_wait_sec": 0.82,
+   "loading_at_capture": {
+    "title": "ProcessGuard 製程健康監控",
+    "busyText": "",
+    "spinners": 0
+   },
+   "key_text": [
+    {
+     "from": "ba-save-msg",
+     "text": "已保存這次驗證：L1／A／P-1／Y1／2025-03-07～2025-05-26｜L1 第2份·L1｜2025-06-14～2025-10-20。可到「歷史分析」重新查看。"
+    }
+   ],
+   "bytes": 21888,
+   "kb": 21.4,
+   "quality": 85,
+   "width": 1280,
+   "height": 300,
+   "over_budget": false,
+   "marked_file": "34_va_saved.marked.webp",
+   "marked_kb": 23.1,
+   "marks": [
+    {
+     "id": "ba-save-by",
+     "n": 1,
+     "pad": 0,
+     "found": true
+    },
+    {
+     "id": "ba-save",
+     "n": 2,
+     "found": true
+    },
+    {
+     "id": "ba-save-msg",
+     "n": 3,
+     "found": true
+    }
+   ]
+  }
+ ],
+ "errors": [],
+ "total_sec": 269.5,
+ "ok": true
+}

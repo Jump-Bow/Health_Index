@@ -71,7 +71,7 @@
 | `next_batches.md` | P1 剩餘各批的範圍、驗收測試編號與行為驗證說明（Claude 每批交給實作者的同一份指示） |
 | `batch_protocol.md` | 每批標準流程（先寫測試→實作→全套測試→型別比對→變異驗證→獨立複審→日誌→commit） |
 | `designs/` | 各項定稿設計（含紅隊處理表）；P2 另附實驗腳本 `designs/p2/experiments/`；`designs/p1/uiflow_design_final.md` 文中提到的 `design_A.md`／`design_B.md` 是 `designs/p1/uiflow_design_A.md`／`uiflow_design_B.md` |
-| `tools/` | 型別檢查基線與比對腳本、變異測試範例；`tools/trial_sim/` 試用模擬資料產生程式（乾淨 `gen_data.py`、`gen_feed2.py`，髒 `gen_dirty.py`） |
+| `tools/` | 型別檢查基線與比對腳本、變異測試範例；`tools/trial_sim/` 試用模擬資料產生程式（乾淨 `gen_data.py`、`gen_feed2.py`，髒 `gen_dirty.py`）；`tools/quickstart_shots/` 圖文手順的原稿、組檔腳本、引文檢查、截圖工具與這次用的 33 張圖（2026-11-11；怎麼重拍、重組看它的 README） |
 | `checkpoints/` | 檢查點的走查清單（`A4_checkpoint1.md`：檢查點 1，2026-10-14 準備，**未審**） |
 
 設計文件與裁決紀錄裡出現的 `scratchpad\...` 路徑，是當初在對話暫存區的位置；對應關係：`scratchpad\p0\step*\design_final.md`→`designs/p0/`，`scratchpad\p1\stopgap|monitor|reentry|uiflow\...`→`designs/p1/`，`scratchpad\p2design\...`→`designs/p2/`（`design_final.md` 為第二版定稿；`draft_*` 為原稿），`scratchpad\p0\p0_context.md`→`decisions_log.md`。
@@ -127,7 +127,7 @@
 | 10 | AF7 | 審查頁（畫面叫「驗證」；含這段資料上的預測成績） | `specs/W3c.md`（第 2.1 版定稿，2026-11-05；2 位獨立審查三輪） | ✅（devlog 2026-11-05 AF7 節；全套 2232 passed；2 位獨立驗證、一輪修正與複驗） |
 | 11 | AF7b | 第一次檢查點＋交付——試點起點；推送前先問使用者 | — | ✅ 文件與檢查點（devlog 2026-11-06；檢查點 3 通過；2 位獨立審查各兩輪；交付前程式小修 `7fe01c3`、全套 2235 passed）；**已推 `jumpbow` 的 `fix/p0-2026-10` 與 `main`（都是 `de196fa`，2026-11-06）** |
 
-**2026-11-10 例外**（使用者：正式區驗證前，先由 Fable 5.2 檢視九關、Opus 5.5 更新九關並寫圖文手順；decisions_log 同日）：清單與做法在 `designs/analyst_flow/nine_step_update_v1.md`。**九關更新的程式 ✅**（只動顯示，`src/` 0 行；本機 commit、沒推，編號在下一個文件 commit 補上；devlog 2026-11-10；全套 2272 passed、2 xfailed、0 failed；4 個工作包、3 位獨立驗證、三輪修正與複驗）：第⑦關「一對一看」、第②關看得到短停機與放大再框、各關指路與用字、「這個模型的做法」、圖文手順的路徑 `/guides/quality_quickstart.html`。**圖文手順與試點指南的更新在做**（下一個 commit）。已知限制與沒驗證的事在 devlog 同一節。D3 與後面的批照舊暫停。
+**2026-11-10 例外**（使用者：正式區驗證前，先由 Fable 5.2 檢視九關、Opus 5.5 更新九關並寫圖文手順；decisions_log 同日）：清單與做法在 `designs/analyst_flow/nine_step_update_v1.md`。**九關更新的程式 ✅**（`b2e08d9`；只動顯示，`src/` 0 行；本機 commit、沒推；devlog 2026-11-10；全套 2272 passed、2 xfailed、0 failed；4 個工作包、3 位獨立驗證、三輪修正與複驗）：第⑦關「一對一看」、第②關看得到短停機與放大再框、各關指路與用字、「這個模型的做法」、圖文手順的路徑 `/guides/quality_quickstart.html`。**圖文手順與試點指南 ✅**（只動文件；本機 commit、沒推；devlog 2026-11-11）：`docs/guides/quality_quickstart.html`（單一檔、33 張模擬資料的圖內嵌、4.17 MB；程式的 `/guides/quality_quickstart.html` 與「操作手順」頁最上面連得到），試點指南與另外兩份指南照 `b2e08d9` 更新；兩位撰寫者各經 2 位獨立審閱（其中一位只看手順、在瀏覽器從頭照做一遍）、一輪修正與複查，再加一輪小修正與複查。原稿、組檔腳本與截圖工具在 `tools/quickstart_shots/`（**畫面再改，圖要照它的 README 重拍**）。已知限制與沒驗證的事在這兩天的 devlog。**要不要推送，還沒問到使用者的回覆**。D3 與後面的批照舊暫停。
 
 **2026-11-07 暫停**（使用者：先在正式區的資料上驗證精靈九關有沒有作用，沒有作用先討論怎麼修；decisions_log 同日）：W2 第 2.1 版改完就停，不開第 3 輪審查、D3 不實作、後面的批都不開，等使用者回報再決定。D3 三題已答；排程要在 AF9a 之前加 D3b（線上套規則，約 1～1.5 工作單位）。
 

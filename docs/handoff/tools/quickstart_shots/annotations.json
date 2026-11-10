@@ -1,0 +1,499 @@
+{
+  "_說明": "每張圖要標哪些元件（鍵＝圖名，不含編號，例如 dm_folder_list；也可用含編號的 01_dm_folder_list）。每一項：{id: 元件 id} 或 {text: 畫面上的字, tag?: 'button,label,...', within?: 外層元件 id, nth?: 第幾個} 或 {selector: CSS 選擇器}；n＝編號圈（可省略）；kind: 'circle' 只畫編號不畫紅框；note: 紅框右邊加一小段字；pad: 紅框外擴幾像素（預設 3；輸入格上面緊貼標籤字時用 0）；color: 顏色（預設 #e11d2e）。找不到的元件寫在 manifest 的 marks[].found=false 與 errors。 pos＝編號圈先試的位置（left｜tl｜above｜right｜below；輸入格上面有標籤字時用 right）。",
+  "dm_folder_list": [
+    {
+      "text": "從本機資料夾匯入",
+      "within": "dm-source-kind",
+      "tag": "label",
+      "n": 1
+    },
+    {
+      "id": "dm-folder-path",
+      "n": 2
+    },
+    {
+      "id": "dm-folder-scan",
+      "n": 3
+    },
+    {
+      "id": "dm-folder-files",
+      "n": 4
+    }
+  ],
+  "dm_meaning": [
+    {
+      "id": "dm-title",
+      "n": 1
+    },
+    {
+      "id": "dm-time",
+      "n": 2,
+      "pos": "right"
+    },
+    {
+      "id": "dm-timezone",
+      "n": 3
+    },
+    {
+      "id": "dm-cadence",
+      "n": 4
+    },
+    {
+      "id": "dm-machine-fixed",
+      "n": 5
+    },
+    {
+      "id": "dm-product-fixed",
+      "n": 6
+    },
+    {
+      "id": "dm-mode-col",
+      "n": 7
+    }
+  ],
+  "dm_lab": [
+    {
+      "id": "dm-value-kind-confirm",
+      "n": 1
+    },
+    {
+      "id": "dm-y-col",
+      "n": 2
+    },
+    {
+      "id": "dm-lab",
+      "n": 3
+    }
+  ],
+  "dm_units": [
+    {
+      "id": "dm-features",
+      "n": 1
+    },
+    {
+      "id": "dm-units",
+      "n": 2
+    }
+  ],
+  "dm_saved": [
+    {
+      "id": "dm-folder-save",
+      "n": 1
+    },
+    {
+      "text": "下一步（建品質模型）",
+      "within": "dm-save-message",
+      "n": 2
+    },
+    {
+      "id": "dm-build-quality",
+      "n": 3
+    }
+  ],
+  "w1_loaded": [
+    {
+      "id": "bw-product",
+      "n": 1,
+      "pad": 0
+    },
+    {
+      "id": "bw-part",
+      "n": 2,
+      "pos": "right",
+      "pad": 0
+    },
+    {
+      "id": "bw-load",
+      "n": 3
+    },
+    {
+      "id": "bw-msg1",
+      "n": 4
+    },
+    {
+      "id": "bw-next",
+      "n": 5
+    }
+  ],
+  "w2_overview": [
+    {
+      "id": "bw-trend-params",
+      "n": 1
+    },
+    {
+      "id": "bw-overview",
+      "n": 2
+    }
+  ],
+  "w2_drag": [
+    {
+      "id": "bw-overview",
+      "n": 1,
+      "note": "按住左鍵左右拖曳"
+    },
+    {
+      "id": "bw-box-start",
+      "n": 2
+    },
+    {
+      "id": "bw-box-end",
+      "n": 3,
+      "pos": "below"
+    }
+  ],
+  "w2_added": [
+    {
+      "id": "bw-add-model",
+      "n": 1
+    },
+    {
+      "id": "bw-interval-list",
+      "n": 2
+    },
+    {
+      "text": "照目前的設定與框選",
+      "within": "bw-draft-summary",
+      "n": 3
+    }
+  ],
+  "w2_stops": [
+    {
+      "text": "這張圖每條線最多畫",
+      "within": "bwp2",
+      "tag": "p",
+      "n": 1
+    },
+    {
+      "text": "這份資料標了停機",
+      "within": "bwp2",
+      "tag": "p",
+      "n": 2
+    },
+    {
+      "id": "__guide_stops",
+      "n": 3
+    }
+  ],
+  "w2_zoom": [
+    {
+      "selector": "#bw-overview .modebar-btn[data-title=\"Zoom\"]",
+      "n": 1,
+      "pos": "below",
+      "pad": 2
+    },
+    {
+      "selector": "#bw-overview .modebar-btn[data-title=\"Box Select\"]",
+      "n": 2,
+      "pos": "below",
+      "pad": 2
+    },
+    {
+      "selector": "#bw-overview .modebar-btn[data-title=\"Reset axes\"]",
+      "n": 3,
+      "pos": "below",
+      "pad": 2
+    }
+  ],
+  "w3_params": [
+    {
+      "id": "bw-params",
+      "n": 1
+    },
+    {
+      "id": "bw-next",
+      "n": 2
+    }
+  ],
+  "w4_cut": [
+    {
+      "id": "bw-cut",
+      "n": 1
+    },
+    {
+      "id": "bw-msg4",
+      "n": 2
+    },
+    {
+      "id": "bw-cut-table",
+      "n": 3
+    }
+  ],
+  "w5_convert": [
+    {
+      "id": "bw-stats",
+      "n": 1
+    },
+    {
+      "id": "bw-convert",
+      "n": 2
+    },
+    {
+      "id": "bw-chart-params",
+      "n": 3
+    },
+    {
+      "id": "bw-runcharts",
+      "n": 4
+    }
+  ],
+  "w6_gold": [
+    {
+      "id": "bw-split-note",
+      "n": 1
+    },
+    {
+      "id": "bw-gold-chart",
+      "n": 2
+    }
+  ],
+  "w6_check": [
+    {
+      "id": "bw-dqi-btn",
+      "n": 1
+    }
+  ],
+  "w6_confirm": [
+    {
+      "id": "bw-review-note",
+      "n": 1
+    },
+    {
+      "id": "bw-confirm-by",
+      "n": 2,
+      "pos": "right",
+      "pad": 0
+    },
+    {
+      "id": "bw-confirm-quality",
+      "n": 3
+    },
+    {
+      "id": "bw-eligible-summary",
+      "n": 4
+    }
+  ],
+  "w7_relation": [
+    {
+      "id": "bw-sel-run",
+      "n": 1
+    },
+    {
+      "id": "bw-sel-prog",
+      "n": 2,
+      "pos": "right"
+    }
+  ],
+  "w7_pair": [
+    {
+      "selector": ".pg-toolbar:has(#bw-pair-param)",
+      "n": 1
+    },
+    {
+      "text": "只畫建模用的",
+      "within": "bw-pair-out",
+      "n": 2
+    },
+    {
+      "text": "關係表裡這一列",
+      "within": "bw-pair-out",
+      "n": 3
+    },
+    {
+      "text": "提醒：看圖挑出來的指標",
+      "within": "bw-pair-out",
+      "n": 4
+    }
+  ],
+  "w7_pair_table": [
+    {
+      "text": "看這個參數每一批的數字",
+      "tag": "summary",
+      "n": 1
+    }
+  ],
+  "w7_scores": [
+    {
+      "text": "推薦：逐步迴歸",
+      "within": "bw-sel-scores",
+      "n": 1
+    }
+  ],
+  "w7_build": [
+    {
+      "id": "bw-sel-from",
+      "n": 1,
+      "pos": "tl"
+    },
+    {
+      "id": "bw-sel-from-btn",
+      "n": 2,
+      "pos": "right"
+    },
+    {
+      "id": "bw-sel-count",
+      "n": 3
+    },
+    {
+      "id": "bw-sel-rescore",
+      "n": 4
+    },
+    {
+      "id": "bw-sel-group",
+      "n": 5
+    },
+    {
+      "id": "bw-fit",
+      "n": 6
+    }
+  ],
+  "w8_validate": [
+    {
+      "id": "bw-val-run",
+      "n": 1
+    },
+    {
+      "text": "結論：",
+      "within": "bw-val-out",
+      "n": 2
+    }
+  ],
+  "w9_save": [
+    {
+      "id": "bw-analysis-name",
+      "n": 1,
+      "pad": 0
+    },
+    {
+      "id": "bw-save-by",
+      "n": 2,
+      "pos": "right",
+      "pad": 0
+    },
+    {
+      "id": "bw-next",
+      "n": 3
+    }
+  ],
+  "ha_saved": [
+    {
+      "id": "batch-saved-message",
+      "n": 1
+    },
+    {
+      "id": "nav-batchaudit",
+      "n": 2,
+      "note": "下一步按這裡"
+    },
+    {
+      "text": "這個模型的做法",
+      "within": "batch-history-report",
+      "n": 3
+    }
+  ],
+  "w9_saved": [
+    {
+      "id": "bw-finish-message",
+      "n": 1
+    }
+  ],
+  "dm2_prefill": [
+    {
+      "id": "dm-prefill-note",
+      "n": 1
+    }
+  ],
+  "dm2_saved": [
+    {
+      "id": "dm-prefill-confirm",
+      "n": 1
+    },
+    {
+      "id": "dm-folder-save",
+      "n": 2
+    },
+    {
+      "id": "dm-save-message",
+      "n": 3
+    }
+  ],
+  "va_model": [
+    {
+      "id": "ba-model",
+      "n": 1
+    },
+    {
+      "text": "這個模型的做法",
+      "within": "ba-model-info",
+      "n": 2
+    }
+  ],
+  "va_data": [
+    {
+      "id": "ba-dataset",
+      "n": 1
+    },
+    {
+      "id": "ba-load",
+      "n": 2
+    },
+    {
+      "id": "ba-load-msg",
+      "n": 3
+    }
+  ],
+  "va_period": [
+    {
+      "id": "ba-overview",
+      "n": 1
+    },
+    {
+      "id": "ba-add-period",
+      "n": 2
+    },
+    {
+      "id": "ba-interval-list",
+      "n": 3
+    }
+  ],
+  "va_result": [
+    {
+      "id": "ba-run",
+      "n": 1
+    },
+    {
+      "text": "建模時的驗證（後 2 成",
+      "within": "ba-out",
+      "n": 2
+    },
+    {
+      "text": "這次的資料（",
+      "within": "ba-out",
+      "n": 3
+    }
+  ],
+  "va_chart": [
+    {
+      "id": "ba-graph",
+      "n": 1
+    },
+    {
+      "id": "ba-inspect",
+      "n": 2
+    }
+  ],
+  "va_saved": [
+    {
+      "id": "ba-save-by",
+      "n": 1,
+      "pad": 0
+    },
+    {
+      "id": "ba-save",
+      "n": 2
+    },
+    {
+      "id": "ba-save-msg",
+      "n": 3
+    }
+  ]
+}

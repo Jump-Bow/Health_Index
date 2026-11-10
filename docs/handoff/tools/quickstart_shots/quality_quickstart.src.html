@@ -1,0 +1,795 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="ProcessGuard 品質建模圖文手順：匯入資料、精靈九關建模、用沒看過的資料測試。全部是模擬資料的實際畫面。">
+<title>ProcessGuard 品質建模圖文手順｜匯入、九關、測試資料</title>
+<!-- 原稿：docs/handoff/tools/quickstart_shots/quality_quickstart.src.html；圖用「雙大括號 img:名稱」佔位，由同一個資料夾的 build_quickstart.py 內嵌成 data URI。改字只改原稿再重組，不要直接改 docs/guides/quality_quickstart.html。 -->
+<style>
+:root{--ink:#182b40;--muted:#526579;--blue:#235497;--pale:#edf3fa;--line:#d5dfe9;--paper:#fff;--bg:#f4f6f8;--amber:#805512;--amber-bg:#fff6e3;--red:#a42b39;--green:#226644;--mark:#e11d2e}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif;font-size:16px;line-height:1.8}
+a{color:var(--blue);text-underline-offset:4px}a:hover{text-decoration-thickness:2px}a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #b47715;outline-offset:4px}
+button{font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:7px 13px;border:1px solid #adbdd0;border-radius:5px;background:white;color:var(--blue);font-weight:600;font-size:13px}
+.skip{position:fixed;top:-90px;left:20px;z-index:20;background:white;padding:12px}.skip:focus{top:8px}
+.layout{max-width:1480px;margin:auto;display:grid;grid-template-columns:240px minmax(0,1fr)}
+aside{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;background:#172d43;color:#e6edf6;padding:30px 23px}
+.brand{font-size:22px;font-weight:750;letter-spacing:.2px}.edition{font-size:12px;color:#afc4db;margin:6px 0 22px}.nav-label{font-size:12px;color:#b4c8df;margin:20px 0 6px;letter-spacing:.08em}
+nav a{display:block;color:#e6edf6;padding:6px 0;text-decoration:none;font-size:14px;border-bottom:1px solid #ffffff18}nav a:hover{color:white;text-decoration:underline}
+.side-note{font-size:12px;color:#b4c8df;margin-top:26px}aside code{background:#ffffff1a;color:#e6edf6}
+.main{min-width:0;padding:38px 44px 64px;max-width:1170px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}.eyebrow{font-size:12px;letter-spacing:.08em;color:var(--muted);font-weight:700}.tools{display:flex;gap:9px;flex-wrap:wrap}
+.hero{padding:32px;background:white;border-top:5px solid var(--blue);border-radius:5px;box-shadow:0 1px 4px #223d5a0b}
+h1{font-size:clamp(28px,3.2vw,40px);line-height:1.35;margin:6px 0 17px;letter-spacing:-.02em}h2{font-size:25px;line-height:1.45;margin:0 0 14px}h3{font-size:19px;line-height:1.5;margin:22px 0 10px}h4{font-size:16px;margin:16px 0 7px}
+p{margin:0 0 14px}.lead{font-size:18px;color:#354c65;max-width:780px}
+.section{margin-top:34px;padding:28px 30px;background:var(--paper);border:1px solid var(--line);border-radius:5px}
+.number{font-size:12px;color:var(--blue);font-weight:750;letter-spacing:.08em;margin-bottom:7px}
+.small{font-size:14px;color:var(--muted)}
+.note{border-left:3px solid var(--blue);background:var(--pale);padding:15px 18px;margin:18px 0}.note p:last-child{margin:0}.attention{border-color:#ae7a1d;background:var(--amber-bg);color:#664714}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border:1px solid #becde0;border-radius:3px;color:var(--blue);background:#f5f8fc;margin-right:5px}
+.tag.analyst{color:#725010;border-color:#dfc995;background:#fff9e9}
+.table-wrap{overflow:auto;margin:16px 0}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}th{background:#edf2f7;color:#344e68;font-weight:700}td,th{padding:10px 12px;vertical-align:top;border-bottom:1px solid var(--line)}caption{text-align:left;font-weight:700;margin-bottom:9px}
+.steps9 td:first-child{white-space:nowrap}
+.key{font-weight:650;color:#203f66;background:#edf3fa;padding:1px 5px;border-radius:3px}
+code{font-family:Consolas,monospace;font-size:.92em;overflow-wrap:anywhere;background:#f1f4f8;padding:1px 4px;border-radius:3px}
+pre{background:#14263a;color:#e7eef6;padding:14px 16px;border-radius:5px;overflow:auto;font-size:13px;line-height:1.6}pre code{background:none;color:inherit;padding:0}
+details{border-top:1px solid var(--line);margin-top:16px;padding-top:10px}summary{cursor:pointer;font-weight:650;color:#274c78;min-height:36px;line-height:1.6;padding:5px 0}details[open]>summary{margin-bottom:10px}
+ul{padding-left:23px}li{margin-bottom:6px}
+/* 流程地圖 */
+.map{display:grid;gap:14px;margin:12px 0}.map-row{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:10px;align-items:stretch}.map-row.two{grid-template-columns:1fr 1fr}
+.node{padding:13px 14px;border:1px solid #a9c0db;background:#f0f5fb;border-radius:4px;font-size:14px;line-height:1.55}.node b{display:block;font-size:15px}.node small{display:block;color:var(--muted);font-size:12.5px;margin-top:5px}.node.test{background:#f2f8f3;border-color:#a7cbb2}
+.arrow{align-self:center;color:var(--blue);font-weight:750}
+.gates{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:6px}.gates li{margin:0}.gates a{display:block;height:100%;padding:9px 7px;border:1px solid #c6d4e4;border-radius:4px;background:white;text-decoration:none;font-size:13px;line-height:1.45;color:var(--ink)}.gates a:hover{border-color:var(--blue)}.gates span{display:block;font-weight:750;color:var(--blue);font-size:16px}.gates em{display:block;font-style:normal;font-size:11.5px;color:#725010;margin-top:4px}
+.branch-label{font-size:13px;color:var(--muted);margin:2px 0 -4px}
+/* 打勾清單 */
+.checklist{columns:2;column-gap:28px}.checklist h3{margin:4px 0 6px;font-size:15px;break-after:avoid}.checklist .grp{break-inside:avoid;margin-bottom:12px}.checklist label{display:flex;gap:9px;align-items:flex-start;font-size:14px;line-height:1.55;padding:3px 0;cursor:pointer}.checklist input{width:18px;height:18px;margin-top:2px;flex-shrink:0}
+/* 一關一節 */
+.gate h2{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}.gn{color:var(--blue)}
+.wait{font-size:12.5px;font-weight:650;color:var(--muted);background:#eef2f6;border:1px solid var(--line);border-radius:12px;padding:1px 10px}
+.do{font-size:17px}.do strong{color:var(--ink)}
+ol.marks{list-style:none;padding:0;margin:10px 0 12px}ol.marks li{position:relative;padding-left:36px;margin-bottom:8px}
+.n{position:absolute;left:0;top:2px;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--mark);color:white;font-size:13px;font-weight:700;line-height:1}.n.o{background:#8796a8}
+.done{border-left:3px solid var(--green);background:#eef6f0;padding:10px 14px;font-size:15px}.done strong{color:var(--green)}
+.why{font-size:15px;color:#354c65}.why strong{color:var(--ink)}
+figure.shot{margin:16px 0 18px;padding:0}figure.shot button{display:block;padding:0;border:1px solid var(--line);border-radius:4px;background:white;cursor:zoom-in;width:100%;min-height:0}
+figure.shot img{display:block;width:100%;height:auto;border-radius:4px}
+figcaption{font-size:13px;color:var(--muted);margin-top:6px;line-height:1.6}figcaption b{color:#354c65}
+.sim{display:inline-block;font-size:11.5px;font-weight:700;color:#7a4d00;background:#fff3d6;border:1px solid #ecd39a;border-radius:3px;padding:0 6px;margin-right:4px}
+.nv{font-weight:700;color:var(--red)}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+/* 看原尺寸 */
+dialog.viewer{width:min(96vw,1320px);max-height:94vh;padding:0;border:0;border-radius:6px;background:#0f1d2b}dialog.viewer::backdrop{background:#0b1622cc}
+.viewer-bar{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 12px;background:#0f1d2b;color:#e6edf6;font-size:13px}
+.viewer-body{overflow:auto;max-height:calc(94vh - 52px)}.viewer-body img{display:block;max-width:none}
+footer{font-size:12px;color:var(--muted);padding:30px 4px 0}
+@media screen and (max-width:1100px){.layout{grid-template-columns:205px 1fr}.main{padding:26px 24px 45px}aside{padding:25px 18px}.gates{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media screen and (max-width:760px){.layout{display:block}aside{position:static;height:auto;padding:16px 16px}.edition{margin-bottom:8px}.side-note,.nav-label{display:none}nav{display:flex;gap:4px 14px;flex-wrap:wrap}nav a{padding:4px 0;font-size:13px;border:0}.brand{font-size:19px}.main{padding:20px 16px 40px}.hero,.section{padding:20px 16px}.section{margin-top:20px}.lead{font-size:17px}h2{font-size:22px}.map-row,.map-row.two{grid-template-columns:1fr}.arrow{justify-self:center;transform:rotate(90deg)}.gates{grid-template-columns:repeat(2,minmax(0,1fr))}.checklist{columns:1}.two-col{grid-template-columns:1fr}td,th{padding:8px;font-size:13px}.do{font-size:16px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{
+ @page{size:A4;margin:13mm}
+ body{background:white;font-size:10pt;line-height:1.55}.layout{display:block}.main{padding:0;max-width:none}
+ aside,.tools,.skip,dialog,.no-print{display:none!important}
+ .hero{padding:0 0 12px;border-top:0;box-shadow:none}.section{padding:12px 0 0;margin-top:14px;border:0;border-top:1px solid #b5c4d4;border-radius:0}
+ h1{font-size:22pt}h2{font-size:16pt;break-after:avoid}h3{font-size:12pt;break-after:avoid}.lead{font-size:11pt}
+ .gate{break-before:page}
+ /* 列印用桌面版的欄數（A4 內容寬約 695px，不套手機版）；流程地圖、打勾清單各自從新的一頁開始 */
+ #map,#checklist{break-before:page}.map{break-inside:avoid}.map-row{grid-template-columns:1fr auto 1fr auto 1fr}.map-row.two{grid-template-columns:1fr 1fr}.gates{grid-template-columns:repeat(3,minmax(0,1fr))}.checklist{columns:2}.two-col{grid-template-columns:1fr 1fr}
+ figure.shot{break-inside:avoid;page-break-inside:avoid}figure.shot button{border:1px solid #ccd}figure.shot img{width:auto;max-width:100%;max-height:205mm;margin:0 auto}
+ ol.marks li,.done,.note,tr,.node,.checklist .grp{break-inside:avoid}.do,ol.marks{break-after:avoid}
+ table{font-size:8.5pt}td,th{padding:5px}.table-wrap{overflow:visible}pre{white-space:pre-wrap;font-size:8pt;background:#f4f4f4;color:#111}
+ a{color:inherit;text-decoration:none}.gates a{border-color:#bbb}
+ body.print-checklist .main>*:not(#checklist){display:none!important}body.print-checklist #checklist{border:0;margin:0;padding:0;break-before:auto}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">跳到手順本文</a>
+<div class="layout">
+<aside>
+  <div class="brand">ProcessGuard</div>
+  <div class="edition">品質建模圖文手順<br>程式版本 <code>b2e08d9</code>・2026-11-11</div>
+  <nav aria-label="手順目錄">
+    <div class="nav-label">先看這裡</div>
+    <a href="#about">這份手順是什麼</a><a href="#map">一頁流程地圖</a><a href="#checklist">一頁打勾清單</a>
+    <div class="nav-label">照著做</div>
+    <a href="#practice">練習資料</a><a href="#import">匯入（資料管理）</a>
+    <a href="#g1">① 選資料與標籤</a><a href="#g2">② 整段資料總覽</a><a href="#g3">③ 選擇製程參數</a><a href="#g4">④ 切批結果</a><a href="#g5">⑤ 計算每批特徵</a><a href="#g6">⑥ 確認合格基準</a><a href="#g7">⑦ 挑特徵、建立模型</a><a href="#g8">⑧ 依時間驗證</a><a href="#g9">⑨ 查看結果並保存模型</a>
+    <a href="#own">換成自己的資料時</a><a href="#test">測試資料兩條路</a><a href="#read">怎麼讀結果</a>
+    <div class="nav-label">需要時再看</div>
+    <a href="#stuck">卡住時對照表</a><a href="#privacy">保密與這份手順怎麼確認過</a>
+  </nav>
+  <p class="side-note">本檔不連外，可離線開啟與列印。<br>圖全部是模擬資料的畫面。<br>點圖可以看原尺寸。<br>列印時會連收合的說明一起印。</p>
+</aside>
+<main class="main" id="main">
+  <div class="top"><span class="eyebrow">操作文件 · 品質建模 · 2026-11-11</span>
+    <div class="tools"><button id="expand" type="button" aria-expanded="false">展開全部說明</button><button id="print" type="button" title="列印時會自動展開全部說明，印完收回原樣">列印／另存 PDF（含展開說明）</button><button id="print-check" type="button">只列印打勾清單</button></div></div>
+
+  <header class="hero" id="about">
+    <span class="tag">品質建模主線</span>
+    <h1>用化驗值建品質模型，<br>再拿沒看過的資料測它。</h1>
+    <p class="lead">照著做一遍：<strong>匯入一份資料 → 精靈九關建模 → 用沒看過的資料測試</strong>。每一步先用一句粗體講做什麼，再照圖上的紅色編號寫按哪裡、填什麼、看到哪一句才算完成。為什麼、例外與工程細節收在可以展開的小框裡，只想照做的人一路往下即可。</p>
+    <div class="two-col">
+      <div>
+        <h4>給誰</h4>
+        <p class="small">廠內的製程工程師或資料分析師。會用 Windows 與 Excel 就夠了，不用懂 Python。畫面上的 Y 一律叫「化驗值」。</p>
+        <h4>要多久</h4>
+        <p class="small"><strong>最久的一步是匯入時的單位表</strong>：60 個參數每個都要填單位（點位描述選填），一格一格打要很久，可以試著從 Excel 貼一整欄（<a href="#import-d">匯入 D</a>）。人第一次照做要多久沒有量過（<span class="nv">NOT VERIFIED</span>）。</p>
+        <p class="small">畫面要等的時間：整條路（匯入兩份、九關、驗證頁）合計約 2 分半（截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間；每一關的秒數寫在標題旁）。其餘是你讀畫面、填欄位的時間。</p>
+      </div>
+      <div>
+        <h4>和試點指南的關係</h4>
+        <p class="small">這份手順只走最快的那一條路，用練習資料把每一步做過一次。為什麼這樣設計、例外、回報規則，一律看<strong>試點指南</strong>：程式資料夾裡的 <code>docs\guides\quality_modeling_pilot.md</code>（照試點指南安裝時在 <code>D:\HI_trial\app\docs\guides\</code>）。文中寫試點指南第 5.2 節，就是那份檔的章節。程式、安裝與啟動照試點指南第 1.1 節。</p>
+      </div>
+    </div>
+    <div class="note attention"><p><strong>圖全部是模擬資料。</strong>練習資料是 <code>gen_lab.py</code> 產生的（點位名稱只是看起來像 PI 點位），圖上的數字只是模擬資料會看到的樣子；換成自己的資料，筆數、批數、R² 都會不同。這份手順是在開發機上用自動操作的 Edge 瀏覽器截圖、照程式版本 <code>b2e08d9</code> 寫的；<strong>現場的電腦與真實資料都還沒驗證（<span class="nv">NOT VERIFIED</span>）</strong>。</p></div>
+  </header>
+
+  <section class="section" id="map">
+    <div class="number">01 / 一頁流程地圖</div><h2>匯入 → 九關 → 測試資料兩條路</h2>
+    <div class="map" role="group" aria-label="品質建模流程地圖">
+      <div class="map-row">
+        <div class="node"><b>準備資料</b><small>練習資料（<a href="#practice">下一節</a>）；自己的資料看試點指南第 2 章（PI 匯出、轉檔、停機參數）</small></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="node"><b>匯入（資料管理）</b><small>從本機資料夾匯入 → 填資料的意義、化驗值欄、製程參數 → 合併並保存成一個資料版本</small></div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="node"><b>建品質模型（用化驗值）</b><small>精靈九關：每一筆例行化驗配它之前 24 小時的製程資料當一批，建一個用製程參數猜化驗值的模型</small></div>
+      </div>
+      <p class="branch-label">九關（點一下跳到那一關；黃字＝對到資料分析師做法第幾步）</p>
+      <ol class="gates">
+        <li><a href="#g1"><span>①</span>選資料與標籤<em>第 2 步</em></a></li>
+        <li><a href="#g2"><span>②</span>整段資料總覽<em>第 1、2、3 步</em></a></li>
+        <li><a href="#g3"><span>③</span>選擇製程參數<em>先挑參數</em></a></li>
+        <li><a href="#g4"><span>④</span>切批結果<em>第 1 步</em></a></li>
+        <li><a href="#g5"><span>⑤</span>計算每批特徵<em>第 4 步</em></a></li>
+        <li><a href="#g6"><span>⑥</span>確認合格基準<em>第 3 步</em></a></li>
+        <li><a href="#g7"><span>⑦</span>挑特徵、建立模型<em>第 5、6 步</em></a></li>
+        <li><a href="#g8"><span>⑧</span>依時間驗證<em>第 7～9 步</em></a></li>
+        <li><a href="#g9"><span>⑨</span>查看結果並保存模型<em>第 9 步</em></a></li>
+      </ol>
+      <p class="branch-label">測試資料（模型沒看過的資料）有兩條路</p>
+      <div class="map-row two">
+        <div class="node test"><b>A．第⑧關（自動）</b><small>同一份資料，依取樣時間最後 2 成的批。系統在切批時就留下來，建模時完全不用；第⑧關考一次。</small></div>
+        <div class="node test"><b>B．驗證頁（另一份資料）</b><small>歷史分析 →「用已存模型驗證其他資料」：拿保存的模型驗證另一份資料（同一條線的下一段時間、或別條線），也可以框同一份資料建模期之後的期間。</small></div>
+      </div>
+    </div>
+    <details><summary>資料分析師做法的第 1～9 步和九關怎麼對（展開）</summary>
+      <p class="small">流程地圖黃字寫的第幾步，就是這張表的步號。</p>
+      <div class="table-wrap"><table class="steps9"><thead><tr><th scope="col">步</th><th scope="col">資料分析師的做法（白話）</th><th scope="col">在哪裡做</th></tr></thead><tbody>
+        <tr><td>第 1 步</td><td><strong>綁批</strong>：一筆化驗值（Y）配它之前一段製程資料（X temporal，這裡是 24 小時）當一批</td><td>第④關切批（批的範圍在第②關設定）</td></tr>
+        <tr><td>第 2 步</td><td><strong>輸入時間區間、產品別、料號別等資訊</strong>，看全部的資料（含線別）</td><td>第①關填標籤；第②關看整段資料、框時間區間</td></tr>
+        <tr><td>第 3 步</td><td><strong>選哪些批當合格基準（Gold）</strong>：看整段、框穩定期間、排除例外</td><td>第②關框建模區間與排除區間；第⑥關排除不合格或不正常的批，人確認</td></tr>
+        <tr><td>第 4 步</td><td><strong>選統計特徵</strong>（mean、max、min、median、std、range、count、cv），把一段製程資料（X temporal）變成每批一個數（X Indicator）</td><td>第⑤關：每個參數配一種統計量＝一個指標</td></tr>
+        <tr><td>第 5 步</td><td><strong>PCA 或逐步迴歸自動挑指標，專家再加自己的意見</strong></td><td>第⑦關：三組並列，另有「專家調整」與「一對一看」</td></tr>
+        <tr><td>第 6 步</td><td><strong>訓練模型</strong>：依時間前 8 成建</td><td>第⑦關按「建立模型」；前 8 成、後 2 成的分割點在第④關切批時就依取樣時間定好，第⑥關寫出來</td></tr>
+        <tr><td>第 7 步</td><td><strong>再輸入時間區間、產品別、料號別</strong>，看要測的資料</td><td>第⑧關自動用同一份資料的最後 2 成；別段時間、別條線用驗證頁的②、④</td></tr>
+        <tr><td>第 8 步</td><td><strong>選一段測試資料</strong></td><td>第⑧關＝最後 2 成；驗證頁④框時段</td></tr>
+        <tr><td>第 9 步</td><td><strong>看測試的結果</strong>：製程指標（X Indicator）和化驗值（Y）有沒有偏移</td><td>第⑧關的結論、第⑨關的三張卡、驗證頁⑤</td></tr>
+      </tbody></table></div>
+      <p class="small">模型標示線別、產品別、料號別：第①關填，第⑨關保存時寫進模型名稱與版本。精靈頁首也有一張照九關排的對照表：展開「第一次用？先看九關各做什麼」。</p>
+    </details>
+  </section>
+
+  <section class="section" id="checklist">
+    <div class="number">02 / 一頁打勾清單</div><h2>照順序打勾（可以單獨印這一頁）</h2>
+    <p class="small no-print">這只是閱讀用的勾選，不會操作系統；重開檔案後不保留。按上面的<span class="key">只列印打勾清單</span>可以只印這一頁。</p>
+    <div class="checklist">
+      <div class="grp"><h3>準備</h3>
+        <label><input type="checkbox"><span>程式已照試點指南第 1.1 節啟動，瀏覽器開好 <code>http://127.0.0.1:8051</code></span></label>
+        <label><input type="checkbox"><span>練習資料產生好：兩個 <code>converted</code> 資料夾各有一個 <code>wide_….csv</code></span></label>
+        <label><input type="checkbox"><span>頁首「目前使用者」填了代號（例如 <code>A01</code>）</span></label></div>
+      <div class="grp"><h3>匯入第 1 份</h3>
+        <label><input type="checkbox"><span>資料管理 → 從本機資料夾匯入 → 列出檔案；預期取樣間隔改成 <code>600</code></span></label>
+        <label><input type="checkbox"><span>名稱、時間欄位、時區 <code>Asia/Taipei</code>、固定機台 <code>L1</code>、固定產品、操作模式欄位 <code>模式</code></span></label>
+        <label><input type="checkbox"><span>取值方式勾確認；化驗值欄位與化驗值設定表（名稱、單位）</span></label>
+        <label><input type="checkbox"><span>製程參數 X（不選時間、模式、化驗值欄）；單位表填完</span></label>
+        <label><input type="checkbox"><span>按合併並保存 → 看到「資料版本已保存」</span></label></div>
+      <div class="grp"><h3>九關</h3>
+        <label><input type="checkbox"><span>① 填產品別、料號別 → 載入這份資料 → 看到「已載入：…」</span></label>
+        <label><input type="checkbox"><span>② 往下捲到圖；框建模區間（避開停機、換料、調設定值前）→ 加入建模區間；看「最後 2 成」那句</span></label>
+        <label><input type="checkbox"><span>③ 參數（預設全勾）</span></label>
+        <label><input type="checkbox"><span>④ 切批 → 看到「✓ 切出 N 個可用的批…」</span></label>
+        <label><input type="checkbox"><span>⑤ 勾統計量 → 轉換計算 → 看到「✓ 轉換完成…」</span></label>
+        <label><input type="checkbox"><span>⑥ 檢查資料 → 填確認依據與確認人 → 確認 → 看到「✓ 已確認合格基準…」</span></label>
+        <label><input type="checkbox"><span>⑦ 計算關係表與成績 →（可選）一對一看、專家調整 → 選一組 → 建立模型</span></label>
+        <label><input type="checkbox"><span>⑧ 驗證 → 記下「結論：…」那一行</span></label>
+        <label><input type="checkbox"><span>⑨ 保存人 → 保存模型 → 歷史分析寫「已保存模型 v…」</span></label></div>
+      <div class="grp"><h3>測試資料</h3>
+        <label><input type="checkbox"><span>A：第⑧關的結論已記下（同一份資料的最後 2 成）</span></label>
+        <label><input type="checkbox"><span>B：按 F5 → 匯入第 2 份（核對帶入的設定、勾兩個確認）</span></label>
+        <label><input type="checkbox"><span>B：歷史分析 → 用已存模型驗證其他資料 → ①模型 ②資料 ④時段 ⑤驗證 ⑥保存</span></label>
+        <label><input type="checkbox"><span>回報照試點指南第 10 章（遮蔽、經公司核准才帶出）</span></label></div>
+    </div>
+  </section>
+
+  <section class="section" id="practice">
+    <div class="number">03 / 練習資料</div><h2>先產生練習資料（約 10 秒＋轉檔每份約 6 秒）</h2>
+    <p class="do"><strong>做什麼：用專案附的模擬器產生兩份 L1 線的 PI 匯出檔，再用轉檔工具轉成可以匯入的寬表（一列一個時間、每個點位一欄的 CSV）。</strong></p>
+    <p class="why"><strong>為什麼：</strong>用同一份模擬資料、照下面的值填，你畫面上的數字才會和圖一樣，比較容易看出自己有沒有做對。用自己的資料時，匯出與轉檔看試點指南第 2 章。</p>
+    <ol class="marks">
+      <li><span class="n o">1</span>在 <code>D:\HI_trial</code> 開命令提示字元（檔案總管打開 <code>D:\HI_trial</code>，在網址列打 <code>cmd</code> 按 Enter）。<code>app</code> 是程式資料夾。</li>
+      <li><span class="n o">2</span>一行一行貼上執行：</li>
+    </ol>
+<pre><code>set PYTHONIOENCODING=utf-8
+D:\HI_trial\venv\Scripts\python.exe app\docs\handoff\tools\trial_sim\gen_lab.py D:\HI_trial\sim
+mkdir D:\HI_trial\pi\L1_2025-02 D:\HI_trial\pi\L1_2025-06
+copy D:\HI_trial\sim\L1_PI_export_1.xlsx D:\HI_trial\pi\L1_2025-02\
+copy D:\HI_trial\sim\L1_PI_export_2.xlsx D:\HI_trial\pi\L1_2025-06\
+D:\HI_trial\venv\Scripts\python.exe app\docs\handoff\field_trial\2026-10-18_real_data\tools\pims_to_wide.py D:\HI_trial\pi\L1_2025-02\L1_PI_export_1.xlsx --out D:\HI_trial\pi\L1_2025-02\converted --step 600 --agg mean --mode-tag L1-FIC-1101.PV --mode-below 10 --transition-hours 48
+D:\HI_trial\venv\Scripts\python.exe app\docs\handoff\field_trial\2026-10-18_real_data\tools\pims_to_wide.py D:\HI_trial\pi\L1_2025-06\L1_PI_export_2.xlsx --out D:\HI_trial\pi\L1_2025-06\converted --step 600 --agg mean --mode-tag L1-FIC-1101.PV --mode-below 10 --transition-hours 48</code></pre>
+    <div class="done"><strong>完成：</strong><code>D:\HI_trial\pi\L1_2025-02\converted</code> 與 <code>D:\HI_trial\pi\L1_2025-06\converted</code> 各有一個 <code>wide_….csv</code>；<code>D:\HI_trial\sim</code> 裡有 <code>units_L1.csv</code>（匯入時填單位與點位描述用）。轉檔視窗最後寫「照稀疏規則放的點位 2 個…」與「同一格有多筆的稀疏點位 1 個…」是正常的（模擬資料故意放的重測）。</div>
+    <details><summary>這幾行在做什麼、做不出來時</summary>
+      <ul>
+        <li><code>gen_lab.py</code> 用預設種子產生 2025 年的模擬資料（60 個製程參數、化驗值 Y1、Y2）；要 numpy、pandas，所以用 venv 的 python。輸出資料夾放在程式資料夾裡會被拒絕。</li>
+        <li>轉檔的停機參數就是試點指南第 2.4 節的例子：進料 <code>L1-FIC-1101.PV</code> 低於 10 算停機、開機後 48 小時算轉換。填了停機參數，寬表才有「模式」欄，圖上才看得到停機與轉換。</li>
+        <li>轉檔的兩行（第 6、7 行）和第 2 行一樣用 venv 的 python，電腦沒有 <code>py</code> 啟動器也能跑。試點指南第 2.3 節教的是把匯出檔拖到 <code>convert_drop.cmd</code> 上（它用 <code>py -3</code> 啟動），用的是同一支轉檔工具。</li>
+        <li><span class="nv">NOT VERIFIED</span>：交付到限制網路的 <code>app</code> 裡有沒有 <code>docs\handoff\tools\trial_sim\</code>（沒有就請開發端產好 <code>L1_PI_export_1.xlsx</code>、<code>L1_PI_export_2.xlsx</code> 與 <code>units_L1.csv</code> 三個檔帶進去，放在 <code>D:\HI_trial\sim</code>，從上面第 3 行接著做）；不同版本的 numpy、pandas 產生的檔是不是逐位元相同，沒有試過。</li>
+      </ul>
+      <div class="table-wrap"><table><caption>照這張表填，畫面的數字才會和圖一樣</caption><thead><tr><th scope="col">地方</th><th scope="col">填什麼</th></tr></thead><tbody>
+        <tr><td>頁首「目前使用者」</td><td><code>A01</code>（你的代號）</td></tr>
+        <tr><td>第 1 份</td><td>資料夾 <code>D:\HI_trial\pi\L1_2025-02\converted</code>；名稱 <code>L1 第1份</code>；時間欄位 <code>時間</code>；時區 <code>Asia/Taipei</code>；預期取樣間隔 <code>600</code>；固定機台 <code>L1</code>；固定產品 <code>A</code>；操作模式欄位 <code>模式</code></td></tr>
+        <tr><td>化驗值</td><td><code>L1-LAB-Y1</code> → 名稱 <code>Y1</code>、單位 <code>%</code>；<code>L1-LAB-Y2</code> → <code>Y2</code>、<code>ppm</code>；規格留空</td></tr>
+        <tr><td>製程參數 X</td><td>60 個製程點位；單位與點位描述照 <code>units_L1.csv</code></td></tr>
+        <tr><td>第①關</td><td>線別 <code>L1</code>（自動帶）、產品別 <code>A</code>、料號別 <code>P-1</code>、化驗項目 <code>Y1</code></td></tr>
+        <tr><td>第②關</td><td>建模區間 <code>2025-03-05 08:00</code> ～ <code>2025-06-13 00:00</code>（練習資料在 3/5 08:00 調過設定值，只框之後那一段）</td></tr>
+        <tr><td>第⑥關</td><td>確認依據 <code>化驗紀錄 LAB-2025-練習</code>、確認人 <code>A01</code></td></tr>
+        <tr><td>第⑨關</td><td>模型名稱用預設、保存人 <code>A01</code></td></tr>
+        <tr><td>第 2 份</td><td>先按 F5；資料夾 <code>D:\HI_trial\pi\L1_2025-06\converted</code>、名稱 <code>L1 第2份</code>、時區 <code>Asia/Taipei</code>、<code>600</code>、<code>L1</code>、<code>A</code></td></tr>
+        <tr><td>驗證頁</td><td>模型＝剛存的那一個；資料來源 <code>L1 第2份</code>；時段 <code>2025-06-13 00:00</code> ～ <code>2025-10-21 00:00</code>；保存人 <code>A01</code></td></tr>
+      </tbody></table></div>
+      <p class="small">會和圖不一樣的：保存日期與時間、資料版本選項裡的 8 碼代號（每次保存都是新的）。</p>
+    </details>
+  </section>
+
+  <section class="section" id="import">
+    <div class="number">04 / 匯入（資料管理）</div><h2>把第 1 份資料存成一個資料版本 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 10 秒</span></h2>
+    <p class="do"><strong>做什麼：把 <code>L1_2025-02\converted</code> 裡的寬表匯入，告訴系統每一欄是什麼，保存成一個資料版本。</strong></p>
+    <p class="why"><strong>為什麼：</strong>精靈只吃宣告好意義的資料版本；化驗值欄沒選，就不能建品質模型。匯入畫面和連續監控共用，細節看試點指南第 3 章。</p>
+
+    <h3>A．列出檔案</h3>
+    <ol class="marks">
+      <li><span class="n o">·</span>先在頁首「目前使用者」填你的代號（練習：<code>A01</code>）。為什麼：第⑥關的確認人、第⑨關與驗證頁的保存人會照它自動帶入；沒填也能做，只是那幾格要自己打。</li>
+      <li><span class="n">1</span>左側按「資料管理」，在「① 加入另一份資料」選「從本機資料夾匯入（CSV，多個檔併成一份）」。</li>
+      <li><span class="n">2</span>「資料夾（在上面那個資料夾底下）」貼 <code>D:\HI_trial\pi\L1_2025-02\converted</code>（從檔案總管的網址列複製）。</li>
+      <li><span class="n">3</span>按「列出檔案並讀取欄位」。</li>
+      <li><span class="n o">·</span>這時檔案清單上方會有一行橘字「檔內每 600 秒一筆，和填的「預期取樣間隔」60 秒不同：請先改「預期取樣間隔」…」，不是出錯：往下把「預期取樣間隔（秒）」改成 <code>600</code>（B 小節「確認資料的意義」那張圖的 4；畫面預設是 60），這行字就消失。下面的圖是改完後的樣子。</li>
+      <li><span class="n">4</span>檔案清單出現這個檔，下面寫「檔案清單已就緒」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm_folder_list.marked}} alt="資料管理：選從本機資料夾匯入、貼上資料夾、按列出檔案並讀取欄位後，檔案清單列出一個 wide CSV 檔，下面寫檔案清單已就緒" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>1 個檔、18,720 列。資料夾是照試點指南的示意路徑。「可以讀的資料夾」那一行依安裝方式寫法不同，不用照圖。</figcaption></figure>
+
+    <h3>B．確認資料的意義</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「資料版本名稱」填 <code>L1 第1份</code>（用代號）。</li>
+      <li><span class="n">2</span>「時間欄位」核對是 <code>時間</code>（欄名是 <code>時間</code> 時會自動選好）。</li>
+      <li><span class="n">3</span>「原始時間的時區」核對是 <code>Asia/Taipei</code>（預設）。</li>
+      <li><span class="n">4</span>「預期取樣間隔（秒）」<code>600</code>。</li>
+      <li><span class="n">5</span>「整份資料的固定機台」<code>L1</code>：<strong>同一條線的每一份都用同一個名字</strong>。</li>
+      <li><span class="n">6</span>「整份資料的固定產品」<code>A</code>。</li>
+      <li><span class="n">7</span>「操作模式欄位」選 <code>模式</code>。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm_meaning.marked}} alt="確認資料的意義：資料版本名稱、時間欄位、原始時間的時區、預期取樣間隔 600、整份資料的固定機台、固定產品、操作模式欄位" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>七格的位置。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>時區決定每天幾點算例行化驗；取樣間隔填錯，精靈會把每一批判成資料不完整；機台名稱是驗證頁認同一條線的依據（試點指南第 4.2 節）；模式欄讓系統認得停機。</p>
+
+    <h3>C．取值方式與化驗值</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「這份資料怎麼取值（看 PI 匯出設定）」用預設（時間加權平均、區間起點），勾「我已對照 PI 匯出設定，確認上面的取值方式與時間標記」。</li>
+      <li><span class="n">2</span>在「生產段與檢驗欄位（選填）」這一塊裡（預設已經展開：標題前是 ▼；是 ▶ 收起來時才點一下打開），「化驗值欄位（品質量測，可多選）」選 <code>L1-LAB-Y1</code>、<code>L1-LAB-Y2</code>。</li>
+      <li><span class="n">3</span>化驗值設定表：「化驗項目名稱」改成 <code>Y1</code>、<code>Y2</code>，「單位（必填）」填 <code>%</code>、<code>ppm</code>；規格上下限沒有就留空（雙擊儲存格打字，按 Enter）。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm_lab.marked}} alt="取值方式的確認勾選、化驗值欄位選兩欄、化驗值設定表填項目名稱與單位" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>Y1 有值的列 144／18,720。</figcaption></figure>
+
+    <h3 id="import-d">D．製程參數與單位表（整份手順最花時間的一步）</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「製程參數 X」選 60 個製程點位；<strong>不要選</strong> <code>時間</code>、<code>模式</code>、化驗值欄（用下拉內建的全選 <code>Select All</code> 時，把這幾欄點掉）。</li>
+      <li><span class="n">2</span>單位表的「資料單位（點選儲存格填寫）」每一列都要填，照 <code>units_L1.csv</code> 的<!--nq-->「單位」欄（用 Excel 開）。雙擊第一格打字、按 Enter 會跳到下一列，可以一路往下打；一頁 12 列、共 5 頁，換頁鈕在表格右下角。</li>
+      <li><span class="n o">·</span>「點位描述（選填）」練習時可以不填：數字不會變，只是參數名旁邊少了說明（圖上 <code>R-101 進料流量</code> 這類字）。建議至少填 <code>L1-FIC-1101.PV</code> 的 <code>R-101 進料流量</code>，第②關找進料流量看停機時比較好認。這一欄在右邊，往右捲時參數名那一欄會捲走，打之前先看清楚是哪一列。</li>
+    </ol>
+    <div class="note"><p><strong>想快一點：從 Excel 貼一整欄。</strong>用 Excel 開 <code>units_L1.csv</code>，複製<!--nq-->「單位」欄的 60 格（不含標題、不含最後兩列化驗值），點單位表「資料單位」的第一格，按 <code>Ctrl+V</code>，跨頁的 60 列一次填好；點位描述同樣貼<!--nq-->「描述」欄。單位裡有 ℃、μS/cm 這類不好打的字，用貼的比較不會錯。用 <code>Select All</code> 選參數時，單位表的順序和 <code>units_L1.csv</code> 一樣。<span class="nv">NOT VERIFIED</span>：開發端只用模擬的貼上試過（試點指南第 3.1 節），從 Excel 真的複製貼上還沒試過；貼不進去就照上面一格一格打，貼完逐頁核對。</p></div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm_units.marked}} alt="製程參數 X 選了 60 個，下面的單位表每一列填資料單位" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>單位表很寬，「點位描述（選填）」在右邊，要左右捲才看得到。</figcaption></figure>
+    <details><summary>單位填錯、點位描述有什麼用</summary>
+      <p>驗證頁會比對單位，單位不同不能驗證；同一條線的每一份都要用同一個寫法。點位描述有填，精靈與驗證頁的參數名旁會顯示，比較好找；拿模型去看別條線、要手選對應時特別有用（試點指南第 3.1、7.4 節）。</p>
+    </details>
+
+    <h3>E．保存</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>按「合併並保存成一個資料版本」。</li>
+      <li><span class="n">2</span>訊息最上面寫「下一步（建品質模型）：…」，照它做。</li>
+      <li><span class="n">3</span>往下到「② 查看已保存的資料」，「選擇資料版本」是剛存的這一份，按「建品質模型（用化驗值）」。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「資料版本已保存」，下面一行「化驗值：Y1（%）N 筆、Y2（ppm）N 筆…」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm_saved.marked}} alt="按合併並保存後，訊息最上面是下一步（建品質模型）的指路，下面是資料版本已保存與化驗值筆數，再往下是建品質模型（用化驗值）按鈕" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「化驗值：Y1（%）143 筆、Y2（ppm）141 筆…」。</figcaption></figure>
+    <details><summary>不要按的鈕、和 PI 對筆數</summary>
+      <ul>
+        <li>「下一步：用原模型檢查這份資料」與「建連續監控的第一個基準（只看製程參數）」是連續監控用的，這次<strong>不要按</strong>。</li>
+        <li>畫面的化驗筆數常比 PI 少：無效值代碼、轉換報告的「同一格多筆」「範圍外」在轉檔或匯入時就另外算了。怎麼加回去對 PI 看試點指南第 3.2 節。</li>
+        <li>「預期取樣間隔」填的和資料實際不同時，保存訊息最前面會多一行橘字「這份資料實際每 N 秒一列，但「預期取樣間隔」填的是 M 秒：…」：照它改好重新保存。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g1">
+    <div class="number">05 / 九關之①</div>
+    <h2><span class="gn">①</span>選資料與標籤 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 5 秒（載入）</span></h2>
+    <p><span class="tag analyst">分析師做法第 2 步</span>輸入產品別、料號別等資訊</p>
+    <p class="do"><strong>做什麼：替這個模型取名字（線別、產品別、料號別），把資料載入精靈。</strong></p>
+    <ol class="marks">
+      <li><span class="n o">·</span>從資料管理按過來時，「資料來源」已經選好；「機台」選 <code>L1</code>、「化驗項目」選 <code>Y1</code>（預設）。「線別」自動帶 <code>L1</code>。</li>
+      <li><span class="n">1</span>「產品別」填 <code>A</code>。</li>
+      <li><span class="n">2</span>「料號別」填 <code>P-1</code>。</li>
+      <li><span class="n">3</span>按「載入這份資料」。</li>
+      <li><span class="n">4</span>看下面那一句。</li>
+      <li><span class="n">5</span>按頁尾「下一步 →」。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「已載入：…請按「下一步」到第②關看整段資料、框選要用的期間。」</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w1_loaded.marked}} alt="精靈第①關：填產品別與料號別、按載入這份資料，下面出現已載入的句子，頁尾有下一步" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「製程資料 18,720 列…有效化驗值 143 筆（另有無效值代碼 1 筆）。建議的例行間隔 24 小時…」。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>線別、產品別、料號別與化驗項目合起來是模型的名字與版本號；畫面寫「這三個欄位只當標籤和模型名稱，系統不會用它們篩資料。」</p>
+    <div class="note"><p><strong>九關都一樣：</strong>按「下一步 →」後，畫面<strong>不會</strong>自動回到最上面，常停在上一關捲到的位置（例如進第⑦關時停在下面的「建立模型」附近）。先往上捲到這一關的標題（例如第⑦關的「挑特徵、建立模型」），再照編號做。</p></div>
+    <details><summary>第一次用、化驗項目多、載入時的橘框</summary>
+      <ul>
+        <li>精靈最上面「第一次用？先看九關各做什麼」展開是九關的一覽表（每一關做什麼、對到資料分析師做法第幾步）。</li>
+        <li>一個模型只預測一個化驗項目；Y1、Y2 各走一次精靈。</li>
+        <li>載入時如果出現橘框「取樣間隔和資料對不上」：資料版本記的取樣間隔和資料實際不同，照框裡的字到資料管理用原檔重新保存（見<a href="#stuck">卡住時對照表</a>）。</li>
+        <li>頁首的「簡易批次訓練（只有示範資料）」這次不用。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g2">
+    <div class="number">06 / 九關之②</div>
+    <h2><span class="gn">②</span>整段資料總覽 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 4～5 秒（每次加區間）</span></h2>
+    <p><span class="tag analyst">分析師做法第 1、2、3 步</span>綁批、看整段資料、先框掉不要的期間</p>
+    <p class="do"><strong>做什麼：看整段資料的圖，框出要拿來訓練的穩定期間（建模區間），框掉停機與例外。</strong></p>
+    <ol class="marks">
+      <li><span class="n o">·</span>一進第②關，圖在畫面下面：<strong>先往下捲（滑鼠滾輪轉幾下），到整張圖都在畫面裡</strong>。</li>
+      <li><span class="n">1</span>「上圖要看的製程參數」預設是第一個參數。要看停機，選進料流量這類一停就掉下去的參數。</li>
+      <li><span class="n">2</span>總覽圖：上面是參數的走勢，中間是化驗值，最下面「運轉狀態」（綠＝運轉、橘＝轉換、灰＝停機）。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w2_overview.marked}} alt="第②關一進來：上圖要看的製程參數下拉、整段資料總覽圖（進料流量走勢、化驗值、運轉狀態），圖下是起訖兩格、加入建模區間與排除區間、說明與批數" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>2025-02～06 的整段；3 月底有一段停機（灰底）。還沒框時寫「還沒有框任何區間：整份資料都算建模區間、沒有排除。」</figcaption></figure>
+
+    <h3>框一段建模區間</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>在圖上按住左鍵，<strong>左右</strong>拖曳框出要用的那一段。</li>
+      <li><span class="n">2</span>「起」那一格自動填入（當地時間，可以手改）。練習資料改成 <code>2025-03-05 08:00</code>。</li>
+      <li><span class="n">3</span>「迄」那一格（不含這一刻）。練習資料改成 <code>2025-06-13 00:00</code>。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w2_drag.marked}} alt="在總覽圖上左右拖曳出一個框，起訖兩格自動填入時間" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>拖曳出來的時間會有幾小時的誤差（圖上一個像素約幾小時），打成整點最準。</figcaption></figure>
+    <ol class="marks">
+      <li><span class="n">1</span>按「加入建模區間」（要去掉的例外按「加入排除區間」）。</li>
+      <li><span class="n">2</span>清單多一列「建模區間 1：…（例行 N 筆、可用 N 批）」，可以「刪除」。</li>
+      <li><span class="n">3</span>看「照目前的設定與框選：可用約 N 批；依取樣時間最後 2 成…會留著驗證、不拿來建模，所以這一段也要是正常生產。」</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>清單有「建模區間 1」，下面有「照目前的設定與框選：可用約 N 批…」；按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w2_added.marked}} alt="加入建模區間後圖上框的那段變綠底，清單列出建模區間 1，下面是可用約幾批與最後 2 成留著驗證的句子" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「可用約 87 批；依取樣時間最後 2 成（約 17 批，2025-05-27 04:10 以後取樣的）會留著驗證…」。綠底＝建模區間。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>建模只該用穩定生產、條件一致的期間；試車、換料、維修後那幾天放進來，模型學到的是例外。最後 2 成只拿來考，所以也要是正常生產。</p>
+
+    <h3>看停機段清單</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>圖下這一句寫圖的解析度：每條線最多畫 2,500 個時間格，每格只畫最高與最低兩點；計算一律用全部資料。</li>
+      <li><span class="n">2</span>「這份資料標了停機 N 段（最短…、最長…）…」。</li>
+      <li><span class="n">3</span>展開「看每一段停機的起訖（…）」：每一段停機的起訖與多久，點「分鐘」欄名可以依長度排序。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w2_stops.marked}} alt="圖下的解析度說明、停機段摘要，以及展開的停機段清單（起、迄、停多久、分鐘）" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>停機 2 段：最長 62 小時 30 分鐘、最短 4 小時。</figcaption></figure>
+
+    <h3>要框得準：放大再框</h3>
+    <ol class="marks">
+      <li><span class="n o">·</span>滑鼠移到圖上，右上角會出現一排英文按鈕。</li>
+      <li><span class="n">1</span>按放大鏡（Zoom），在圖上左右拖曳要放大的那一段。</li>
+      <li><span class="n">2</span>按虛線方框（Box Select）換回框選，再拖曳框選；短的停機照「運轉狀態」那一格的記號（滑過有起訖）或停機段清單上的時間，直接在起訖兩格打。</li>
+      <li><span class="n">3</span>要回到整段，按最右邊的房子（Reset axes）。</li>
+      <li><span class="n o">·</span><strong>最左邊的相機不要按</strong>：它把圖存成 PNG 檔（滑過寫 <code>Download plot as a PNG</code>）。用自己的資料時，按了就會把含真實數值的圖存到電腦裡；要帶圖出去照試點指南第 10 章遮蔽、經核准。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w2_zoom.marked}} alt="總覽圖放大到 5 月 10 日那段 4 小時停機前後幾天，右上角工具列標出放大鏡、虛線方框、房子三顆按鈕；運轉狀態那一格看得到灰色停機與橘色轉換的記號" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>放大到最短那段停機（5/10 15:00～19:00）前後 3 天：灰底＝停機，運轉狀態那一格灰色是停機、橘色是開機後的轉換。</figcaption></figure>
+    <div class="note attention"><p><strong>按「加入建模區間」「加入排除區間」或「刪除」後，圖會回到整段、也換回框選</strong>：要再放大，重按放大鏡。放大後圖不會畫得更細（還是每格最高、最低兩點）。框選時在圖上點兩下，只會取消圖上的框、不會回到整段。</p></div>
+    <details><summary>停機的三種情況（轉檔時有沒有填停機參數）</summary>
+      <div class="table-wrap"><table><thead><tr><th scope="col">轉檔時</th><th scope="col">圖上看到</th><th scope="col">系統怎麼處理含停機的批</th><th scope="col">你要做的</th></tr></thead><tbody>
+        <tr><td>沒填停機參數（轉檔工具的預設）</td><td>沒有運轉狀態欄：沒有灰底、沒有「運轉狀態」那一條</td><td>系統認不出任何停機，不會自動排除</td><td>停機與開機後那幾天自己框成排除區間；或轉檔時填停機參數再重新匯入（試點指南第 2.4 節）</td></tr>
+        <tr><td>填了，開機穩定期長（例如 48 小時）</td><td>運轉狀態看得到橘色的轉換</td><td>含停機或開機穩定期的批自動不用；每次短暫停機要賠掉約 3 批以上</td><td>停機很多時，看第②關批數那句「含停機或開機穩定期」有幾批</td></tr>
+        <tr><td>填了，開機穩定期短（0 或很短）</td><td>短停機在走勢線上不一定看得到，看記號與清單</td><td>一批裡停機加穩定期不到 1 成（24 小時裡約 2 小時 20 分）的批照用，停機那幾列會算進平均、最大、最小、標準差</td><td>不想用就把那幾段框成排除區間；第②、④關會寫「可用的批裡，有 a 批的時窗含停機的列…」，第④關表格標 ▲</td></tr>
+      </tbody></table></div>
+      <p class="small">出處：九關更新的檢視結論；三種情況的數字是開發端用合成資料算的，真實資料 <span class="nv">NOT VERIFIED</span>。</p>
+    </details>
+    <details><summary>每一段框一種操作條件、顏色、切批設定</summary>
+      <ul>
+        <li>畫面寫「每一段建模區間請框操作條件相同的期間，例如開機穩定後到下次停機前；中間調過設定值或換過產品，就分成兩段框。只用排除區間挖掉停機時，前後仍算同一段。」第⑦關的關係表會扣掉每一段的平均再比，段框錯，無關的參數也容易被判成有關。</li>
+        <li>框的是每一批的時窗（化驗前 24 小時），不是化驗點：時窗要整段落在建模區間裡才用，碰到排除區間就不用。</li>
+        <li>顏色：灰底＝停機；綠底＝建模區間；紅底＝排除區間；灰色菱形＝加測，常是出貨、轉料或重量時多量的，可以當換料的線索（不一定是）。</li>
+        <li>圖下面的「切批設定（先用預設值就能往下走；批的範圍、延遲在這裡改）」六個設定都標暫定，第一次照預設即可。延遲、例行時刻的提醒怎麼處理看試點指南第 5.2 節。</li>
+        <li>沒有框任何區間＝整份資料都算建模區間。只有一種操作條件、又有模式欄時，不框也可以。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g3">
+    <div class="number">07 / 九關之③</div>
+    <h2><span class="gn">③</span>選擇製程參數 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 3 秒（換關）</span></h2>
+    <p><span class="tag analyst">沒有對應的一步</span>先挑要用的參數</p>
+    <p class="do"><strong>做什麼：勾要分析的製程參數。預設全部勾，練習時不用改。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>參數清單（括號裡是點位描述與單位）；上面有「全選」「全不選」。設定值、開關、一直不變的點位不要勾。</li>
+      <li><span class="n">2</span>按「下一步 →」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w3_params.marked}} alt="第③關：全選與全不選兩顆鈕，下面是 60 個製程參數的勾選框，預設全勾" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>60 個參數預設全勾（清單很長，一路往下排）。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>之後每批特徵、模型與品質檢查都只用這些參數。拿模型去看別條線時，這裡勾幾個，驗證頁就要手選對應幾個（試點指南第 7.4 節）。</p>
+    <p class="small"><strong>常見卡關：</strong>一個都沒勾就按「下一步 →」，畫面寫「請至少勾選一個製程參數」。</p>
+  </section>
+
+  <section class="section gate" id="g4">
+    <div class="number">08 / 九關之④</div>
+    <h2><span class="gn">④</span>切批結果 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 7～8 秒（換關＋切批）</span></h2>
+    <p><span class="tag analyst">分析師做法第 1 步</span>一筆化驗值和一段製程資料綁成一批</p>
+    <p class="do"><strong>做什麼：按「切批」，看每一筆化驗用或不用、為什麼。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>按「切批」。</li>
+      <li><span class="n">2</span>摘要：「✓ 切出 N 個可用的批，全部帶到第⑥關當候選。」與各原因的筆數。</li>
+      <li><span class="n">3</span>表格：每一筆化驗一列，「使用」是或否、「原因／說明」寫為什麼（點欄名可以排序）。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「✓ 切出 N 個可用的批，全部帶到第⑥關當候選。」N 大於 0；按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w4_cut.marked}} alt="第④關：切批按鈕、切出 87 個可用的批的摘要、每一筆化驗一列的表格（翻到第 2 頁）" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「切出 87 個可用的批」；表格翻到第 2 頁：3/5 以前的批寫「時窗（…）沒有整段落在建模區間內，未使用」，加測寫「加測，未使用」。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>一批＝一筆例行化驗＋它之前 24 小時的製程資料。加測（客戶保證、轉料、重測）不進模型，只列出來給人看。資料分析師做法裡依時間前 8 成建模、後 2 成驗證的分割點，在這裡切批時就依取樣時間定好了（第⑥關寫出來，第⑧關用後 2 成考）。</p>
+    <details><summary>表格的記號、切出 0 批時</summary>
+      <ul>
+        <li>◆＝同一天另有加測（帶記號不代表例行那筆有錯）；▲＝可用的批，但時窗裡有幾列停機或轉換（合計不到 1 成所以照用；不想用，回第②關框成排除區間）。</li>
+        <li>「不足：」後面最多列 3 個參數名，其餘寫「…等 N 個」；滑過看全文。</li>
+        <li>「切出 0 個可用的批：請回第②關調整設定或框選的建模區間，或在第③關換參數。」多半是框得太窄、參數缺資料太多、時區或取樣間隔填錯（見<a href="#stuck">卡住時對照表</a>）。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g5">
+    <div class="number">09 / 九關之⑤</div>
+    <h2><span class="gn">⑤</span>計算每批特徵 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 7 秒（換關＋轉換）</span></h2>
+    <p><span class="tag analyst">分析師做法第 4 步</span>選統計特徵，把一段製程資料（X temporal）變成每批一個數（X Indicator）</p>
+    <p class="do"><strong>做什麼：選統計量，把每一批 24 小時的製程資料，變成每個參數一個數字（指標）。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>勾統計量：預設「平均」「標準差」，練習時照預設。勾選框下面有中英對照（平均 mean、最大 max、最小 min、中位數 median、標準差 std、全距 range、變異係數 cv、筆數 count）。</li>
+      <li><span class="n">2</span>按「轉換計算」，等它跑完（旁邊寫「✓ 100%」）。</li>
+      <li><span class="n">3</span>「圖上要看的製程參數（可打字找；一次最多 12 個）」：按「轉換計算」後預設是前 12 個參數，可以改選要看的（也可以按「上一組 12 個」「下一組 12 個」）。</li>
+      <li><span class="n">4</span>每個指標每一批的小圖；虛線右邊是留著驗證的批。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「✓ 轉換完成：60 個參數 × 2 個統計量，共 120 個指標。…」（數字照你的設定）；按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w5_convert.marked}} alt="第⑤關：統計量勾選框（平均、標準差已勾）、中英對照、轉換計算按鈕、圖上要看的製程參數下拉、6 個指標的每批小圖與虛線" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>選了 6 個參數看「平均」；每一格的橫軸是批（依取樣時間），滑過寫取樣時間。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>畫面寫「這一關就是資料分析師做法的第 4 步：選統計特徵，把每一批的一段製程資料變成每批一個數字。每個參數配一種統計量＝一個「指標」（單點製程參數，X Indicator），是第⑦關挑特徵的候選。」</p>
+    <details><summary>這一關不畫化驗值、統計量的細節</summary>
+      <ul>
+        <li>這裡只畫每個製程指標自己每一批的走勢，不畫化驗值；要對著化驗值看，到第⑦關的「一對一看」。為什麼：這時合格基準還沒確認，先看答案會影響挑選。</li>
+        <li>統計量是對匯入的每一列（例如 10 分鐘平均）算的，短時間的尖峰與低谷已經被平均掉：和用原始讀值算的比，最大會偏低、最小會偏高、標準差與全距會偏小（請分析師確認可不可以，試點指南第 5.5 節）。</li>
+        <li>「筆數」只反映缺資料或停機，不建議勾；勾了就會當成模型的特徵。一個都沒勾就按，畫面寫「請至少勾選一種統計量。」</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g6">
+    <div class="number">10 / 九關之⑥</div>
+    <h2><span class="gn">⑥</span>確認合格基準 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 6 秒（換關＋檢查）、約 4 秒（確認）</span></h2>
+    <p><span class="tag analyst">分析師做法第 3 步</span>選哪些批當合格基準；依時間前 8 成建模、後 2 成驗證的分割點寫在這裡</p>
+    <p class="do"><strong>做什麼：看化驗值走勢與資料檢查，排除不合格或不正常的批，留下確認依據與確認人。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>最上面寫「分割點：…依取樣時間排序，最後 2 成（暫定）留著驗證：在這之前取樣的 N 批是「建模用」、之後的 N 批是「驗證用」。」</li>
+      <li><span class="n">2</span>化驗值走勢圖：每一點是一批的例行化驗值；虛線右邊是驗證用。要排除的批在圖上框選，按「排除框選的批」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w6_gold.marked}} alt="第⑥關上半：分割點與建模用、驗證用的批數說明，化驗值走勢圖上一條紅色虛線分開建模用與驗證用" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「在這之前取樣的 70 批是「建模用」、之後的 17 批是「驗證用」」。</figcaption></figure>
+    <ol class="marks">
+      <li><span class="n o">·</span>按「檢查資料（製程特徵、批長、化驗值、曲線平穩）」，看每一批的 ✓／⚠。10 分鐘一列的資料多半寫「自動判斷不適用這種批…」，那顆「排除這幾批（曲線不平穩）」不能按是正常的。</li>
+      <li><span class="n">1</span>「確認依據／紀錄編號（必填）」填你對照的紀錄（練習：<code>化驗紀錄 LAB-2025-練習</code>）。</li>
+      <li><span class="n">2</span>「確認人（必填）」填代號（照頁首的目前使用者帶入，可改）。</li>
+      <li><span class="n">3</span>按「已核對紀錄：確認合格基準」。</li>
+      <li><span class="n">4</span>綠字確認結果。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「✓ 已確認合格基準：Gold N 批 → 建模用 N 批、驗證用 N 批…」（Gold＝合格基準的批）；按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w6_confirm.marked}} alt="第⑥關下半：自動判斷不適用的說明、確認依據與確認人兩格、確認合格基準按鈕、綠字的已確認合格基準" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「Gold 87 批 → 建模用 70 批、驗證用 17 批」；驗證期人工排除 0 批。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>自動檢查不代替品質放行，所以要人確認並留依據。驗證期排除越多，驗證越不公正：畫面一定寫出排除了幾批。</p>
+    <details><summary>驗證批在這一關看得到嗎？</summary>
+      <p>看得到它們的化驗值（走勢圖虛線右邊；第②關的圖也看得到）。但<strong>驗證批的化驗值不進第⑧關之前的任何計算，第⑦關的表和圖都不出現驗證批</strong>：依化驗值篩選、資料檢查的化驗值界限與製程特徵的基準，都只用建模用的批算。分割點只看取樣時間、不看化驗值，在確認之前就定好。</p>
+      <p>按「依化驗值篩選」只是幫忙排除，人確認後才算。改了第①～④關的設定，這一關的排除與確認會清掉，要重做（試點指南第 5.6 節）。</p>
+    </details>
+  </section>
+
+  <section class="section gate" id="g7">
+    <div class="number">11 / 九關之⑦</div>
+    <h2><span class="gn">⑦</span>挑特徵、建立模型 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 6 秒（換關＋計算）、約 3 秒（建立模型）</span></h2>
+    <p><span class="tag analyst">分析師做法第 5、6 步</span>PCA 或逐步迴歸自動挑、專家再加自己的意見，訓練模型</p>
+    <p class="do"><strong>做什麼：讓系統算每個指標和化驗值的關係、各組的成績，選一組建立模型。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>按「計算關係表與成績」（背景計算，狀態寫「計算中… N%」）。<strong>已經算過時不用再按</strong>：再按一次會清掉你的勾選、專家那一列與已建的模型。</li>
+      <li><span class="n">2</span>旁邊寫「✓ 完成（只用建模用的批）」，下面出現「參數與化驗值的關係」表。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w7_relation.marked}} alt="第⑦關：計算關係表與成績按鈕旁寫完成，下面是只用建模用的 70 批的關係表、前後期同向的結論" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「前後期同向 25 個指標…」與結論；表格每個指標一列：照大小排名後算的相關（畫面叫等級相關），全期、前半期、後半期各算一次…。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>畫面寫「這一關就是資料分析師做法的第 5 步：系統用 PCA 或逐步迴歸自動挑指標，你也可以在下面「專家調整」勾選加入自己的意見；指標＝第⑤關算的每批特徵。」關係表與成績<strong>只用建模用的批</strong>，驗證用的批這一關完全不看。</p>
+
+    <h3>一對一看：一個指標對著化驗值</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>選「製程參數」（可以打字找）與「統計量」。算完關係表後，預設是關係表排第一的那一列（這份模擬資料是 <code>L1-TI-1205.PV 的平均</code>，只是系統排在第一的）。</li>
+      <li><span class="n">2</span>「只畫建模用的 N 批；驗證用的批不畫（留給第⑧關考試）。」</li>
+      <li><span class="n">3</span>「關係表裡這一列：…」的數字，後面接一句判讀（例如「可能有關，還不是確定，要和下面依時間的成績一起看」）。</li>
+      <li><span class="n">4</span>提醒：看圖挑出來的指標，這一關的成績會偏好看；離群的批先查紀錄，查得到原因才回第⑥關排除。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w7_pair.marked}} alt="一對一看：製程參數與統計量兩個下拉、只畫建模用的批的說明、關係表這一列的數字與判讀、提醒；下面兩張圖：上下兩格的時間對照圖（指標、化驗值），與散佈圖（每點一批）" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>藍色圓點＝前半期、橘色菱形＝後半期。上面是時間對照（上格指標、下格化驗值，共用取樣時間），下面是散佈圖（橫軸指標、縱軸化驗值）。</figcaption></figure>
+    <details><summary>怎麼讀這兩張圖、判讀句有哪幾種、切換不見了</summary>
+      <ul>
+        <li>兩格一起升降不一定有關：很多參數會一起跟著負載、季節或開停機變。兩格同一天一起跳一階，多半是換了操作條件，請回第②關把前後分開框。兩格的刻度各自放大，小變化看起來也會很大。圖下「怎麼看這兩張圖」有完整說明。</li>
+        <li>判讀句只讀關係表那一列，常見幾種：「前後期同向，同向強度 a 高過完全無關時的最高值 b：可能有關…」；「前後期同向，但同向強度 a 沒有高過完全無關時的最高值 b：完全無關的資料也常出現這麼像的圖…」；「前半期、後半期方向一樣，但至少有一段的關係太弱…」；「前半期和後半期的方向相反…」；「前半期或後半期看不出方向（等級相關是 0）…」；「這個指標有一段算不出等級相關，判不出。」；批太少時「建模用的批太少，判不出前後期是不是同向…」。</li>
+        <li><strong>「扣掉各段平均後（和關係表同一種看法）」／「原值」的切換</strong>：只有建模用的批落在兩段以上建模區間（而且判得出前半期、後半期）時才出現；只框一段時沒有這個切換，是正常的。</li>
+        <li>展開「看這個參數每一批的數字」：每一批一列（取樣時間、化驗值、前半期或後半期、第幾段、這個參數的各統計量），只列建模用的批。</li>
+        <li>看圖挑的指標加進專家組，那一組在這一關的成績會偏樂觀，準不準以第⑧關為準。</li>
+      </ul>
+      <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w7_pair_table.marked}} alt="展開看這個參數每一批的數字：每一批一列的表格，只列建模用的 70 批" decoding="async"></button>
+        <figcaption><span class="sim">模擬資料</span>圖上 1＝展開「看這個參數每一批的數字」。只列建模用的 70 批；每頁 20 列，點欄名可以排序。</figcaption></figure>
+    </details>
+
+    <h3>成績與推薦</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「成績（依時間考）」表：「全部」「PCA 代表參數（不看化驗值）」「逐步迴歸」三組（做了專家調整再多一列「專家（你調的）」），下面寫「推薦：…」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w7_scores.marked}} alt="成績表：全部、PCA 代表參數、逐步迴歸、專家四列的依時間 RMSE 與 R²、比前一批化驗值與比全期平均小幾成，下面是推薦句" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>圖上 1＝推薦句「推薦：逐步迴歸。這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力…」。這張是做完下面的專家調整後截的，所以多一列「專家（你調的）」；還沒做時只有三列。</figcaption></figure>
+
+    <h3>（可選）專家調整，然後建立模型</h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「專家調整：勾選要用的指標」：「從哪一組出發」選一組（練習：<code>逐步迴歸</code>）。</li>
+      <li><span class="n">2</span>按「帶入這一組的指標」，再在清單裡勾或取消（練習：多勾 <code>L1-PIC-1301.PV 的平均</code>；清單很長，是一個會捲動的小框，要在框裡往下捲到那一列）。</li>
+      <li><span class="n">3</span>上方寫「目前勾了 N 個指標（N 個參數）」。</li>
+      <li><span class="n">4</span>按「重新評分」：成績表多一列「專家（你調的）」。</li>
+      <li><span class="n">5</span>「採用哪一組建模」：<strong>按之前看清楚選的是哪一組</strong>。按過「重新評分」後，預設多半會變成你剛評的「專家（你調的）」；只有從「逐步迴歸」出發（這種專家組不列入推薦）而且有推薦的組時，才預設推薦的那一組。練習就是從「逐步迴歸」出發，所以預設是推薦的「逐步迴歸」，照預設即可。沒做專家調整時，預設是推薦的那一組（沒有推薦時是「全部」）。</li>
+      <li><span class="n">6</span>按「建立模型」。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「✓ 模型建立完成：…」與「建模已完成。請按「下一步」到第⑧關…」；按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w7_build.marked}} alt="專家調整：從哪一組出發、帶入這一組的指標、目前勾了幾個指標、勾選清單、重新評分；採用哪一組建模的四個選項、建立模型按鈕與綠字的模型建立完成" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「目前勾了 8 個指標（8 個參數）」；採用「逐步迴歸（7 個指標）　← 推薦」。</figcaption></figure>
+    <details><summary>三組各是什麼、為什麼每一組都依時間考、專家組為什麼偏樂觀</summary>
+      <ul>
+        <li>畫面上三組的意思：「全部」＝前處理後全部的指標（幾乎一樣的每一對只留一個）；「PCA 代表參數（不看化驗值）」＝把指標的變化整理成幾個主要方向，每個方向挑一個最有代表性的參數，不看化驗值，可以當對照；「逐步迴歸」＝一次加一個最有幫助的指標，明顯有幫助才加，加進來後變得沒幫助的拿掉。</li>
+        <li>建模用的批依時間切成連續 5 塊輪流當考題，和兩個最簡單的猜法（前一批化驗值、全期平均）比；隨機切會把幾乎預測不了高估成可以解釋一半（試點指南第 5.7 節）。</li>
+        <li>專家組如果是看了關係表、一對一的圖或逐步迴歸的結果才挑的，挑的時候已經看過全部建模用批的化驗值，成績會偏樂觀；照製程知識事先決定的不受影響。從「逐步迴歸」出發的專家組，成績表會寫「（不列入推薦）」，仍可以在「採用哪一組建模」選它。</li>
+        <li>改了勾選再按一次「重新評分」，成績表會多一列「專家（上一次）」：畫面寫「專家（上一次）只當對照：不能直接採用、也不列入推薦；要用它，請把那些指標勾回來再按「重新評分」。」</li>
+        <li>推薦句寫「還不能當成有預測力」不代表模型沒用：那句講的是這一組前後不穩定；能不能預測，第⑧關正式考一次才算。</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="section gate" id="g8">
+    <div class="number">12 / 九關之⑧</div>
+    <h2><span class="gn">⑧</span>依時間驗證 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 5～6 秒（換關＋驗證）</span></h2>
+    <p><span class="tag analyst">分析師做法第 7～9 步</span>前 8 成建的模型（第⑦關），用依時間後 2 成驗證（測試資料 A）</p>
+    <p class="do"><strong>做什麼：用最後 2 成、建模時完全沒用到的驗證批，考一次第⑦關建的模型。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>按「驗證（用驗證用的批考一次）」。</li>
+      <li><span class="n">2</span>最上面一行「結論：…」，下面是數字表（模型、前一批化驗值、全期平均三列）。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「結論：…」那一行（六種之一，見<a href="#read">怎麼讀結果</a>）；記下它，按「下一步 →」。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w8_validate.marked}} alt="第⑧關：驗證按鈕、結論有預測力、驗證批少於 20 批的提醒、數字表與說明" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「結論：有預測力（驗證 R² 0.94，≥ 0.5）」，驗證用只有 17 批（少於 20 批，結論只能當參考）。自己的資料很可能是「沒有預測力」（試點指南第 6.3 節）。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>驗證批只考一次，才是公正的成績。看過結論再回頭改設定、再驗證，次數會被記下來、存進模型（試點指南第 6.6 節）。</p>
+    <p class="small"><strong>常見卡關：</strong>「第⑥關沒有留驗證用的批…」或結論是「驗證批太少，不能判斷」：見<a href="#stuck">卡住時對照表</a>。</p>
+    <div class="note attention"><p><strong>「有預測力」只是這一二十批驗證批上的成績</strong>，判斷值（10%、R² 0.5、2 成、10 批）都是暫定；<strong>不能拿來減少或停掉化驗</strong>。預測值只拿來對照，品質照原本的化驗流程管。</p></div>
+  </section>
+
+  <section class="section gate" id="g9">
+    <div class="number">13 / 九關之⑨</div>
+    <h2><span class="gn">⑨</span>查看結果並保存模型 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 4 秒（保存）</span></h2>
+    <p><span class="tag analyst">分析師做法第 9 步</span>看製程指標與化驗值有沒有偏移；模型標示線別、產品別、料號別</p>
+    <p class="do"><strong>做什麼：看三張摘要卡，填保存人，保存模型。</strong></p>
+    <ol class="marks">
+      <li><span class="n">1</span>「模型名稱」用預設（線別／產品別／料號別／化驗項目／建模用的批第一天～最後一天），可改。</li>
+      <li><span class="n">2</span>「保存人（必填）」填代號。</li>
+      <li><span class="n">3</span>按頁尾「保存模型」，畫面自動跳到「歷史分析」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w9_save.marked}} alt="第⑨關：模型名稱、保存人、對照資料分析師做法第 9 步那一行、三張摘要卡，頁尾保存模型" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>三張卡：這個模型能不能預測化驗值、製程與品質的關係有沒有變、預測能不能信。</figcaption></figure>
+    <ol class="marks">
+      <li><span class="n">1</span>歷史分析寫「已保存模型 v1：…」，後面接下一步。</li>
+      <li><span class="n">2</span>要測試別段時間或別條線的資料：按上面的「用已存模型驗證其他資料」（<a href="#test-b">測試資料 B</a>）。</li>
+      <li><span class="n">3</span>報告裡的「這個模型的做法」：批的範圍、統計量、採用哪一組、幾段建模區間與幾批。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>「已保存模型 v1：…。可在下方重新查看；還沒有接到現場監控。」</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:ha_saved.marked}} alt="歷史分析：已保存模型 v1 與下一步、用已存模型驗證其他資料按鈕、模型報告裡的這個模型的做法" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「這個模型的做法」寫：化驗前固定 24 小時、平均與標準差、第⑦關採用「逐步迴歸」那一組 7 個指標；再往下還有建模區間與批數那一行（這張圖沒截到，見<a href="#test-b2">驗證頁①</a>的圖）。</figcaption></figure>
+    <p class="why"><strong>為什麼：</strong>保存的是只用建模批建的那個模型，連同切批規則、統計量、參數、框選與驗證結果；驗證頁照這份紀錄重算別的資料，做法完全一樣。同一組線別、產品別、料號別與化驗項目再存一次，版本號加 1，存過的不會被覆蓋。</p>
+    <details><summary>再進精靈時、按「下一步」頂端閃的字</summary>
+      <ul>
+        <li>每按一次「下一步」，頂端會閃「正在處理（精靈換關不會保存，按保存鈕時才保存）…」：換關不會保存，只有第⑨關按「保存模型」才保存。</li>
+        <li>保存後再從「歷史分析」→「訓練批次品質模型」→「逐步設定批次品質模型」進精靈，同一個分頁會落在剛才的第⑨關，綠字寫「這次的結果已保存為模型 v1。再按一次不會多存；…要建新模型請回第①關重新選資料。」<strong>要建新模型，從資料管理的「建品質模型（用化驗值）」進</strong>（會從第①關開始）。</li>
+      </ul>
+      <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:w9_saved.marked}} alt="保存後再進精靈：第⑨關的綠字寫已保存為模型 v1、再按一次不會多存" decoding="async"></button>
+        <figcaption><span class="sim">模擬資料</span>保存後再進精靈看到的第⑨關；圖上 1＝保存後的綠字。</figcaption></figure>
+    </details>
+  </section>
+
+  <section class="section" id="own">
+    <div class="number">14 / 換成自己的資料時</div><h2>哪裡不一樣（只列差異，細節去試點指南）</h2>
+    <div class="table-wrap"><table><thead><tr><th scope="col">項目</th><th scope="col">和練習資料不一樣的地方</th><th scope="col">看哪裡</th></tr></thead><tbody>
+      <tr><td>匯出與轉檔</td><td>製程點位用 10 分鐘時間加權平均、化驗值點位用原始紀錄，一次匯出整段期間；轉檔工具要用新版（舊版會丟掉化驗值）。每一份匯出檔放在自己的資料夾。</td><td>試點指南第 2.2、2.3 節</td></tr>
+      <tr><td>停機參數</td><td>轉檔時要不要填停機參數，三種情況差很多（沒填＝系統認不出停機；填了而穩定期長＝每次短停機賠掉約 3 批以上；填了而穩定期短＝含停機列不到 1 成的批照用）。停機看哪個點位、門檻多少、開機後多久才穩，問現場。</td><td>試點指南第 2.4 節；本手順<a href="#g2">第②關</a>的展開說明</td></tr>
+      <tr><td>單位表</td><td>PI 匯出檔沒有單位，每個參數都要自己填；化驗項目名稱與單位每一份、每一條線都用同一個寫法。</td><td>試點指南第 1.2、3.1 節</td></tr>
+      <tr><td>機台名稱與轉檔間隔</td><td>同一條線的每一份資料用同一個機台名稱（例如都寫 <code>L1</code>）、同一個轉檔間隔（<code>--step 600</code>、取樣間隔 600）；不同時驗證頁會擋下或認錯線。</td><td>試點指南第 4.2、4.3 節</td></tr>
+      <tr><td>框選要避開的期間</td><td>停機、開機後還沒穩、換料、試車、維修、化驗異常的期間；調過設定值或換過產品就分段框。一份資料裡換過產品時只框同一個產品的期間（這時第②關的圖最下面多一條產品，「運轉狀態」那一條在它上面）。</td><td>試點指南第 1.2、5.2 節</td></tr>
+      <tr><td>例行時刻與時區</td><td>畫面寫「系統估的例行時刻：每天約 04:00（當地時間）。」要和你們的例行時刻一致；時區選錯會差 8 小時、例行被判成加測。</td><td>試點指南第 5.2 節、第 11 章</td></tr>
+      <tr><td>數字</td><td>筆數、批數、R² 都會不同；這條線很可能是「沒有預測力」，那是預期，不是系統壞了。驗證批常不到 20 批。</td><td>試點指南第 4.1 節、第 6 章</td></tr>
+      <tr><td>截圖與回報</td><td>自己的資料的截圖要遮蔽（名稱、點位、日期、數值），帶出公司前要經核准。</td><td>試點指南第 10 章</td></tr>
+    </tbody></table></div>
+  </section>
+
+  <section class="section" id="test">
+    <div class="number">15 / 測試資料兩條路</div><h2>拿模型沒看過的資料考它</h2>
+    <div class="two-col">
+      <div class="note"><p><strong>A．第⑧關（已經做過）</strong><br>同一份資料、依取樣時間最後 2 成的批，切批時系統就自動留下來，第⑧關只考一次（<a href="#g8">第⑧關</a>）。</p></div>
+      <div class="note"><p><strong>B．驗證頁（下面照做）</strong><br>拿保存的模型驗證<strong>另一份資料</strong>：同一條線的下一段時間（最常用），或別條線。這不會改模型，也不會產生告警。</p></div>
+    </div>
+
+    <h3 id="test-b">B-1．匯入第 2 份資料 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 25 秒（F5 重新整理＋列出＋保存）</span></h3>
+    <p class="do"><strong>做什麼：先按 F5，再照<a href="#import">匯入</a>的做法把 <code>L1_2025-06\converted</code> 存成 <code>L1 第2份</code>。</strong></p>
+    <ol class="marks">
+      <li><span class="n o">·</span>按 <code>F5</code> 重新整理。為什麼：資料管理的表單還留著第 1 份的資料夾、名稱與設定；不清掉，系統不會照表頭從第 1 份帶入設定，名稱也容易存成和第 1 份一樣。重新整理後頁首「目前使用者」還留著（它只記在這個分頁），不用再填；如果是空的（例如 30 分鐘沒有操作會自動清除，或換了新分頁），再填一次 <code>A01</code>。</li>
+      <li><span class="n o">·</span>左側「資料管理」→ 從本機資料夾匯入 → 貼 <code>D:\HI_trial\pi\L1_2025-06\converted</code> → 列出檔案（同樣會先出現取樣間隔不同的那行橘字，下面改成 600 就消失）。</li>
+      <li><span class="n">1</span>表頭和第 1 份相同時，出現橘字「已從「L1 第1份」帶入欄位設定，請逐欄核對。」：化驗值欄、參數、單位都帶好了。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm2_prefill.marked}} alt="第 2 份讀取後的橘字：已從 L1 第1份帶入欄位設定，請逐欄核對，以及哪些有帶入、哪些沒有帶入" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>帶入的提醒。沒有帶入的要自己填：資料版本名稱、原始時間的時區、預期取樣間隔、整份資料的固定機台與產品、取值方式的確認勾選。</figcaption></figure>
+    <ol class="marks">
+      <li><span class="n o">·</span>自己填：名稱 <code>L1 第2份</code>、時區 <code>Asia/Taipei</code>、預期取樣間隔 <code>600</code>、固定機台 <code>L1</code>（<strong>和第 1 份一樣</strong>）、固定產品 <code>A</code>；勾取值方式的確認。</li>
+      <li><span class="n">1</span>勾「我已逐欄核對帶入的欄位角色、參數、單位與無效值代碼」。</li>
+      <li><span class="n">2</span>按「合併並保存成一個資料版本」。</li>
+      <li><span class="n">3</span>看到「資料版本已保存」。這次<strong>不用</strong>按「建品質模型（用化驗值）」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:dm2_saved.marked}} alt="第 2 份：勾選我已逐欄核對帶入的…、合併並保存按鈕、保存訊息" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「化驗值：Y1（%）155 筆、Y2（ppm）154 筆。…」。</figcaption></figure>
+
+    <h3 id="test-b2">B-2．驗證頁：選模型 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 4 秒</span></h3>
+    <ol class="marks">
+      <li><span class="n o">·</span>左側「歷史分析」→ 按「用已存模型驗證其他資料」。</li>
+      <li><span class="n">1</span>「① 選模型」：預設是最新的模型，核對是剛存的那一個。</li>
+      <li><span class="n">2</span>「這個模型的做法」：和第⑨關存的一樣。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_model.marked}} alt="驗證頁①選模型：模型下拉、建模用與驗證用批數、這個模型需要什麼、這個模型的做法" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「這個模型需要：取樣間隔 600 秒；…製程參數 60 個…」。</figcaption></figure>
+
+    <h3>B-3．選資料 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 4 秒</span></h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「② 選資料」的「資料來源」選 <code>L1 第2份</code>（機台、化驗項目與三格標籤自動帶模型的值）。</li>
+      <li><span class="n">2</span>按「載入這份資料」。</li>
+      <li><span class="n">3</span>看「已載入：…」那一句；下面「③ 參數對應與核對」同名參數自動對上，核對寫「一致」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_data.marked}} alt="驗證頁②選資料：資料來源 L1 第2份、載入這份資料、已載入的句子；③參數對應表同名參數自動對上、核對一致" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「已載入：L1 第2份·機台 L1·化驗項目 Y1：製程資料 18,720 列、有效化驗值 155 筆；…」。</figcaption></figure>
+
+    <h3>B-4．選時段 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 3 秒</span></h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「④ 選時段」的圖上拖曳框出要驗證的期間（起訖打成 <code>2025-06-13 00:00</code>、<code>2025-10-21 00:00</code>）。不框＝整份資料也能驗；框時段是為了只驗你要的那一段（例如避開停機前後、或只看建模期之後）。</li>
+      <li><span class="n">2</span>按「加入要驗證的時段」（停機與開機後的期間可以加排除區間）。</li>
+      <li><span class="n">3</span>清單多一列「要驗證的時段 1：…」。</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_period.marked}} alt="驗證頁④選時段：總覽圖上綠底是要驗證的時段，藍底與橘底是模型建模與驗證用的批的期間；加入要驗證的時段按鈕與時段清單" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>綠底＝要驗證的時段；同一台機台時，藍底＝模型建模用的批的期間、橘底＝模型驗證用的批的期間（近似）。</figcaption></figure>
+
+    <h3>B-5．驗證與保存 <span class="wait" title="截圖工具在開發機、模擬資料上量的，含工具等畫面靜下來的時間">開發機・模擬資料：畫面要等 約 3 秒（驗證）、約 3 秒（保存）</span></h3>
+    <ol class="marks">
+      <li><span class="n">1</span>「⑤ 驗證這段資料」按「驗證這段資料」。</li>
+      <li><span class="n">2</span>第一行：「建模時的驗證（後 2 成，N 批）：…」（第⑧關那次的結論）。</li>
+      <li><span class="n">3</span>第二行：「這次的資料（N 批）：…」（這一份資料上的結論）。</li>
+    </ol>
+    <div class="done"><strong>看到這句才算完成：</strong>兩行結論都出來（「建模時的驗證…」「這次的資料…」）。</div>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_result.marked}} alt="驗證頁⑤：驗證這段資料按鈕、兩行結論、批數說明、這段資料上的預測成績表、三張卡" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>「這次的資料（124 批）：有預測力（驗證 R² 0.91，≥ 0.5）」；第二張卡「需確認」要先對照紀錄，不等於異常。</figcaption></figure>
+    <details><summary>⑤ 下面的走勢圖與「選一批看細節」</summary>
+      <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_chart.marked}} alt="驗證頁⑤下面的走勢圖：這段資料每一批的化驗值、預測值與可信範圍，紅點是製程指標超出建模範圍的批；下面選一批看細節的下拉" decoding="async"></button>
+        <figcaption><span class="sim">模擬資料</span>圖上 1＝這段資料每一批的走勢圖（化驗值、預測值與可信範圍；紅點＝製程指標超出建模範圍），2＝「選一批看細節」。點圖上一批或從下拉選一批，看那一批是哪些參數偏了。</figcaption></figure>
+      <p class="small">正常的批也可能被標出：先核對那幾天的化驗與操作紀錄。開機穩定期的批照算、會拉大誤差；要看乾淨的成績，把停機與開機後的期間框成排除區間再驗證一次（驗證頁改時段再驗證不記次數，試點指南第 7.5 節）。</p>
+    </details>
+    <ol class="marks">
+      <li><span class="n">1</span>「⑥ 保存這次驗證」的「保存人（必填）」填代號（名稱可以不填）。</li>
+      <li><span class="n">2</span>按「保存這次驗證」。</li>
+      <li><span class="n">3</span>「已保存這次驗證：…。可到「歷史分析」重新查看。」</li>
+    </ol>
+    <figure class="shot"><button type="button" aria-label="看原尺寸"><img {{img:va_saved.marked}} alt="驗證頁⑥：保存人、保存這次驗證按鈕、已保存這次驗證的訊息" decoding="async"></button>
+      <figcaption><span class="sim">模擬資料</span>驗證紀錄不會改模型，這一版也不能刪。</figcaption></figure>
+    <p class="why"><strong>為什麼要另一份資料：</strong>第⑧關的驗證批只有一二十批；拿下一段時間再驗證一次，才知道模型換一段時間還準不準。別條線（機台名稱不同）時，頁首會有橘色橫幅、參數要逐一手選對應（試點指南第 7.4 節）。</p>
+  </section>
+
+  <section class="section" id="read">
+    <div class="number">16 / 怎麼讀結果</div><h2>六種結論與兩個最簡單的猜法</h2>
+    <p><strong>兩個最簡單的猜法（基準）</strong>：「前一批化驗值」＝每一批猜上一批的化驗值；「全期平均」＝每一批都猜建模用的批的平均。模型要<strong>兩個都贏 1 成以上</strong>（誤差至少小 10%，暫定），才顯示預測值。</p>
+    <p><strong>R² 是什麼</strong>：畫面寫「R²＝比「猜驗證批自己的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）」。越接近 1 越準；0.5 是暫定的判斷值。</p>
+    <div class="table-wrap"><table><thead><tr><th scope="col">畫面的結論</th><th scope="col">一句話</th></tr></thead><tbody>
+      <tr><td>「有預測力（驗證 R² r，≥ 0.5）」</td><td>兩個都贏 1 成以上，而且 R² 至少 0.5。</td></tr>
+      <tr><td>「有一點預測力（驗證 R² r，&lt; 0.5）」</td><td>兩個都贏，但 R² 不到 0.5；R² 是負的時多半只跟上了整段的高低差。</td></tr>
+      <tr><td>「預測沒有明顯贏過上一批化驗值」</td><td>只贏全期平均，不如直接看上一批。</td></tr>
+      <tr><td>「比上一批化驗值好，但沒有明顯贏過全期平均」</td><td>只贏前一批（化驗值前後幾乎不相關時常見）。</td></tr>
+      <tr><td>「沒有預測力」</td><td>兩個都沒有明顯贏過：這些製程參數的 24 小時統計量猜不準化驗值。不代表製程和品質無關，也不是系統壞了。</td></tr>
+      <tr><td>「驗證批太少，不能判斷」</td><td>驗證批少於 10 批：多框一段穩定期間，或用驗證頁拿下一份資料驗證。</td></tr>
+    </tbody></table></div>
+    <ul class="small">
+      <li>三張卡：「這個模型能不能預測化驗值」（上面的結論）、「製程與品質的關係有沒有變」（「需確認」先對照紀錄）、「預測能不能信」（幾批的製程指標超出建模範圍）。</li>
+      <li>10%、R² 0.5、10 批、20 批都是暫定的判斷值。「有預測力」只是那一二十批驗證批上的成績，不能拿來減少或停掉化驗。</li>
+      <li>完整的讀法（R² 的分母、可信範圍、驗證批太少、看過成績後改設定的次數）看試點指南第 6 章。</li>
+    </ul>
+  </section>
+
+  <section class="section" id="stuck">
+    <div class="number">17 / 卡住時對照表</div><h2>先找對情況，不要重頭來</h2>
+    <div class="table-wrap"><table><thead><tr><th scope="col">畫面／情況</th><th scope="col">為什麼</th><th scope="col">怎麼辦</th></tr></thead><tbody>
+      <tr><td>第①關寫「還沒有可以用的資料版本：請先到左側「資料管理」匯入資料、選化驗值欄位並保存。」</td><td>資料管理裡沒有一份有化驗值、有記時區的資料版本。</td><td>照<a href="#import">匯入</a>重做：一定要選化驗值欄位與原始時間的時區。資料版本選項寫「沒有化驗值…」時同樣重新匯入（舊版轉檔工具轉出的寬表沒有化驗值欄，試點指南第 2.3 節）。</td></tr>
+      <tr><td>回第①關想改東西</td><td>重按「載入這份資料」會重新載入：第②關框好的區間、切批設定與第③關的參數都回到預設，之後各關要重做（讀程式得知，畫面上沒有試過，<span class="nv">NOT VERIFIED</span>）。</td><td><strong>回第①關看可以，不要重按「載入這份資料」</strong>。真的要換資料或標籤，再從第②關重框。</td></tr>
+      <tr><td>進第②關只看到上面的字，沒有圖</td><td>圖在畫面下面（已知限制）。</td><td>往下捲（滑鼠滾輪轉幾下）。</td></tr>
+      <tr><td>第②關放大後按「加入建模區間」，圖又回到整段</td><td>加入、排除或刪除區間後，圖會回到整段、也換回框選（已知限制）。</td><td>重按放大鏡（Zoom）再放大；或照停機段清單的時間直接在起訖兩格打。</td></tr>
+      <tr><td>第②關看不到停機（沒有灰底、沒有「運轉狀態」那一條），或「含停機或開機穩定期」寫「—〔沒有運轉狀態欄，判斷不出〕」</td><td>轉檔時沒填停機參數，資料沒有運轉狀態欄：系統認不出停機。</td><td>停機與開機後那幾天自己框成排除區間；或轉檔時填停機參數再重新匯入（第②關展開的三種情況、試點指南第 2.4 節）。</td></tr>
+      <tr><td>停機多，可用的批一下少很多</td><td>填了停機參數、開機穩定期設得長：每次短停機要賠掉約 3 批以上。</td><td>看第②關的停機段清單；門檻或穩定期設太大時改小重轉，開機後那段改用排除區間（試點指南第 2.4 節）。</td></tr>
+      <tr><td>第④關表格有 ▲，或第②、④關寫「可用的批裡，有 a 批的時窗含停機的列…」</td><td>填了停機參數、開機穩定期設得短（或 0）：一批裡停機加穩定期不到 1 成的批照用，停機那幾列會算進平均、最大、最小、標準差。</td><td>可以照用；不想用就回第②關把那幾段框成排除區間（第②關展開的三種情況、試點指南第 2.4 節）。</td></tr>
+      <tr><td>橘框「取樣間隔和資料對不上」（第①關、第②關），或資料管理保存時橘字「這份資料實際每 N 秒一列，但「預期取樣間隔」填的是 M 秒…」</td><td>匯入時「預期取樣間隔」留在預設 60，資料其實每 600 秒一列：每一批都會被判成資料不完整。</td><td>到資料管理用原檔重新保存，把「預期取樣間隔」改成框裡寫的數（例如 600），再從第①關選新的資料版本。</td></tr>
+      <tr><td>第②關「可用的批太少，留不出驗證批。」；第④關「切出 0 個可用的批…」；第⑧關「第⑥關沒有留驗證用的批…」</td><td>框得太窄、參數缺資料太多、時區或取樣間隔填錯，或驗證期的批全被排除。</td><td>多框一段穩定生產的期間、少排除驗證期的批；第③關少勾缺資料多的參數；核對時區與取樣間隔。</td></tr>
+      <tr><td>第⑧關結論是「沒有預測力」</td><td>這些參數的 24 小時統計量猜不準化驗值（試用回報算過，這條線很可能如此）。</td><td>不是做錯。先確認驗證批 ≥ 10 批、建模期間是穩定生產、參數有選到關鍵的（試點指南第 6.3 節、第 11 章）。</td></tr>
+      <tr><td>第⑧關結論是「驗證批太少，不能判斷」</td><td>驗證批少於 10 批。</td><td>框長一點的穩定期間，或用驗證頁拿下一份資料驗證（試點指南第 6.4 節）。</td></tr>
+      <tr><td>第⑦關「一對一看」沒有「扣掉各段平均後」「原值」的切換</td><td>只有建模用的批落在兩段以上建模區間時才有。</td><td>只框一段時沒有是正常的。</td></tr>
+      <tr><td>第⑦關的下拉突然空了、勾選不見</td><td>又按了一次「計算關係表與成績」：會清掉你的勾選、專家那一列與已建的模型；算完前約 4 秒下拉是空的（已知限制）。</td><td>等它算完，重新勾選、重新建立模型。已經算過就不要再按。</td></tr>
+      <tr><td>總覽圖的圖例蓋住月份或「運轉狀態」那一格</td><td>視窗先縮小再拉寬時圖例停在太高的位置（已知限制，一般瀏覽器 <span class="nv">NOT VERIFIED</span>）。</td><td>換一次「上圖要看的製程參數」、或放大一下，就恢復。</td></tr>
+      <tr><td>從歷史分析再進精靈，直接落在第⑨關、「保存模型」還能按</td><td>同一個分頁留著上一次的精靈。</td><td>名稱與保存人沒改時再按不會多存；要建新模型，從資料管理的「建品質模型（用化驗值）」進。</td></tr>
+      <tr><td>畫面寫 <code>4 selected</code>、月份是英文、跳出 <code>Double-click to zoom back out</code></td><td>圖表元件內建的英文（已知限制）。</td><td>不影響操作。</td></tr>
+    </tbody></table></div>
+    <p class="small">完整的已知限制看試點指南第 11 章。畫面上出錯、或伺服器視窗出現 Traceback（示範資料那一段除外），照試點指南第 10 章回報。</p>
+  </section>
+
+  <section class="section" id="privacy">
+    <div class="number">18 / 保密與這份手順怎麼確認過</div><h2>保密提醒</h2>
+    <ul>
+      <li>這份手順的圖<strong>全部是模擬資料</strong>（<code>gen_lab.py</code> 產生；點位名稱只是看起來像 PI 點位），沒有真實的製程數值、化驗值、點位名、日期或人名；保存人與確認人用代號 <code>A01</code>。</li>
+      <li><strong>自己資料的截圖</strong>要照試點指南第 10 章遮蔽（名稱、點位描述、模型名稱裡的日期與產品別、化驗值、誤差的絕對值…），<strong>帶出公司前要經公司核准</strong>，只從試點指南指定的資料夾帶出。</li>
+      <li>回報只帶判斷、批數、比例、相對誤差與秒數，不帶任何化驗值與製程數值（試點指南第 10 章）。</li>
+      <li>圖右上角那排按鈕最左邊的相機（<code>Download plot as a PNG</code>）會把圖存成檔：用自己的資料時不要按；要帶圖出去照試點指南第 10 章。</li>
+    </ul>
+    <h3>這份手順怎麼確認過</h3>
+    <ul>
+      <li><strong>程式版本</strong>：<code>b2e08d9</code>（九關更新）。畫面上的字照這一版的程式寫。</li>
+      <li><strong>圖</strong>：開發機上用自動操作的 Edge 瀏覽器（沒有視窗的模式，寬 1280、縮放 100%）照這份手順的步驟真的點一遍，每一步等畫面算完才截；練習資料是 <code>gen_lab.py</code> 預設種子。2026-11-11 重拍三次，都是 34 張、0 個錯誤、約 4 分半；截圖前後都檢查畫面上沒有這台電腦的路徑或使用者名稱。圖上的資料夾路徑換成了試點指南的示意路徑 <code>D:\HI_trial\…</code>。標題旁的等待秒數也是這幾次量的（含截圖工具等畫面靜下來的時間）。</li>
+      <li><strong>引用的畫面字</strong>：手順裡用中文引號括起來的畫面字，都用工具對過程式原始碼的字串（找不到的再對截圖當下畫面上的字），數字與省略的部分以外逐字相同；工具對不到的兩句是程式執行時才拼起來的，人工讀程式對過。</li>
+      <li><strong>開發機上照手順操作看過的</strong>：單位表雙擊打字、按 Enter 會跳到下一列；按「下一步 →」後畫面不會回到最上面；第 1 份列出檔案後、改取樣間隔前的那行橘字；F5 後資料管理的表單清空、頁首「目前使用者」還留著。</li>
+      <li><strong>沒有驗證的（<span class="nv">NOT VERIFIED</span>）</strong>：現場限制網路的電腦（含 8 GB 的電腦）與正式區的瀏覽器、別的螢幕寬度與縮放；真實資料（例行時刻、停機、延遲、預測力）；交付的 <code>app</code> 裡有沒有練習資料的產生器、不同套件版本產生的練習資料是否和圖逐位元相同；單位表從 Excel 真的複製貼上；人第一次照做要多久；回第①關重按「載入這份資料」後畫面的樣子。</li>
+      <li>不新增任何文獻主張。統計的細節與出處看試點指南（工程細節）與 <code>docs/literature_crossref.md</code>。</li>
+    </ul>
+  </section>
+
+  <footer>ProcessGuard 品質建模圖文手順 · 程式版本 b2e08d9 · 2026-11-11<br>離線 HTML（圖內嵌、不連外）｜由 <code>docs/handoff/tools/quickstart_shots/</code> 的原稿與組檔腳本產生｜本文件不會操作系統、修改模型或寫入任何紀錄。</footer>
+</main>
+</div>
+<dialog class="viewer" id="viewer" aria-label="原尺寸的圖">
+  <div class="viewer-bar"><span id="viewer-cap">原尺寸（可以左右上下捲動）</span><button type="button" id="viewer-close">關閉（Esc）</button></div>
+  <div class="viewer-body"><img id="viewer-img" alt=""></div>
+</dialog>
+<script>
+(()=>{
+  const dlg=document.getElementById('viewer'),big=document.getElementById('viewer-img'),cap=document.getElementById('viewer-cap');
+  document.querySelectorAll('figure.shot button').forEach(b=>b.addEventListener('click',()=>{
+    const img=b.querySelector('img');if(!img||!dlg.showModal)return;
+    big.src=img.src;big.alt=img.alt;const fc=b.parentElement.querySelector('figcaption');cap.textContent=fc?fc.textContent.replace(/^模擬資料/,'模擬資料｜'):'原尺寸';
+    dlg.showModal();
+  }));
+  document.getElementById('viewer-close').addEventListener('click',()=>dlg.close());
+  dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close();});
+  dlg.addEventListener('close',()=>{big.removeAttribute('src');});
+  const all=()=>Array.from(document.querySelectorAll('details'));
+  const expand=document.getElementById('expand');
+  expand.addEventListener('click',()=>{const open=expand.getAttribute('aria-expanded')!=='true';all().forEach(d=>d.open=open);expand.setAttribute('aria-expanded',String(open));expand.textContent=open?'收合全部說明':'展開全部說明';});
+  document.getElementById('print').addEventListener('click',()=>window.print());
+  document.getElementById('print-check').addEventListener('click',()=>{document.body.classList.add('print-checklist');window.print();});
+  // 列印（按鈕或 Ctrl+P）時先展開收合的說明，印完收回原樣；只印打勾清單時不動
+  let reopened=[];
+  window.addEventListener('beforeprint',()=>{if(document.body.classList.contains('print-checklist'))return;reopened=all().filter(d=>!d.open);reopened.forEach(d=>d.open=true);});
+  window.addEventListener('afterprint',()=>{reopened.forEach(d=>d.open=false);reopened=[];document.body.classList.remove('print-checklist');});
+})();
+</script>
+</body>
+</html>
