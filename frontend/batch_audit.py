@@ -136,6 +136,11 @@ PRED_GATE_NOTE = "逐批的預測值照建模時的結論收起：{reason}要看
 PRED_GATE_TOO_FEW = ("建模時的驗證批只有 {n} 批，還沒證明能預測，所以預測值收起；這段資料的成績見上表。要看只放在每一批的工程細節，"
                      "標「建模時沒有證明能預測，只供驗證」。")
 PRED_WEAK_NOTE = "建模時能預測，但這段資料上預測值不準（{title}）：圖上的預測值只供比對。"
+# F1（試點回報 R-26；施工圖 specs/F1.md §3.6）：F1 之前存的模型或驗證紀錄，結論照現在的規則讀（存檔不改）
+OLD_RULE_MODEL_STATUS = ("這個模型保存時用的是舊的判斷規則，判「{old}」。現在多一個條件：驗證批的 R² 要大於 {floor:g}（暫定），才算"
+                         "有預測力。這一頁照現在的規則把預測值收起；「製程與品質的關係有沒有變」照舊做。存檔沒有改。")
+OLD_RULE_RECORD = ("這份驗證紀錄是用舊的判斷規則存的，那時建模時的結論是「{old}」。現在多一個條件：驗證批的 R² 要大於 {floor:g}"
+                   "（暫定）；這一頁的結論、預測值與圖照現在的規則顯示，其他數字是當時算的。存檔沒有改。")
 G2_GATE_NOTE = "「製程與品質的關係有沒有變」做不做，照建模時的驗證結論（{title}）決定，不看這段資料的成績。"
 COVER_TEXT = ("可信範圍：這段資料的 {n} 批裡有 {k} 批的化驗值落在範圍內（{pct}）。範圍是照「蓋住 {target}」算的；時間前後相依時，這個"
               "範圍沒有理論保證。")
@@ -286,7 +291,13 @@ def model_view(report: dict) -> html.Div:
         html.P(NEEDS_TEXT.format(sec=float(need["sample_seconds"]), kind=kind_words(need["value_kind"], need["stamp"],
                                                                                     need["stamp_recorded"]),
                                  item=need["item"], unit=need["unit"] or NO_UNIT, tz=zone_display(recipe.batch_rule.timezone),
-                                 n=len(need["params"]))),
+                                 n=len(need["params"])))]
+    if isinstance(hold.get("verdict"), dict) and isinstance(hold.get("model"), dict):   # F1：舊規則存的模型照現在的規則讀
+        cur = bw.current_verdict(hold)
+        if cur["rule_changed"]:
+            out.append(wb.notice(bw.OLD_RULE_TITLE, OLD_RULE_MODEL_STATUS.format(
+                old=bw.VERDICT_TITLE.get(str(cur.get("old_status")), ""), floor=cur["r2_floor"]), "warning"))
+    out += [
         html.P(CHANGES_SAVED.format(k=_dash(validation.get("n_changes")), k0=_dash(validation.get("n_changes_at_validation")),
                                     d=_dash(validation.get("n_settings"))), className="pg-help"),
         *bw.method_view(recipe_d)]  # 九關更新 §3.4（檢視 A5、C9）：白話「這個模型的做法」；較早的模型缺鍵時不出現
@@ -541,7 +552,9 @@ def run_audit(folder, model_id, q, mapping, intervals, labels) -> tuple[int, dic
     else:
         g1 = {"unavailable": f"建模用的化驗值只有 {gy_f.size} 筆（少於 {DEFAULT.g1_min_golden} 筆）", "n_flagged": None}
     saved = report["results"]["holdout"]                                              # 第 10 步：照建模時的結論收起
-    if saved["verdict"]["do_g2"]:
+    cur = bw.current_verdict(saved)                                                   # F1：舊規則存的照現在的規則（存檔、快取不改）
+    hold = saved if "r2_floor" in saved["verdict"] else {**saved, "verdict": cur}    # F1：存下的審查報告一律帶門檻
+    if cur["do_g2"]:
         try:
             rm = fit_residual_monitor(m, gx, gy)
             rr = score_residuals(rm, m, Xs, y_scored)
@@ -549,7 +562,7 @@ def run_audit(folder, model_id, q, mapping, intervals, labels) -> tuple[int, dic
         except ValueError as e:
             residual = {"unavailable": str(e)}
     else:
-        residual = {"skipped": "too_few" if saved["verdict"]["status"] == "too_few" else "not_mean"}
+        residual = {"skipped": "too_few" if cur["status"] == "too_few" else "not_mean"}   # 和現在同一個規則
     roles_s = [r["role"][i] for i in scored]                                          # 第 11 步
     model_labels = {k: str(report["labels"][k]) for k in ("line", "product", "part")}
     data_labels = {k: str(labels.get(k) or "").strip() for k in ("line", "product", "part")}
@@ -564,7 +577,7 @@ def run_audit(folder, model_id, q, mapping, intervals, labels) -> tuple[int, dic
     out: dict = {
         "kind": store.AUDIT_RESULT_KIND, "sample_ids": scored_ids, "sample_local": scored_local,
         "y": [float(v) for v in y_scored], "x_out": x_out, "y_out": y_out, "flags": flags, "batches": batches, "summary": summary,
-        "holdout": saved, "model_info": report["results"]["model_info"], "n_train": report["results"]["n_train"],
+        "holdout": hold, "model_info": report["results"]["model_info"], "n_train": report["results"]["n_train"],
         "audit_holdout": audit_holdout, "audit_skip": audit_skip, "first_skipped": list(parts["first_skipped"]),
         "first_local": [local_of[s] for s in parts["first_skipped"]],
         "coverage": coverage, "g1": g1, "y_monitor": {"residual": residual, "g1": g1}, "valid_flagged": valid_flagged,
@@ -619,11 +632,14 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
     audit=True）；歷史分析打開時（saved）另畫化驗值走勢；工程細節。
     主畫面（工程細節以外）不得出現術語、括號不套括號（T-W3c-11）。"""
     hold = res["holdout"]
-    seen = hold["verdict"]
+    seen = bw.current_verdict(hold)   # F1：F1 之前存的驗證紀錄照現在的規則讀（存檔不改）
     ah = res.get("audit_holdout")
+    ah_now = None if ah is None else bw.current_verdict(ah)
     cl = res.get("cross_line") or {}
     mi = res.get("model_info") or {}
-    out: list = [html.P(html.Strong(SEEN_LINE.format(n=hold["n_valid"], verdict=bw.verdict_title(model_current))),
+    # F1：模型的驗證紀錄（model_current）和決定收不收預測值的那一份（seen）用同一個門檻換算
+    out: list = [html.P(html.Strong(SEEN_LINE.format(n=hold["n_valid"],
+                                                     verdict=bw.verdict_title(model_current, floor=seen["r2_floor"]))),
                         style={"margin": "4px 0"})]
     none_text = THIS_NONE.format(why=res.get("audit_skip") or AUDIT_SKIP_TEXT)
     if ah is None:                                                                    # 1.
@@ -631,10 +647,14 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
     else:
         v = ah["verdict"]
         title = THIS_TOO_FEW if v["status"] == "too_few" else bw.verdict_title(
-            {"status": v["status"], "model": ah["model"], "min_r2": v["min_r2"]})
+            {"status": v["status"], "model": ah["model"], "min_r2": v["min_r2"],
+             **({"r2_floor": v["r2_floor"]} if "r2_floor" in v else {})})
         out.append(html.P(html.Strong(THIS_LINE.format(m=ah["n_valid"], verdict=title)), style={"margin": "4px 0"}))
         if v.get("few"):
             out.append(wb.notice("請留意", FEW_PRED_TEXT.format(m=ah["n_valid"], few=v["valid_few"]), "warning"))
+    if seen["rule_changed"]:   # 只有 F1 之前存的驗證紀錄才會（F1 之後的 run_audit 存的 holdout 一律有 r2_floor）
+        out.append(wb.notice(bw.OLD_RULE_TITLE, OLD_RULE_RECORD.format(
+            old=bw.VERDICT_TITLE.get(str(hold["verdict"].get("status")), ""), floor=seen["r2_floor"]), "warning"))
     out.append(html.P(counts_text(res["counts"])))                                   # 2.
     if not res.get("has_mode"):
         out.append(html.P(NO_MODE_NOTE, className="pg-help"))
@@ -668,7 +688,10 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
         out.append(html.Div(bw._numbers_table({"holdout": ah, "unit": res.get("unit")}), style={"overflowX": "auto"}))
         out.append(html.P(bw.COMPARE_TEXT.format(a=bw._vs(ah["model"]["rmse"], ah["last_value"]["rmse"]),
                                                  b=bw._vs(ah["model"]["rmse"], ah["mean"]["rmse"]))))
-        out.append(html.P(bw.R2_HELP.format(margin=bw._pct(v["margin"]), r2=v["min_r2"]), className="pg-help"))
+        out.extend(bw.pred_spread_lines(ah))   # F1（R-30 第 2 點、R-26 第 2 點）
+        out.append(html.P(bw.R2_HELP.format(margin=bw._pct(v["margin"]), r2=v["min_r2"],
+                                            floor=(ah_now or {}).get("r2_floor", DEFAULT.batch_skill_r2_floor)),
+                          className="pg-help"))
         if res.get("first_local"):
             out.append(html.P(FIRST_NOTE.format(times=bw._times(list(res["first_local"]), {})), className="pg-help"))
         if res.get("n_valid_in"):
@@ -697,8 +720,8 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
     out.append(bw.lab_result_cards(res, {"current": model_current}, audit=True))     # 6.
     if saved:                                                                         # 7. 圖（剛驗證完時在 ba-graph）
         out.append(dcc.Graph(figure=bw.lab_validation_figure(res, audit=True), config={**wb.GRAPH_CONFIG, "displayModeBar": False}))
-    if seen["show_prediction"] and ah is not None and ah["verdict"]["status"] in ("none", "below_last", "below_mean"):
-        out.append(wb.notice("請留意", PRED_WEAK_NOTE.format(title=bw.VERDICT_TITLE[ah["verdict"]["status"]]), "warning"))
+    if seen["show_prediction"] and ah_now is not None and ah_now["status"] in ("none", "below_last", "below_mean", "level_only"):
+        out.append(wb.notice("請留意", PRED_WEAK_NOTE.format(title=bw.VERDICT_TITLE[ah_now["status"]]), "warning"))
     tech: list = [html.Summary("工程細節"),                                            # 8.
                   html.P(MATCH_TECH.format(sec=float(res.get("tol_seconds") or 0.0), k=audit.TOL_INTERVALS)),
                   *[html.P(str(w["text"])) for w in res.get("recipe_warnings") or []],
@@ -712,7 +735,7 @@ def audit_view(res: dict, *, model_current: dict, saved: bool = False) -> html.D
 def audit_choices(res: dict) -> tuple[list, int | None]:
     """選一批看細節的下拉：「{當地時間}｜化驗值 {值}」＋（有標示時）「｜{標示}」＋（製程指標超出建模範圍，或預測值顯示而且超出範圍時）
     「｜需要確認」；預設第一個要確認的、沒有就第 0 批。"""
-    show = res["holdout"]["verdict"]["show_prediction"]
+    show = bw.current_verdict(res["holdout"])["show_prediction"]   # F1：舊規則存的照現在的規則
     need = [bool(x or (show and yo)) for x, yo in zip(res["x_out"], res["y_out"])]
     options = []
     for i, (t, v, n) in enumerate(zip(res["sample_local"], res["y"], need)):

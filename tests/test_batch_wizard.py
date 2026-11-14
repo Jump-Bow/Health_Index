@@ -210,7 +210,8 @@ def test_wizard_caches_are_bounded_and_a_released_token_explains_both_reasons(mo
     assert bw.CUT_MISSING in str(_callback('_bw_gold_result')(None, gone))
     assert bw.CUT_MISSING in str(_callback('_bw_dqi')(1, gone, ['mean'])[0])
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-gold-filter', triggered=[{'value': 1}]))
-    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(0, 0, 1, 0, gone, None, [], {}, None, q1)[2])
+    # 呼叫方式改變（F1，施工圖 §6 第 5 條）：多一顆「排除框選的批（化驗錯誤）」（Input 在 bw-apply-auto 後面）；期望不變
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(0, 0, 1, 0, 0, gone, None, [], {}, None, q1)[2])
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))
     assert bw.CUT_MISSING in str(_callback('_bw_gold_confirm')(1, gone, [], {}, '依據', '王小明', {'cut': gone})[1])
     # 修正回合 F7：第⑤關以後按「下一步」時切批已被擠掉，要直接說找不到切批結果（原本寫「請分別確認穩態、品質合格…」，
@@ -341,7 +342,7 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
     assert view == bw.SCORE_MISSING and len(fig.data) == 0
     assert _callback('_bw_model_name')(8, 'L1', 'A', 'P-1', '', None) == (no_update, no_update)
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-gold-box-out', triggered=[{'value': 1}]))
-    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(1, 0, 0, 0, 5, {'points': []}, [], {}, None, q1)[2])
+    assert bw.CUT_MISSING in str(_callback('_bw_gold_edit')(1, 0, 0, 0, 0, 5, {'points': []}, [], {}, None, q1)[2])  # F1：多一個 0
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-confirm-quality', triggered=[{'value': 1}]))
     assert bw.CUT_MISSING in str(_callback('_bw_gold_confirm')(1, 5, [], {}, '依據', '王小明', {'cut': 5})[1])
     # AF5a 修正回合 F3：第⑦關的輪詢與「計算關係表與成績」「重新評分」也不丟例外：找不到這次的計算時停止輪詢並說明

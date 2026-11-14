@@ -145,7 +145,8 @@ def test_auto_apply_does_not_release_quality_and_manual_release_requires_evidenc
     ids = bw._CUT[tok]['batch_ids']
     reviewed = {**bw.data_check(tok, ['mean'])['reviewed'], 'unstable': [ids[0]]}
     monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-apply-auto', triggered=[{'value': 1}]))
-    value, why, _msg, _box = callback('_bw_gold_edit')(0, 0, 0, 1, tok, None, [], {}, reviewed, q1)
+    # 呼叫方式改變（F1，施工圖 §6 第 6 條）：多一顆「排除框選的批（化驗錯誤）」（Input 在 bw-apply-auto 後面）；期望不變
+    value, why, _msg, _box = callback('_bw_gold_edit')(0, 0, 0, 1, 0, tok, None, [], {}, reviewed, q1)
     assert value == [ids[0]] and why == {ids[0]: 'unstable'}
     from frontend.demo_app import app
     edit = next(c for c in app.callback_map.values() if c.get('callback') and c['callback'].__name__ == '_bw_gold_edit')

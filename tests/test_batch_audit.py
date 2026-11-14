@@ -981,23 +981,28 @@ def test_period_inputs_and_load_message_say_which_zone_when_the_data_is_recorded
 
 # ---------------------------------------------------------------- 畫面（T-W3c-11、-14、-15、-16）
 
-def _audit_res(*, saved='skill', saved_n=15, this='skill', this_n=40, n=12, alg='batch-avm-v2'):
+def _audit_res(*, saved='skill', saved_n=15, this='skill', this_n=40, n=12, alg='batch-avm-v2', saved_r2=None):
     """手組的審查結果（run_audit 的 res 的鍵；施工圖 §3.5 的表）：以第⑧關手組的結果（wl._hand_res）為底，holdout 換成模型保存時的
     （saved、saved_n 批），另加這段資料的成績（this、this_n 批）與審查頁的鍵。alg＝模型的計算方法（model_info.algorithm；wl._hand_res
     沒有這個鍵＝AF6 的舊結果＝第 1 版，修正回合 1 B5 起 ⑤ 會為它加較早計算方法的說明，所以預設補成第 2 版）。回 (res, 模型保存時的
-    validation.current)。"""
+    validation.current)。F1（施工圖 specs/F1.md §6 第 9 條）加的可選參數，預設逐位不變：``saved_r2``＝給了就寫進 holdout.model.r2 與
+    回傳的 current.model.r2；``this='level_only'``＝這段資料的結論是新的一種（兩個都贏、R² −0.6）。"""
     show = saved in ('skill', 'some_skill')
     do_g2 = saved in ('skill', 'some_skill', 'below_last')
     res = wl._hand_res(n, status=saved, show=show, do_g2=do_g2,
                        residual={'skipped': 'too_few'} if saved == 'too_few' else None)
     res['model_info']['algorithm'] = alg
     res['holdout']['n_valid'] = res['holdout']['verdict']['n_valid'] = saved_n
+    if saved_r2 is not None:
+        res['holdout']['model']['r2'] = saved_r2
     good = this in ('skill', 'some_skill')
-    ah = {'model': wl._rr(0.3 if good else 1.6, 0.9 if good else -0.6, this_n), 'last_value': wl._rr(1.0, -0.4, this_n),
+    level = this == 'level_only'
+    model = wl._rr(0.85, -0.6, this_n) if level else wl._rr(0.3 if good else 1.6, 0.9 if good else -0.6, this_n)
+    ah = {'model': model, 'last_value': wl._rr(1.0, -0.4, this_n),
           'mean': wl._rr(1.5, -2.0, this_n), 'n_train': 40, 'n_valid': this_n,
-          'verdict': {'status': this, 'show_prediction': good, 'do_g2': good, 'beats_last': good, 'beats_mean': good,
-                      'few': this != 'too_few' and this_n < 20, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10,
-                      'valid_few': 20, 'n_valid': this_n}}
+          'verdict': {'status': this, 'show_prediction': good, 'do_g2': good or level, 'beats_last': good or level,
+                      'beats_mean': good or level, 'few': this != 'too_few' and this_n < 20, 'margin': 0.1, 'min_r2': 0.5,
+                      'valid_min': 10, 'valid_few': 20, 'n_valid': this_n}}
     ids, local = res['sample_ids'], res['sample_local']
     res.update(kind='lab_audit', audit_holdout=ah, audit_skip=None, first_skipped=[ids[0]], first_local=[local[0]],
                counts={'routine': n + 3, 'scored': n, 'not_steady': 0, 'cross': None, 'used': 0, 'nonfinite': 0,
@@ -1008,7 +1013,7 @@ def _audit_res(*, saved='skill', saved_n=15, this='skill', this_n=40, n=12, alg=
                cross_line={'machine_differs': False, 'model_machine': 'L1', 'data_machine': 'L1', 'labels_differ': [],
                            'time_matched': 0, 'same_values': 0, 'time_only': 0},
                recipe_warnings=[], audited_at='2025-05-01T00:00:00+00:00', _model_id='a' * 32)
-    current = {'status': saved, 'model': {'r2': 0.9 if show else 0.1}, 'min_r2': 0.5}
+    current = {'status': saved, 'model': {'r2': (0.9 if show else 0.1) if saved_r2 is None else saved_r2}, 'min_r2': 0.5}
     return res, current
 
 
@@ -1061,7 +1066,10 @@ def test_main_screen_hides_jargon_and_follows_the_saved_verdict():
     shown = wl._strings(bat.audit_detail(trip, 0, bw._MODELS[trip['_model_tok']]))
     assert bw.PUSH_MULTI in shown and 'P02__mean' not in shown, shown
     small_b = wl._text(next(c for c in wl._walk(wl._cards(views['b'][1])[0]) if type(c).__name__ == 'Small'))  # (b)
-    assert small_b == bw.CARD1_AUDIT_SHOW.format(margin='10%') and '之後' not in small_b
+    # 期望值改變（F1，R-26；施工圖 §6 第 7 條）：建模時要兩個都贏、R² 也大於門檻才顯示預測值，卡 1 小字多寫「R² 也大於 0」——舊句沒有
+    # {floor}，多傳的參數被忽略，所以要另斷言新字才抓得到
+    assert small_b == bw.CARD1_AUDIT_SHOW.format(margin='10%', floor=0.0) and '之後' not in small_b
+    assert 'R² 也大於 0' in small_b
     res_c, view_c, detail_c = views['c']                                                                    # (c)
     text_c = wl._text(view_c)
     small_c = wl._text(next(c for c in wl._walk(wl._cards(view_c)[0]) if type(c).__name__ == 'Small'))
@@ -1184,3 +1192,152 @@ def test_audit_page_is_reachable_and_every_new_control_is_on_the_page(monkeypatc
     need = {'ba-model', 'ba-dataset', 'ba-machine', 'ba-item', 'ba-line', 'ba-product', 'ba-part', 'ba-load', 'ba-run',
             'ba-token', 'ba-save', 'ba-save-by', 'ba-banner', 'ba-labels-auto', 'nav-batchaudit', 'scr-batchaudit'}
     assert need <= ids, need - ids
+
+
+# ================================================================ F1：驗證頁照新規則讀這段資料與舊紀錄（試點回報 R-26；施工圖
+# docs/handoff/specs/F1.md 第 5.2 版 §5.1 T-F1-11、-12）。新常數、新函式在未改的程式上不存在，各條紅在 AttributeError，或紅在照存檔
+# 舊規則的結論顯示預測值。
+OLD_RECORD_HEAD = '這份驗證紀錄是用舊的判斷規則存的'   # OLD_RULE_RECORD 的開頭（舊程式沒有這個常數，寫成字面）
+
+
+def test_audit_page_reads_this_data_and_old_records_under_the_new_rule(monkeypatch):
+    """T-F1-11 WHY（R-26「驗證頁一起適用」；報告例子「B2 的 Y2 模型套到 A 段」就發生在驗證頁）：這段資料的結論是新的一種時，建模時能
+    預測也要說預測值在這段資料上不準；F1 之前存的驗證紀錄要說明是舊規則，照現在的規則收起預測值（關係檢查照存的結果）。同一頁的標題、
+    卡 1、收不收預測值，讀的是同一次驗證的兩份存檔（模型的驗證紀錄、審查報告存的結論）；門檻改過之後兩份要用同一個門檻，否則一個寫
+    「還不能算有預測力」、一個顯示預測值。既有 T-W3c-11 只測舊的幾種。"""
+    import dataclasses
+    bat = _bat()
+    level = bw.VERDICT_TITLE['level_only']
+    res, cur = _audit_res(saved='skill', this='level_only')                                              # (a)
+    text = wl._text(bat.audit_view(res, model_current=cur))
+    assert bat.THIS_LINE.format(m=40, verdict=level + '（驗證 R² -0.60，≤ 0）') in text, text
+    assert bat.PRED_WEAK_NOTE.format(title=level) in text
+    res['audit_holdout']['pred'] = {'n': 40, 'sd_ratio': 0.0, 'corr': None, 'constant': True, 'reason': 'const'}   # (b)
+    assert bw.PRED_CONST_TEXT.format(pct='5%') in wl._text(bat.audit_view(res, model_current=cur))
+    # (a2) 獨立驗證者 1 補（S1）：F1 之前存的審查報告，「這次的資料」是舊規則判的 some_skill、R² 是負的、沒有 r2_floor——打開時那一行
+    # 也要照現在的規則換算並寫「舊規則判」；把它當成 F1 之後存的（一律帶 r2_floor）就會照存的寫「有一點預測力」，看不出預測值不準
+    old_ah, cur_ah = _audit_res(saved='skill', this='some_skill')
+    old_ah['audit_holdout']['model']['r2'] = -0.6
+    assert 'r2_floor' not in old_ah['audit_holdout']['verdict']                                         # 前提：F1 之前存的樣子
+    text_a2 = wl._text(bat.audit_view(old_ah, model_current=cur_ah, saved=True))
+    assert bat.THIS_LINE.format(m=40, verdict=level + '（驗證 R² -0.60，≤ 0；舊規則判「有一點預測力」）') in text_a2, text_a2
+    assert bat.PRED_WEAK_NOTE.format(title=level) in text_a2
+    old, cur_old = _audit_res(saved='some_skill', saved_r2=-0.21)                                       # (c) 舊紀錄
+    view_c = bat.audit_view(old, model_current=cur_old)
+    text_c = wl._text(view_c)
+    assert bat.OLD_RULE_RECORD.format(old='有一點預測力', floor=0.0) in text_c
+    assert bat.SEEN_LINE.format(n=15, verdict=level + '（驗證 R² -0.21，≤ 0；舊規則判「有一點預測力」）') in text_c, text_c
+    assert '預測值' not in {t.name for t in bw.lab_validation_figure(old, audit=True).data}
+    old['y_out'][0] = True
+    options, _first = bat.audit_choices(old)
+    assert '需要確認' not in options[0]['label'], options[0]                                           # 照換算後的結論收起
+    pred = next(s for s in wl._strings(bat.audit_detail(old, 0, bw._MODELS[old['_model_tok']])) if s.startswith('不顯示'))
+    assert pred.startswith('不顯示——建模時兩個最簡單的猜法都贏'), pred
+    assert '不做' not in wl._text(wl._cards(view_c)[1])                                                # 卡 2 照存的殘差
+    below, cur_b = _audit_res(saved='below_last', saved_r2=-0.3)                                        # (d) below_last 不換算
+    assert OLD_RECORD_HEAD not in wl._text(bat.audit_view(below, model_current=cur_b))
+
+    def old_report(status):                                                                            # (e) ① 選了模型
+        report = tbs._report(1, '1' * 32)
+        seen = {**report['validation']['current'], 'status': status, 'model': {'rmse': 1.0, 'r2': -0.21, 'n': 15}}
+        report['validation']['current'] = report['validation']['first_seen'] = seen
+        report['recipe']['validation'] = report['validation']
+        verdict = {'status': status, 'show_prediction': status == 'some_skill', 'do_g2': True, 'beats_last': status == 'some_skill',
+                   'beats_mean': True, 'few': True, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10, 'valid_few': 20,
+                   'n_valid': 15}
+        report['results'] = {'n_train': 20, 'train_span_local': ['2025-01-02', '2025-01-21'],
+                             'holdout': {'n_valid': 15, 'model': {'rmse': 1.0, 'r2': -0.21, 'n': 15}, 'verdict': verdict}}
+        return report
+    status_note = bat.OLD_RULE_MODEL_STATUS.format(old='有一點預測力', floor=0.0)
+    converted = level + '（驗證 R² -0.21，≤ 0；舊規則判「有一點預測力」）'
+    view_e = bat.model_view(old_report('some_skill'))
+    assert status_note in wl._text(view_e) and converted in wl._text(view_e)
+    main = _main_strings(view_e)
+    assert not [w for w in JARGON if any(w in s for s in main)] and all(wl._paren_depth(s) <= 1 for s in main), main
+    below_e = wl._text(bat.model_view(old_report('below_last')))
+    assert status_note not in below_e and converted not in below_e
+    for s in (bat.OLD_RULE_MODEL_STATUS, bat.OLD_RULE_RECORD):
+        assert wl._paren_depth(s) <= 1 and '實際' not in s and '審查' not in s
+    base = bw.DEFAULT                                                                                  # (f) 門檻之後改了
+    res_f, cur_f = _audit_res(saved='some_skill', saved_r2=0.2)
+    res_f['holdout']['verdict'] = {**res_f['holdout']['verdict'], 'r2_floor': 0.0, 'rule_changed': False}   # F1 之後存的樣子
+    monkeypatch.setattr(bw, 'DEFAULT', dataclasses.replace(base, batch_skill_r2_floor=0.3))
+    text_f = wl._text(bat.audit_view(res_f, model_current=cur_f, saved=True))
+    some = '有一點預測力（驗證 R² 0.20，< 0.5）'
+    assert bat.SEEN_LINE.format(n=15, verdict=some) in text_f and bw.CARD1_AUDIT_PREFIX + some in text_f, text_f
+    assert bw.CARD1_AUDIT_SHOW.format(margin='10%', floor=0.0) in text_f
+    assert OLD_RECORD_HEAD not in text_f and level not in text_f
+    res_f['holdout']['verdict'] = {**res_f['holdout']['verdict'], 'status': 'level_only', 'show_prediction': False,
+                                   'old_status': 'some_skill', 'rule_changed': True, 'r2_floor': 0.3}   # 門檻 0.3 時存的
+    monkeypatch.setattr(bw, 'DEFAULT', base)
+    text_r = wl._text(bat.audit_view(res_f, model_current=cur_f, saved=True))
+    new = level + '（驗證 R² 0.20，≤ 0.3；舊規則判「有一點預測力」）'
+    assert bat.SEEN_LINE.format(n=15, verdict=new) in text_r and 'R² 沒有大於 0.3' in text_r, text_r
+    assert bw.CARD1_AUDIT_PREFIX + new in text_r and '建模時兩個最簡單的猜法都贏' not in text_r
+
+
+def test_an_old_rule_model_is_judged_by_the_new_rule_on_the_audit_page_without_rewriting_the_file(pred_root, val_logs,
+                                                                                                   monkeypatch, tmp_path):
+    """T-F1-12 WHY（F1 §11 第 5 件；§2.2「驗證頁照存檔裡舊規則的結論收不收預測值」）：真的走一次存檔→驗證頁：舊規則判的模型不能再顯示
+    預測值；關係檢查照做；檔案、快取裡的報告都不能被偷偷改掉；存下的驗證紀錄要記換算後的結論，而且帶著這一次的門檻（之後改門檻也不會
+    被當成 F1 之前存的重判）。既有 T-W3c-17（建模時 too_few）測收起規則，沒測「規則改了」。"""
+    st = _st()
+    bat, folder = _page(monkeypatch, tmp_path)
+    q, _r = wl._predictable_version(pred_root, 0)
+    mid, _tok = _saved_model(monkeypatch, q, boxes=_period(MODEL_BOX))
+    assert st.read_json(folder, mid)['results']['holdout']['verdict']['status'] == 'skill'          # 前提（T-W3c-8 的 A 實測）
+    path = st.archive_path(folder, mid)
+
+    def sha():
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    def rewrite(r2):
+        """改寫成 F1 之前的舊存檔：三處的結論與 R²、刪 r2_floor、刪 F1 的新鍵；model.joblib 原樣寫回。"""
+        report = st.read_json(folder, mid)
+        payload = st._read_member(path, 'model.joblib')
+        h = report['results']['holdout']
+        h['verdict']['status'] = 'some_skill'
+        h['model']['r2'] = r2
+        h['verdict'].pop('r2_floor', None)
+        h.pop('pred', None)
+        for key in ('current', 'first_seen'):
+            entry = report['validation'][key]
+            entry['status'] = 'some_skill'
+            entry['model']['r2'] = r2
+            entry.pop('r2_floor', None)
+        report['results'].pop('valid_excluded_back', None)
+        report['results'].pop('valid_outliers_kept', None)
+        report['recipe']['validation'] = report['validation']
+        st.write_archive(path, report, payload, overwrite=True)
+        monkeypatch.setattr(bat, '_MODELS', bw._Lru(4, st.MODEL_GONE_TEXT))   # 審查頁的模型快取換新的
+        return sha()
+    zip1 = rewrite(-0.21)
+    label = next(o['label'] for o in bat.model_options(folder)[0] if o['value'] == mid)               # ①
+    assert bw.VERDICT_TITLE['level_only'] in label and '舊規則判「有一點預測力」' in label, label
+    report = st.read_json(folder, mid)
+    assert bat.OLD_RULE_MODEL_STATUS.format(old='有一點預測力', floor=0.0) in wl._text(bat.model_view(report))
+    later = _period(LATER)
+    tok5, res = bat.run_audit(str(folder), mid, q, IDENT, later, LABELS)                              # ⑤
+    v = res['holdout']['verdict']
+    assert (v['status'], v['show_prediction'], v['do_g2'], v['old_status']) == ('level_only', False, True, 'some_skill'), v
+    assert 'skipped' not in res['y_monitor']['residual']                                              # 關係檢查照做
+    assert '預測值' not in {t.name for t in bw.lab_validation_figure(res, audit=True).data}
+    assert OLD_RECORD_HEAD not in wl._text(bat.audit_view(res, model_current=report['validation']['current']))
+    assert sha() == zip1                                                                              # 檔案沒改
+    assert st.read_json(folder, mid)['results']['holdout']['verdict']['status'] == 'some_skill'
+    assert bat._MODELS[mid][0]['results']['holdout']['verdict']['status'] == 'some_skill'           # 快取裡的報告沒改
+    aid = bat.save_audit(str(folder), tok5, by='王小明', title='', current=bat.settings_key(mid, q, IDENT, later, LABELS))
+    kept = st.read_json(folder, aid)                                                                  # ⑥
+    assert kept['results']['holdout']['verdict']['status'] == 'level_only'
+    assert kept['model']['validation_current']['status'] == 'some_skill'
+    assert OLD_RECORD_HEAD not in wl._text(bat.audit_report_view(kept))
+    swapped = {**kept, 'results': {**kept['results'], 'holdout': report['results']['holdout']}}
+    assert OLD_RECORD_HEAD in wl._text(bat.audit_report_view(swapped))
+    zip2 = rewrite(0.3)                                                                               # ⑦ R² 過門檻的舊存檔
+    _tok7, res7 = bat.run_audit(str(folder), mid, q, IDENT, later, LABELS)
+    v7 = res7['holdout']['verdict']
+    assert (v7['status'], v7['show_prediction'], v7['r2_floor'], v7['rule_changed']) == ('some_skill', True, 0.0, False), v7
+    assert 'old_status' not in v7
+    assert sha() == zip2
+    cached = bat._MODELS[mid][0]['results']['holdout']
+    assert 'r2_floor' not in cached['verdict'] and cached['model']['r2'] == 0.3

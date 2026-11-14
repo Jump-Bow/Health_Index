@@ -828,11 +828,14 @@ class _Copy:
         return np.asarray(X[:, 0], dtype=float)
 
 
-def _group(rmse, *, last=1.0, mean=1.2, n_features=4, n_params=4, reduce=False, overlap=None, wins=None):
+def _group(rmse, *, last=1.0, mean=1.2, n_features=4, n_params=4, reduce=False, overlap=None, wins=None, r2_within=0.3):
+    # 呼叫方式改變（F1，施工圖 specs/F1.md §6 第 2 條）：推薦 (a) 也讀「各塊自己比的 R²」（time.r2_within）；預設 0.3 大於門檻 0，
+    # 既有的推薦測試期望值都不變
     stab = ({'kind': 'fixed', 'wins': wins, 'blocks': 5} if overlap is None
             else {'kind': 'selected', 'overlap': overlap})
     return {'available': True, 'n_features': n_features, 'n_params': n_params, 'reduce_warn': reduce,
-            'time': {'model': {'rmse': rmse}, 'last_value': {'rmse': last}, 'mean': {'rmse': mean}}, 'stability': stab}
+            'time': {'model': {'rmse': rmse}, 'last_value': {'rmse': last}, 'mean': {'rmse': mean}, 'r2_within': r2_within},
+            'stability': stab}
 
 
 def test_recommendation_needs_all_three_conditions_breaks_ties_and_says_why_when_nothing_predicts():
@@ -969,7 +972,10 @@ def test_skill_verdict_needs_both_baselines_beaten_by_ten_percent_before_showing
     assert g['beats_last'] is True and g['beats_mean'] is True                         # 照算、只當紀錄
     h = sv(_rr(0.0, 0.6), _rr(0.0), _rr(1.0), n_valid=25)                              # (h) 基準的誤差是 0：不算贏
     assert h['beats_last'] is False and h['beats_mean'] is True and h['status'] == 'below_last'
-    assert sv(_rr(0.9, None), _rr(1.0), _rr(1.0), n_valid=25)['status'] == 'some_skill'  # (i) R² 算不出來
+    # (i) R² 算不出來。期望值改變（F1，試點回報 R-26；施工圖 specs/F1.md §6 第 1 條）：原本 'some_skill'。兩個都贏還要 R² 大於門檻；
+    # 驗證批的化驗值全一樣、算不出 R² 時，沒有證明抓得到批與批之間的變化，不能顯示預測值；關係檢查照 F-67（贏全期平均就做）
+    i = sv(_rr(0.9, None), _rr(1.0), _rr(1.0), n_valid=25)
+    assert (i['status'], i['show_prediction'], i['do_g2']) == ('level_only', False, True)
     tight = Config(recommend_rmse_frac=0.8)                                            # (j) 判斷值讀 config
     j = sv(_rr(0.85, 0.6), _rr(1.0), _rr(1.0), n_valid=25, config=tight)
     assert j['beats_last'] is False and j['beats_mean'] is False and j['status'] == 'none'
@@ -1067,3 +1073,316 @@ def test_line_like_lines_never_earn_predictions_when_validated_in_time_order():
         hold = fs.holdout_skill(y, seq['eval_idx'], seq['mean_idx'], yhat)
         v = hold['verdict']
         assert v['status'] in ('none', 'below_last') and v['show_prediction'] is False, (seed, v)
+
+
+# ================================================================ F1：判定加條件、標出常數預測（試點回報 R-26、R-30 第 2 點；
+# 施工圖 docs/handoff/specs/F1.md 第 5.2 版 §5.1）。新函式（r2_passes、current_status、upgrade_verdict、prediction_spread、
+# r2_side_text）與 config 的新欄位在未改的程式上不存在，各條紅在 AttributeError／TypeError，或紅在舊規則的 'some_skill'。
+
+
+def _level_case(n, k, r2_model, r2_last, r2_mean, rho, ratio, *, n_train=60, mu=50.0, sigma=1.0):
+    """F1 T-F1-2、-3：報告例子的合成數字（精確的代數，不是亂數）。驗證批 y＝mu＋sigma·u，u、z＝√2·cos、√2·sin(2πk·t／n)（0<k<n/2：
+    平均 0、均方 1、互相正交）；建模用的批：前 n_train−1 批是 c、最後一批 y_L，平均 m＝mu−√(−r2_mean)·sigma，(y_1−y_L)² 讓「前一批
+    化驗值」的 R² 剛好是 r2_last；模型 ŷ＝mu＋b＋a(ρu＋√(1−ρ²)z)，a＝ratio·sigma，b²＝−r2_model·sigma²−a²＋2aρ·sigma（R² 剛好是
+    r2_model、相關 ρ、起伏比 ratio）。回 (y_seq, eval_idx, mean_idx, yhat)。"""
+    t = np.arange(n)
+    th = 2 * np.pi * k * t / n
+    u, z = np.sqrt(2) * np.cos(th), np.sqrt(2) * np.sin(th)
+    y = mu + sigma * u
+    m = mu - np.sqrt(-r2_mean) * sigma
+    y_last = y[0] - np.sqrt((1 - r2_last) * n * sigma ** 2 - float(np.sum(np.diff(y) ** 2)))
+    c = (n_train * m - y_last) / (n_train - 1)
+    a = ratio * sigma
+    yhat = mu + np.sqrt(-r2_model * sigma ** 2 - a ** 2 + 2 * a * rho * sigma) + a * (rho * u + np.sqrt(1 - rho ** 2) * z)
+    return np.r_[np.full(n_train - 1, c), y_last, y], list(range(n_train, n_train + n)), list(range(n_train)), yhat
+
+
+B1 = _level_case(27, 5, -0.21, -0.64, -1.01, 0.0, 0.13)        # 報告 §2.2「B1（專家組）Y2」＋R-26「相關 0.00、波動 0.13 倍」
+B2A = _level_case(40, 7, -0.42, -0.90, -1.20, -0.14, 0.30)     # 報告 §2.2 第二例
+FULL = _level_case(82, 3, -0.67, 0.74, -0.08, 0.62, 0.38)      # 報告 §2.3 全期 Y2（沒有預測力，相關 0.62）
+HI = _level_case(27, 5, -0.35, -0.90, -1.50, 0.99, 1.00)       # 相關高、只差一個整體偏差
+NOISY = _level_case(27, 5, -0.12, -0.60, -0.50, 0.45, 1.00)    # 起伏和化驗值一樣大、相關 0.45（扣掉偏差後 R² 仍 −0.10）
+
+
+def _old_verdict(model, last, mean, n):
+    """F1 之前（a6dce89 的 skill_verdict）的規則原樣：兩個都贏就判 skill／some_skill，不看 R² 的正負（T-F1-4 (h) 對照用）。"""
+    frac = 0.9
+
+    def beats(base):
+        b = float(base['rmse'])
+        return bool(b > 0 and float(model['rmse']) <= frac * b)
+    bl, bm = beats(last), beats(mean)
+    if n < 10:
+        status, show, g2 = 'too_few', False, False
+    elif bl and bm:
+        r2 = model.get('r2')
+        status, show, g2 = ('skill' if r2 is not None and float(r2) >= 0.5 else 'some_skill'), True, True
+    elif bm:
+        status, show, g2 = 'below_last', False, True
+    elif bl:
+        status, show, g2 = 'below_mean', False, False
+    else:
+        status, show, g2 = 'none', False, False
+    return {'status': status, 'show_prediction': show, 'do_g2': g2, 'beats_last': bl, 'beats_mean': bm,
+            'few': bool(status != 'too_few' and n < 20), 'margin': 1.0 - frac, 'min_r2': 0.5, 'valid_min': 10,
+            'valid_few': 20, 'n_valid': n}
+
+
+_GRID = [(rmse, last, mean, r2, n) for rmse in (0.5, 0.85, 0.9, 0.95, 1.2) for last in (0.0, 0.6, 1.0, 1.5)
+         for mean in (0.0, 0.6, 1.0, 1.5) for r2 in (None, -0.7, -0.01, 0.0, 0.001, 0.3, 0.5, 0.8) for n in (5, 9, 10, 25)]
+
+
+def test_beating_both_baselines_without_positive_r2_is_not_predictive_power_but_keeps_the_relation_check():
+    """T-F1-1 WHY（報告 R-26；施工圖 F1 §2.8 第 1 點、§11 第 2 件）：驗證期整段水準偏移時，「全期平均」就猜不準；化驗值前後批又不太像
+    時「前一批化驗值」也不準，模型不必猜到批與批之間的高低也能兩個都「贏」，畫面卻寫「有一點預測力」、顯示預測值。關係檢查要抓的
+    就是關係整段平移，不能跟著關掉（F-67 不變）。既有 T-W3b-1 只測 R² 是正的（或 None）的情況，不分正負。"""
+    from health_index.config import Config
+    sv = fs.skill_verdict
+    a = sv(_rr(0.9, -0.21), _rr(1.0), _rr(1.0), n_valid=25)                                  # (a)
+    assert (a['status'], a['show_prediction'], a['do_g2']) == ('level_only', False, True)
+    assert a['beats_last'] is True and a['beats_mean'] is True and a['r2_floor'] == 0.0
+    assert sv(_rr(0.9, 0.0), _rr(1.0), _rr(1.0), n_valid=25)['status'] == 'level_only'       # (b) 剛好 0 不算過
+    c = sv(_rr(0.9, 0.0001), _rr(1.0), _rr(1.0), n_valid=25)                                  # (c) 贏兩個、R² > 0：不變
+    assert (c['status'], c['show_prediction'], c['do_g2']) == ('some_skill', True, True)
+    assert sv(_rr(0.9, -0.21), _rr(1.0), _rr(1.0), n_valid=25,                                # (d) 門檻讀 config
+              config=Config(batch_skill_r2_floor=-0.5))['status'] == 'some_skill'
+    assert sv(_rr(0.9, 0.55), _rr(1.0), _rr(1.0), n_valid=25,
+              config=Config(batch_skill_r2_floor=0.6))['status'] == 'level_only'
+    assert sv(_rr(0.9, -0.5), _rr(1.0), _rr(1.0), n_valid=9)['status'] == 'too_few'           # (e) 太少優先
+    for r2 in (-0.3, 0.2):                                                                    # (f) 只贏全期平均：R² 不影響
+        f = sv(_rr(0.9, r2), _rr(0.95), _rr(1.0), n_valid=25)
+        assert (f['status'], f['show_prediction'], f['do_g2']) == ('below_last', False, True), r2
+    g1 = sv(_rr(0.9, -0.3), _rr(1.0), _rr(0.95), n_valid=25)                                  # (g) 只贏前一批、都沒贏
+    g2 = sv(_rr(0.95, -0.3), _rr(1.0), _rr(1.0), n_valid=25)
+    assert (g1['status'], g1['do_g2'], g2['status'], g2['do_g2']) == ('below_mean', False, 'none', False)
+    for rmse, last, mean, r2, n in _GRID:                                                     # (h) 網格：2,560 格
+        v = sv(_rr(rmse, r2), _rr(last), _rr(mean), n_valid=n)
+        key = (rmse, last, mean, r2, n)
+        if v['status'] in ('skill', 'some_skill'):
+            assert r2 is not None and r2 > 0, (key, v)
+        assert v['show_prediction'] == (v['status'] in ('skill', 'some_skill')), (key, v)
+        assert v['do_g2'] == (v['beats_mean'] and v['status'] != 'too_few'), (key, v)
+        if v['status'] == 'level_only':
+            assert v['beats_last'] and v['beats_mean'] and n >= 10 and not (r2 is not None and r2 > 0), (key, v)
+    assert fs.r2_passes(None, 0.0) is False and fs.r2_passes(0.0, 0.0) is False
+    assert fs.r2_passes(1e-9, 0.0) is True and fs.r2_passes(0.3, 0.3) is False
+    assert sv(_rr(0.9, 0.55), _rr(1.0), _rr(1.0), n_valid=25,
+              config=Config(batch_skill_r2_floor=0.6))['r2_floor'] == 0.6                    # 記的是做出結論用的門檻
+
+
+def test_report_examples_reproduce_and_the_old_rule_overclaimed_them():
+    """T-F1-2 WHY（報告 §2.2 兩例、§2.3 全期 Y2；使用者要的「正式區驗證」裡真的發生過）：用合成數字重現報告的數字，確定新規則在那幾種
+    情況下真的不再說有預測力，也確定沒有改到「沒有預測力」的那一例；另用 HI 例子確定**新結論不代表相關低**（標題因此不能寫「抓不到
+    批與批之間的變化」，F1 §11 第 2 件）。新結論、相關也夠高時，可能是整段偏一個固定值（扣掉它就比猜平均好），也可能是預測值起伏太大
+    （只扣固定的偏差仍不夠，連幅度一起縮小就比猜平均好）；用 HI、NOISY 鎖住兩種都會出現，也鎖住「起伏太大」不等於「校正救不了」——
+    所以畫面那一句不能寫偏差校正救不了。既有測試沒有覆蓋。"""
+    from health_index.config import Config
+    anything = Config(batch_skill_r2_floor=float('-inf'))   # F1 之前：兩個都贏就算，不看 R²
+
+    def old(h, n):
+        return fs.skill_verdict(h['model'], h['last_value'], h['mean'], n_valid=n, config=anything)['status']
+    for case, n, r2s, rho, ratio, new in ((B1, 27, (-0.21, -0.64, -1.01), 0.0, 0.13, 'level_only'),
+                                          (B2A, 40, (-0.42, -0.90, -1.20), -0.14, 0.30, 'level_only'),
+                                          (HI, 27, (-0.35, -0.90, -1.50), 0.99, 1.00, 'level_only'),
+                                          (NOISY, 27, (-0.12, -0.60, -0.50), 0.45, 1.00, 'level_only'),
+                                          (FULL, 82, (-0.67, 0.74, -0.08), 0.62, 0.38, 'none')):
+        h = fs.holdout_skill(*case)
+        assert [h['model']['r2'], h['last_value']['r2'], h['mean']['r2']] == pytest.approx(list(r2s), abs=1e-9), r2s
+        v = h['verdict']
+        assert v['status'] == new, (r2s, v)
+        if new == 'level_only':
+            assert v['show_prediction'] is False and v['do_g2'] is True
+            assert old(h, n) == 'some_skill', r2s                                   # 前提：舊規則說太滿
+        p = h['pred']
+        assert p['sd_ratio'] == pytest.approx(ratio, abs=1e-9) and p['constant'] is False, (r2s, p)
+        if rho == 0.0:
+            assert abs(p['corr']) < 1e-9, p
+        else:
+            assert p['corr'] == pytest.approx(rho, abs=1e-9), (r2s, p)
+
+    def without_bias(case):
+        y_seq, ev, _mean_idx, yhat = case
+        yv = np.asarray(y_seq)[ev]
+        return fs.rmse_r2(yv, yhat - (np.mean(yhat) - np.mean(yv)))['r2']
+    # 前提（成績下面要寫「起伏比它猜對的部分大」，不寫「整體偏高或偏低」）：NOISY 扣掉整體偏差仍 ≤ 0；HI 扣掉之後 > 0
+    assert without_bias(NOISY) == pytest.approx(-0.10) and without_bias(HI) == pytest.approx(0.98)
+    p = fs.holdout_skill(*NOISY)['pred']
+    assert 2 * p['corr'] * p['sd_ratio'] - p['sd_ratio'] ** 2 == pytest.approx(-0.10)
+    # 4.0 版（審查 A 第 3 輪必修 1）：NOISY 連幅度一起調（樣本內最好的直線換算）就比猜平均好——只扣固定的偏差不夠，不等於救不了
+    y_seq, ev, _m, yhat = NOISY
+    yv = np.asarray(y_seq)[ev]
+    A = np.c_[np.ones_like(yhat), yhat]
+    coef = np.linalg.lstsq(A, yv, rcond=None)[0]
+    line = fs.rmse_r2(yv, A @ coef)['r2']
+    assert line == pytest.approx(0.2025) and line > 0 and coef[1] == pytest.approx(0.45)
+
+
+def test_prediction_spread_flags_near_constant_predictions_with_pearson_and_population_sd():
+    """T-F1-3 WHY（報告 R-30：12 個模型 5 個的預測值是常數，畫面看不出來；GPR 在小資料時常這樣）：起伏比要和報告同一個定義（標準差
+    相比）；「常數」是起伏比小於門檻，不是預測值不動——起伏小但方向對的模型，相關是畫面上看得出它方向對的唯一一個數（報告 R-30 第 2 點
+    要兩個數都顯示），只有預測值真的完全不變時相關才算不出；判成常數用的門檻要記下來，畫面才印得出「判的時候」那個值。既有測試沒有
+    覆蓋（新函式）。"""
+    from health_index.config import Config
+    ps = fs.prediction_spread
+    y_seq, ev, mean_idx, _yhat = B1
+    yv = np.asarray(y_seq)[ev]
+    flat_pred = np.full(27, 49.6)
+    a = ps(yv, flat_pred)                                                                        # (a) 完全常數
+    assert a['sd_ratio'] <= 1e-12 and a['constant'] is True and a['corr'] is None and a['reason'] == 'const'
+    assert a['const_max'] == 0.05 and a['n'] == 27
+    h = fs.holdout_skill(y_seq, ev, mean_idx, flat_pred)
+    assert h['model']['r2'] == pytest.approx(-0.16) and h['verdict']['status'] == 'level_only'  # 常數的 R² ≤ 0：不會是 skill
+    under = _level_case(27, 5, -0.21, -0.64, -1.01, 0.0, 0.0499)                                # (b) 剛好在門檻下
+    b = ps(np.asarray(under[0])[ev], under[3])
+    assert b['constant'] is True and b['corr'] is not None and abs(b['corr']) < 1e-9, b
+    over = _level_case(27, 5, -0.21, -0.64, -1.01, 0.0, 0.0501)
+    assert ps(np.asarray(over[0])[ev], over[3])['constant'] is False
+    wide = ps(yv, B1[3], config=Config(batch_const_pred_sd_ratio=0.2))
+    assert wide['constant'] is True and wide['const_max'] == 0.2
+    c = ps([50.0] * 5, [1.0, 2.0, 3.0, 4.0, 5.0])                                               # (c) 化驗值都一樣
+    assert c['sd_ratio'] is None and c['corr'] is None and c['constant'] is False and c['reason'] == 'flat'
+    d = ps([1.0, 2.0], [1.0, 2.0])                                                               # (d) 不到 3 批
+    assert d['sd_ratio'] is None and d['corr'] is None and d['constant'] is False and d['reason'] == 'few'
+    e = ps([1.0, 2.0, 3.0, 4.0, 10.0], [1.0, 2.0, 3.0, 4.0, 5.0])                              # (e) Pearson、ddof=0
+    assert e['corr'] == pytest.approx(2 / np.sqrt(5)) and e['sd_ratio'] == pytest.approx(np.sqrt(0.2))
+    assert e['reason'] is None and e['constant'] is False
+    for bad in (([1.0, 2.0, 3.0], [1.0, 2.0]), ([1.0, np.nan, 3.0], [1.0, 2.0, 3.0]), ([], [])):   # (f)
+        with pytest.raises(ValueError):
+            ps(*bad)
+    g = _level_case(27, 5, -0.21, -0.64, -1.01, 0.6, 0.03)                                       # (g) 起伏小、方向對
+    pg = ps(np.asarray(g[0])[ev], g[3])
+    assert pg['sd_ratio'] == pytest.approx(0.03) and pg['constant'] is True and pg['corr'] == pytest.approx(0.6)
+    assert pg['reason'] == 'const'
+
+
+def test_saved_verdicts_are_reread_under_the_new_r2_rule_without_changing_the_record():
+    """T-F1-4 WHY（F1 §11 第 5 件）：存檔裡舊規則判的「有一點預測力」被驗證頁照著顯示預測值，正是 R-26 要擋的；換算只能套 F1 改的那
+    一條（do_g2 不動），而且不能改到存檔的內容；只換算 F1 之前存的（之後存的帶著自己的門檻，和「贏 10%」「R² 0.5」一樣），畫面印的
+    門檻才一定是做出結論用的那個——門檻是暫定、做成可設定的，日後一定會改。既有測試沒有覆蓋（新函式）。"""
+    import copy
+    from health_index.config import Config
+    up, cs = fs.upgrade_verdict, fs.current_status
+    old = {'status': 'some_skill', 'show_prediction': True, 'do_g2': True, 'beats_last': True, 'beats_mean': True,
+           'few': False, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10, 'valid_few': 20, 'n_valid': 25}
+    kept = copy.deepcopy(old)
+    m = _rr(0.9, -0.21)
+    a = up(old, m)                                                                                # (a)
+    assert (a['status'], a['show_prediction'], a['do_g2'], a['old_status']) == ('level_only', False, True, 'some_skill')
+    assert a['rule_changed'] is True and a['r2_floor'] == 0.0 and old == kept                   # 輸入不變
+    assert up(old, _rr(0.9, None))['status'] == 'level_only'                                     # (b)
+    c = up({**old, 'status': 'skill'}, _rr(0.9, 0.6))                                            # (c)
+    assert c['status'] == 'skill' and c['rule_changed'] is False and c['r2_floor'] == 0.0 and 'old_status' not in c
+    d = up({**old, 'status': 'below_last', 'show_prediction': False}, _rr(0.9, -0.5))           # (d) below_last 不換算
+    assert (d['status'], d['do_g2'], d['rule_changed']) == ('below_last', True, False) and 'old_status' not in d
+    e = up(up(old, m), m)                                                                         # (e) 冪等
+    assert e['status'] == 'level_only' and e['rule_changed'] is False and e['old_status'] == 'some_skill'
+    f = up(old, {})                                                                               # (f) 沒有 r2 鍵：不猜
+    assert f['status'] == 'some_skill' and f['rule_changed'] is False
+    assert cs({'status': 'some_skill'}, {'r2': -0.1}) == 'level_only'                             # (g)
+    assert cs({'status': 'some_skill'}, {'r2': 0.3}) == 'some_skill'
+    assert cs({'status': 'below_last'}, {'r2': -0.1}) == 'below_last' and cs({'status': 'skill'}, {}) == 'skill'
+    assert cs({'status': 'level_only'}, {'r2': -0.5}, config=Config(batch_skill_r2_floor=-1.0)) == 'level_only'
+    thr3 = Config(batch_skill_r2_floor=0.3)
+    assert cs({'status': 'some_skill', 'r2_floor': 0.0}, {'r2': 0.2}, config=thr3) == 'some_skill'   # F1 之後存的不換算
+    assert cs({'status': 'some_skill'}, {'r2': 0.2}, config=thr3) == 'level_only'                    # F1 之前存的照現在的門檻
+    for rmse, last, mean, r2, n in _GRID:                                                         # (h) 和新規則一致
+        model = _rr(rmse, r2)
+        got = up(_old_verdict(model, _rr(last), _rr(mean), n), model)
+        new = fs.skill_verdict(model, _rr(last), _rr(mean), n_valid=n)
+        assert (got['status'], got['show_prediction'], got['do_g2']) == (
+            new['status'], new['show_prediction'], new['do_g2']), (rmse, last, mean, r2, n)
+    # (i) 印出來的門檻＝做出結論用的門檻（3.0 版，審查 B 第 2 輪必修 M2）
+    i1 = up({**old, 'status': 'level_only', 'show_prediction': False, 'r2_floor': 0.3}, _rr(0.9, 0.2),
+            config=Config(batch_skill_r2_floor=0.1))
+    assert (i1['status'], i1['r2_floor'], i1['rule_changed']) == ('level_only', 0.3, False)
+    i2 = up(old, _rr(0.9, 0.2), config=thr3)
+    assert (i2['status'], i2['r2_floor'], i2['rule_changed']) == ('level_only', 0.3, True)
+    i3 = up({**old, 'r2_floor': 0.0}, _rr(0.9, 0.2), config=thr3)
+    assert (i3['status'], i3['show_prediction'], i3['r2_floor'], i3['rule_changed']) == ('some_skill', True, 0.0, False)
+    # (j) 指定換算用的門檻（4.0 版，審查 B 第 3 輪 S2）：floor 優先於 config；F1 之後存的不看 floor
+    assert cs({'status': 'some_skill'}, {'r2': 0.2}, floor=0.3) == 'level_only'
+    assert cs({'status': 'some_skill'}, {'r2': 0.2}, floor=0.0) == 'some_skill'
+    assert cs({'status': 'some_skill'}, {'r2': 0.2}, config=thr3, floor=0.0) == 'some_skill'
+    assert cs({'status': 'some_skill', 'r2_floor': 0.0}, {'r2': 0.2}, floor=0.3) == 'some_skill'
+
+
+def test_recommendation_also_needs_the_per_block_r2_and_says_so():
+    """T-F1-5 WHY（報告 R-26 第 3 點；審查 A 必修 3）：第⑦關推薦用的是同一件事（贏較好的基準 10%），一樣會被水準偏移騙；time_cv 現有的
+    R² 是 5 塊合起來比、各塊之間的水準差也算進去，拿它當條件擋不住（F1 §2.7 v2）。所以要「各塊自己比的 R²」，理由要說清楚是 R² 沒過，
+    不能說「沒有好 1 成以上」。各塊自己比的 R² 不高可以來自每一塊的整段偏差（(h)：塊內高低全對），也可以來自塊內沒猜準（(f)）；理由
+    只寫一種，總有一種構造上說反——和第⑧關標題不寫「抓不到批與批之間的變化」同一個理由。印出來的數要和旁邊用 .2f 的欄一樣好讀，
+    又不能讓「大於 0」的數印成 0.00、被讀成沒過。既有 test_recommendation_needs_all_three_conditions… 只測 RMSE、穩定、降維三條；
+    既有 test_stability_counts_parameters… 只測每一塊的三個 RMSE。"""
+    from health_index.config import Config
+    a = fs.recommend({'all': _group(0.80, wins=5, r2_within=-0.1)})                                # (a)
+    assert a['kind'] == 'fallback' and a['checks']['all'] == {'a': False, 'b': True, 'c': True}
+    assert a['reason'].startswith('依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上，但各塊自己比的 R² 是 -0.10，沒有大於 0')
+    assert '選這組是為了讓製程指標偏移檢查和下鑽能用' in a['reason'] and '沒有比兩個最簡單的猜法中較好的那個' not in a['reason']
+    b = fs.recommend({'all': _group(0.80, wins=5, r2_within=0.1)})                                 # (b)
+    assert b['kind'] == 'predictive' and '各塊自己比的 R² 大於 0' in b['reason'] and '都符合的組裡誤差最小' in b['reason']
+    assert '三條都符合' not in b['reason']
+    c = fs.recommend({'all': _group(0.80, wins=5, r2_within=None)})                                # (c)
+    assert c['checks']['all']['a'] is False and '算不出各塊自己比的 R²' in c['reason']
+    assert fs.recommend({'all': _group(0.80, wins=5, r2_within=-0.1)},                              # (d) 門檻讀 config
+                        config=Config(batch_skill_r2_floor=-0.5))['kind'] == 'predictive'
+    e = fs.recommend({'all': _group(0.70, wins=5, r2_within=-0.1), 'pca': _group(0.85, overlap=0.6, r2_within=0.2)})
+    assert e['group'] == 'pca' and e['kind'] == 'predictive'                                       # (e) 誤差較小的被 R² 擋下
+
+    def fixed(t):
+        return {'available': True, 'n_features': 2, 'n_params': 2, 'reduce_warn': False, 'time': t,
+                'stability': {'kind': 'fixed', 'wins': 5, 'blocks': 5}}
+    both = ('可能是各塊整段偏高或偏低', '也可能是同一塊裡批與批之間的高低沒有猜準')
+    w = np.tile([1.0, -1.0, 1.0, -1.0], 5)
+    L = np.repeat([0.0, 4.0, -3.0, 5.0, -2.0], 4)                                                   # (f) 塊內沒猜
+    y = 50 + L + w
+    t = fs.time_cv(np.c_[50 + L, np.zeros(20)], y, make=_Copy)
+    assert t['model']['r2'] == pytest.approx(0.914858, abs=1e-6) and t['r2_within'] == pytest.approx(-1 / 56)
+    assert t['model']['rmse'] <= 0.9 * min(t['last_value']['rmse'], t['mean']['rmse'])            # 前提：誤差贏 10%
+    f = fs.recommend({'all': fixed(t)})
+    assert f['kind'] == 'fallback' and f['checks']['all']['a'] is False and '各塊自己比的 R² 是 -0.02' in f['reason']
+    assert all(s in f['reason'] for s in both), f['reason']
+    t2 = fs.time_cv(np.c_[50 + L + 0.9 * w, np.zeros(20)], y, make=_Copy)
+    assert t2['r2_within'] == pytest.approx(1 - 0.19 / (56 / 3)) and fs.recommend({'all': fixed(t2)})['kind'] == 'predictive'
+    side = fs.r2_side_text                                                                         # (g) 印法
+    assert [side(v, 0.0) for v in (0.991, 0.9101, 0.003, -0.003, -1 / 56, 0.0, None)] == [
+        '0.99', '0.91', '0.01', '0.00', '-0.02', '0.00', '—']
+    assert side(0.302, 0.3) == '0.31' and side(0.298, 0.3) == '0.30' and side(0.1259, 0.126) == '0.12'
+    assert side(-0.007, -0.01) == '0.00'
+    for thr in (0.0, 0.3, 0.126, -0.01):
+        values = list(np.linspace(-1, 1, 2001)) + list(np.linspace(thr - 0.02, thr + 0.02, 401))
+        for x in values:
+            s = side(float(x), thr)
+            assert (float(x) > thr) == (float(s) > thr) and s != '-0.00', (thr, x, s)
+    Lh = np.repeat([0.0, 1.2, -1.2, 1.2, -1.2], 4)                                                 # (h) 每一塊整段偏、塊內全對
+    th = fs.time_cv(np.c_[50 + w, np.zeros(20)], 50 + Lh + w, make=_Copy)
+    assert th['r2_within'] == pytest.approx(1 - 23.04 / (56 / 3)) and th['model']['r2'] == pytest.approx(0.451264, abs=1e-6)
+    assert th['model']['rmse'] <= 0.9 * min(th['last_value']['rmse'], th['mean']['rmse'])
+    h = fs.recommend({'all': fixed(th)})
+    assert h['kind'] == 'fallback' and h['checks']['all']['a'] is False
+    assert '各塊自己比的 R² 是 -0.23，沒有大於 0' in h['reason'] and all(s in h['reason'] for s in both), h['reason']
+    assert '誤差小可能只是' not in h['reason']
+
+
+def test_level_only_still_runs_the_relation_check_because_a_shifted_relation_is_what_it_catches():
+    """T-F1-13 WHY（F1 §11 第 2 件；審查 A 必修 2）：關係整段平移時，模型的批與批高低仍抓得到、R² 卻掉到 0 以下——那正是「製程與品質
+    的關係有沒有變」要抓的事；新結論若跟著不做關係檢查，就把真的會響的檢查關掉（F1 §2.7 v1：1.0 版的寫法會關掉 12～22／24 次）。
+    關係整段平移是「整體偏高或偏低」那一種（扣掉偏差後 R² 0.8363）。既有測試只測殘差監控本身（test_batch_domain_fix.py），沒有測結論
+    規則會不會把它關掉。"""
+    from health_index.batch_avm.mapping import fit_batch_model
+    from health_index.batch_avm.residual import fit_residual_monitor, score_residuals
+    rng = np.random.default_rng(718)
+    X = rng.standard_normal((127, 35))
+    f = X @ np.r_[1.0, -0.6, 0.4, np.zeros(32)]
+    f = f / f[:100].std()
+    y = 50 + f + 0.3 * rng.standard_normal(127)
+    y[100:] += 1.3
+    m = fit_batch_model(X[:100], y[:100], columns=[f'P{j:02d}' for j in range(35)], cv_fold_mode='time_block')
+    assert m.mapping_kind == 'pls'                                                                 # 前提：確定性（沒有亂數最佳化）
+    yhat = m.ss_.predict(m._kept(X[100:])).ravel()
+    h = fs.holdout_skill(y, list(range(100, 127)), list(range(100)), yhat)
+    v = h['verdict']
+    assert (v['status'], v['show_prediction'], v['do_g2']) == ('level_only', False, True), h
+    assert h['model']['r2'] < -0.5 and h['pred']['corr'] > 0.9
+    assert 2 * h['pred']['corr'] * h['pred']['sd_ratio'] - h['pred']['sd_ratio'] ** 2 > 0.5
+    rr = score_residuals(fit_residual_monitor(m, X[:100], y[:100]), m, X[100:], y[100:])
+    assert rr['summary']['alarm'] is True

@@ -266,7 +266,9 @@ def test_header_maps_the_nine_steps_to_the_analyst_flow_and_entry_texts_point_th
     9 步的表（收合，不把每一關往下推），表的關名要和步驟列同一組字；第⑦關、第⑨關開頭各一行對到分析師第 5、9 步（第⑨關「X 有沒有偏」
     在一張標題講預測的卡片裡，卡片標題不改）。另三處指錯路：頁首「改用簡易批次訓練」和歷史分析那張卡把人帶去只有示範資料的頁、小字
     還叫人「先用簡易設定」；每按一次「下一步」頂端都閃「正在保存批次分析…」，人會以為按錯或已經存了。新字不套括號、不寫「試用」。
-    既有測試沒有覆蓋頁首與這幾句。"""
+    既有測試沒有覆蓋頁首與這幾句。
+    期望值改變（F1，R-27 第 1 點；使用者 2026-11-13 同意）：頁首總覽第⑥關那一列改成「排除不正常的批（建模用的批也可以排除不合格的；
+    驗證用的批不依化驗值排除）」——驗證用的批不再依化驗值排除，總覽不能還叫人「排除不合格或不正常的批」。"""
     from dash import html
     from frontend import demo_app as ui, workbench as wb
     page = bw.layout()
@@ -283,7 +285,8 @@ def test_header_maps_the_nine_steps_to_the_analyst_flow_and_entry_texts_point_th
     for mark, analyst in (('①', '第 2 步'), ('②', '第 1、2、3 步'), ('④', '第 1 步'), ('⑤', '第 4 步'), ('⑥', '第 3 步'),
                           ('⑦', '第 5、6 步'), ('⑧', '第 7～9 步')):
         assert steps[mark][2].startswith(analyst), (mark, steps[mark][2])
-    assert '用已存模型驗證其他資料' in steps['⑧'][2]                                     # 第 7～9 步的另一條路：驗證頁
+    assert '驗證用的批不依化驗值排除' in steps['⑥'][1] and '不合格或不正常' not in steps['⑥'][1], steps['⑥']   # F1（§6 第 10 條）
+    assert '用已存模型驗證其他資料' in steps['⑧'][2]                                    # 第 7～9 步的另一條路：驗證頁
     quick = next(n for n in nodes if getattr(n, 'id', None) == 'bw-quick')
     assert _text(quick) == '簡易批次訓練（只有示範資料）'
     by_id = {n.id: n for n in nodes if isinstance(getattr(n, 'id', None), str)}
@@ -1128,7 +1131,9 @@ def _press(monkeypatch, button):
 def _edit(monkeypatch, button, tok, q1, *, selected=None, excluded=(), why=None, reviewed=None):
     """第⑥關排除／加回／依化驗值篩選／排除不平穩的批：按 ``button``，回 (排除的批, 原因, 訊息, 框選)。"""
     _press(monkeypatch, button)
-    clicks = [int(button == b) for b in ('bw-gold-box-out', 'bw-gold-box-in', 'bw-gold-filter', 'bw-apply-auto')]
+    # 呼叫方式改變（F1，施工圖 §6 第 4 條）：多一顆「排除框選的批（化驗錯誤）」，Input 接在 bw-apply-auto 後面；期望不變
+    clicks = [int(button == b) for b in ('bw-gold-box-out', 'bw-gold-box-in', 'bw-gold-filter', 'bw-apply-auto',
+                                         'bw-gold-lab-error')]
     return callback('_bw_gold_edit')(*clicks, tok, selected, list(excluded), dict(why or {}), reviewed, q1)
 
 
@@ -1450,13 +1455,16 @@ def test_step6_value_filter_uses_the_spec_or_outlier_limits_from_batches_before_
     全部換成極端值、或整段水準平移（修正回合 F3），界限、建模用那邊被篩掉的批與資料檢查表建模用那幾列的離群旗標都不能變；
     有規格上下限時只留規格內的批（只有一邊的規格就只看那一邊），沒有規格時
     排除明顯離群的批（中位數 ± 5 倍 MAD，和資料檢查同一個界限，batch_avm/quality.py）；按了只是幫忙排除（加進排除清單、不刪掉
-    原本排除的），人確認後才算——篩選不得自己寫入確認結果。既有測試沒有覆蓋（新功能）。"""
+    原本排除的），人確認後才算——篩選不得自己寫入確認結果。既有測試沒有覆蓋（新功能）。
+    期望值改變（F1，R-27 第 1 點；使用者 2026-11-13 同意）：驗證用的批不再依化驗值排除——第 55 天（驗證用、明顯離群、也在規格外）只標示；
+    界限只用建模用的批、篩選只是提議，這兩件照舊。標示（flagged）也只用建模用的批的界限：驗證批壓低時加一批第 52 天 57.2，用全部的批算
+    會把它標出（F1 審查 A 必修 4、B 必修 M1：原本的四份資料兩種界限標出的都一樣）。"""
     from health_index.batch_avm import quality
     import inspect
     q1 = gold_ws('沒有規格')
     tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'])[0]
     value, why, msg, selected = _edit(monkeypatch, 'bw-gold-filter', tok, q1, excluded=[_sid(3)], why={_sid(3): 'manual'})
-    assert set(value) == {_sid(3), _sid(10), _sid(55)} and why == {_sid(3): 'manual', _sid(10): 'outlier', _sid(55): 'outlier'}
+    assert set(value) == {_sid(3), _sid(10)} and why == {_sid(3): 'manual', _sid(10): 'outlier'}   # F1：第 55 天（驗證用）不排除
     assert '只用建模用的批' in _text(msg) and '確認合格基準' in _text(msg) and not _red(msg)
     assert 'bw-gold.data' not in _outputs('_bw_gold_edit')  # 篩選不會替人確認
     bounds = bw.value_filter(tok, None)['bounds']
@@ -1480,9 +1488,12 @@ def test_step6_value_filter_uses_the_spec_or_outlier_limits_from_batches_before_
     # 改成水準平移：驗證批整段壓到 48.5、第 30 天（建模用）設 57.3——全部批一起算時中位數變 49.5、第 30 天超出界限；只用建模用
     # 的批算時中位數 50、第 30 天在界限內。資料檢查表建模用那幾列的離群旗標、篩選建議的建模用批與界限都不能變
     shifted = {}
+    flag_of = {}   # F1：驗證用的明顯離群批（只標示）另存，不放進 shifted（兩份資料的 flagged 本來就不同）
     for name, low in (('水準平移前', None), ('驗證批壓低', 48.5)):
         vals = [57.3 if d == 30 else _gold_value(d) for d in range(GOLD_DAYS)]
         vals = vals if low is None else [v if d < SPLIT_DAY else low for d, v in enumerate(vals)]
+        if low is not None:  # F1：第 52 天（驗證用）57.2——只用建模用的批時不算離群、用全部的批時算
+            vals = [57.2 if d == 52 else v for d, v in enumerate(vals)]
         qs = gold_ws(name, vals)
         toks = _cut(qs, _settings(qs), ['P01', 'P02', 'P03'])[0]
         sides = bw.gold_candidates(toks)['side']
@@ -1490,15 +1501,18 @@ def test_step6_value_filter_uses_the_spec_or_outlier_limits_from_batches_before_
         shifted[name] = dict(flags={r['time']: r['y_outlier'] for r, side in zip(dq['rows'], sides) if side == 'train'},
                              proposed=[s for s in vf['excluded'] if s < _sid(SPLIT_DAY)], bounds=vf['bounds'],
                              dq_bounds=dq['bounds'])
+        flag_of[name] = vf['flagged']
         if low is not None:  # 前提：連驗證批一起算的界限會把第 30 天判成離群（這份資料分得出兩種算法）
             med_all, thr_all = bw.y_outlier_bounds(bw._CUT[toks]['y'])
             assert abs(57.3 - med_all) > thr_all
+            assert abs(57.2 - med_all) > thr_all   # F1：同一個界限也會把第 52 天標出
     assert shifted['水準平移前'] == shifted['驗證批壓低']
+    assert flag_of['驗證批壓低'] == [] and flag_of['水準平移前'] == [_sid(55)]   # F1：標示的界限也只用建模用的批
     assert shifted['驗證批壓低']['flags'][_local(30)] == '✓' and shifted['驗證批壓低']['proposed'] == [_sid(10)]
     q3 = gold_ws('有規格', spec={'spec_low': 45.0, 'spec_high': 55.0})
     tok3 = _cut(q3, _settings(q3), ['P01', 'P02', 'P03'])[0]
     value3, why3, msg3, _s = _edit(monkeypatch, 'bw-gold-filter', tok3, q3)
-    assert set(value3) == {_sid(10), _sid(30), _sid(55)} and set(why3.values()) == {'spec'}
+    assert set(value3) == {_sid(10), _sid(30)} and set(why3.values()) == {'spec'}   # F1：第 55 天（驗證用、規格外）照樣拿來驗證
     assert '規格 45～55' in _text(msg3)
     assert '規格 45～55' in _text(callback('_bw_gold_reset')(tok3, q3)[4])
     q4 = gold_ws('只有上限', spec={'spec_high': 55.0})
@@ -2648,6 +2662,20 @@ def test_step7_views_pick_each_sentence_from_the_numbers():
     state = {'groups': {'all': s, 'pca': pca, 'stepwise': step, 'expert': None}, 'scores': s, 'recommend': rec}
     warn = _text(bw.scores_view(state))
     assert '差很多：模型可能只認得是哪一段期間' in warn and '小 50%' in warn and '大 25%' in warn and '0.05' in warn
+    # F1（R-26 第 3 點；獨立驗證者 1 補，S3）：推薦規則多一個門檻，要照設定填好（漏了 .format 會把「{floor:g}」原樣印在畫面上）；成績表
+    # 多一欄「各塊自己比的 R²」，表頭和每一列的格數要一樣（少一格時後面每一欄都對錯表頭）；沒有這個數的舊狀態寫「—」，有就照印
+    assert bw.RECOMMEND_RULE.format(floor=0.0) in warn and '{floor' not in warn
+    table = next(c for c in _walk(bw.scores_view(state)) if c.__class__.__name__ == 'Table')
+    head = [_text(th) for th in _walk(table) if th.__class__.__name__ == 'Th']
+    rows = [[_text(td) for td in tr.children] for tr in _walk(table)
+            if tr.__class__.__name__ == 'Tr' and all(td.__class__.__name__ == 'Td' for td in tr.children)]
+    at = head.index('各塊自己比的 R²')
+    assert head == list(bw.SCORE_HEAD) and rows and all(len(r) == len(head) for r in rows), (head, rows)
+    assert rows[0][at] == '—' and rows[0][at - 1] == '0.10'                              # 舊狀態沒有 r2_within
+    within = {**state, 'groups': {**state['groups'], 'all': {**s, 'time': {**s['time'], 'r2_within': -1 / 56}}}}
+    t_within = next(c for c in _walk(bw.scores_view(within)) if c.__class__.__name__ == 'Table')
+    assert [_text(td) for td in next(tr for tr in _walk(t_within) if tr.__class__.__name__ == 'Tr'
+                                     and all(td.__class__.__name__ == 'Td' for td in tr.children)).children][at] == '-0.02'
     assert '全部' in warn and 'PCA 代表參數' in warn and '逐步迴歸' in warn and '專家' in warn
     assert '沒有挑出任何指標' in warn                                                     # 算不出的組寫原因
     assert '推薦：全部' in warn and '為了讓製程指標偏移檢查和下鑽能用' in warn
@@ -3622,16 +3650,23 @@ def _rr(rmse, r2, n):
     return {'rmse': float(rmse), 'r2': r2, 'n': n}
 
 
-def _entry(i, fp, *, status='skill', r2=0.9, by='王小明'):
-    return {'id': f'{i:032x}', 'at': f'2025-03-{i + 1:02d}T00:00:00+00:00', 'by': by, 'fingerprint': fp,
-            'parts': {'split': 's', 'gold': [fp], 'stats': ['mean'], 'features': ['P01__mean']}, 'status': status,
-            'n_valid': 6, 'min_r2': 0.5, 'model': _rr(0.3, r2, 6), 'last_value': _rr(1.0, -0.4, 6),
-            'mean': _rr(1.5, -2.0, 6)}
+def _entry(i, fp, *, status='skill', r2=0.9, by='王小明', r2_floor=None):
+    # F1（施工圖 §6 第 8 條）：r2_floor 不是 None 時寫進那一筆（F1 之後存的驗證紀錄記著門檻）；預設逐位不變（＝F1 之前存的樣子）
+    out = {'id': f'{i:032x}', 'at': f'2025-03-{i + 1:02d}T00:00:00+00:00', 'by': by, 'fingerprint': fp,
+           'parts': {'split': 's', 'gold': [fp], 'stats': ['mean'], 'features': ['P01__mean']}, 'status': status,
+           'n_valid': 6, 'min_r2': 0.5, 'model': _rr(0.3, r2, 6), 'last_value': _rr(1.0, -0.4, 6),
+           'mean': _rr(1.5, -2.0, 6)}
+    if r2_floor is not None:
+        out['r2_floor'] = r2_floor
+    return out
 
 
 def _hand_res(n=6, *, status='skill', show=True, do_g2=True, few=False, residual=None, x_out=None, invalid=(),
-              reduced=False, band=True, unused=0, entries=None, current=None):
-    """手組的第⑧關驗證結果（validate_lab_model 的鍵；W3b §3.6 的表）＋假的 _MODELS 項目（給偏離排行的建模用的批）。"""
+              reduced=False, band=True, unused=0, entries=None, current=None, r2=0.9, r2_floor=None):
+    """手組的第⑧關驗證結果（validate_lab_model 的鍵；W3b §3.6 的表）＋假的 _MODELS 項目（給偏離排行的建模用的批）。
+    F1（施工圖 §6 第 8 條）加的可選參數，預設逐位不變：``r2``＝holdout.model.r2；``r2_floor``＝不是 None 時寫進 verdict（預設不寫＝
+    F1 之前存的樣子）；status 是 level_only 時 beats_last＝beats_mean＝True（和結論的定義一致）；沒給 entries 時預設那一筆也用同一個
+    r2、r2_floor（標題讀的驗證紀錄和結論用同一個 R² 與門檻）。"""
     ids = [f'純度@2025-03-{i + 1:02d}T20:00:00+00:00#0' for i in range(n)]
     local = [f'2025-03-{i + 2:02d} 04:00' for i in range(n)]
     y = [50.0 + i for i in range(n)]
@@ -3644,8 +3679,12 @@ def _hand_res(n=6, *, status='skill', show=True, do_g2=True, few=False, residual
     flags = [{'t2': bool(xo), 'spe': False, 'leverage': False, 'any': bool(xo), 'spe_valid': not spe_bad,
               'lev_valid': not lev_bad} for xo in x_out]
     lev_limit = 1.25 if lev_bad else 0.3
-    verdict = {'status': status, 'show_prediction': show, 'do_g2': do_g2, 'beats_last': show, 'beats_mean': do_g2,
-               'few': few, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10, 'valid_few': 20, 'n_valid': n}
+    both = status == 'level_only'
+    verdict = {'status': status, 'show_prediction': show, 'do_g2': do_g2, 'beats_last': show or both,
+               'beats_mean': do_g2 or both, 'few': few, 'margin': 0.1, 'min_r2': 0.5, 'valid_min': 10, 'valid_few': 20,
+               'n_valid': n}
+    if r2_floor is not None:
+        verdict['r2_floor'] = r2_floor
     if residual is None:
         residual = ({'alarm': False, 'n_measured': n, 'n_off_domain': 0, 'null_kind': 'cv_oof'} if do_g2
                     else {'skipped': 'not_mean'})
@@ -3655,7 +3694,7 @@ def _hand_res(n=6, *, status='skill', show=True, do_g2=True, few=False, residual
            'y_out': [False] * n, 'flags': flags, 'batches': batches,
            'summary': {'t2_lim': 5.0, 'spe_lim': 1e-30 if spe_bad else 2.0, 'reduced': reduced,
                        'applicability': {'lev_limit': lev_limit, 'leverage_informative': not lev_bad}},
-           'holdout': {'model': _rr(0.3, 0.9, n), 'last_value': _rr(1.0, -0.4, n), 'mean': _rr(1.5, -2.0, n),
+           'holdout': {'model': _rr(0.3, r2, n), 'last_value': _rr(1.0, -0.4, n), 'mean': _rr(1.5, -2.0, n),
                        'n_train': 40, 'n_valid': n, 'verdict': verdict},
            'coverage': {'available': band, 'k': n - 1 if band else None, 'n': n, 'frac': (n - 1) / n if band else None,
                         'mean_width': 2.0 if band else None, 'width_over_sd': 1.5 if band else None,
@@ -3681,7 +3720,7 @@ def _hand_res(n=6, *, status='skill', show=True, do_g2=True, few=False, residual
     bw._MODELS[mt] = (None, ['P01__mean', 'P02__mean'], gx, np.arange(40.0))
     res.update(_model_tok=mt, _xstar=np.array([[10.0 + 3.0 * xo, 20.2] for xo in x_out]),
                _recipe={'features': {'descriptions': {}}}, rbc_clear=[False] * n)  # 修正回合 F2：預設都沒有明確的第一名
-    entries = entries or [_entry(0, 'f' * 64, status=status)]
+    entries = entries or [_entry(0, 'f' * 64, status=status, r2=r2, r2_floor=r2_floor)]
     current = current or entries[-1]['id']
     res['_val_entry_id'] = current
     res['_history'] = bw.validation_history(entries, current)
@@ -4548,3 +4587,432 @@ def test_fit_row_labels_follow_the_rows_actually_used(pred_root, monkeypatch, va
     assert error == '' and len(h8) == 1 and hints(view) == h8, (h8, hints(view), error)
     assert re.search(r'最大的是 \d{4}-\d{2}-\d{2} \d{2}:\d{2} 那一批', h8[0]) and '建模用的第' not in h8[0], h8
     assert h8[0].startswith('「指標之間的關係」留出測試的值最大的是'), h8                       # R5：寫出是哪一項
+
+
+# ================================================================ F1：判定加條件、驗證批不自動依化驗值排除、標出常數預測（試點回報
+# R-26、R-27 第 1 點、R-30 第 2 點；施工圖 docs/handoff/specs/F1.md 第 5.2 版 §5.1 T-F1-6～-10）。新的常數、函式與按鈕在未改的程式上
+# 不存在，各條紅在 AttributeError／KeyError，或紅在舊字、舊的排除結果。
+
+
+def _f1_view(res, *, saved=False):
+    return bw.validation_view(res, bw.validation_record(res, res['_history']), saved=saved)
+
+
+def test_step8_level_only_hides_predictions_keeps_the_relation_check_and_explains_why():
+    """T-F1-6 WHY（R-26 第 2 點；設計 §2.9「收起與降級」）：新的結論在第⑧⑨關的每一處都要收起預測值、白話說原因；寫成代碼或沿用「沒有
+    預測力」的字都會讓分析師讀錯；關係檢查照做（F-67）。新的畫面字只有一層全形括號、Y 叫「化驗值」（不寫「實際」）；標題只寫一定成立的
+    事（不寫「抓不到批與批之間的變化」「整體水準」：相關 0.99 的模型也會落在這裡）。既有 T-W3b-14 測的是舊的六種。"""
+    lvl = _hand_res(status='level_only', show=False, do_g2=True, r2=-0.21,
+                    entries=[_entry(0, 'f' * 64, status='level_only', r2=-0.21)])
+    rec = bw.validation_record(lvl, lvl['_history'])
+    title = bw.VERDICT_TITLE['level_only'] + '（驗證 R² -0.21，≤ 0）'
+    view = bw.validation_view(lvl, rec)
+    text = _text(view)
+    assert '結論：' + title in text and '舊規則判' not in text, text
+    assert bw.PRED_TEXT['level_only'].format(margin='10%', floor=0.0) in text
+    assert bw.G2_HEAD + '未觸發——' in text                                                  # 照存的殘差結果：關係檢查有做
+    cards_view = bw.lab_result_cards(lvl, rec)
+    cards = _cards(cards_view)
+    assert title in _text(cards[0]) and cards[0].className.split()[-1] == 'unknown'
+    assert '不做' not in _text(cards[1]) and bw.CARD_G3_Y_OFF in _text(cards[2])
+    assert '預測值' not in {t.name for t in bw.lab_validation_figure(lvl).data}
+    detail = bw.lab_batch_detail(lvl, 0)
+    pred = next(s for s in _strings(detail) if s.startswith('不顯示'))
+    assert pred == '不顯示——兩個最簡單的猜法都贏 10% 以上，但驗證批的 R² 沒有大於 0（暫定），還不能算有預測力', pred
+    line = bw.PRED_TEXT['level_only']
+    assert line.count('：') == 1 and '還不如' not in line
+    main = ' '.join(_outside_details(v) for v in (view, cards_view, detail))
+    assert not [w for w in ('G1', 'Ŷ', 'GSI', 'leverage', 'CV+', 'T²', 'SPE') if w in main], main
+    new = [bw.VERDICT_TITLE['level_only'], bw.LEVEL_ONLY_NO_R2, bw.OLD_RULE_TAG, bw.PRED_TEXT['show'], line, bw.R2_HELP,
+           bw.CARD1_AUDIT_SHOW, bw.PRED_RATIO_TEXT, bw.PRED_CORR_TEXT, bw.PRED_CORR_CONST, bw.PRED_SPREAD_NA,
+           *bw.PRED_SPREAD_WHY.values(), bw.PRED_SPREAD_FEW, bw.PRED_CONST_TEXT, bw.PRED_CONST_CORR, bw.LEVEL_DIR_TEXT,
+           bw.LEVEL_SWING_TEXT, bw.LEVEL_FLAT_TEXT, bw.BACK_LEAD, bw.BACK_LEAD_SOME, bw.ALT_SCORE_TEXT, bw.BACK_NONFINITE,
+           bw.BACK_NONE, bw.VALID_KEPT_8_TEXT, bw.KEPT_OUT_TEXT, bw.KEPT_OUT_SPREAD, bw.KEPT_OUT_CORR, bw.KEPT_OUT_CONST,
+           bw.KEPT_OUT_NONE, bw.ALT_TECH, bw.OLD_RULE_TITLE, bw.OLD_RULE_SAVED_STATUS, bw.VALIDATE_INTRO,
+           bw.GOLD_REASONS['lab_error'], bw.GOLD_TAGS['lab_error'], bw.VALID_OUTLIER_NAME, bw.VALID_OUTLIER_HOVER,
+           bw.LAB_ERROR_DONE, bw.LAB_ERROR_RELABEL, bw.LAB_ERROR_BASIS, bw.FILTER_VALID_HEAD, bw.FILTER_VALID_SPEC,
+           bw.FILTER_VALID_FLAG, bw.CONFIRM_VALID_BY_VALUE_TEXT, bw.DQ_VALID_OUTLIER, bw.VALID_KEPT_TEXT,
+           bw.VALID_BOX_OUTLIER_TEXT, *bw.VALID_UNUSUAL_WHAT.values(), bw.GOLD_INTRO, bw.VALID_NOTE, bw.SCORE_HELP,
+           bw.RECOMMEND_RULE, bw._STEP_HELP[5], bw.OVERVIEW_ROWS[5][0]]
+    assert all(_paren_depth(s) <= 1 for s in new), [s for s in new if _paren_depth(s) > 1]
+    assert not [s for s in new if '實際' in s]
+    assert '抓不到' not in bw.VERDICT_TITLE['level_only'] and '整體水準' not in bw.VERDICT_TITLE['level_only']
+
+
+def test_old_rule_conclusions_in_saved_models_are_shown_under_the_new_rule_and_left_untouched(monkeypatch):
+    """T-F1-7 WHY（F1 §11 第 5 件）：歷史分析打開 F1 之前存的模型時，「有一點預測力」與「之後驗證其他資料與即時會顯示預測值」都已經
+    不成立；要照現在的規則寫、說明保存時是舊規則，而且不能改到存的內容。門檻是暫定、可設定的：F1 之後存的結論照存的時候的門檻顯示，
+    F1 之前存的照「同一頁決定收不收預測值的那一份」的門檻換算，標題、預測值那一句、收不收才會用同一個門檻。標題寫「驗證 R² 0.00」、
+    下一行預測值那一句寫「R² 也大於 0」會讀成矛盾；結論旁的 R² 要和結論在門檻的同一側。既有測試沒有覆蓋。"""
+    import copy
+    import dataclasses
+    base = bw.DEFAULT
+
+    def at(floor):
+        monkeypatch.setattr(bw, 'DEFAULT', dataclasses.replace(base, batch_skill_r2_floor=floor))
+    old = _hand_res(status='some_skill', show=True, do_g2=True, r2=-0.21,
+                    entries=[_entry(0, 'f' * 64, status='some_skill', r2=-0.21)])
+    rec = bw.validation_record(old, old['_history'])
+    kept = copy.deepcopy(old['holdout'])
+    text = _text(bw.validation_view(old, rec, saved=True))
+    tag = bw.OLD_RULE_TAG.format(old='有一點預測力')
+    assert '結論：' + bw.VERDICT_TITLE['level_only'] + '（驗證 R² -0.21，≤ 0；' + tag + '）' in text, text
+    assert bw.PRED_TEXT['level_only'].format(margin='10%', floor=0.0) in text
+    assert '之後驗證其他資料與即時會顯示預測值' not in text
+    assert bw.OLD_RULE_SAVED_STATUS.format(old='有一點預測力', floor=0.0) in text
+    assert '未觸發——可判斷 6／6 批' in text                                                    # 其他數字是保存時算的
+    assert old['holdout'] == kept and rec['current']['status'] == 'some_skill'               # 只換算、不改
+    card = _cards(bw.lab_result_cards(old, rec))[0]
+    assert card.className.split()[-1] == 'unknown' and '預測值' not in {t.name for t in bw.lab_validation_figure(old).data}
+    below = _hand_res(status='below_last', show=False, do_g2=True, r2=-0.5,
+                      entries=[_entry(0, 'f' * 64, status='below_last', r2=-0.5)])
+    cur = bw.current_verdict(below['holdout'])
+    assert cur['do_g2'] is True and cur['rule_changed'] is False
+    below_text = _text(_f1_view(below, saved=True))
+    assert bw.OLD_RULE_TITLE not in below_text and '舊規則判' not in below_text
+    vt = bw.verdict_title
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.3}, 'min_r2': 0.5}) == '有一點預測力（驗證 R² 0.30，< 0.5）'
+    assert vt({'status': 'skill', 'model': {}, 'min_r2': 0.5}) == '有預測力'                  # 沒有 r2 鍵不換算
+    assert vt({'status': 'level_only', 'model': {'r2': None}, 'min_r2': 0.5}) == (
+        bw.VERDICT_TITLE['level_only'] + '（' + bw.LEVEL_ONLY_NO_R2 + '）')
+    before = {'status': 'some_skill', 'model': {'r2': 0.2}, 'min_r2': 0.5}                    # F1 之前存的（沒有 r2_floor）
+    after = {**before, 'r2_floor': 0.0}                                                       # F1 之後存的
+    at(0.3)                                                                                   # 門檻日後改了
+    assert vt(before) == bw.VERDICT_TITLE['level_only'] + '（驗證 R² 0.20，≤ 0.3；' + tag + '）'
+    assert vt(after) == '有一點預測力（驗證 R² 0.20，< 0.5）'                                   # 照存的
+    at(0.1)
+    assert vt({'status': 'level_only', 'model': {'r2': 0.2}, 'min_r2': 0.5, 'r2_floor': 0.3}) == (
+        bw.VERDICT_TITLE['level_only'] + '（驗證 R² 0.20，≤ 0.3）')
+    saved03 = _hand_res(status='level_only', show=False, do_g2=True, r2=0.2, r2_floor=0.3,
+                        entries=[_entry(0, 'f' * 64, status='level_only', r2=0.2, r2_floor=0.3)])
+    text03 = _text(_f1_view(saved03))
+    assert bw.PRED_TEXT['level_only'].format(margin='10%', floor=0.3) in text03
+    assert '沒有大於 0.1' not in text03 and bw.OLD_RULE_TITLE not in text03
+    # 獨立驗證者 1 補（S4）：R² 的說明那一句寫的門檻也要是做出這個結論用的（存的 0.3），不是現在的設定（0.1）
+    assert bw.R2_HELP.format(margin='10%', r2=0.5, floor=0.3) in text03
+    at(0.3)                                                                                   # (i) current_verdict 也讀本模組的 DEFAULT
+    ci = bw.current_verdict(_hand_res(status='some_skill', show=True, do_g2=True, r2=0.2)['holdout'])
+    assert (ci['status'], ci['show_prediction'], ci['r2_floor'], ci['rule_changed']) == ('level_only', False, 0.3, True)
+    at(0.0)                                                                                   # (ii) 換算用同一頁那一份結論的門檻
+    assert vt(before, floor=0.3) == bw.VERDICT_TITLE['level_only'] + '（驗證 R² 0.20，≤ 0.3；' + tag + '）'
+    assert vt(after, floor=0.3) == '有一點預測力（驗證 R² 0.20，< 0.5）'                       # F1 之後存的不看 floor
+    at(0.3)
+    assert vt(before, floor=0.0) == '有一點預測力（驗證 R² 0.20，< 0.5）'
+    old2 = _hand_res(status='some_skill', show=True, do_g2=True, r2=0.2,                     # (iii) 歷史分析、現在 0.3
+                     entries=[_entry(0, 'f' * 64, status='some_skill', r2=0.2)])
+    rec2 = bw.validation_record(old2, old2['_history'])
+    title2 = bw.VERDICT_TITLE['level_only'] + '（驗證 R² 0.20，≤ 0.3；' + tag + '）'
+    text2 = _text(bw.validation_view(old2, rec2, saved=True))
+    hidden2 = bw.PRED_TEXT['level_only'].format(margin='10%', floor=0.3)
+    assert '結論：' + title2 in text2 and hidden2 in text2
+    assert bw.OLD_RULE_SAVED_STATUS.format(old='有一點預測力', floor=0.3) in text2
+    card2 = _text(_cards(bw.lab_result_cards(old2, rec2))[0])
+    assert title2 in card2 and hidden2.replace('預測值：', '', 1) in card2
+    at(0.0)                                                                                   # (iv) 剛過門檻的 R² 不印在門檻上
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.004}, 'min_r2': 0.5, 'r2_floor': 0.0}) == (
+        '有一點預測力（驗證 R² 0.01，< 0.5）')
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.302}, 'min_r2': 0.5, 'r2_floor': 0.3}) == (
+        '有一點預測力（驗證 R² 0.31，< 0.5）')
+    assert vt({'status': 'some_skill', 'model': {'r2': 0.0099}, 'min_r2': 0.5}) == '有一點預測力（驗證 R² 0.01，< 0.5）'
+    assert vt({'status': 'level_only', 'model': {'r2': -0.004}, 'min_r2': 0.5, 'r2_floor': 0.0}) == (
+        bw.VERDICT_TITLE['level_only'] + '（驗證 R² -0.01，≤ 0）')
+
+
+def test_step6_value_filter_never_excludes_validation_batches_and_lab_errors_need_a_person(gold_ws, monkeypatch):
+    """T-F1-8 WHY（R-27 第 1 點）：驗證批依化驗值排除，可能等於把難猜的批拿掉、讓成績偏好看（模型追得到那幾批時也可能反過來）；上線後
+    規格外的批也一樣要猜，規格外也不代表化驗值錯了。化驗錯誤要人查過紀錄、留下原因與確認人才排除；改了原因，舊的確認就不能再用。第⑥關
+    最上面那一句也要說同一條規則，不能一面叫人「排除不合格的批」、一面在下面寫驗證用的批不依化驗值排除（頁首總覽那一列由既有的
+    test_header_maps_… 鎖）。既有 test_step6_value_filter_uses_the_spec…（改期望值、加一份資料）測界限只用建模用的批、按篩選後的排除清單
+    與原因；這條測驗證批的標示、訊息與新按鈕。"""
+    q1 = gold_ws('驗證批只標示')
+    tok = _cut(q1, _settings(q1), ['P01', 'P02', 'P03'])[0]
+    vf = bw.value_filter(tok, None)                                                          # (a) 沒有規格
+    assert vf['flagged'] == [_sid(55)] and vf['spec_kept'] == []
+    _v, _w, msg, _s = _edit(monkeypatch, 'bw-gold-filter', tok, q1, excluded=[_sid(3)], why={_sid(3): 'manual'})
+    assert '驗證用的批不排除——明顯離群的 1 批只在圖上標出（' in _text(msg) and _local(55) in _text(msg)
+    assert '排除框選的批（化驗錯誤）' in _text(msg) and not _red(msg)
+    qs = gold_ws('驗證批規格外', spec={'spec_low': 45.0, 'spec_high': 55.0})                 # (b) 規格 45～55
+    toks = _cut(qs, _settings(qs), ['P01', 'P02', 'P03'])[0]
+    assert bw.value_filter(toks, bw.spec_limits(qs))['spec_kept'] == [_sid(55)]
+    said = _text(_edit(monkeypatch, 'bw-gold-filter', toks, qs)[2])
+    assert '規格外的 1 批照樣拿來驗證（' + _local(55) + '）' in said, said
+    assert '明顯離群的 1 批只在圖上標出（' + _local(55) in said                               # 同一批兩句列同一個日期
+    done = _text(_edit(monkeypatch, 'bw-gold-filter', toks, qs, excluded=[_sid(55)], why={_sid(55): 'manual'})[2])
+    assert '照樣拿來驗證' not in done and '只在圖上標出' not in done                         # 已排除的不再說
+    fig, _d = callback('_bw_gold_view')(tok, [], {})                                         # (c) 圖上的橘色菱形
+    flag = [t for t in fig.data if t.name == bw.VALID_OUTLIER_NAME]
+    assert len(flag) == 1 and list(flag[0].x) == [_local(55)]
+    assert len(next(t for t in fig.data if t.name == '合格基準（Gold）').x) == 59
+    # 獨立驗證者 2（畫面）：多了「驗證用、化驗值明顯離群（只標示）」這一條，圖例變長，原本放在圖下（y −0.2）時在 1280 寬和橫軸標題
+    # 「取樣時間（當地時間）」疊在一起。照第⑦關一對一圖的作法釘在整張圖的上緣（yref container、y 1、往下排），上邊界放得下一列圖例
+    # （約 29 像素）再留 8 像素；折成兩列時 plotly 自己撐大上邊界。重疊要在瀏覽器量，單元測試量不到，所以鎖寫法
+    lay = fig.layout
+    assert lay.legend.yref == 'container' and lay.legend.y == 1 and lay.legend.yanchor == 'top', lay.legend
+    assert lay.margin.t >= 29 + 8, lay.margin
+    fig2, _d = callback('_bw_gold_view')(tok, [_sid(55)], {_sid(55): 'lab_error'})
+    assert not [t for t in fig2.data if t.name == bw.VALID_OUTLIER_NAME]
+    assert '化驗錯誤（人工確認）' in str(next(t for t in fig2.data if t.name == '排除').customdata)
+    value, why, msg, selected = _edit(monkeypatch, 'bw-gold-lab-error', tok, q1, selected=_box(_sid(55)))   # (d)
+    assert value == [_sid(55)] and why == {_sid(55): 'lab_error'} and selected is None
+    assert '已排除 1 批（化驗錯誤）' in _text(msg) and '確認依據／紀錄編號' in _text(msg) and not _red(msg)
+    value2, why2, msg2, _s = _edit(monkeypatch, 'bw-gold-lab-error', tok, q1, selected=_box(_sid(10)), excluded=[_sid(10)],
+                                   why={_sid(10): 'outlier'})
+    assert value2 == [_sid(10)] and why2 == {_sid(10): 'lab_error'} and '另 1 批改記成化驗錯誤' in _text(msg2)
+    nothing = _edit(monkeypatch, 'bw-gold-lab-error', tok, q1, selected=None)
+    assert nothing[0] is no_update and _red(nothing[2])
+    labels = {o['value']: o['label'] for o in callback('_bw_gold_labels')(why, tok)}
+    assert labels[_sid(55)].endswith('（化驗錯誤）')
+    reviewed = callback('_bw_dqi')(1, tok, ['mean'])[1]                                      # (e) 確認時再擋一次
+    for reason in ('outlier', 'spec'):
+        store, err = _confirm(monkeypatch, tok, [_sid(55)], {_sid(55): reason}, reviewed=reviewed)
+        assert store is no_update and _red(err), reason
+        assert '驗證用的批不能只因為化驗值在規格外或明顯離群就排除' in _text(err) and _local(55) in _text(err)
+    store_lab = _confirm(monkeypatch, tok, [_sid(55)], {_sid(55): 'lab_error'}, reviewed=reviewed)[0]
+    assert store_lab['excluded'] == {_sid(55): 'lab_error'}
+    assert _confirm(monkeypatch, tok, [_sid(10)], {_sid(10): 'outlier'}, reviewed=reviewed)[0]['excluded'] == {
+        _sid(10): 'outlier'}                                                                  # 建模用的照舊可以
+    assert bw.DQ_VALID_OUTLIER in _text(bw.data_check_view(bw.data_check(tok, ['mean'])))    # (f)
+    assert bw._manual_out(tok, {'excluded': {_sid(10): 'lab_error', _sid(5): 'outlier'}}) == 1   # (g)
+    store_all = _confirm(monkeypatch, tok, reviewed=reviewed)[0]                              # (h) 不排除第 55 天
+    kept_text = _text(callback('_bw_gold_result')(store_all, tok))
+    assert bw.VALID_KEPT_TEXT.format(k=1, times=_local(55)) in kept_text and '是用框選或人工排除排掉的' not in kept_text
+    cleared = _cleared_by('bw-gold-why')                                                      # (i) 只改原因也讓確認失效
+    assert 'bw-gold' in cleared and cleared['bw-gold'] is None
+    store_box = _confirm(monkeypatch, tok, [_sid(55)], {_sid(55): 'box'}, reviewed=reviewed)[0]   # (j) 框選排除：不硬擋、提醒
+    assert store_box['excluded'] == {_sid(55): 'box'}
+    want = bw.VALID_BOX_OUTLIER_TEXT.format(k=1, what='明顯離群', times=_local(55))
+    boxed_text = _text(callback('_bw_gold_result')(store_box, tok))
+    assert want in boxed_text and (want, 'warning') in bw.gold_result(tok, store_box)
+    # 獨立驗證者 1 補（S2）：排掉的批不能又被說成「沒有排除、當一般的驗證批算」（兩則提醒互相矛盾）；從下拉直接勾的人工排除也要提醒
+    assert bw.VALID_KEPT_TEXT.format(k=1, times=_local(55)) not in boxed_text
+    store_manual = _confirm(monkeypatch, tok, [_sid(55)], {_sid(55): 'manual'}, reviewed=reviewed)[0]
+    assert (want, 'warning') in bw.gold_result(tok, store_manual)
+    vals = [56.0 if d == 57 else _gold_value(d) for d in range(GOLD_DAYS)]                   # (k) 規格外的驗證批被框掉
+    qk = gold_ws('規格外的驗證批', vals, spec={'spec_low': 45.0, 'spec_high': 55.0})
+    tokk = _cut(qk, _settings(qk), ['P01', 'P02', 'P03'])[0]
+    assert _sid(57) not in bw.valid_outliers(tokk)                                           # 前提：不算明顯離群
+    assert _sid(57) in bw.value_filter(tokk, bw.spec_limits(qk))['spec_kept']                # 前提：在規格外
+    store_k = _confirm(monkeypatch, tokk, [_sid(57)], {_sid(57): 'box'})[0]
+    assert bw.VALID_BOX_OUTLIER_TEXT.format(k=1, what='在規格外或明顯離群', times=_local(57)) in _text(
+        callback('_bw_gold_result')(store_k, tokk, qk))
+    assert '是用框選或人工排除排掉的' not in _text(callback('_bw_gold_result')(store_k, tokk))
+    assert '驗證用的批不依化驗值排除' in bw._STEP_HELP[5] and '不合格或不正常' not in bw._STEP_HELP[5]   # (l)
+
+
+def _p03_zero(grid):
+    """第 52 天那一批的 24 小時 P03 整天是 0（同 test_step8_call_site… (b) 的區域函式，F1 T-F1-9 (f) 照抄）。"""
+    grid.loc[grid.index[fx.row_of(_local(51)):fx.row_of(_local(52))], 'P03'] = 0.0
+
+
+def _recount(tok, job, model, valid_alt):
+    """T-F1-9 的獨立重算：照時間把 valid_alt 放進「前一批化驗值」的序列（不在 valid_alt 的不在序列裡），模型與全期平均只用建模用的批。"""
+    c = bw._CUT[tok]
+    m, cols = bw._MODELS[model][:2]
+    split = bw._MODEL_META[model]['gold']['split']
+    where = {s: i for i, s in enumerate(c['batch_ids'])}
+    X = bw._JOBS[job]['xs'][cols].to_numpy(dtype=float)[[where[s] for s in valid_alt]]
+    ok = np.isfinite(X).all(axis=1)
+    evaluated = [s for s, f in zip(valid_alt, ok) if f]
+    seq = bw.fs.holdout_sequence(c['batch_ids'], train_ids=split['train_ids'], dropped_ids=split['train_dropped_shared_ids'],
+                                 valid_ids=valid_alt, evaluated_ids=evaluated)
+    yhat = [b['yhat'] for b in bw.score_batches(m, X[ok])['batches']]
+    y_seq = np.asarray(c['y'], dtype=float)[[where[s] for s in seq['ids']]]
+    return bw.fs.holdout_skill(y_seq, seq['eval_idx'], seq['mean_idx'], yhat), seq['ids']
+
+
+def _same_scores(a, b):
+    for key in ('model', 'last_value', 'mean'):
+        assert a[key]['rmse'] == pytest.approx(b[key]['rmse'], rel=1e-12), key
+    assert a['n_valid'] == b['n_valid']
+
+
+def test_step8_lists_scores_with_excluded_batches_put_back_and_without_kept_outliers(gold_ws, monkeypatch, val_logs,
+                                                                                    tmp_path):
+    """T-F1-9 WHY（R-27 第 1 點「同時列出含與不含」；F1 §11 第 9 件）：看著化驗值把驗證期怪的批排掉，成績可能因此變好看；放回來一起算
+    的成績要寫在旁邊，放回來的化驗值要當下一批的「前一批化驗值」（含＝當成真的化驗值），和建模用的批共用製程資料的不能放回來；明顯
+    離群而沒排除的批，要看得到「不算它們」差多少。兩組都只是對照，正式結論照確認的合格基準。既有 T-W3b-2 測正式那一組的序列，這條測
+    對照的兩組。"""
+    from frontend import batch_analysis as archive
+    q = gold_ws('放回來')                                                                     # (a)
+    out = {_sid(10): 'lab_error', _sid(55): 'lab_error', _sid(58): 'manual'}   # 另排除建模用的第 10 天：放回來不能拿錯集合
+    tok, job, store, model = _direct_model(monkeypatch, q, excluded=list(out), why=out)
+    vtok, view = _validate(monkeypatch, model, tok, job, store)
+    assert vtok is not None, _text(view)
+    res = bw._SCORES[vtok]
+    assert res['holdout']['n_valid'] == 9 and res['holdout']['verdict']['status'] == 'too_few'
+    assert not {_sid(55), _sid(58)} & set(res['holdout_ids'])
+    assert res['holdout']['verdict']['r2_floor'] == 0.0 and res['_history']['current']['r2_floor'] == 0.0
+    back = res['valid_excluded_back']
+    assert back['ids'] == [_sid(55), _sid(58)] and back['reasons'] == {_sid(55): 'lab_error', _sid(58): 'manual'}
+    assert back['shared'] == [] and back['nonfinite'] == [] and back['holdout']['n_valid'] == 11
+    split = bw._MODEL_META[model]['gold']['split']
+    alt = [s for s in bw._CUT[tok]['batch_ids'] if s in set(split['valid_ids']) | {_sid(55), _sid(58)}]
+    want, want_ids = _recount(tok, job, model, alt)
+    _same_scores(back['holdout'], want)
+    assert back['holdout_ids'] == want_ids
+    assert res['valid_outliers_kept']['ids'] == []                                           # 第 55 天已排除：不重複拿掉
+    text = _text(view)
+    assert '把驗證期在第⑥關排除的 2 批（化驗錯誤 1 批、人工排除 1 批）放回來一起算（共 11 批）' in text, text
+    assert '這只供對照，正式結論照上面' in text and bw.ALT_TECH in text and bw.ALT_TECH not in _outside_details(view)
+    _to_folder(monkeypatch, tmp_path / 'batch_analyses')                                     # (d) 存檔格式相容
+    saved = _finish(monkeypatch, model, vtok, _screen(q, tok, job, store))
+    assert saved[0] == 'analysis', saved
+    report = archive.read_report(tmp_path / 'batch_analyses', saved[1])
+    assert report['results']['valid_excluded_back']['ids'] == [_sid(55), _sid(58)]
+    qb = gold_ws('交界', at={SPLIT_DAY: '03:50'})                                             # (b) 交界
+    edge = _sid(SPLIT_DAY, '03:50')
+    tok1, job1, store1, model1 = _direct_model(monkeypatch, qb, excluded=[edge], why={edge: 'manual'})
+    vtok1, view1 = _validate(monkeypatch, model1, tok1, job1, store1)
+    b1 = bw._SCORES[vtok1]['valid_excluded_back']
+    assert b1['ids'] == [] and b1['shared'] == [edge] and b1['holdout'] is None, b1
+    assert bw.BACK_NONE.format(k=1) in _text(view1)
+    two = {edge: 'manual', _sid(58): 'manual'}
+    tok2, job2, store2, model2 = _direct_model(monkeypatch, qb, excluded=list(two), why=two)
+    vtok2, view2 = _validate(monkeypatch, model2, tok2, job2, store2)
+    res2 = bw._SCORES[vtok2]
+    b2 = res2['valid_excluded_back']
+    n2 = res2['holdout']['n_valid'] + 1
+    assert b2['ids'] == [_sid(58)] and b2['shared'] == [edge] and b2['holdout']['n_valid'] == n2, b2
+    assert bw.BACK_LEAD_SOME.format(k=2, why='人工排除 2 批', s=1, m=1, n=n2) in _text(view2)
+    assert '把驗證期在第⑥關排除的 2 批' not in _text(view2)
+    qc = gold_ws('不算明顯離群')                                                               # (c) 第 55 天沒排除
+    tokc, jobc, storec, modelc = _direct_model(monkeypatch, qc)
+    vtokc, viewc = _validate(monkeypatch, modelc, tokc, jobc, storec)
+    resc = bw._SCORES[vtokc]
+    kept = resc['valid_outliers_kept']
+    assert kept['ids'] == [_sid(55)] and kept['local'] == [_local(55)]
+    assert kept['holdout']['n_valid'] == 10 and kept['holdout']['pred']['n'] == 10
+    splitc = bw._MODEL_META[modelc]['gold']['split']
+    want_c, ids_c = _recount(tokc, jobc, modelc, [s for s in splitc['valid_ids'] if s != _sid(55)])
+    _same_scores(kept['holdout'], want_c)
+    assert _sid(55) not in ids_c                                                             # 也不當下一批的「前一批化驗值」
+    p = kept['holdout']['pred']
+    textc = _text(viewc)
+    assert bw.VALID_KEPT_8_TEXT.format(k=1, times=_local(55)) in textc and '不算這 1 批時（共 10 批）' in textc
+    assert bw.KEPT_OUT_SPREAD.format(ratio=bw._ratio_text(p['sd_ratio'], floor=p['constant'])) in textc
+    assert resc['valid_excluded_back'] is None and '驗證期在第⑥關排除的' not in textc
+    real_skill, real_fit = bw.fs.holdout_skill, bw.fit_residual_monitor                     # (e) 新結論照做關係檢查
+    fits: list = []
+
+    def level_only(*a, **k):
+        h = real_skill(*a, **k)
+        return {**h, 'verdict': {**h['verdict'], 'status': 'level_only', 'show_prediction': False, 'do_g2': True,
+                                 'beats_last': True, 'beats_mean': True}}
+    monkeypatch.setattr(bw.fs, 'holdout_skill', level_only)
+    monkeypatch.setattr(bw, 'fit_residual_monitor', lambda *a, **k: fits.append(1) or real_fit(*a, **k))
+    res_e = bw.validate_lab_model(modelc, tokc, jobc, storec, by='王小明')[1]
+    assert fits and 'skipped' not in res_e['y_monitor']['residual'], res_e['y_monitor']
+    monkeypatch.setattr(bw.fs, 'holdout_skill', real_skill)
+    q_cv = gold_ws('放回來的指標算不出', edit=_p03_zero)                                       # (f) 放回來的批指標算不出
+    cv = {_sid(52): 'manual'}
+    tf, jf, sf, mf = _direct_model(monkeypatch, q_cv, stats=('mean', 'cv'), excluded=list(cv), why=cv)
+    vf_tok, view_f = _validate(monkeypatch, mf, tf, jf, sf)
+    rf = bw._SCORES[vf_tok]
+    bf = rf['valid_excluded_back']
+    assert rf['skipped_nonfinite'] == [] and bf['ids'] == [_sid(52)] and bf['nonfinite'] == [_sid(52)]
+    assert _sid(52) in bf['holdout_ids'] and bf['holdout']['n_valid'] == rf['holdout']['n_valid']
+    assert bw.BACK_NONFINITE.format(f=1) in _text(view_f)
+    other = {_sid(57): 'manual'}
+    tg, jg, sg, mg = _direct_model(monkeypatch, q_cv, stats=('mean', 'cv'), excluded=list(other), why=other)
+    vg_tok, view_g = _validate(monkeypatch, mg, tg, jg, sg)
+    rg = bw._SCORES[vg_tok]
+    assert rg['skipped_nonfinite'] == [_sid(52)] and rg['valid_excluded_back']['ids'] == [_sid(57)]
+    assert rg['valid_excluded_back']['nonfinite'] == [] and '放回來的批裡有' not in _text(view_g)   # 只數放回來的批
+
+
+def test_step8_shows_prediction_spread_constant_warning_and_why_it_is_not_predictive():
+    """T-F1-10 WHY（R-30 第 2 點；R-26 第 2 點那兩句）：常數預測、方向對但整體偏高或偏低、方向對但起伏太大、批與批之間猜到的很少，這幾種
+    「為什麼還不能算」要讓分析師看得到，而且每一句只寫在它出現時一定成立的事——起伏和化驗值一樣大的模型不能被說成「高低幅度差很多」；
+    起伏太大的模型不能被說成「偏差校正救不了」；預測幾乎是常數不能直接說成「沒有用到製程指標」，也可能是製程指標本來就變化不大或有
+    離群的化驗值；「不到化驗值的 X%」的 X 要是判成常數時用的門檻，而且不能取整；起伏小的模型照樣印相關；印出來的相關不能和旁邊「相關
+    不到 0.4」打架；相關接近 0 時不能印「-0.00」；相關只是稍微正的時候不能說「方向有抓到」；新結論而相關高時，不能說「猜到的很少」；
+    常數那一則要寫成和化驗值比的相對說法（一批化驗值打錯也能讓幾乎全猜對的模型的起伏比掉到 5% 以下）；兩句原因句在驗證頁也出現，
+    不能寫「驗證批自己的平均」；「不算這幾批」那一組判成常數時，它的相關也只能當參考；對照句裡同一個 R² 不能印兩種數。既有測試沒有
+    覆蓋。"""
+    def shown(pred, *, status='skill', r2=0.9, r2_floor=None, kept=None, drop_pred=False):
+        show = status in ('skill', 'some_skill')
+        res = _hand_res(status=status, show=show, do_g2=status not in ('too_few', 'none', 'below_mean'), r2=r2,
+                        r2_floor=r2_floor)
+        if not drop_pred:
+            res['holdout']['pred'] = pred
+        if kept is not None:
+            res['valid_outliers_kept'] = kept
+        return _text(_f1_view(res))
+    a = shown({'n': 6, 'sd_ratio': 0.13, 'corr': -1e-17, 'constant': False, 'reason': None})                   # (a)
+    assert bw.PRED_RATIO_TEXT.format(ratio='0.13') in a and bw.PRED_CORR_TEXT.format(corr='0.00') in a
+    assert '-0.00' not in a
+    lines = _text(bw.pred_spread_lines({**_hand_res()['holdout'],
+                                        'pred': {'n': 6, 'sd_ratio': 0.13, 'corr': 0.2, 'constant': False, 'reason': None}}))
+    assert lines and '實際' not in lines
+    b = shown({'n': 6, 'sd_ratio': 0.0, 'corr': None, 'constant': True, 'reason': 'const'})                    # (b)
+    assert bw.PRED_CORR_CONST in b and bw.PRED_CONST_TEXT.format(pct='5%') in b and bw.PRED_CONST_CORR not in b
+    assert all(w in bw.PRED_CONST_TEXT for w in ('可能是', '也可能是', '明顯離群'))
+    assert bw.PRED_CONST_TEXT.startswith('和化驗值的起伏比起來，模型預測幾乎是常數')
+    b1 = shown({'n': 6, 'sd_ratio': 0.0499, 'corr': None, 'constant': True, 'reason': 'const'})
+    assert '化驗值的 0.049 倍' in b1 and '0.050 倍' not in b1
+    b2 = shown({'n': 27, 'sd_ratio': 0.07, 'corr': None, 'constant': True, 'reason': 'const', 'const_max': 0.1})   # (b2)
+    assert bw.PRED_CONST_TEXT.format(pct='10%') in b2 and '不到化驗值的 5%' not in b2
+    b2b = shown({'n': 27, 'sd_ratio': 0.022, 'corr': None, 'constant': True, 'reason': 'const', 'const_max': 0.025})
+    assert bw.PRED_CONST_TEXT.format(pct='2.5%') in b2b and '不到化驗值的 2%' not in b2b
+    b3 = shown({'n': 27, 'sd_ratio': 0.03, 'corr': 0.6, 'constant': True, 'reason': 'const', 'const_max': 0.05})    # (b3)
+    assert bw.PRED_CORR_TEXT.format(corr='0.60') in b3 and bw.PRED_CONST_TEXT.format(pct='5%') + bw.PRED_CONST_CORR in b3
+    assert bw.PRED_CORR_CONST not in b3
+    DIR, SWING, FLAT = (s.format(dmin=0.4) for s in (bw.LEVEL_DIR_TEXT, bw.LEVEL_SWING_TEXT, bw.LEVEL_FLAT_TEXT))   # (c)
+    for s in (DIR, SWING):
+        assert '被評的這幾批自己的平均' in s and '驗證批自己的平均' not in s
+
+    def reason(status, r2, q, r, **kw):
+        return shown({'n': 27, 'sd_ratio': q, 'corr': r, 'constant': False, 'reason': None}, status=status, r2=r2, **kw)
+    full = reason('none', -0.67, 0.38, 0.62)
+    assert DIR in full and SWING not in full and FLAT not in full
+    hi = reason('level_only', -0.35, 1.0, 0.99)
+    assert DIR in hi and '猜到的很少' not in hi
+    mid = reason('level_only', -0.30, 0.9, 0.6)
+    assert DIR in mid and SWING not in mid
+    noisy = reason('level_only', -0.12, 1.0, 0.45)
+    assert SWING in noisy and '整體偏高或偏低' not in noisy and '校正偏差的做法' not in noisy
+    assert '只把整段扣掉一個固定的偏差' in SWING and '這一版還沒有' in SWING and '救不了' not in SWING and '就算' not in SWING
+    assert FLAT in reason('level_only', -0.21, 0.13, 0.0)
+    for text in (reason('none', -0.5, 0.5, 0.35), reason('none', 0.1, 0.38, 0.62),
+                 shown({'n': 27, 'sd_ratio': 0.01, 'corr': 0.0, 'constant': True, 'reason': 'const'}, status='level_only',
+                       r2=-0.21),
+                 reason('too_few', -0.21, 0.13, 0.0)):
+        assert DIR not in text and SWING not in text and FLAT not in text
+    title03 = bw.VERDICT_TITLE['level_only'] + '（驗證 R² 0.10，≤ 0.3）'                     # 門檻設成正的
+    pos = reason('level_only', 0.1, 0.55, 0.6, r2_floor=0.3)
+    assert DIR not in pos and SWING not in pos and FLAT not in pos and title03 in pos
+    pos_flat = reason('level_only', 0.1, 0.3, 0.35, r2_floor=0.3)
+    assert FLAT in pos_flat and title03 in pos_flat
+    edge = reason('level_only', -0.21, 0.13, 0.3999)                                          # 相關印在 0.4 的交界
+    assert FLAT in edge and bw.PRED_CORR_TEXT.format(corr='0.39') in edge and '相關 0.40' not in edge
+    edge4 = reason('level_only', -0.21, 0.13, 0.4)
+    assert DIR in edge4 and bw.PRED_CORR_TEXT.format(corr='0.40') in edge4
+    d = shown({'n': 6, 'sd_ratio': None, 'corr': None, 'constant': False, 'reason': 'flat'})                   # (d)
+    assert bw.PRED_SPREAD_NA.format(why='這幾批的化驗值都一樣') in d
+    few = shown({'n': 2, 'sd_ratio': None, 'corr': None, 'constant': False, 'reason': 'few'}, status='too_few')
+    assert bw.PRED_SPREAD_NA.format(why='能評的批不到 3 批') in few and bw.PRED_SPREAD_FEW not in few
+    few2 = shown({'n': 8, 'sd_ratio': 0.5, 'corr': 0.71, 'constant': False, 'reason': None}, status='too_few')
+    assert bw.PRED_SPREAD_FEW in few2
+    e = shown(None, drop_pred=True)                                                           # (e) F1 之前存的
+    assert '高低起伏' not in e and '不算這' not in e
+    const11 = {'n': 11, 'sd_ratio': 0.04, 'corr': None, 'constant': True, 'reason': 'const'}  # (f) 正式那一組像常數
+
+    def kept_with(pred, status='skill', r2=0.8):
+        alt = _hand_res(status=status, show=True, do_g2=True, r2=r2, r2_floor=0.0)['holdout']
+        alt['n_valid'] = 10
+        if pred is not None:
+            alt['pred'] = pred
+        return {'ids': ['x'], 'local': ['2025-02-25 04:00'], 'holdout': alt}
+    f1 = shown(const11, kept=kept_with({'n': 10, 'sd_ratio': 0.76, 'corr': 0.9, 'constant': False, 'reason': None}))
+    assert bw.PRED_CONST_TEXT.format(pct='5%') in f1
+    assert bw.KEPT_OUT_SPREAD.format(ratio='0.76') + bw.KEPT_OUT_CORR.format(corr='0.90') in f1 and bw.KEPT_OUT_CONST not in f1
+    f2 = shown(const11, kept=kept_with({'n': 10, 'sd_ratio': 0.0499, 'corr': None, 'constant': True, 'reason': 'const'}))
+    assert bw.KEPT_OUT_SPREAD.format(ratio='0.049') in f2 and '、相關' not in f2 and bw.KEPT_OUT_CONST not in f2
+    f3 = shown(const11, kept=kept_with({'n': 10, 'sd_ratio': 0.0499, 'corr': 0.3, 'constant': True, 'reason': 'const'}))
+    assert (bw.KEPT_OUT_SPREAD.format(ratio='0.049') + bw.KEPT_OUT_CORR.format(corr='0.30') + bw.KEPT_OUT_CONST) in f3
+    f4 = shown(const11, kept=kept_with(None))
+    assert '不算這 1 批時（共 10 批）' in f4 and f4.count('預測值的高低起伏是化驗值的') == 1
+    g = shown(const11, kept=kept_with(None, status='some_skill', r2=0.4996))                 # (f2) 對照句的 R² 只印一種
+    assert '不算這 1 批時（共 10 批）：模型 R² 0.49，' in g and '；結論會是「有一點預測力」。' in g
+    assert '模型 R² 0.50' not in g and '有一點預測力（驗證 R² ' not in g
+    assert '模型 R² 0.01，' in shown(const11, kept=kept_with(None, status='some_skill', r2=0.004))

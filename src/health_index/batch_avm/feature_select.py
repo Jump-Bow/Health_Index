@@ -10,6 +10,9 @@ T0（設計 §2.6「AF5b 擇定」）；PCA 代表參數（``select_pca``）、�
 ``lab_batches.shares_rows``（和分割點同一個函式）。AF6 加第⑧關的判斷（施工圖 W3b §3.2）：結論（``skill_verdict``）、
 「前一批化驗值」的序列（``holdout_sequence``）與驗證批上的成績（``holdout_skill``）、可信範圍實際蓋住幾成（``band_coverage``）、
 每個指標偏離建模資料多少（``deviation_rank``）；第⑧關只把**驗證用的批**的預測值與化驗值交給這幾個函式，建模仍只用建模用的批。
+F1（試點回報 R-26、R-30 第 2 點）：結論多一道 R² 門檻（``r2_passes``）與新結論 ``level_only``、F1 之前存的結論的換算
+（``current_status``、``upgrade_verdict``）、預測值的高低起伏與相關（``prediction_spread``）；``time_cv`` 多回「各塊自己比的 R²」
+（``r2_within``），第⑦關推薦 (a) 看它；和門檻比的 R² 的印法（``r2_side_text``）。
 
 **呼叫端只能給「建模用的批」**（設計 §2.6：前處理、關係表、評分都只用建模用的批；驗證批的化驗值流進任何一步，第⑧關的
 驗證就不公正）。本模組不知道哪些是驗證批，精靈（``frontend/batch_wizard.py``）負責只切出建模用的那幾列；列依取樣時間排序。
@@ -28,6 +31,7 @@ T0（設計 §2.6「AF5b 擇定」）；PCA 代表參數（``select_pca``）、�
 
 from __future__ import annotations
 
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Callable
 
 import numpy as np
@@ -467,6 +471,8 @@ def time_cv(X, y, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, 
     Returns:
         ``{"model", "last_value", "mean"}``（各為 ``rmse_r2``）、n_eval、purged（各折拿掉的批次加總）、folds、blocks（每一塊
         ``{"n_eval", "model", "last_value", "mean"}`` 的 RMSE）；給了 ``select`` 時另有 picks（每一塊挑到的欄位置）。
+        r2_within（F1）：各塊自己比的 R²＝1 − Σ各塊的 SSE ÷ Σ各塊「和那一塊自己的平均比」的平方和——和第⑧關的 R² 同一種比法（只有
+        一塊時就是它），各塊之間整體水準的差不算進分母，所以一定不比 model.r2 高；每一塊被評的化驗值都一樣時 None。
 
     Raises:
         ValueError: 批數少於 ``MIN_PER_FOLD × k``；輸入不合（見 ``_checked``）。
@@ -482,6 +488,7 @@ def time_cv(X, y, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, 
     last = np.full(n, np.nan)
     mean = np.full(n, np.nan)
     blocks = []
+    sse_w = sst_w = 0.0   # F1：各塊自己比的 R²（每一塊和那一塊自己的平均比，再合起來）
     for f in range(k):
         test = np.flatnonzero(folds == f)
         ev = test[test >= 1]
@@ -490,10 +497,12 @@ def time_cv(X, y, *, spans=None, k: int = K_FOLDS, make: Factory | None = None, 
             last[ev], mean[ev] = b["last_value"], b["mean"]
             blocks.append({"n_eval": int(ev.size), "model": rmse_r2(yv[ev], pred[ev])["rmse"],
                            "last_value": rmse_r2(yv[ev], last[ev])["rmse"], "mean": rmse_r2(yv[ev], mean[ev])["rmse"]})
+            sse_w += float(((yv[ev] - pred[ev]) ** 2).sum())
+            sst_w += float(((yv[ev] - yv[ev].mean()) ** 2).sum())
     ev = np.arange(1, n)
     out = {"model": rmse_r2(yv[ev], pred[ev]), "last_value": rmse_r2(yv[ev], last[ev]),
            "mean": rmse_r2(yv[ev], mean[ev]), "n_eval": int(ev.size), "purged": int(purged), "folds": int(k),
-           "blocks": blocks}
+           "blocks": blocks, "r2_within": None if sst_w <= 0 else 1.0 - sse_w / sst_w}
     if select is not None:
         out["picks"] = picks
     return out
@@ -953,9 +962,28 @@ def _stable_group(s: dict, config: Config) -> bool:
     return int(st.get("wins") or 0) >= int(config.recommend_block_wins_min)
 
 
+def r2_side_text(v, floor) -> str:
+    """和門檻比的 R² 印成兩位小數（F1；第⑦關成績表的「各塊自己比的 R²」與推薦理由共用）：照一般的四捨五入（"-0.00" 寫 "0.00"），
+    和旁邊用 .2f 的「依時間 5 塊 R²」同一種印法（0.991 印 0.99、0.9101 印 0.91）；只有印出來會跑到門檻另一側時才往正確那一側取
+    到小數 2 位：0.003 > 0 印 0.01；門檻 0.126 時 0.1259 印 0.12（一般四捨五入是 0.13）。None →「—」。最後一步：往上取到
+    "-0.00" 時也寫 "0.00"（門檻設成負的才會遇到，例如門檻 −0.01 時 −0.007；4.0 版，審查 B 第 3 輪 S9）。"""
+    if v is None:
+        return "—"
+    x, thr = float(v), float(floor)
+    s = format(x, ".2f")
+    if s == "-0.00":
+        s = "0.00"
+    if x > thr and float(s) <= thr:
+        s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+    elif x <= thr and float(s) > thr:
+        s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_FLOOR))
+    return "0.00" if s == "-0.00" else s
+
+
 def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
     """推薦哪一組（設計 §2.6「推薦規則」K4，暫定）。候選要同時符合三條：
-    (a) 依時間的 RMSE ≤ 兩個基準中較好者的 ``config.recommend_rmse_frac``（0.9）倍；(b) 穩定（資料驅動的組參數層級重疊度
+    (a) 依時間的 RMSE ≤ 兩個基準中較好者的 ``config.recommend_rmse_frac``（0.9）倍，而且 time.r2_within（各塊自己比的 R²）大於
+    ``batch_skill_r2_floor``（F1）；(b) 穩定（資料驅動的組參數層級重疊度
     ≥ ``config.recommend_overlap_min``（0.5）；固定組 5 塊至少 ``config.recommend_block_wins_min``（4）塊贏兩個基準中較好的那個）；
     (c) 建模批數 ≥ ``config.hd_min_n_over_p``（2）× 指標數（不必降維、下鑽指得出參數；注意 (c) 不保證 leverage 檢查有效）。
     符合的裡面取 RMSE 最小的，同分取參數少的，再依「PCA、逐步、專家、全部」（RMSE 照 12 位有效數字比）。都不符合時在符合 (c) 的組裡推薦依時間
@@ -973,14 +1001,17 @@ def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
         "reason": 白話}``。
     """
     checks: dict = {}
+    parts: dict = {}   # F1：(a) 的兩半（誤差、各塊自己比的 R²），理由要分得出是哪一半沒過
     for g in GROUP_ORDER:
         s = groups.get(g)
         if not s or not s.get("available"):
             continue
         t = s["time"]
         best = min(float(t["last_value"]["rmse"]), float(t["mean"]["rmse"]))
-        checks[g] = {"a": bool(float(t["model"]["rmse"]) <= float(config.recommend_rmse_frac) * best * (1 + 1e-12)),
-                     "b": _stable_group(s, config), "c": not bool(s["reduce_warn"])}
+        rmse_ok = float(t["model"]["rmse"]) <= float(config.recommend_rmse_frac) * best * (1 + 1e-12)
+        r2_ok = r2_passes(t.get("r2_within"), config.batch_skill_r2_floor)
+        checks[g] = {"a": bool(rmse_ok and r2_ok), "b": _stable_group(s, config), "c": not bool(s["reduce_warn"])}
+        parts[g] = (bool(rmse_ok), bool(r2_ok))
     skipped = [g for g in GROUP_ORDER if g in set(skip) and g in checks]
     pool = {g: c for g, c in checks.items() if g not in set(skip)}
 
@@ -995,9 +1026,10 @@ def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
     cands = [g for g, c in pool.items() if c["a"] and c["b"] and c["c"]]
     if cands:
         g = min(cands, key=key)
+        floor = float(config.batch_skill_r2_floor)
         return {**base, "group": g, "kind": "predictive",
-                "reason": ("依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、前後穩定、建模用的批至少是指標數的 2 倍"
-                           "（不必降維，下鑽指得出參數）；三條都符合的組裡誤差最小。")}
+                "reason": (f"依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、各塊自己比的 R² 大於 {floor:g}、前後穩定、"
+                           "建模用的批至少是指標數的 2 倍（不必降維，下鑽指得出參數）；都符合的組裡誤差最小。")}
     usable = [g for g, c in pool.items() if c["c"]]
     if not usable:
         return {**base, "group": None, "kind": "none",
@@ -1006,18 +1038,36 @@ def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
     g = min(usable, key=key)
     c = pool[g]
     tail = "選這組是為了讓製程指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。"
-    if not c["a"]:
+    if not c["a"] and not parts[g][0]:
         # AF5b 修正回合 F9：原本寫「這些參數預測不了化驗值」太重（畫面走查：R² 0.45、比全期平均好 34%，只是沒贏前一批化驗值 1 成）；
         # 寫出這次較好的是哪一個基準（那一組自己的兩個基準裡 RMSE 較小的，同分寫「前一批化驗值」）
         t = groups[g]["time"]
         better = "前一批化驗值" if float(t["last_value"]["rmse"]) <= float(t["mean"]["rmse"]) else "全期平均"
         reason = f"依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「{better}」）好 1 成以上，還不能當成有預測力；" + tail
+    elif not c["a"]:
+        # F1（R-26 第 3 點）：誤差那一半過了、只差在各塊自己比的 R²。各塊自己比的 R² 不高可能來自每一塊的整段偏差，也可能來自塊內的
+        # 高低沒猜準，兩種都寫才一定成立（F1 §3.2 第 7 點，4.0 版）
+        floor = float(config.batch_skill_r2_floor)
+        r = groups[g]["time"].get("r2_within")
+        if r is not None:
+            reason = (f"依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上，但各塊自己比的 R² 是 {r2_side_text(r, floor)}，"
+                      f"沒有大於 {floor:g}，還不能當成有預測力：可能是各塊整段偏高或偏低，也可能是同一塊裡批與批之間的高低沒有"
+                      "猜準；" + tail)
+        else:
+            reason = ("依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上，但每一塊裡被評的批化驗值都一樣，算不出各塊自己比的 R²，"
+                      "還不能當成有預測力；" + tail)
     else:
         reason = "這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；" + tail
     return {**base, "group": g, "kind": "fallback", "reason": reason}
 
 
 # ---------------------------------------------------------------- AF6：第⑧關依時間驗證（施工圖 W3b §3.2）
+
+
+def r2_passes(r2, floor) -> bool:
+    """R² 有沒有過 F1 的門檻（R-26）：不是 None 而且 > floor（剛好等於不算過）。skill_verdict、current_status 與第⑦關 recommend
+    傳 config.batch_skill_r2_floor；畫面的原因句（frontend reason_line）傳那一份結論記的 r2_floor。「大於」這個比較只寫在這裡。"""
+    return r2 is not None and float(r2) > float(floor)
 
 
 def skill_verdict(model: dict, last_value: dict, mean: dict, *, n_valid: int, config: Config = DEFAULT) -> dict:
@@ -1029,14 +1079,16 @@ def skill_verdict(model: dict, last_value: dict, mean: dict, *, n_valid: int, co
 
     Returns:
         ``{"status", "show_prediction", "do_g2", "beats_last", "beats_mean", "few", "margin", "min_r2", "valid_min",
-        "valid_few", "n_valid"}``：
+        "valid_few", "n_valid", "r2_floor"}``（先後：too_few 最先，R² 只在「兩個都贏」那一支看）：
         - n_valid < ``config.batch_valid_min`` → status ``"too_few"``，show_prediction＝do_g2＝False（beats_* 照算、只當紀錄）；
-        - 兩個都贏 → ``"skill"``（model.r2 不是 None 而且 ≥ ``batch_skill_min_r2``）或 ``"some_skill"``；show＝True、do_g2＝True；
+        - 兩個都贏而 R² 過門檻（``r2_passes(model.r2, config.batch_skill_r2_floor)``）→ ``"skill"``（R² ≥ ``batch_skill_min_r2``）
+          或 ``"some_skill"``；show＝True、do_g2＝True；
+        - 兩個都贏而 R² 沒過（含 None）→ ``"level_only"``（F1，R-26）；show＝False、do_g2＝True（F-67：贏全期平均就做關係檢查）；
         - 只贏全期平均 → ``"below_last"``；show＝False、do_g2＝True；
         - 只贏前一批化驗值 → ``"below_mean"``；show＝False、do_g2＝False；
         - 都沒贏 → ``"none"``；show＝False、do_g2＝False。
         ``few``＝status 不是 too_few 而且 n_valid < ``config.batch_valid_few``（畫面寫「批數少，只能當參考」）；
-        ``margin``＝1 − recommend_rmse_frac（畫面印「贏 10%」用）。
+        ``margin``＝1 − recommend_rmse_frac（畫面印「贏 10%」用）；``r2_floor``＝做出這個結論用的 R² 門檻（F1）。
     """
     frac = float(config.recommend_rmse_frac)
 
@@ -1049,8 +1101,11 @@ def skill_verdict(model: dict, last_value: dict, mean: dict, *, n_valid: int, co
     if n < int(config.batch_valid_min):
         status, show, g2 = "too_few", False, False
     elif beats_last and beats_mean:
-        r2 = model.get("r2")
-        status, show, g2 = ("skill" if r2 is not None and float(r2) >= min_r2 else "some_skill"), True, True
+        r2: Any = model.get("r2")   # 型別：r2_passes 過了就不是 None（mypy 看不出來）
+        if not r2_passes(r2, config.batch_skill_r2_floor):   # F1（R-26）：誤差贏兩個基準，但 R² 沒過門檻
+            status, show, g2 = "level_only", False, True    # 關係檢查照 F-67：贏全期平均就做（F1 §11 第 2 件）
+        else:
+            status, show, g2 = ("skill" if float(r2) >= min_r2 else "some_skill"), True, True
     elif beats_mean:
         status, show, g2 = "below_last", False, True
     elif beats_last:
@@ -1060,7 +1115,38 @@ def skill_verdict(model: dict, last_value: dict, mean: dict, *, n_valid: int, co
     return {"status": status, "show_prediction": show, "do_g2": g2, "beats_last": beats_last, "beats_mean": beats_mean,
             "few": bool(status != "too_few" and n < int(config.batch_valid_few)), "margin": 1.0 - frac,
             "min_r2": min_r2, "valid_min": int(config.batch_valid_min), "valid_few": int(config.batch_valid_few),
-            "n_valid": n}
+            "n_valid": n, "r2_floor": float(config.batch_skill_r2_floor)}
+
+
+def current_status(record: dict, model, *, config: Config = DEFAULT, floor: float | None = None) -> str:
+    """存的結論代碼照 F1 的規則讀（R-26；F1 §11 第 5 件）。record＝存的一份 skill_verdict 結果或驗證紀錄的一筆（要有 "status"）；
+    model＝那一次的 rmse_r2 結果。只換算 F1 之前存的（record 沒有 "r2_floor"）skill／some_skill：model 的 R² 沒有大於門檻
+    （含 None）→ "level_only"；門檻＝floor，沒給就用現在的 config.batch_skill_r2_floor。floor 給的是「同一頁上決定收不收預測值
+    的那一份結論」記的門檻（4.0 版：驗證頁打開存下的驗證紀錄時，標題要和那一份用同一個門檻，F1 §3.6 第 4 點）。F1 之後存的帶著
+    自己的門檻，一律原樣（floor 也不看）——和 margin、min_r2 一樣照存的時候的判斷值（門檻改了只影響之後的驗證）。model 不是 dict
+    或沒有 "r2" 鍵（資料不完整）→ 原樣，不猜。"""
+    status: Any = record.get("status")
+    if "r2_floor" in record or status not in ("skill", "some_skill") or not isinstance(model, dict) or "r2" not in model:
+        return status
+    thr = config.batch_skill_r2_floor if floor is None else floor
+    return status if r2_passes(model["r2"], thr) else "level_only"
+
+
+def upgrade_verdict(verdict: dict, model, *, config: Config = DEFAULT) -> dict:
+    """存的一份 skill_verdict 結果照 F1 的規則讀（不改輸入、回複本）。換到 level_only 時 show_prediction＝False、另記 old_status；
+    do_g2 不動（F-67）。r2_floor：原本有就留著（做出這個結論時用的門檻）；沒有（F1 之前存的）才補現在的門檻——換算用的就是它，
+    所以畫面印的門檻一定是做出結論用的那個（3.0 版 sims/w3：38,400 組 0 組不一致）。rule_changed＝這一次有沒有換算到東西（每次
+    重算，不沿用輸入裡的值；對剛算的結果、已經換算過的結果都是 False）。剛照新規則算的結果傳進來，status、show、do_g2 都不變
+    （2.0 版 sims/v5：2,560 格 0 格不一致）。"""
+    v = dict(verdict)
+    status = v.get("status")
+    now = current_status(v, model, config=config)
+    changed = now != status
+    if changed:
+        v.update(status=now, show_prediction=False, old_status=status)
+    v.setdefault("r2_floor", float(config.batch_skill_r2_floor))
+    v["rule_changed"] = changed
+    return v
 
 
 def _ids(name: str, ids) -> list:
@@ -1108,6 +1194,53 @@ def holdout_sequence(order, *, train_ids, dropped_ids, valid_ids, evaluated_ids)
     return {"ids": ids, "eval_idx": eval_idx, "mean_idx": [at[s] for s in ids if s in base]}
 
 
+def prediction_spread(y_true, y_pred, *, config: Config = DEFAULT) -> dict:
+    """R-30 第 2 點（F1）：被評的批上，預測值的高低起伏和化驗值比（標準差相比，兩邊都 ddof=0，和 band_coverage、deviation_rank
+    一樣），與預測和化驗值的 Pearson 相關（和 R² 同一種線性關係：用預測值做最好的直線換算，R² 最多到相關的平方）。
+
+    Returns:
+        ``{"n", "sd_ratio"（float 或 None）, "corr"（float 或 None）, "constant"（bool）, "reason"（None｜"few"｜"flat"｜"const"）,
+        "const_max"（float）}``：
+        - const_max＝float(config.batch_const_pred_sd_ratio)，一律記（判 constant 用的門檻；畫面「不到化驗值的 X%」印它，不印現在的
+          設定——門檻是暫定、可設定的，改過之後打開舊存檔也不能說錯；和 flag_summary 記 warn_frac 同一個作法）；
+        - n < 3 → sd_ratio＝corr＝None、constant False、reason "few"；
+        - 化驗值的標準差 < NEAR_CONSTANT_STD → None、None、False、"flat"（化驗值的起伏本身就極小時，比值沒有意義）；
+        - sd_ratio＝std(ŷ) ÷ std(y)；constant＝sd_ratio < const_max（「常數」只是起伏比小於門檻，不是預測值不動）；
+        - corr：std(ŷ) < NEAR_CONSTANT_STD → None（本模組「幾乎不變」的同一個判斷值；完全不變的預測算出的標準差只是捨入誤差，例如
+          27 個 49.6 的標準差 7.1e−15，相關就是從它算的）；否則 mean((y−ȳ)(ŷ−ŷ̄)) ÷ (std(y)·std(ŷ))，夾在 [−1, 1]——constant 也照算
+          （起伏比 0.03 而相關 0.6 的模型是「方向對、幅度被壓扁」，相關是畫面上看得出它方向對的唯一一個數；F1 §2.7 y1、y2）；
+        - reason："const"（constant，或 corr 是 None）；其他 None。
+
+    Raises:
+        ValueError: 長度不同、空的、含非有限值（同 rmse_r2 的檢查與字）。
+    """
+    yt = np.asarray(y_true, dtype=float).ravel()
+    yp = np.asarray(y_pred, dtype=float).ravel()
+    if yt.shape != yp.shape or yt.size == 0:
+        raise ValueError("實測與預測的筆數不同或是空的")
+    if not (np.isfinite(yt).all() and np.isfinite(yp).all()):
+        raise ValueError("實測或預測含非有限值")
+    n = int(yt.size)
+    const_max = float(config.batch_const_pred_sd_ratio)
+    out: dict[str, Any] = {"n": n, "sd_ratio": None, "corr": None, "constant": False, "reason": None,
+                           "const_max": const_max}
+    if n < 3:
+        out["reason"] = "few"
+        return out
+    sd_y = float(yt.std())
+    if sd_y < NEAR_CONSTANT_STD:
+        out["reason"] = "flat"
+        return out
+    sd_p = float(yp.std())
+    ratio = sd_p / sd_y
+    constant = bool(ratio < const_max)
+    corr = None
+    if sd_p >= NEAR_CONSTANT_STD:
+        corr = float(np.clip(np.mean((yt - yt.mean()) * (yp - yp.mean())) / (sd_y * sd_p), -1.0, 1.0))
+    out.update(sd_ratio=ratio, corr=corr, constant=constant, reason="const" if constant or corr is None else None)
+    return out
+
+
 def holdout_skill(y_seq, eval_idx, mean_idx, yhat, *, config: Config = DEFAULT) -> dict:
     """第⑧關的成績：驗證批上的模型與兩個基準（設計 §2.7「計算」；W3b Q4 (a′)）。``y_seq``＝``holdout_sequence`` 的序列的化驗值
     （全部要有限）；``yhat``＝``eval_idx`` 那些批的預測值（同順序）。基準＝``baselines(y_seq, eval_idx, mean_idx)``（前一批化驗值
@@ -1115,7 +1248,7 @@ def holdout_skill(y_seq, eval_idx, mean_idx, yhat, *, config: Config = DEFAULT) 
 
     Returns:
         ``{"model", "last_value", "mean"（各為 rmse_r2）, "n_train"（＝len(mean_idx)）, "n_valid"（＝len(eval_idx)）,
-        "verdict"（skill_verdict）}``。
+        "verdict"（skill_verdict）, "pred"（prediction_spread，被評的那幾批、和 R² 同一組；F1）}``。
 
     Raises:
         ValueError: 照 ``baselines``、``rmse_r2``（含非有限值、長度不同、空的、索引越界或重疊）。
@@ -1128,7 +1261,8 @@ def holdout_skill(y_seq, eval_idx, mean_idx, yhat, *, config: Config = DEFAULT) 
     mean = rmse_r2(yv, b["mean"])
     n_valid = int(ev.size)
     return {"model": model, "last_value": last, "mean": mean, "n_train": int(len(list(mean_idx))), "n_valid": n_valid,
-            "verdict": skill_verdict(model, last, mean, n_valid=n_valid, config=config)}
+            "verdict": skill_verdict(model, last, mean, n_valid=n_valid, config=config),
+            "pred": prediction_spread(yv, yhat, config=config)}
 
 
 def band_coverage(y, lo, hi, *, y_ref) -> dict:

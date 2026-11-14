@@ -31,7 +31,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from datetime import datetime, timezone
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -241,7 +241,8 @@ OVERVIEW_ROWS = (
      "第 1 步：一筆化驗值和一段製程資料綁成一批"),
     ("選統計量（統計特徵：平均 mean、標準差 std…），把每一批的一段製程資料變成每批一個數字＝指標（X Indicator）。",
      "第 4 步：選統計特徵"),
-    ("看化驗值走勢，排除不合格或不正常的批，填確認依據與確認人。", "第 3 步：選哪些批當合格基準"),
+    ("看化驗值走勢，排除不正常的批（建模用的批也可以排除不合格的；驗證用的批不依化驗值排除），填確認依據與確認人。",
+     "第 3 步：選哪些批當合格基準"),   # F1（R-27 第 1 點）
     ("系統用 PCA 或逐步迴歸自動挑指標，你也可以在「專家調整」勾選加入；依時間考成績，選一組建立模型。",
      "第 5、6 步：挑指標、訓練模型"),
     ("用最後 2 成驗證用的批考一次第⑦關建的模型。",
@@ -1152,8 +1153,31 @@ def quality_timeline_figure(cut_tok, param, trim_pct, selected, suggested, stabl
 # （建模用）的批。以化驗切批才有這一關（固定時長切批只在簡易設定，那邊照舊）。
 GOLD_NAME = "合格基準（Gold）"
 GOLD_REASONS = {"box": "框選排除", "manual": "人工排除", "spec": "化驗值超出規格（依化驗值篩選）",
-                "outlier": "化驗值明顯離群（依化驗值篩選）", "unstable": "曲線不平穩（資料檢查的提示）"}
-GOLD_TAGS = {"box": "框選", "manual": "人工排除", "spec": "超出規格", "outlier": "明顯離群", "unstable": "曲線不平穩"}  # 排除清單的短標
+                "outlier": "化驗值明顯離群（依化驗值篩選）", "unstable": "曲線不平穩（資料檢查的提示）",
+                "lab_error": "化驗錯誤（人工確認）"}   # F1：lab_error 只能由人框選後按「排除框選的批（化驗錯誤）」
+GOLD_TAGS = {"box": "框選", "manual": "人工排除", "spec": "超出規格", "outlier": "明顯離群", "unstable": "曲線不平穩",
+             "lab_error": "化驗錯誤"}  # 排除清單的短標
+# F1（試點回報 R-27 第 1 點；施工圖 specs/F1.md §3.3）：驗證用的批不依化驗值排除——規格外的照樣拿來驗證，明顯離群的只在圖上標出；
+# 查過化驗紀錄、確認是化驗錯誤的，人框選後按「排除框選的批（化驗錯誤）」才排除
+VALID_OUTLIER_NAME = "驗證用、化驗值明顯離群（只標示）"
+VALID_OUTLIER_HOVER = "驗證用｜化驗值明顯離群（只標示，沒有排除）"
+LAB_ERROR_DONE = "已排除 {n} 批（化驗錯誤）"
+LAB_ERROR_RELABEL = "，另 {j} 批改記成化驗錯誤"
+LAB_ERROR_BASIS = "。請在下面「確認依據／紀錄編號」寫查了哪一份化驗紀錄（例如複驗單號）"
+FILTER_VALID_HEAD = "；驗證用的批不排除——"
+FILTER_VALID_SPEC = "規格外的 {s} 批照樣拿來驗證（{times}）"   # 3.0 版列日期：同一批又明顯離群時，下一句同一個日期，不會讀成兩批
+FILTER_VALID_FLAG = ("明顯離群的 {k} 批只在圖上標出（{times}），查過化驗紀錄、確認是化驗錯誤的，框選後按「排除框選的批"
+                     "（化驗錯誤）」")
+CONFIRM_VALID_BY_VALUE_TEXT = ("驗證用的批不能只因為化驗值在規格外或明顯離群就排除（{times}）。請加回；查過化驗紀錄、確認是化驗錯誤的，"
+                               "在圖上框選後按「排除框選的批（化驗錯誤）」。")
+DQ_VALID_OUTLIER = ("驗證用的批標 ⚠ 只是提醒、不會排除——明顯離群可能是化驗錯誤，也可能是製程真的變了；查過化驗紀錄、確認是化驗錯誤，"
+                    "才在上面的圖框選後按「排除框選的批（化驗錯誤）」。")   # 3.0 版（審查 A 第 2 輪 S3）：⚠ 是「明顯離群」，不是「不合格」
+VALID_KEPT_TEXT = "驗證用的批裡有 {k} 批化驗值明顯離群（{times}），沒有排除，第⑧關會把它們當一般的驗證批算。"
+# 4.0 版（審查 A 第 3 輪 S7）：明顯離群而指標算不出的批和一般的驗證批一樣不評（SKIPPED_TEXT），「當一般的驗證批算」一定成立
+VALID_BOX_OUTLIER_TEXT = ("驗證用的批裡有 {k} 批化驗值{what}，是用框選或人工排除排掉的，不是「化驗錯誤」：{times}。沒有查到化驗紀錄或其他"
+                          "無效的原因（例如儀表故障）時請加回；查過化驗紀錄、確認是化驗錯誤的，改用「排除框選的批（化驗錯誤）」。"
+                          "第⑧關會另列把它們放回來一起算的成績（時窗和建模用的批共用製程資料的除外）。")
+VALID_UNUSUAL_WHAT = {"spec": "在規格外或明顯離群", "outlier": "明顯離群"}   # 3.0 版：有規格時連規格外的一起提醒（A S2、B S4）
 # 「目前排除的批」下拉的字（修正回合 F10；Dash 4 預設是英文）。下拉內建的「全選」在這裡等於「全部排除」，太容易誤按：Dash 4 沒有
 # 關掉它的參數，外層加 NO_SELECT_ALL，由 assets/workbench.css 藏起整排動作鈕（全部加回用右邊的 ×）；字也寫成中文，樣式失效時
 # 看得出按了會怎樣
@@ -1168,10 +1192,12 @@ SIDE_ZH = {"train": "建模用", "valid": "驗證用"}
 LAB_ONLY_TEXT = "這一關只用於以化驗切批的資料：請回第④關重新切批。"
 NO_CUT_TEXT = "請先在第④關切批。"
 GOLD_INTRO = ("依第②關框選的穩定期間帶入：第④關切出的可用批（例行化驗、資料夠完整、運轉中、單一產品）全部先當成合格基準（Gold），"
-              "你只要排除不合格或不正常的批。")
-VALID_NOTE = ("驗證用的批也要是合格的；驗證期排除的批會寫在確認結果裡（驗證期排除越多，驗證越不公正）。例如每批 24 小時時，在第②關"
-              "框掉驗證期的一整天會讓 2 批不能用（那天取樣的，和隔天時窗涵蓋那天的），候選少 2 批、分割點也往前 1～2 批；這幾批會"
-              "算進確認結果的「驗證期人工排除（框選）」。")
+              "你只要排除不正常的批；建模用的批也可以排除不合格的，驗證用的批另有規則（見下面）。")   # F1（R-27 第 1 點）
+VALID_NOTE = ("驗證用的批不依化驗值排除：規格外的照樣拿來驗證（規格外不代表化驗值錯了），明顯離群的只在圖上標出；查過化驗紀錄、確認是"
+              "化驗錯誤的，才框選後按「排除框選的批（化驗錯誤）」。驗證期在第⑥關排除的批會寫在確認結果裡，第⑧關另算一組把它們放回來"
+              "一起算的成績（時窗和建模用的批共用製程資料的除外）；驗證期排除越多，驗證越不公正。例如每批 24 小時時，在第②關框掉驗證期"
+              "的一整天會讓 2 批不能用（那天取樣的，和隔天時窗涵蓋那天的），候選少 2 批、分割點也往前 1～2 批；這幾批會算進確認結果的"
+              "「驗證期人工排除（框選）」。")   # F1（R-27 第 1 點）：原本寫「驗證用的批也要是合格的」
 GOLD_MISSING = "請先在第⑥關確認合格基準：按「檢查資料」，填確認依據與確認人，再按「已核對紀錄：確認合格基準」。"
 GOLD_STALE = "第⑥關的合格基準是在別次切批（或改過設定之前）確認的：請回第⑥關重新確認。"
 
@@ -1247,33 +1273,52 @@ def y_outlier_bounds(values, k: float = Y_BOUND_K):
     return med, max(k * mad_s, 1e-12)
 
 
-def value_filter(cut_tok, spec) -> dict:
-    """「依化驗值篩選」（設計 §2.5）：有規格時排除化驗值在規格外的批（只有一邊的規格就只看那一邊）；沒有規格時排除明顯離群的批，
-    界限只用建模用的候選批算。建模用、驗證用都篩。只回建議排除的批（按了只是幫忙排除，人確認後才算）。
-
-    Returns:
-        dict：kind（'spec'／'outlier'）、excluded（批號，依時間）、bounds（規格 (下限, 上限)，或離群的 (中位數, 容許的差)，或 None）。
-    """
+def valid_outliers(cut_tok) -> list:
+    """驗證用的候選批裡化驗值明顯離群的批號，依時間（F1；R-27 第 1 點：只標示、不排除）。界限＝y_outlier_bounds(建模用的候選批的
+    化驗值)，和資料檢查、依化驗值篩選同一個；有沒有規格都看；算不出界限（建模用少於 5 批）→ []。"""
     g = gold_candidates(cut_tok)
-    if spec is not None:
-        lo, hi = spec
-        out = [s for s, v in zip(g["ids"], g["y"]) if (lo is not None and v < lo) or (hi is not None and v > hi)]
-        return {"kind": "spec", "excluded": out, "bounds": tuple(spec)}
     bounds = y_outlier_bounds([v for v, side in zip(g["y"], g["side"]) if side == "train"])
     if bounds is None:
-        return {"kind": "outlier", "excluded": [], "bounds": None}
+        return []
     med, thr = bounds
-    return {"kind": "outlier", "excluded": [s for s, v in zip(g["ids"], g["y"]) if abs(v - med) > thr], "bounds": bounds}
+    return [s for s, v, side in zip(g["ids"], g["y"], g["side"]) if side == "valid" and abs(v - med) > thr]
+
+
+def value_filter(cut_tok, spec) -> dict:
+    """「依化驗值篩選」（設計 §2.5）：有規格時排除化驗值在規格外的批（只有一邊的規格就只看那一邊）；沒有規格時排除明顯離群的批，
+    界限只用建模用的候選批算。只篩建模用的批；驗證用的批不排除，規格外的列在 spec_kept、明顯離群的列在 flagged（F1，R-27 第 1 點）。
+    只回建議排除的批（按了只是幫忙排除，人確認後才算）。
+
+    Returns:
+        dict：kind（'spec'／'outlier'）、excluded（建模用的批號，依時間）、bounds（規格 (下限, 上限)，或離群的 (中位數, 容許的差)，
+        或 None）、flagged（驗證用而明顯離群的批號，valid_outliers；算不出界限時 []）、spec_kept（有規格時驗證用而規格外的批號；
+        沒有規格時 []）。
+    """
+    g = gold_candidates(cut_tok)
+    flagged = valid_outliers(cut_tok)
+    if spec is not None:
+        lo, hi = spec
+        out = [(s, side) for s, v, side in zip(g["ids"], g["y"], g["side"])
+               if (lo is not None and v < lo) or (hi is not None and v > hi)]
+        return {"kind": "spec", "excluded": [s for s, side in out if side == "train"], "bounds": tuple(spec),
+                "flagged": flagged, "spec_kept": [s for s, side in out if side == "valid"]}
+    bounds = y_outlier_bounds([v for v, side in zip(g["y"], g["side"]) if side == "train"])
+    if bounds is None:
+        return {"kind": "outlier", "excluded": [], "bounds": None, "flagged": flagged, "spec_kept": []}
+    med, thr = bounds
+    return {"kind": "outlier", "bounds": bounds, "flagged": flagged, "spec_kept": [],
+            "excluded": [s for s, v, side in zip(g["ids"], g["y"], g["side"]) if side == "train" and abs(v - med) > thr]}
 
 
 def filter_note(cut_tok, spec) -> str:
-    """「依化驗值篩選」會做什麼（按之前就寫清楚）。"""
+    """「依化驗值篩選」會做什麼（按之前就寫清楚）。F1（R-27 第 1 點）：只排除建模用的批。"""
     tail = "按了只是幫忙排除，要你按下方「已核對紀錄：確認合格基準」才算。"
     if spec is not None:
-        return f"有規格上下限（{spec_text(spec)}）：「依化驗值篩選」會排除化驗值在規格外的批（建模用、驗證用都看）。{tail}"
-    return (f"沒有規格上下限：「依化驗值篩選」會排除化驗值明顯離群的批，也就是離中位數超過 {Y_BOUND_K:g} 倍穩健標準差的批（穩健"
-            "標準差＝1.4826 × MAD，MAD 是各批和中位數差多少的中位數；資料接近常態時，穩健標準差約等於標準差）。和資料檢查同一個"
-            f"界限；界限只用建模用的批算，驗證用的化驗值不影響界限。{tail}")
+        return (f"有規格上下限（{spec_text(spec)}）：「依化驗值篩選」只排除建模用的批裡化驗值在規格外的批；驗證用的批不排除，規格外的"
+                f"照樣拿來驗證，明顯離群的只在圖上標出。{tail}")
+    return (f"沒有規格上下限：「依化驗值篩選」只排除建模用的批裡化驗值明顯離群的批，也就是離中位數超過 {Y_BOUND_K:g} 倍穩健標準差的批"
+            "（穩健標準差＝1.4826 × MAD，MAD 是各批和中位數差多少的中位數；資料接近常態時，穩健標準差約等於標準差）。和資料檢查同一個"
+            f"界限；界限只用建模用的批算，驗證用的化驗值不影響界限。驗證用的批不排除，明顯離群的只在圖上標出。{tail}")
 
 
 def split_note(cut_tok) -> list:
@@ -1303,8 +1348,9 @@ def gold_options(cut_tok, why=None) -> list:
 
 
 def gold_figure(cut_tok, excluded, why=None) -> go.Figure:
-    """第⑥關的化驗值走勢圖（設計 §2.5）：每一點是一批的例行化驗值；合格基準與排除兩種顏色；分割點一條直線，左邊建模用、右邊
-    驗證用；時間是當地時間；拖曳是框選（框到的點再按「排除框選的批」）。形狀一次放進版面（只有一條線），不隨批數變慢。"""
+    """第⑥關的化驗值走勢圖（設計 §2.5）：每一點是一批的例行化驗值；合格基準、排除兩種顏色，驗證用而明顯離群的另加橘色空心菱形
+    （F1）；分割點一條直線，左邊建模用、右邊驗證用；時間是當地時間；拖曳是框選（框到的點再按「排除框選的批」）。形狀一次放進版面
+    （只有一條線），不隨批數變慢。"""
     g = gold_candidates(cut_tok)
     out, why = set(excluded or []), dict(why or {})
     fig = go.Figure()
@@ -1315,6 +1361,14 @@ def gold_figure(cut_tok, excluded, why=None) -> go.Figure:
         fig.add_trace(go.Scatter(x=[g["local"][i] for i in pick], y=[g["y"][i] for i in pick], mode="markers", name=name,
                                  marker={"color": color, "symbol": symbol, "size": 8},
                                  customdata=[[g["ids"][i], n] for i, n in zip(pick, notes)],
+                                 hovertemplate="%{x}<br>化驗值 %{y:.4g}<br>%{customdata[1]}<extra>%{fullData.name}</extra>"))
+    flagged = [s for s in valid_outliers(cut_tok) if s not in out]   # F1（R-27 第 1 點）：只標示、沒有排除的驗證批
+    if flagged:
+        at = {s: i for i, s in enumerate(g["ids"])}
+        fig.add_trace(go.Scatter(x=[g["local"][at[s]] for s in flagged], y=[g["y"][at[s]] for s in flagged], mode="markers",
+                                 name=VALID_OUTLIER_NAME,
+                                 marker={"color": "#d97706", "symbol": "diamond-open", "size": 14, "line": {"width": 2}},
+                                 customdata=[[s, VALID_OUTLIER_HOVER] for s in flagged],
                                  hovertemplate="%{x}<br>化驗值 %{y:.4g}<br>%{customdata[1]}<extra>%{fullData.name}</extra>"))
     sp = g["split"]
     shapes: list = []
@@ -1332,8 +1386,10 @@ def gold_figure(cut_tok, excluded, why=None) -> go.Figure:
         notes_layout.append({"xref": "paper", "yref": "paper", "x": 0, "y": 0.99, "yanchor": "top", "showarrow": False,
                              "xanchor": "left", "text": "批數太少，沒有留驗證批（全部建模用）",
                              "bgcolor": "rgba(255,255,255,0.75)"})
-    fig.update_layout(height=340, margin={"l": 48, "r": 12, "t": 36, "b": 30}, shapes=shapes, annotations=notes_layout,
-                      dragmode="select", legend={"orientation": "h", "y": -0.2},
+    # F1：多一條「驗證用、化驗值明顯離群（只標示）」後圖例變長，原本放在圖下（y −0.2）時和橫軸標題疊在一起（1280 寬實測）。照第⑦關一對一圖
+    # 的作法釘在整張圖的上緣（yref container、y 1、往下排）：上邊界 40 放得下一列圖例（約 29 像素）；折成兩列時 plotly 自己撐大上邊界
+    fig.update_layout(height=340, margin={"l": 48, "r": 12, "t": 40, "b": 30}, shapes=shapes, annotations=notes_layout,
+                      dragmode="select", legend={"orientation": "h", "x": 0, "yref": "container", "y": 1, "yanchor": "top"},
                       xaxis={"type": "date", "title": f"取樣時間{g['clock']}"}, yaxis={"title": "化驗值"},
                       uirevision=f"gold:{cut_tok}")
     return fig
@@ -1356,8 +1412,9 @@ def gold_draft_text(cut_tok, excluded) -> str:
 
 
 def gold_edit(action: str, cut_tok, selected, excluded, why, reviewed, q1) -> tuple:
-    """第⑥關改排除清單（排除框選的批、加回框選的批、依化驗值篩選、排除曲線不平穩的批）→ (排除的批, 原因, 訊息)。只改排除清單，
-    不會替人確認。
+    """第⑥關改排除清單（排除框選的批、排除框選的批（化驗錯誤）、加回框選的批、依化驗值篩選、排除曲線不平穩的批）→ (排除的批, 原因,
+    訊息)。只改排除清單，不會替人確認。F1（R-27 第 1 點）：「依化驗值篩選」只排除建模用的批；「排除框選的批（化驗錯誤）」把框到的批
+    排除、原因記成化驗錯誤（已排除的也改記）。
 
     Raises:
         ValueError、CacheMiss：沒有框選、資料檢查不是這次切批的、找不到切批結果（白話）。
@@ -1366,7 +1423,7 @@ def gold_edit(action: str, cut_tok, selected, excluded, why, reviewed, q1) -> tu
     order = {s: i for i, s in enumerate(g["ids"])}
     out = {s for s in (excluded or []) if s in order}
     reasons = {s: r for s, r in (why or {}).items() if s in out}
-    if action in ("bw-gold-box-out", "bw-gold-box-in"):
+    if action in ("bw-gold-box-out", "bw-gold-box-in", "bw-gold-lab-error"):
         picked = []
         for p in (selected or {}).get("points") or []:
             cd = p.get("customdata")
@@ -1381,6 +1438,14 @@ def gold_edit(action: str, cut_tok, selected, excluded, why, reviewed, q1) -> tu
                 out.add(s)
                 reasons[s] = "box"
             text = f"已排除 {len(new)} 批（框選）" + (f"；另有 {len(picked) - len(new)} 批本來就已排除" if len(new) < len(picked) else "")
+        elif action == "bw-gold-lab-error":   # F1（R-27 第 1 點）：人確認是化驗錯誤才排除；已排除的改記成化驗錯誤
+            new = [s for s in picked if s not in out]
+            relabel = [s for s in picked if s in out and reasons.get(s) != "lab_error"]
+            for s in picked:
+                out.add(s)
+                reasons[s] = "lab_error"
+            text = (LAB_ERROR_DONE.format(n=len(new)) + (LAB_ERROR_RELABEL.format(j=len(relabel)) if relabel else "")
+                    + LAB_ERROR_BASIS)
         else:
             back = [s for s in picked if s in out]
             for s in back:
@@ -1395,15 +1460,22 @@ def gold_edit(action: str, cut_tok, selected, excluded, why, reviewed, q1) -> tu
             reasons[s] = res["kind"]
         found, already = len(res["excluded"]), len(res["excluded"]) - len(new)
         if res["kind"] == "spec":
-            text = f"依化驗值篩選（{spec_text(res['bounds'])}）：化驗值在規格外的有 {found} 批"
+            text = f"依化驗值篩選（{spec_text(res['bounds'])}）：建模用的批裡化驗值在規格外的有 {found} 批"
         elif res["bounds"] is None:
             text = "依化驗值篩選：建模用的批少於 5 批，算不出明顯離群的界限（界限只用建模用的批算），這次沒有排除"
         else:
             med, thr = res["bounds"]
             text = (f"依化驗值篩選（沒有規格上下限，看明顯離群：中位數 {med:.4g} ± {thr:.4g}，界限只用建模用的批算）："
-                    f"明顯離群的有 {found} 批")
+                    f"建模用的批裡明顯離群的有 {found} 批")
         if found:
             text += f"，這次新排除 {len(new)} 批" + (f"（另 {already} 批本來就已排除）" if already else "")
+        # F1（R-27 第 1 點）：驗證用的批不排除——規格外的、明顯離群的各寫一句（扣掉已經排除的批；列日期，同一批兩句同一個日期）
+        kept_spec = [s for s in res["spec_kept"] if s not in out]
+        kept_flag = [s for s in res["flagged"] if s not in out]
+        parts = ([FILTER_VALID_SPEC.format(s=len(kept_spec), times=_times(kept_spec, g["local_of"]))] if kept_spec else []) + (
+            [FILTER_VALID_FLAG.format(k=len(kept_flag), times=_times(kept_flag, g["local_of"]))] if kept_flag else [])
+        if parts:
+            text += FILTER_VALID_HEAD + "，".join(parts)
         text += "。這只是幫忙排除，要按下方「已核對紀錄：確認合格基準」才算"
     elif action == "bw-apply-auto":
         if not reviewed or reviewed.get("cut") != cut_tok:
@@ -1500,6 +1572,7 @@ def data_check_view(res: dict) -> html.Div:
         med, thr = res["bounds"]
         lines.append(f"化驗值離群：中位數 {med:.4g} ± {thr:.4g}，超出就標 ⚠（離中位數超過 {Y_BOUND_K:g} 倍穩健標準差；穩健標準差＝"
                      "1.4826 × MAD，資料接近常態時約等於標準差；界限只用建模用的批算）。")
+        lines.append(DQ_VALID_OUTLIER)   # F1（R-27 第 1 點）：驗證用的批的 ⚠ 只是提醒
     lines.append(f"化驗值卡值：連續 {Y_STUCK_RUN} 批以上的化驗值完全相同就標 ⚠（可能是儀器或紀錄卡住；建模用、驗證用分開數，"
                  "不跨過分割點）。")
     table = dash_table.DataTable(
@@ -1542,7 +1615,8 @@ def confirm_gold(cut_tok, excluded, why, basis, by, reviewed) -> dict:
     excluded（批號 → 原因）、basis、by、split（time_split 的結果）、fingerprint（W3a §4.8；和 Gold 確認一起留著，AF6 比對）。
 
     Raises:
-        ValueError、CacheMiss：沒做資料檢查、沒填依據或確認人、建模用的合格批不到 2 批、找不到切批結果（白話）。
+        ValueError、CacheMiss：沒做資料檢查、沒填依據或確認人、驗證用的批的排除原因是依化驗值篩選（F1，R-27 第 1 點）、建模用的
+        合格批不到 2 批、找不到切批結果（白話）。
     """
     c = _lab_cut(cut_tok)
     if not reviewed or reviewed.get("cut") != cut_tok:
@@ -1554,6 +1628,12 @@ def confirm_gold(cut_tok, excluded, why, basis, by, reviewed) -> dict:
         raise ValueError("請填確認人（姓名或工號）。")
     ids = [str(s) for s in c["batch_ids"]]
     drop = set(excluded or [])
+    g = gold_candidates(cut_tok)
+    side = dict(zip(g["ids"], g["side"]))
+    bad = [s for s in ids if s in drop and side.get(s) == "valid" and (why or {}).get(s) in ("spec", "outlier")]
+    if bad:   # F1（R-27 第 1 點）：照送回的原因再擋一次——擋的是 F1 之前開的舊分頁留下的 spec／outlier（「依化驗值篩選」已不會
+        #       替驗證用的批記這兩種）；框選、人工排除的規格外或明顯離群批另在確認結果提醒（gold_result，VALID_BOX_OUTLIER_TEXT）
+        raise ValueError(CONFIRM_VALID_BY_VALUE_TEXT.format(times=_times(bad, g["local_of"])))
     gold = [s for s in ids if s not in drop]
     split = lb.time_split(c, gold=gold)
     if len(split["train_ids"]) < 2:
@@ -1563,9 +1643,11 @@ def confirm_gold(cut_tok, excluded, why, basis, by, reviewed) -> dict:
             "basis": basis, "by": by, "split": split, "fingerprint": split["fingerprint"]}
 
 
-def gold_result(cut_tok, gold) -> list:
+def gold_result(cut_tok, gold, spec=None) -> list:
     """確認後顯示（設計 §2.5）：Gold N 批 → 建模用、驗證用各幾批與時間範圍；驗證批的段在建模資料裡有沒有；驗證期人工排除
-    （框選 a 批、Gold b 批，照 time_split 的清單）；與驗證批共用製程資料、未用於建模的批；批數提醒。回 (文字, 語氣) 的清單。"""
+    （框選 a 批、Gold b 批，照 time_split 的清單）；與驗證批共用製程資料、未用於建模的批；批數提醒。回 (文字, 語氣) 的清單。
+    F1：驗證用而明顯離群、沒排除的批照算（VALID_KEPT_TEXT）；驗證用而化驗值在規格外（有規格時）或明顯離群、卻用框選或人工排除排掉
+    的批，橘色提醒（VALID_BOX_OUTLIER_TEXT）。spec＝spec_limits(q1) 的結果，沒傳＝沒有規格。"""
     g = gold_candidates(cut_tok)
     if not gold or gold.get("cut") != cut_tok:
         return [("還沒確認合格基準：檢查資料、填確認依據與確認人後，按「已核對紀錄：確認合格基準」。確認後這裡會寫建模用、驗證用"
@@ -1586,6 +1668,16 @@ def gold_result(cut_tok, gold) -> list:
                  + "；Gold＝這一關排除的驗證用的批" + (f"（{_times(manual, local_of)}）" if manual else "")
                  + "。驗證期排除越多，驗證越不公正")
     out.append((text + "。", "info"))
+    flag = valid_outliers(cut_tok)   # F1（R-27 第 1 點）
+    kept = [s for s in flag if s in set(valid)]
+    if kept:
+        out.append((VALID_KEPT_TEXT.format(k=len(kept), times=_times(kept, local_of)), "info"))
+    spec_out = value_filter(cut_tok, spec)["spec_kept"] if spec is not None else []
+    unusual = [s for s in g["ids"] if s in set(flag) | set(spec_out)]
+    boxed = [s for s in unusual if (gold.get("excluded") or {}).get(s) in ("box", "manual")]
+    if boxed:   # 人看著化驗值走勢圖把規格外或明顯離群的驗證批框掉，正是「依化驗值排除」的手動版（不硬擋，§12 第 3 題選 (a)）
+        out.append((VALID_BOX_OUTLIER_TEXT.format(k=len(boxed), what=VALID_UNUSUAL_WHAT["spec" if spec is not None else "outlier"],
+                                                  times=_times(boxed, local_of)), "warning"))
     if sp["train_dropped_shared_ids"]:
         out.append((f"與驗證批共用製程資料，未用於建模：{_times(sp['train_dropped_shared_ids'], local_of)}"
                     f"（{len(sp['train_dropped_shared_ids'])} 批；時窗和驗證批重疊，同一列資料不能同時在建模和驗證兩邊）。", "info"))
@@ -1805,11 +1897,13 @@ _REL_HALVES = ("first", "second", "demeaned", "strength", "stable")  # 批數不
 # AF5b：四組並列（設計 §2.6 第 2 點）。兩個基準每一組都一樣，寫在表上面一次
 GROUP_NAMES = {"all": "全部", "pca": "PCA 代表參數（不看化驗值）", "stepwise": "逐步迴歸", "expert": "專家（你調的）",
                "prev": "專家（上一次）"}
-SCORE_HEAD = ("哪一組", "指標數（參數數）", "依時間 5 塊 RMSE", "依時間 5 塊 R²", "比前一批化驗值", "比全期平均", "交錯切 R²",
-              "依月份分組 R²", "穩定度", "推薦的三條")
+SCORE_HEAD = ("哪一組", "指標數（參數數）", "依時間 5 塊 RMSE", "依時間 5 塊 R²", "各塊自己比的 R²", "比前一批化驗值", "比全期平均",
+              "交錯切 R²", "依月份分組 R²", "穩定度", "推薦的三條")   # F1（R-26 第 3 點）：多「各塊自己比的 R²」一欄
 BASELINE_TEXT = ("兩個最簡單的猜法（每一組都一樣，用同一組 {folds} 塊算）：前一批化驗值 RMSE {lr}、R² {l2}；全期平均 RMSE {mr}、R² {m2}。"
                  "建模用 {n} 批，最早那一批沒有上一批，都不算它（共評 {ne} 批）。")
 SCORE_HELP = ("RMSE＝平均猜錯多少（化驗值的單位，越小越好）；R²＝比「猜被評估那些批的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）。"
+              "「各塊自己比的 R²」＝5 塊各自和那一塊自己的平均比，再合起來，和第⑧關的 R² 同一種比法；推薦的 (a) 看它。各塊之間整體"
+              "水準的差不算進去，所以算出來不會比「依時間 5 塊 R²」高（兩個都只比判斷值大一點點時，印出來可能多 0.01）。"   # F1
               "前一批化驗值＝每一批猜上一批的實測值；全期平均＝猜其他塊的平均。「比前一批化驗值」「比全期平均」＝這一組的 RMSE 比它小"
               "（或大）幾 %。交錯切＝第 1、6、11…批放同一折再考一次（相鄰幾批同時出現在建模與考題裡，類似隨機切）；依月份分組＝同一個月"
               "的批放同一組輪流當考題。這兩欄都只當對照，上線後要預測的是沒看過的期間，請看依時間的成績。")
@@ -1846,9 +1940,10 @@ STAB_SELECTED_NONE = "前後半都沒挑出參數，算不出"
 STAB_FIXED = "5 塊裡 {w} 塊贏過兩個基準中較好的那個"
 RECOMMEND_TEXT = "推薦：{name}。{reason}"
 RECOMMEND_NONE = "不推薦任何一組：{reason}"
-RECOMMEND_RULE = ("推薦規則（暫定）：三條都要符合——(a) 成績：依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上；(b) 穩定：PCA 代表"
-                  "參數、逐步迴歸前後半挑到的參數至少一半相同，全部、專家 5 塊裡至少 4 塊贏過；(c) 不必降維：建模用的批至少是指標數的 2 倍"
-                  "（下鑽指得出參數）。符合的組裡取誤差最小的，同分取參數少的。都不符合時，在 (c) 成立的組裡推薦依時間成績最好的。")
+RECOMMEND_RULE = ("推薦規則（暫定）：三條都要符合——(a) 成績：依時間的誤差比兩個最簡單的猜法中較好的那個小 1 成以上，而且「各塊自己比的"
+                  " R²」大於 {floor:g}；(b) 穩定：PCA 代表參數、逐步迴歸前後半挑到的參數至少一半相同，全部、專家 5 塊裡至少 4 塊贏過；"
+                  "(c) 不必降維：建模用的批至少是指標數的 2 倍（下鑽指得出參數）。符合的組裡取誤差最小的，同分取參數少的。都不符合時，在 (c)"
+                  " 成立的組裡推薦依時間成績最好的。")   # F1（R-26 第 3 點）：開頭「推薦規則（暫定）」不得改（截圖工具用它定位）
 REDUCE_TEXT ="指標太多，製程指標偏移檢查會先降維，下鑽時指不出是哪個參數（建模用 {n} 批，少於指標數 {p} 的 {k:g} 倍）。"
 # AF5b：四組並列時「差很多」寫成一個警告、列出各組（走查：一組一個時一連三、四個）
 GAP_GROUPS_TEXT = ("差很多：模型可能只認得是哪一段期間。交錯切（第 1、6、11…批放同一折，相鄰幾批同時出現在建模與考題裡，類似隨機切）的 R² "
@@ -2905,13 +3000,13 @@ def selection_count(chosen, options) -> str:
 
 def _manual_out(cut_tok, gold) -> int:
     """第⑥關被人工排除（框選、手動）的批裡，建模側（分割點以前）有幾批（九關更新 §3.1，E7；只是顯示）。依化驗值篩選、曲線不平穩的
-    與驗證側的不算。"""
+    與驗證側的不算；化驗錯誤（F1）也是在第⑥關由人框選排除的，算。"""
     why = dict((gold or {}).get("excluded") or {})
     if not why:
         return 0
     g = gold_candidates(cut_tok)
     side = dict(zip(g["ids"], g["side"]))
-    return sum(1 for s, r in why.items() if r in ("box", "manual") and side.get(str(s)) == "train")
+    return sum(1 for s, r in why.items() if r in ("box", "manual", "lab_error") and side.get(str(s)) == "train")
 
 
 def _vs(model: float, base: float) -> str:
@@ -2995,7 +3090,9 @@ def scores_view(state: dict) -> html.Div:
             mr2 = None if month["model"] is None else month["model"]["r2"]
             cells = [name + ("（推薦）" if g == rec.get("group") else ""),
                      f"{s['n_features']} 個指標（{s['n_params']} 個參數）", _cell(t["model"]["rmse"], ".4g"),
-                     _cell(t["model"]["r2"], ".2f"), _vs(t["model"]["rmse"], t["last_value"]["rmse"]),
+                     _cell(t["model"]["r2"], ".2f"),
+                     fs.r2_side_text(t.get("r2_within"), DEFAULT.batch_skill_r2_floor),   # F1：沒有這個鍵的舊狀態寫「—」
+                     _vs(t["model"]["rmse"], t["last_value"]["rmse"]),
                      _vs(t["model"]["rmse"], t["mean"]["rmse"]), _cell(inter["model"]["r2"], ".2f"), _cell(mr2, ".2f"),
                      _stability_text(s),
                      _checks_text(checks.get(g)) + ("（不列入推薦）" if g in (rec.get("skipped") or []) else "")]
@@ -3020,7 +3117,7 @@ def scores_view(state: dict) -> html.Div:
         if "expert" in (rec.get("skipped") or []):
             # AF5b 修正回合 F6：有推薦的組時「採用哪一組建模」預設推薦的那一組；沒有時照舊預設這一組（見 default_group）
             out.append(html.P(EXPERT_SKIPPED if rec.get("group") else EXPERT_SKIPPED_ALONE, className="pg-help"))
-        out.append(html.P(RECOMMEND_RULE, className="pg-help"))
+        out.append(html.P(RECOMMEND_RULE.format(floor=DEFAULT.batch_skill_r2_floor), className="pg-help"))
     gaps = [(name, s) for _g, name, s in ok if s["gap_warn"]]  # 交錯切自己也是負的時後端不警告（修正回合 F9）
     if gaps:  # 走查：每一組一個警告時一連三、四個，改成一個警告列出各組
         pairs = "；".join(f"{name}：交錯切 {_cell(s['interleaved']['model']['r2'], '.2f')}、依時間 "
@@ -3331,8 +3428,9 @@ def score_figure(res: dict) -> go.Figure:
 LAB_RECUT_TEXT = "以化驗切批建的模型不能用固定分鐘數重切來評分：請在逐步設定的第⑧關按「驗證」。"
 VALIDATE_INTRO = ("驗證用的批＝第⑥關確認的合格基準裡、分割點以後的批，建模時完全沒用到。按「驗證」，第⑦關建的模型猜這些批的"
                   "化驗值，和兩個最簡單的猜法比：「前一批化驗值」（每一批猜依時間上一個合格基準的實測值）、「全期平均」（猜建模用的批的"
-                  "平均）。兩個都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後驗證其他資料與即時才顯示預測值。這份資料的每一次驗證都會記在"
-                  "伺服器上：看過成績再回頭改設定，次數會被記下來、存進模型（換分頁或重開程式也接著數）。")
+                  "平均）。兩個都贏 {margin} 以上（誤差至少小 {margin}，暫定）、而且 R² 大於 {floor:g}（暫定），之後驗證其他資料與即時才顯示"
+                  "預測值。這份資料的每一次驗證都會記在伺服器上：看過成績再回頭改設定，次數會被記下來、存進模型（換分頁或重開程式也"
+                  "接著數）。")   # F1（R-26）：顯示預測值多一個條件「R² 大於 {floor}」，其餘字不變
 VALIDATE_PROMPT = "請按「驗證」。"
 FIT_FIRST_TEXT = "請先在第⑦關按「建立模型」。"
 LAB_ONLY_MODEL_TEXT = "第⑧關只驗證以化驗切批建的模型：請從第①關重新選資料、切批、建模。"
@@ -3343,11 +3441,17 @@ NO_FINITE_VALID_TEXT = "驗證用的批每一批都有指標算不出來（有�
 VAL_LOG_UNSET_TEXT = "驗證紀錄的資料夾沒有設定（程式設定錯誤）：這次驗證不算數，請通知工程師。"
 VAL_LOG_FAIL_TEXT = "驗證紀錄寫不進去（{e}）：這次驗證不算數、結果不顯示，請再按一次「驗證」。"
 VERDICT_TITLE = {"skill": "有預測力", "some_skill": "有一點預測力", "below_last": "預測沒有明顯贏過上一批化驗值",
-                 "below_mean": "比上一批化驗值好，但沒有明顯贏過全期平均", "none": "沒有預測力", "too_few": "驗證批太少，不能判斷"}
+                 "below_mean": "比上一批化驗值好，但沒有明顯贏過全期平均", "none": "沒有預測力", "too_few": "驗證批太少，不能判斷",
+                 "level_only": "贏過兩個最簡單的猜法，但還不能算有預測力"}   # F1（R-26）：兩個都贏、R² 沒有大於門檻
+LEVEL_ONLY_NO_R2 = "被評的批化驗值都一樣，算不出 R²"          # verdict_title 括號裡的一段（驗證頁「這次的資料」也用這個標題，不寫「驗證批」）
+OLD_RULE_TAG = "舊規則判「{old}」"                            # verdict_title 括號裡的一段（和 R² 那段用「；」接，不括號連用）
 FEW_VALID_TEXT = "驗證用只有 {n} 批（少於 {few} 批，暫定）：批數少，結論只能當參考。"
 PRED_TEXT = {
     # AF7（W3c §3.3 第 8 點；B 建議修 12）：指審查頁的字改寫「驗證其他資料」（畫面上那一頁叫「驗證」）
-    "show": "預測值：兩個最簡單的猜法都贏 {margin} 以上（誤差至少小 {margin}，暫定），之後驗證其他資料與即時會顯示預測值。",
+    # F1（R-26）：顯示預測值多一個條件「R² 也大於 {floor}」；新結論那一句只寫一定成立的事、一句一個冒號（R² ≤ 0 的白話由成績下面的
+    # 原因句與 R2_HELP 說）
+    "show": "預測值：兩個最簡單的猜法都贏 {margin} 以上（誤差至少小 {margin}，暫定）、R² 也大於 {floor:g}，之後驗證其他資料與即時會顯示預測值。",
+    "level_only": "預測值：不顯示——兩個最簡單的猜法都贏 {margin} 以上，但驗證批的 R² 沒有大於 {floor:g}（暫定），還不能算有預測力。",
     "below_last": "預測值：不顯示——沒有明顯贏過上一批化驗值（贏＝誤差至少小 {margin}，暫定）。",
     "below_mean": "預測值：不顯示——比上一批化驗值好，但沒有明顯贏過全期平均（化驗值前後幾乎不相關時常見）。",
     "none": "預測值：不顯示——兩個最簡單的猜法都沒有明顯贏過（贏＝誤差至少小 {margin}，暫定）。",
@@ -3379,7 +3483,54 @@ NUMBERS_HEAD = ("", "誤差 RMSE{unit}", "R²", "批數")
 NUMBER_ROWS = (("model", "模型"), ("last_value", "前一批化驗值"), ("mean", "全期平均（建模用的批的平均）"))
 COMPARE_TEXT = "模型的誤差比「前一批化驗值」{a}、比「全期平均」{b}。"
 R2_HELP = ("R²＝比「猜驗證批自己的平均」好多少（1＝全猜對，0＝一樣，負的＝更差）；三列用同一組驗證批、同一個分母。全期平均猜的是"
-           "建模用的批的平均、不是驗證批自己的平均，所以它的 R² 通常是負的。{margin} 與 R² {r2:g} 都是暫定的判斷值。")
+           "建模用的批的平均、不是驗證批自己的平均，所以它的 R² 通常是負的；被評的批的化驗值整段比建模用的批高或低時，模型不必猜到"
+           "批與批之間的高低也可能兩個都贏，所以還要 R² 大於 {floor:g} 才算有預測力。{margin}、R² {floor:g} 與 R² {r2:g} 都是暫定的判斷值。")
+# F1（R-26）加的那半句寫「被評的批的…比建模用的批…」——這一句驗證頁也用，那裡評的是「這段資料」的批，不是模型的驗證期
+# （前半句的「驗證批」是原有的字，Rule 3 不動）
+# ---- F1（試點回報 R-30 第 2 點、R-26 第 2 點、R-27 第 1 點；施工圖 specs/F1.md §3.5）：成績下面的高低起伏與相關、為什麼還不能算
+# 有預測力、驗證期在第⑥關排除的批放回來一起算、不算明顯離群的批（後兩組只供對照，正式結論照確認的合格基準）
+PRED_RATIO_TEXT = "預測值的高低起伏是化驗值的 {ratio} 倍（兩者的標準差相比，1＝一樣大）。"
+PRED_CORR_TEXT = "預測值與化驗值的相關 {corr}（1＝同高同低，0＝看不出關係，負的＝相反）。"
+PRED_CORR_CONST = "預測值幾乎完全不變，相關不另算。"   # 只在 corr 是 None（預測值的標準差 < 1e−9）時用；常數（起伏比 < 門檻）照印相關
+PRED_SPREAD_NA = "預測值的高低起伏、預測值與化驗值的相關：算不出來（{why}）。"
+PRED_SPREAD_WHY = {"few": "能評的批不到 3 批", "flat": "這幾批的化驗值都一樣"}
+PRED_SPREAD_FEW = "能評的批太少，這兩個數只能當參考。"   # 驗證頁的批不叫「驗證批」
+# 開頭寫「和化驗值的起伏比起來」：出現的條件只是起伏比小於門檻，一批化驗值打錯（多打一位數）就能把化驗值的起伏撐大，幾乎全猜對的模型
+# 也可能落在這裡（F1 §2.7 z1）；原因寫三種可能（起伏比小推不出原因，§2.7 x4）。{pct} 填這一份 pred 記的 const_max（判成常數用的門檻），
+# 照設定值原樣印（_pct_exact）
+PRED_CONST_TEXT = ("和化驗值的起伏比起來，模型預測幾乎是常數：預測值的高低起伏不到化驗值的 {pct}（暫定）。可能是模型對製程指標的"
+                   "反應很小，也可能是這幾批的製程指標本來就變化不大，或化驗值的起伏大多不是這些製程指標帶來的（例如有化驗值明顯"
+                   "離群的批）。")
+PRED_CONST_CORR = "起伏這麼小時，上面的相關只能當參考。"   # 接在 PRED_CONST_TEXT 後面，只在印了相關時（退化的模型算出的相關像雜訊）
+# R² ≤ 0 而相關夠高時，扣掉一個固定的偏差後 R²＝2·相關·起伏比 − 起伏比²（§2.7 w1）；大於 0 → LEVEL_DIR_TEXT（整體偏高或偏低），不大於
+# 0 → LEVEL_SWING_TEXT（起伏比它猜對的部分大、只扣固定的偏差不夠）。兩句都只寫「這一版還沒有」，不替報告的 R-29、R-34 打包票（§2.7
+# x1）；「被評的這幾批自己的平均」：這兩句驗證頁也用，那一頁的「驗證批」指建模時的驗證批
+LEVEL_DIR_TEXT = ("高低方向有抓到一部分（相關至少 {dmin:g}，暫定），但預測值整體偏高或偏低：照原樣用，不比每一批都猜被評的這幾批"
+                  "自己的平均好。用最新化驗值校正偏差的做法，這一版還沒有。")
+LEVEL_SWING_TEXT = ("高低方向有抓到一部分（相關至少 {dmin:g}，暫定），但預測值的高低起伏比它猜對的部分大，猜錯的部分也跟著上下；"
+                    "只把整段扣掉一個固定的偏差，仍不比每一批都猜被評的這幾批自己的平均好。用最新化驗值重新校正的做法，這一版還沒有。")
+LEVEL_FLAT_TEXT = "批與批之間的高低猜到的很少（相關不到 {dmin:g}，暫定）。"   # 相關可以到 0.39，不寫「幾乎沒有」
+BACK_LEAD = "把驗證期在第⑥關排除的 {k} 批（{why}）放回來一起算（共 {n} 批）："
+BACK_LEAD_SOME = ("驗證期在第⑥關排除的 {k} 批（{why}）裡，{s} 批的時窗和建模用的批共用製程資料，不能放回來；把其他 {m} 批放回來"
+                  "一起算（共 {n} 批）：")
+# {r2}＝_r2_shown（和結論標題的尾巴同一個印法）、{title}＝VERDICT_TITLE（不接尾巴，R² 前面已印）；KEPT_OUT_TEXT 同
+ALT_SCORE_TEXT = "模型 R² {r2}，誤差比「前一批化驗值」{a}、比「全期平均」{b}；結論會是「{title}」。這只供對照，正式結論照上面。"
+BACK_NONFINITE = "放回來的批裡有 {f} 批的指標算不出來，不評（它們的化驗值仍當下一批的「前一批化驗值」）。"   # 同既有 SKIPPED_TEXT
+BACK_NONE = "驗證期在第⑥關排除的 {k} 批，時窗都和建模用的批共用製程資料，不能放回來另算。"
+VALID_KEPT_8_TEXT = "驗證用的批裡有 {k} 批化驗值明顯離群（{times}），第⑥關只標示、沒有排除，上面的成績把它們當一般的驗證批算。"
+KEPT_OUT_TEXT = ("不算這 {k} 批時（共 {n} 批）：模型 R² {r2}，誤差比「前一批化驗值」{a}、比「全期平均」{b}{spread}；結論會是「{title}」。"
+                 "這只供對照，正式結論照上面；查過化驗紀錄、確認是化驗錯誤的，才回第⑥關用「排除框選的批（化驗錯誤）」排除。")
+KEPT_OUT_SPREAD = "，預測值的高低起伏是化驗值的 {ratio} 倍"   # 一批離群就能左右這兩個數（§2.7 x4）
+KEPT_OUT_CORR = "、相關 {corr}"   # corr 不是 None 就接（常數也接，同 pred_spread_lines）
+KEPT_OUT_CONST = "（起伏這麼小，相關只能當參考）"   # 那一組判成常數而且接了相關時，接在 KEPT_OUT_CORR 後面（同 PRED_CONST_CORR 的規則）
+KEPT_OUT_NONE = "不算這 {k} 批時沒有能評的批，算不出對照的成績。"
+ALT_TECH = ("對照的成績：放回來的批照它的化驗值算，也當下一批的「前一批化驗值」（就是當初沒有排除會怎樣）；不算明顯離群的批時，那幾批"
+            "也不當下一批的「前一批化驗值」（和第⑥關排除的批同一個規則）。模型、全期平均一律用建模用的批，不重建。一批化驗值若其實是"
+            "錯的，可能讓它那一批的成績與下一批的「前一批化驗值」跟著錯；正式與對照的結論都可能因此往任一邊偏。")
+OLD_RULE_TITLE = "舊的判斷規則"
+OLD_RULE_SAVED_STATUS = ("這個模型保存時用的是舊的判斷規則，判「{old}」。現在多一個條件：驗證批的 R² 要大於 {floor:g}（暫定），才算"
+                         "有預測力。上面的結論與預測值那一句照現在的規則寫，其他數字是保存時算的；拿這個模型驗證其他資料時，預測值收起，"
+                         "「製程與品質的關係有沒有變」照舊做。存檔沒有改。")
 INTERLEAVE_TEXT = "建模用的批上（第⑦關）：依時間 {k} 塊 R² {t}、交錯切（類似隨機切）R² {i}。"
 INTERLEAVE_NONE = "第⑦關沒有依時間與交錯切的成績可以對照（建模用的批太少，或這個模型沒有經過第⑦關的評分）。"
 COVER_TEXT = ("可信範圍：驗證用的 {n} 批裡有 {k} 批的化驗值落在範圍內（{pct}；{n} 批時差 1 批就差 {pp} 個百分點）。範圍是照"
@@ -3487,7 +3638,7 @@ CARD_G3_WARN = "超過 {frac:.0%}（暫定）：第⑧關寫了可能的原因�
 # AF7（施工圖 W3c §3.3 第 4 點；B 必修 2、5）：審查頁（audit=True）的卡片字。卡 1 的結論是建模時的（大字前加「建模時：」），小字不再
 # 寫「之後審查與即時…」；卡 3 的警語不指第⑧關（審查頁沒有第⑧關）
 CARD1_AUDIT_PREFIX = "建模時："
-CARD1_AUDIT_SHOW = "建模時兩個最簡單的猜法都贏 {margin} 以上，這一頁顯示預測值。"
+CARD1_AUDIT_SHOW = "建模時兩個最簡單的猜法都贏 {margin} 以上、R² 也大於 {floor:g}，這一頁顯示預測值。"   # F1（R-26）
 CARD1_AUDIT_TOO_FEW = "建模時的驗證批只有 {n} 批，還沒證明能預測，預測值收起。"
 CARD_G3_WARN_AUDIT = "超過 {frac:.0%}（暫定）：這段資料有不少批的製程指標和建模資料不一樣，先看是哪幾批（下圖紅點）。"
 RESULT_PROMPT = "請先在第⑧關按「驗證」。"
@@ -3530,13 +3681,252 @@ def _pp_fine(points) -> str:
 
 
 def _pred_text(verdict: dict) -> str:
-    """「預測值要不要顯示」那一句（PRED_TEXT；「贏 10%」照 verdict 的 margin 印）。"""
+    """「預測值要不要顯示」那一句（PRED_TEXT；「贏 10%」照 verdict 的 margin 印；F1：R² 的門檻照 verdict 記的 r2_floor 印）。"""
     margin = _pct(verdict["margin"])
+    floor = verdict.get("r2_floor", DEFAULT.batch_skill_r2_floor)
     if verdict["show_prediction"]:
-        return PRED_TEXT["show"].format(margin=margin)
+        return PRED_TEXT["show"].format(margin=margin, floor=floor)
     if verdict["status"] == "too_few":
-        return PRED_TEXT["too_few"].format(n=verdict["n_valid"], vmin=verdict["valid_min"])
-    return PRED_TEXT.get(verdict["status"], PRED_TEXT["none"]).format(margin=margin)
+        return PRED_TEXT["too_few"].format(n=verdict["n_valid"], vmin=verdict["valid_min"], floor=floor)
+    return PRED_TEXT.get(verdict["status"], PRED_TEXT["none"]).format(margin=margin, floor=floor)
+
+
+# ---------- F1（試點回報 R-26、R-27 第 1 點、R-30 第 2 點；施工圖 specs/F1.md §3.5）：存檔裡的結論怎麼讀、成績下面的幾句、兩組對照 ----------
+def current_verdict(hold: dict) -> dict:
+    """這份 holdout（剛驗證完的，或模型存檔、驗證紀錄裡存的）的結論照 F1 的規則讀（F1 §11 第 5 件）：
+    fs.upgrade_verdict(hold["verdict"], hold.get("model"), config=DEFAULT)。F1 之後算的原樣（r2_floor 照存的、rule_changed＝False）；
+    F1 之前舊規則判的「有一點預測力」而 R² 沒有大於現在的門檻 → level_only（old_status 記舊的、r2_floor 補現在的；do_g2 不動）。
+    回複本，不改 hold（存檔、快取裡的報告都不能被改到）。config 明確傳本模組的 DEFAULT（呼叫當下才讀），測試換得掉門檻。"""
+    return fs.upgrade_verdict(hold["verdict"], hold.get("model"), config=DEFAULT)
+
+
+def _fix2(v) -> str:
+    """兩位小數（F1；_corr_text 的第一步）：None →「—」；四捨五入後是「-0.00」的寫「0.00」（相關接近 0 的負數不印負號）。"""
+    if v is None:
+        return "—"
+    s = format(float(v), ".2f")
+    return "0.00" if s == "-0.00" else s
+
+
+def _ratio_text(v, *, floor: bool = False) -> str:
+    """起伏比（F1）：None →「—」；小於 0.1 印三位、其他兩位。floor＝判成常數時：無條件捨去，印出來的不會比門檻大（0.0499 印 0.049，
+    不印 0.050）；其他四捨五入（一律捨去會把 0.12999999999999998 印成 0.12，2.0 版 sims/v4、v5）。"""
+    if v is None:
+        return "—"
+    x = float(v)
+    places = 3 if x < 0.1 else 2
+    if floor:
+        return str(Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_FLOOR))
+    return format(x, f".{places}f")
+
+
+def _pct_exact(x) -> str:
+    """判斷值的百分比照設定值原樣印（F1 5.0 版，審查 A 第 4 輪必修 1）：f"{100 * x:g}%"——0.05 →「5%」、0.025 →「2.5%」、0.1 →「10%」。
+    畫面寫「不到化驗值的 X%」，X 一定要是判成常數用的那個值；現有 _pct（f"{x:.0%}"）取整，0.025 會印「2%」，起伏比 0.022 時
+    「不到 2%」就說錯。"""
+    return f"{100 * float(x):g}%"
+
+
+def _corr_text(v) -> str:
+    """相關的兩位小數（F1；正式那一行與兩組對照共用）：None →「—」；照 _fix2（四捨五入、不印「-0.00」），只有會印到
+    DEFAULT.batch_dir_min_corr 另一側時才往正確那一側取到小數 2 位：0.3999 印 0.39，不印 0.40——下面同一塊的原因句寫「相關不到 0.4」；
+    0.4 照印 0.40（≥ 0.4 寫「相關至少 0.4」）。dmin 用現在的值：原因句也是畫面當下用它判的。寫法同 fs.r2_side_text，只是比較是「≥」
+    （相關至少 dmin 才算）：x < d 而印出來 ≥ d → ROUND_FLOOR；x ≥ d 而印出來 < d（d 不是兩位小數時才會）→ ROUND_CEILING；最後
+    「-0.00」寫「0.00」。"""
+    if v is None:
+        return "—"
+    x, d = float(v), float(DEFAULT.batch_dir_min_corr)
+    s = _fix2(x)
+    if x < d and float(s) >= d:
+        s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_FLOOR))
+    elif x >= d and float(s) < d:
+        s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+    return "0.00" if s == "-0.00" else s
+
+
+def _r2_shown(status, r2, floor) -> str:
+    """結論旁邊的 R²（F1 5.0 版；verdict_title 的尾巴與兩組對照的 {r2} 共用）：None →「—」；一律無條件捨去到小數 2 位（現有的作法：
+    0.4996 印 0.49，不跑到 min_r2 以上）；status 是 skill／some_skill 而捨去後 ≤ floor 時改無條件進位（0.004 印 0.01、門檻 0.3 時
+    0.302 印 0.31——R² 大於門檻才判得到這兩種，印在門檻上會和預測值那一句的「R² 也大於 0」打架）；最後「-0.00」寫「0.00」。floor＝
+    那一份結論記的 r2_floor（F1 之前存的沒有記時，就是換算用的那個門檻）。floor 和 min_r2 差不到 0.02 時可能沒有兩位小數印得進兩者
+    之間，所以 config 的註解寫「要比 batch_skill_min_r2 小 0.02 以上」（F1 §10 第 26 點）。"""
+    if r2 is None:
+        return "—"
+    x = float(r2)
+    s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_FLOOR))
+    if status in ("skill", "some_skill") and float(s) <= float(floor):
+        s = str(Decimal(repr(x)).quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+    return "0.00" if s == "-0.00" else s
+
+
+def reason_line(hold: dict) -> str | None:
+    """成績下面「為什麼還不能算有預測力」那一句（F1 §11 第 3 件；兩句都只寫一定成立的事，不寫偏差校正救得了或救不了，§2.7 x1）。
+    cur＝current_verdict(hold)、p＝hold.get("pred")、r2＝hold["model"].get("r2")、dmin＝DEFAULT.batch_dir_min_corr。
+    - p 是 None（F1 之前存的）、cur["status"] 是 too_few、p["constant"]、p["corr"] 或 p["sd_ratio"] 是 None、r2 是 None、
+      或 fs.r2_passes(r2, cur["r2_floor"])（R² 過了「做出這個結論用的」門檻）→ None。
+    - r＝p["corr"] ≥ dmin（不論結論是哪一種：報告的例子 §2.3 全期 Y2 是「沒有預測力」）：r2 > 0 → None（門檻設成正的、R² 在 0 和
+      門檻之間：下面兩句都是對「不比每一批都猜被評的這幾批自己的平均好」寫的，這時不成立）；q＝p["sd_ratio"] < 2·r → LEVEL_DIR_TEXT
+      （扣掉整體偏差後 R²＝2rq − q² > 0：問題在整體水準）；否則 LEVEL_SWING_TEXT（扣掉偏差後仍 ≤ 0；起伏比它猜對的部分大）。
+    - r < dmin 而且 cur["status"] 是 level_only → LEVEL_FLAT_TEXT；其他 None。
+    三句都只填 dmin。"""
+    p = hold.get("pred")
+    if p is None:
+        return None
+    cur = current_verdict(hold)
+    r2 = (hold.get("model") or {}).get("r2")
+    if (cur["status"] == "too_few" or p.get("constant") or p.get("corr") is None or p.get("sd_ratio") is None or r2 is None
+            or fs.r2_passes(r2, cur["r2_floor"])):
+        return None
+    dmin = float(DEFAULT.batch_dir_min_corr)
+    r, q = float(p["corr"]), float(p["sd_ratio"])
+    if r >= dmin:
+        if float(r2) > 0:
+            return None
+        return (LEVEL_DIR_TEXT if q < 2 * r else LEVEL_SWING_TEXT).format(dmin=dmin)
+    return LEVEL_FLAT_TEXT.format(dmin=dmin) if cur["status"] == "level_only" else None
+
+
+def pred_spread_lines(hold: dict) -> list:
+    """R-30 第 2 點的畫面（第⑧關、驗證頁共用）：hold 沒有 "pred"（F1 之前存的）→ []。sd_ratio 是 None → [PRED_SPREAD_NA]（兩個數都
+    沒印，不接 PRED_SPREAD_FEW）；否則一段：起伏比（判成常數時無條件捨去）＋相關（corr 是 None → PRED_CORR_CONST）＋（結論是 too_few
+    時）PRED_SPREAD_FEW；constant 時再加一則橘框 PRED_CONST_TEXT（{pct}＝那一份 pred 記的 const_max）＋（印了相關時）PRED_CONST_CORR；
+    reason_line 有字時再加那一句。"""
+    p = hold.get("pred")
+    if p is None:
+        return []
+    if p.get("sd_ratio") is None:
+        return [html.P(PRED_SPREAD_NA.format(why=PRED_SPREAD_WHY.get(str(p.get("reason")), PRED_SPREAD_WHY["flat"])))]
+    corr = p.get("corr")
+    text = PRED_RATIO_TEXT.format(ratio=_ratio_text(p["sd_ratio"], floor=bool(p.get("constant"))))
+    text += PRED_CORR_CONST if corr is None else PRED_CORR_TEXT.format(corr=_corr_text(corr))
+    if current_verdict(hold)["status"] == "too_few":
+        text += PRED_SPREAD_FEW
+    out: list = [html.P(text)]
+    if p.get("constant"):
+        note = PRED_CONST_TEXT.format(pct=_pct_exact(p.get("const_max", DEFAULT.batch_const_pred_sd_ratio)))
+        out.append(wb.notice("請留意", note + (PRED_CONST_CORR if corr is not None else ""), "warning"))
+    line = reason_line(hold)
+    if line:
+        out.append(html.P(line))
+    return out
+
+
+def _alt_holdout(c: dict, xs, split: dict, cols: list, m, valid_alt: list) -> dict | None:
+    """另一組驗證批的成績（F1；R-27 第 1 點的對照，只列出、不影響正式結論）。valid_alt＝這一組的驗證批（照 c["batch_ids"] 的順序；
+    可含指標算不出的批）。指標算得出的才評；序列照 fs.holdout_sequence——valid_alt 裡的批照時間在序列裡（指標算不出的只當下一批的
+    前一批），不在 valid_alt 的不在序列裡；全期平均仍只用建模用的批；模型照用、不重建（每批的預測只看自己那一列，和正式那一次的
+    同一批預測值相同）。沒有能評的批 → None。回 {"holdout", "holdout_ids", "evaluated", "nonfinite"}（JSON 安全）。"""
+    where = {str(s): i for i, s in enumerate(c["batch_ids"])}
+    X = xs[cols].to_numpy(dtype=float)[[where[s] for s in valid_alt]]
+    finite = np.isfinite(X).all(axis=1)
+    evaluated = [s for s, ok in zip(valid_alt, finite) if ok]
+    nonfinite = [s for s, ok in zip(valid_alt, finite) if not ok]
+    if not evaluated:
+        return None
+    yhat = [float(b["yhat"]) for b in score_batches(m, X[finite])["batches"]]
+    seq = fs.holdout_sequence(c["batch_ids"], train_ids=split["train_ids"], dropped_ids=split["train_dropped_shared_ids"],
+                              valid_ids=valid_alt, evaluated_ids=evaluated)
+    y_seq = np.asarray(c["y"], dtype=float)[[where[s] for s in seq["ids"]]]
+    hold = fs.holdout_skill(y_seq, seq["eval_idx"], seq["mean_idx"], yhat)
+    return {"holdout": hold, "holdout_ids": list(seq["ids"]), "evaluated": evaluated, "nonfinite": nonfinite}
+
+
+def excluded_back(c: dict, xs, split: dict, cols: list, m, reasons: dict) -> dict | None:
+    """「放回來一起算」（F1 §11 第 9 件 (a)）：out＝split["valid_side_excluded_ids"]（驗證期在第⑥關排除的批，任何原因）；沒有 → None。
+    shared＝out 裡時窗和 split["train_ids"] 任一批共用製程列的（lb.shares_rows）——不能放回來（模型已經用那一批建了）；back＝out 扣掉
+    shared；reasons＝每批的排除原因（模型設定記的確認結果；只拿來寫畫面字，沒有的記 manual）。回 {"ids", "shared", "nonfinite"（只數
+    放回來的批）, "reasons", "holdout"（放回來一起算的成績；全部都放不回來或沒有能評的批時 None）, "holdout_ids"}。"""
+    out = [str(s) for s in split["valid_side_excluded_ids"]]
+    if not out:
+        return None
+    where = {str(s): i for i, s in enumerate(c["batch_ids"])}
+    spans = c["spans"]
+    train = [where[str(s)] for s in split["train_ids"]]
+    shared = [s for s in out if any(lb.shares_rows(spans[where[s]], spans[j]) for j in train)]
+    back = [s for s in out if s not in set(shared)]
+    why = {s: str(reasons.get(s, "manual")) for s in out}
+    if not back:
+        return {"ids": [], "shared": shared, "nonfinite": [], "reasons": why, "holdout": None, "holdout_ids": []}
+    keep = set(str(s) for s in split["valid_ids"]) | set(back)
+    alt = _alt_holdout(c, xs, split, cols, m, [str(s) for s in c["batch_ids"] if str(s) in keep])
+    return {"ids": back, "shared": shared, "nonfinite": [s for s in back if alt is not None and s in alt["nonfinite"]],
+            "reasons": why, "holdout": None if alt is None else alt["holdout"],
+            "holdout_ids": [] if alt is None else alt["holdout_ids"]}
+
+
+def outliers_kept_out(c: dict, xs, split: dict, cols: list, m, flagged: list, local_of: dict) -> dict:
+    """「不算明顯離群的批」（F1 §11 第 9 件 (b)）：kept＝flagged 裡在 split["valid_ids"] 的批（明顯離群、沒排除，在正式成績裡當一般
+    驗證批算的）。kept 是空的 → {"ids": [], "local": [], "holdout": None}；否則那幾批不評、也不當下一批的「前一批化驗值」，回
+    {"ids": kept, "local": 取樣時間, "holdout": 那一組的成績或 None}。"""
+    valid = [str(s) for s in split["valid_ids"]]
+    kept = [str(s) for s in flagged if str(s) in set(valid)]
+    if not kept:
+        return {"ids": [], "local": [], "holdout": None}
+    alt = _alt_holdout(c, xs, split, cols, m, [s for s in valid if s not in set(kept)])
+    return {"ids": kept, "local": [local_of[s] for s in kept], "holdout": None if alt is None else alt["holdout"]}
+
+
+_BACK_REASON_ORDER = ("lab_error", "box", "manual", "unstable", "spec", "outlier")   # 「放回來」那一句列原因的順序
+
+
+def _alt_parts(hold: dict) -> tuple:
+    """兩組對照共用的數字：(R²（_r2_shown，和結論標題的尾巴同一個印法）, 比前一批化驗值, 比全期平均, 結論名稱〔不接尾巴〕)。"""
+    v = hold["verdict"]
+    r2 = _r2_shown(v["status"], hold["model"].get("r2"), v.get("r2_floor", DEFAULT.batch_skill_r2_floor))
+    return (r2, _vs(hold["model"]["rmse"], hold["last_value"]["rmse"]), _vs(hold["model"]["rmse"], hold["mean"]["rmse"]),
+            VERDICT_TITLE.get(str(v["status"]), str(v["status"])))
+
+
+def _spread_brief(p) -> str:
+    """「不算這幾批」那一組的起伏比與相關（一批離群就能把正式那一組的這兩個數拉走，§2.7 x4）：p 是 None 或算不出 →「」；判成常數而
+    接了相關時再接 KEPT_OUT_CONST（和正式那一組常數時接 PRED_CONST_CORR 同一個規則）。"""
+    if p is None or p.get("sd_ratio") is None:
+        return ""
+    s = KEPT_OUT_SPREAD.format(ratio=_ratio_text(p["sd_ratio"], floor=bool(p.get("constant"))))
+    if p.get("corr") is not None:
+        s += KEPT_OUT_CORR.format(corr=_corr_text(p["corr"]))
+        if p.get("constant"):
+            s += KEPT_OUT_CONST
+    return s
+
+
+def alt_lines(res: dict) -> list:
+    """第⑧關「驗證期人工排除…」下面的幾句（F1；兩段各自判斷，回 html.P 的清單）。
+    - res.get("valid_excluded_back") 是 None（沒有驗證期排除，或 F1 之前存的）→ 這一段不寫；否則各原因的批數照 _BACK_REASON_ORDER
+      寫成「化驗錯誤 1 批、框選 1 批」（GOLD_TAGS）。全部都放不回來 → BACK_NONE；有放不回來的批 → BACK_LEAD_SOME，否則 BACK_LEAD，
+      接 ALT_SCORE_TEXT；放回來的批有指標算不出的再加 BACK_NONFINITE。
+    - res.get("valid_outliers_kept") 有批 → VALID_KEPT_8_TEXT，再接 KEPT_OUT_TEXT（那一組的起伏比與相關，_spread_brief）或 KEPT_OUT_NONE。
+    新鍵一律用 .get 讀（F1 之前存的、手組的夾具都沒有）。"""
+    out: list = []
+    back = res.get("valid_excluded_back")
+    if back is not None:
+        reasons = dict(back.get("reasons") or {})
+        codes = [r if r in GOLD_TAGS else "manual" for r in reasons.values()]
+        why = "、".join(f"{GOLD_TAGS[r]} {codes.count(r)} 批" for r in _BACK_REASON_ORDER if codes.count(r))
+        hold = back.get("holdout")
+        if hold is None:
+            out.append(html.P(BACK_NONE.format(k=len(reasons))))
+        else:
+            shared = list(back.get("shared") or [])
+            n = hold["n_valid"]
+            lead = (BACK_LEAD_SOME.format(k=len(reasons), why=why, s=len(shared), m=len(back.get("ids") or []), n=n) if shared
+                    else BACK_LEAD.format(k=len(reasons), why=why, n=n))
+            r2, a, b, title = _alt_parts(hold)
+            out.append(html.P(lead + ALT_SCORE_TEXT.format(r2=r2, a=a, b=b, title=title)))
+            if back.get("nonfinite"):
+                out.append(html.P(BACK_NONFINITE.format(f=len(back["nonfinite"]))))
+    kept = res.get("valid_outliers_kept") or {}
+    if kept.get("ids"):
+        k = len(kept["ids"])
+        out.append(html.P(VALID_KEPT_8_TEXT.format(k=k, times="、".join(str(t) for t in kept.get("local") or []))))
+        hold = kept.get("holdout")
+        if hold is None:
+            out.append(html.P(KEPT_OUT_NONE.format(k=k)))
+        else:
+            r2, a, b, title = _alt_parts(hold)
+            out.append(html.P(KEPT_OUT_TEXT.format(k=k, n=hold["n_valid"], r2=r2, a=a, b=b,
+                                                   spread=_spread_brief(hold.get("pred")), title=title)))
+    return out
 
 
 def lev_over(b: dict, ad: dict) -> bool:
@@ -3727,12 +4117,13 @@ def method_view(recipe_d: dict) -> list:
 
 
 def seen_of(res: dict, *, entry_id: str, by: str) -> dict:
-    """驗證紀錄的一筆（W3b §4.6）：這次驗證的時間、操作人、指紋與 parts、結論代碼、驗證批數、R² 的判斷值與三列成績。"""
+    """驗證紀錄的一筆（W3b §4.6）：這次驗證的時間、操作人、指紋與 parts、結論代碼、驗證批數、R² 的判斷值與三列成績。F1：另記這個
+    結論用的 R² 門檻（r2_floor；_ENTRY_KEYS 不改——多的鍵讀得回來，F1 之前的紀錄沒有這個鍵也照讀，就是靠它分辨要不要換算）。"""
     hold = res["holdout"]
     v = hold["verdict"]
     return {"id": entry_id, "at": res["validated_at"], "by": by, "fingerprint": res["fingerprint"],
             "parts": res["fingerprint_parts"], "status": v["status"], "n_valid": hold["n_valid"], "min_r2": v["min_r2"],
-            "model": hold["model"], "last_value": hold["last_value"], "mean": hold["mean"]}
+            "model": hold["model"], "last_value": hold["last_value"], "mean": hold["mean"], "r2_floor": v["r2_floor"]}
 
 
 def validation_history(entries: list, entry_id: str) -> dict:
@@ -3784,18 +4175,28 @@ def validation_record(res: dict, history: dict) -> dict:
             "skipped_nonfinite": list(res["skipped_nonfinite"])}
 
 
-def verdict_title(seen: dict) -> str:
+def verdict_title(seen: dict, *, floor: float | None = None) -> str:
     """結論的標題（VERDICT_TITLE）；skill／some_skill 而且有 R² 時接「（驗證 R² r，≥ min）」或「（驗證 R² r，< min）」：min＝
-    seen["min_r2"]（不寫死 0.5；審查 A 建議 3），r＝R² 無條件捨去到小數 2 位，印出來的數不會跑到判斷值的另一側（0.4996 印
-    「0.49，< 0.5」、0.5 印「0.50，≥ 0.5」；審查 B 建議）。第⑧關的結論、第⑨關卡 1、「第一次看到的結論」都用這個函式。"""
+    seen["min_r2"]（不寫死 0.5；審查 A 建議 3），r＝_r2_shown（無條件捨去到小數 2 位，印出來的數不會跑到判斷值的另一側：0.4996 印
+    「0.49，< 0.5」、0.5 印「0.50，≥ 0.5」；審查 B 建議）。第⑧關的結論、第⑨關卡 1、「第一次看到的結論」都用這個函式。
+    F1（R-26）：F1 之前存的（沒有 r2_floor）照門檻換算（fs.current_status，只換算、不改 seen）；level_only 接「（驗證 R² r，≤ 門檻）」
+    （R² 是 None 時接 LEVEL_ONLY_NO_R2）；換算過的另接「舊規則判「…」」，和 R² 那段用「；」接、一對括號。印的門檻：存的 r2_floor；
+    沒有時用 floor（呼叫端傳「同一頁上決定收不收預測值的那一份結論」記的門檻），再沒有才用現在的——換算用的也是同一個。"""
     status = seen.get("status")
-    title = VERDICT_TITLE.get(str(status), str(status))
-    r2 = (seen.get("model") or {}).get("r2")
-    if status in ("skill", "some_skill") and r2 is not None:
-        shown = Decimal(repr(float(r2))).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+    model = seen.get("model") or {}
+    now = fs.current_status(seen, model, config=DEFAULT, floor=floor)   # F1：F1 之前存的（沒有 r2_floor）照門檻換算；只換算，不改 seen
+    fl = float(seen["r2_floor"] if "r2_floor" in seen else (DEFAULT.batch_skill_r2_floor if floor is None else floor))
+    title = VERDICT_TITLE.get(str(now), str(now))
+    r2 = model.get("r2")
+    tail: list = []
+    if now in ("skill", "some_skill") and r2 is not None:
         low = float(seen["min_r2"])
-        title += f"（驗證 R² {shown}，{'≥' if float(r2) >= low else '<'} {low:g}）"
-    return title
+        tail.append(f"驗證 R² {_r2_shown(now, r2, fl)}，{'≥' if float(r2) >= low else '<'} {low:g}")
+    elif now == "level_only":
+        tail.append(LEVEL_ONLY_NO_R2 if r2 is None else f"驗證 R² {_r2_shown(now, r2, fl)}，≤ {fl:g}")
+    if now != status:
+        tail.append(OLD_RULE_TAG.format(old=VERDICT_TITLE.get(str(status), str(status))))
+    return title + (f"（{'；'.join(tail)}）" if tail else "")
 
 
 def _invalid_line(check: str, vf: dict, *, reduced: bool = False, need: int | None = None) -> str:
@@ -3863,9 +4264,13 @@ def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dic
     ``saved``＝歷史分析打開存好的模型（修正回合 F3，V2 必修 2）：那一頁沒有「下一步」也沒有第⑨關，不印 NEXT_TEXT，「先看是哪幾批」
     也不指第⑨關。``recipe``＝存檔的配方（歷史分析傳；修正回合 1 R4：工程細節的批名用它的 split.train_ids 對回取樣時間）。"""
     hold = res["holdout"]
-    verdict = hold["verdict"]
+    verdict = current_verdict(hold)   # F1：存檔裡舊規則判的照現在的規則讀（存檔不改）
     margin = _pct(verdict["margin"])
-    out: list = [html.P(html.Strong(f"結論：{verdict_title(record['current'])}"), style={"margin": "4px 0"})]
+    out: list = [html.P(html.Strong(f"結論：{verdict_title(record['current'], floor=verdict['r2_floor'])}"),
+                        style={"margin": "4px 0"})]
+    if verdict["rule_changed"]:   # 剛驗證完的不會有；歷史分析打開 F1 之前存的模型才會
+        out.append(wb.notice(OLD_RULE_TITLE, OLD_RULE_SAVED_STATUS.format(
+            old=VERDICT_TITLE.get(str(verdict.get("old_status")), ""), floor=verdict["r2_floor"]), "warning"))
     if verdict.get("few"):
         out.append(wb.notice("請留意", FEW_VALID_TEXT.format(n=verdict["n_valid"], few=verdict["valid_few"]), "warning"))
     out.append(html.P(_pred_text(verdict)))
@@ -3873,7 +4278,8 @@ def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dic
     out.append(html.Div(_numbers_table(res), style={"overflowX": "auto"}))
     out.append(html.P(COMPARE_TEXT.format(a=_vs(hold["model"]["rmse"], hold["last_value"]["rmse"]),
                                           b=_vs(hold["model"]["rmse"], hold["mean"]["rmse"]))))
-    out.append(html.P(R2_HELP.format(margin=margin, r2=verdict["min_r2"]), className="pg-help"))
+    out.extend(pred_spread_lines(hold))   # F1（R-30 第 2 點、R-26 第 2 點）
+    out.append(html.P(R2_HELP.format(margin=margin, r2=verdict["min_r2"], floor=verdict["r2_floor"]), className="pg-help"))
     inter = res["interleaved"]
     if inter.get("available"):
         out.append(html.P(INTERLEAVE_TEXT.format(k=inter["folds"], t=_cell(inter["time_r2"], ".2f"),
@@ -3928,6 +4334,8 @@ def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dic
     if me["n"]:
         text += "：驗證期排除越多，驗證越不公正"
     out.append(html.P(text + "。"))
+    alts = alt_lines(res)   # F1（R-27 第 1 點）：放回來一起算、不算明顯離群的批（只供對照）
+    out.extend(alts)
     unused = res["unused_after_modeling"]
     if unused.get("m"):
         out.append(html.P(UNUSED_AFTER_TEXT.format(end=unused["end_local"], m=unused["m"])))
@@ -3945,6 +4353,7 @@ def validation_view(res: dict, record: dict, *, saved: bool = False, recipe: dic
                   html.P(MODEL_TECH.format(kind=MODEL_KIND_TECH.get(mi["mapping_kind"], mi["mapping_kind"]),
                                            k=f"{mi['cv_folds']} 塊" if mi.get("cv_folds") else "算不出可信範圍")),
                   html.P(ALGORITHM_LINE.format(text=algorithm_text(algorithm))),
+                  *([html.P(ALT_TECH)] if alts else []),   # F1：兩組對照怎麼算
                   html.P(FLAG_TECH.format(checks="、".join(CHECK_NAMES[c] for c in vf["counted"]),
                                           times=_times(list(vf["local"]), {}) or "沒有"))]
     reduced = bool(summary.get("reduced"))
@@ -3995,7 +4404,8 @@ def flag_summary(flags: list, batches: list, summary: dict, ids: list, local: li
 def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_dir=None) -> tuple[int, dict]:
     """第⑧關（設計 §2.7；W3b §3.6）：用第⑥關分割點以後的驗證用的批，考一次第⑦關建的模型；不重切、不重建模型。先記進伺服器上的
     驗證紀錄（W3b §4.6），記成功才放進 _SCORES；回 (token, res)——呼叫端直接用 res，不再從 _SCORES 拿（_SCORES 只有 4 格，中間可能被
-    擠掉；審查 A 建議 10）。log_dir 是 None 時用模組變數 VAL_LOG_DIR（呼叫當下才讀）。
+    擠掉；審查 A 建議 10）。log_dir 是 None 時用模組變數 VAL_LOG_DIR（呼叫當下才讀）。F1——兩組對照的成績（放回來一起算、不算明顯
+    離群的批；valid_excluded_back、valid_outliers_kept，只列出，正式結論照確認的合格基準）。
 
     Raises:
         ValueError、CacheMiss：白話（FIT_FIRST_TEXT、MODEL_MISSING、LAB_ONLY_MODEL_TEXT、VAL_LOG_UNSET_TEXT、照 _done_job／
@@ -4069,6 +4479,9 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
                                             separators=(",", ":")).encode("utf-8")).hexdigest()
     br = c["batch_rows"]
     local_of = {str(s): str(t) for s, t in zip(br["sample_id"], br["local_time"])}
+    # F1（R-27 第 1 點）：兩組對照的成績——放回第⑥關排除的驗證批、不算明顯離群而沒排除的驗證批（只列出，正式結論照確認的合格基準）
+    back = excluded_back(c, j["xs"], split, cols, m, dict(g.get("excluded") or {}))
+    kept_out = outliers_kept_out(c, j["xs"], split, cols, m, valid_outliers(cut_tok), local_of)
     if (c.get("intervals") or {}).get("modeling"):
         seg = {str(s): (None if pd.isna(k) else int(k)) for s, k in zip(br["sample_id"], br["interval"])}
         used = {seg.get(s) for s in valid} - {None}
@@ -4091,6 +4504,7 @@ def validate_lab_model(model_tok, cut_tok, job_tok, gold, *, by: str = "", log_d
                manual_excluded={"box": box, "gold": gex, "n": len(box) + len(gex), "side": side,
                                 "frac": (len(box) + len(gex)) / side if side else None},
                unused_after_modeling=unused_after_modeling(c), interleaved=interleaved, skipped_nonfinite=skipped,
+               valid_excluded_back=back, valid_outliers_kept=kept_out,   # F1（R-27 第 1 點）
                rbc_clear=rbc_clear(m, Xv),  # 修正回合 F2：每一批 SPE 重建貢獻的第一名明不明確（push_param 用；會存進 results）
                skipped_local=[local_of[s] for s in skipped], valid_only_all=valid_only_all, fingerprint=fingerprint,
                fingerprint_parts=parts, log_key=store.log_key(c["dataset"], c["machine"], c["item"]),
@@ -4127,15 +4541,17 @@ def lab_result_cards(res: dict, record: dict, *, audit: bool = False) -> html.Di
     ``audit``（AF7 審查頁，W3c §3.3 第 4 點；B 必修 2、5）：卡 1 的結論是建模時的（大字前加「建模時：」；小字：建模時顯示預測值 →
     CARD1_AUDIT_SHOW、建模時驗證批太少 → CARD1_AUDIT_TOO_FEW、其他照 _pred_text 去掉「預測值：」）；卡 2 用 g2_status(audit=True)；
     卡 3 的警語不指第⑧關；工程細節的 G1 寫「這段資料的批」。精靈不傳 audit 時逐字不變。"""
-    verdict = res["holdout"]["verdict"]
+    verdict = current_verdict(res["holdout"])   # F1：存檔裡舊規則判的照現在的規則讀
     show = verdict["show_prediction"]
     pred = _pred_text(verdict)
+    # F1：標題讀的驗證紀錄（record["current"]）和決定收不收預測值的這一份結論用同一個門檻（驗證頁兩者是不同的存檔）
+    title = verdict_title(record["current"], floor=verdict["r2_floor"])
     if not audit:
-        title, small = verdict_title(record["current"]), pred.replace("預測值：", "", 1)
+        small = pred.replace("預測值：", "", 1)
     else:
-        title = CARD1_AUDIT_PREFIX + verdict_title(record["current"])
+        title = CARD1_AUDIT_PREFIX + title
         if show:
-            small = CARD1_AUDIT_SHOW.format(margin=_pct(verdict["margin"]))
+            small = CARD1_AUDIT_SHOW.format(margin=_pct(verdict["margin"]), floor=verdict["r2_floor"])
         elif verdict["status"] == "too_few":
             small = CARD1_AUDIT_TOO_FEW.format(n=res["holdout"]["n_valid"])
         else:
@@ -4185,7 +4601,7 @@ def lab_validation_figure(res: dict, *, audit: bool = False) -> go.Figure:
     「這段資料的 n 批」（審查頁收不收預測值照 res["holdout"]，也就是模型保存時的結論）。"""
     n = len(res["sample_ids"])
     x = list(res["sample_local"])
-    show = res["holdout"]["verdict"]["show_prediction"]
+    show = current_verdict(res["holdout"])["show_prediction"]   # F1：舊規則存的照現在的規則
     fig = go.Figure()
     if show:
         batches = res["batches"]
@@ -4275,7 +4691,7 @@ def lab_batch_detail(res: dict, i: int, *, model=None, audit: bool = False) -> h
     _MODELS 快取）；``audit``＝審查頁：預測值收起的原因是建模時的（建模時驗證批太少 → CARD1_AUDIT_TOO_FEW 那句、其他原因前加
     「建模時」；2.1 版 B 第 2 輪必修 2），工程細節的預測值標「建模時沒有證明能預測，只供驗證」（設計 6b 的字）。"""
     b, f = res["batches"][i], res["flags"][i]
-    verdict = res["holdout"]["verdict"]
+    verdict = current_verdict(res["holdout"])   # F1：舊規則存的照現在的規則
     show = verdict["show_prediction"]
     unit = f" {res['unit']}" if res.get("unit") else ""
     if show:
@@ -4417,8 +4833,8 @@ _STEP_HELP = ("選資料來源、機台與化驗項目，填線別、產品別�
               "選擇要分析的製程參數；之後的每批特徵、模型與品質檢查使用相同參數。",
               "按「切批」：每一筆例行化驗值配它之前一段製程資料當一批；每一筆化驗都列出用或不用、為什麼。",
               "將每批曲線整理成平均值、波動等特徵，讓模型可以學習。按「轉換計算」後等待完成。",
-              "分割點已依時間定好；第④關的可用批先全部帶進來當合格基準。看化驗值走勢、檢查資料，排除不合格或不正常的批，"
-              "再填確認依據與確認人並確認。",
+              "分割點已依時間定好；第④關的可用批先全部帶進來當合格基準。看化驗值走勢、檢查資料，排除不正常的批（建模用的批也可以"
+              "排除不合格的；驗證用的批不依化驗值排除），再填確認依據與確認人並確認。",   # F1（R-27 第 1 點）
               "只用建模用的批：按「計算關係表與成績」，看每個參數和化驗值的關係表（在「一對一看」選一個指標，對著化驗值看圖與每一批"
               "的數字），與全部、PCA 代表參數、逐步迴歸、你調的那一組依時間的成績和推薦；可以從任一組出發勾選再按「重新評分」；最後選"
               "一組建立模型。這裡的批次模型供分析測試，尚未發布到現場。",
@@ -4629,9 +5045,11 @@ def layout() -> list:
             html.H5("化驗值走勢（每一點是一批的例行化驗值）", style={"marginTop": "12px"}),
             dcc.Graph(id="bw-gold-chart", figure=go.Figure(), config=wb.GRAPH_CONFIG),
             html.Div(id="bw-gold-draft", role="status", style={"fontSize": "13px"}),
-            html.P("在圖上拖曳框出要處理的點（框時間或框數值都可以），再按「排除框選的批」或「加回框選的批」。", className="pg-help"),
-            html.Div([_bbtn("排除框選的批", "bw-gold-box-out"), _bbtn("加回框選的批", "bw-gold-box-in"),
-                      _bbtn("依化驗值篩選", "bw-gold-filter")], className="pg-toolbar"),
+            html.P("在圖上拖曳框出要處理的點（框時間或框數值都可以），再按「排除框選的批」「排除框選的批（化驗錯誤）」或「加回框選的批」。"
+                   "查過化驗紀錄、確認是化驗錯誤的批，用「排除框選的批（化驗錯誤）」，排除原因會記成化驗錯誤。", className="pg-help"),
+            html.Div([_bbtn("排除框選的批", "bw-gold-box-out"), _bbtn("排除框選的批（化驗錯誤）", "bw-gold-lab-error"),
+                      _bbtn("加回框選的批", "bw-gold-box-in"), _bbtn("依化驗值篩選", "bw-gold-filter")],
+                     className="pg-toolbar"),   # F1（R-27 第 1 點）：化驗錯誤那一顆
             html.Div(id="bw-gold-filter-note", className="pg-help"),
             html.Div(id="bw-gold-msg", className="pg-help", role="status"),  # 錯誤才是紅字（_bw_gold_edit）
             html.Div([html.Label("目前排除的批（打開清單：取消勾選＝加回；勾選別的批＝加進排除，原因記成「人工排除」）",
@@ -4731,7 +5149,8 @@ def layout() -> list:
         # AF6（W3b §3.6）：第⑧關依時間驗證——一顆「驗證」；測試區間、「評分」與「返回基準選取」拿掉（W3b §1.3 第 4 點）
         html.Div(id="bwp8", style={"display": "none"}, children=_card([
             html.H4(_STEP_TITLES[7], style={"margin": "0 0 8px"}),
-            html.Div(VALIDATE_INTRO.format(margin=_pct(1 - DEFAULT.recommend_rmse_frac)), className="pg-help"),
+            html.Div(VALIDATE_INTRO.format(margin=_pct(1 - DEFAULT.recommend_rmse_frac), floor=DEFAULT.batch_skill_r2_floor),
+                     className="pg-help"),
             _bbtn("驗證（用驗證用的批考一次）", "bw-val-run", primary=True),
             dcc.Loading(html.Div(VALIDATE_PROMPT, id="bw-val-out", role="status",
                                  style={"marginTop": "8px", "fontSize": "13px"}), delay_show=0),
@@ -5037,13 +5456,14 @@ def register(app, *, val_log_dir) -> None:
                   Output("bw-gold-msg", "children", allow_duplicate=True), Output("bw-gold-chart", "selectedData"),
                   Input("bw-gold-box-out", "n_clicks"), Input("bw-gold-box-in", "n_clicks"),
                   Input("bw-gold-filter", "n_clicks"), Input("bw-apply-auto", "n_clicks"),
+                  Input("bw-gold-lab-error", "n_clicks"),   # F1（R-27 第 1 點）：接在 bw-apply-auto 後面
                   State("bw-cut-token", "data"), State("bw-gold-chart", "selectedData"), State("bw-gold-excluded", "value"),
                   State("bw-gold-why", "data"), State("bw-reviewed", "data"), State("bw-q1", "data"),
                   prevent_initial_call=True)
-    def _bw_gold_edit(_out, _in, _filter, _unstable, tok, selected, excluded, why, reviewed, q1):
-        """排除框選的批、加回框選的批、依化驗值篩選、排除曲線不平穩的批：只改排除清單，不會替人確認（設計 §2.5「按了只是幫忙
-        排除，人確認後才算」）。成功的訊息照一般說明的樣式，錯誤才紅字（AF3 留給 AF4）。框選用過就清掉，下一次不會誤用舊的框。
-        重新掛上的按鈕（值 0）不是點擊。"""
+    def _bw_gold_edit(_out, _in, _filter, _unstable, _lab, tok, selected, excluded, why, reviewed, q1):
+        """排除框選的批、排除框選的批（化驗錯誤）、加回框選的批、依化驗值篩選、排除曲線不平穩的批：只改排除清單，不會替人確認
+        （設計 §2.5「按了只是幫忙排除，人確認後才算」）。成功的訊息照一般說明的樣式，錯誤才紅字（AF3 留給 AF4）。框選用過就清掉，
+        下一次不會誤用舊的框。重新掛上的按鈕（值 0）不是點擊。"""
         if not ctx.triggered or not ctx.triggered[0].get("value"):
             return no_update, no_update, no_update, no_update
         action = ctx.triggered_id
@@ -5051,7 +5471,7 @@ def register(app, *, val_log_dir) -> None:
             out, reasons, text = gold_edit(action, tok, selected, excluded, why, reviewed, q1)
         except (ValueError, CacheMiss) as e:
             return no_update, no_update, html.Span(str(e), className="pg-inline-feedback"), no_update
-        return out, reasons, text, (None if action in ("bw-gold-box-out", "bw-gold-box-in") else no_update)
+        return out, reasons, text, (None if action in ("bw-gold-box-out", "bw-gold-box-in", "bw-gold-lab-error") else no_update)
 
     @app.callback(Output("bw-gold", "data"), Output("bw-gold-confirm-msg", "children"),
                   Input("bw-confirm-quality", "n_clicks"),
@@ -5068,11 +5488,13 @@ def register(app, *, val_log_dir) -> None:
         except (ValueError, CacheMiss) as e:
             return no_update, html.Span(str(e), className="pg-inline-feedback")
 
-    @app.callback(Output("bw-eligible-summary", "children"), Input("bw-gold", "data"), Input("bw-cut-token", "data"))
-    def _bw_gold_result(gold, tok):
-        """確認後的結果（或還沒確認的說明）：建模用與驗證用、驗證期人工排除、共用製程資料的批、段、批數提醒。"""
+    @app.callback(Output("bw-eligible-summary", "children"), Input("bw-gold", "data"), Input("bw-cut-token", "data"),
+                  State("bw-q1", "data"))
+    def _bw_gold_result(gold, tok, q1=None):
+        """確認後的結果（或還沒確認的說明）：建模用與驗證用、驗證期人工排除、共用製程資料的批、段、批數提醒。F1：q1 給規格
+        （驗證用而規格外的批被框選排除時提醒）；只當 State——第①關一改，失效鏈把 bw-cut-token 清成 None，照樣觸發這裡。"""
         try:
-            items = gold_result(tok, gold)
+            items = gold_result(tok, gold, spec_limits(q1))
         except (ValueError, CacheMiss) as e:
             return str(e)
         return html.Div([wb.notice("請留意", text, "warning") if tone == "warning" else
@@ -5724,7 +6146,10 @@ def register(app, *, val_log_dir) -> None:
     # AF4（設計 §2.5）：確認合格基準之後再改排除、確認依據或重做資料檢查，確認就失效（不能拿舊的確認去建模）；確認一改，模型就
     # 要重建。確認人欄不在這裡（修正回合 F4，主代理擇定）：它照頁首的目前使用者帶入，閒置 30 分鐘時頁首清空、這一欄跟著清空，
     # 在這裡就會默默清掉已確認的合格基準與模型；確認結果本身已記下確認人（確認當下仍必填，confirm_gold）
-    invalidate_stage([("bw-gold-excluded", "value"), ("bw-review-note", "value"), ("bw-reviewed", "data")],
+    # F1（R-27 第 1 點）：「排除框選的批（化驗錯誤）」可以只改已排除那幾批的原因、排除清單的值不變——原因改了，舊的確認結果記的就是
+    # 舊原因，所以 bw-gold-why 也在這裡（不靠 Dash 對「值相同」會不會觸發下游）
+    invalidate_stage([("bw-gold-excluded", "value"), ("bw-gold-why", "data"), ("bw-review-note", "value"),
+                      ("bw-reviewed", "data")],
                      [("bw-gold", "data", None), ("bw-gold-confirm-msg", "children", "")])
     # AF5a（設計 §2.6）：第⑦關的關係表與成績只對這一次確認的建模用的批成立——確認一改（或清掉），關係表、成績、勾選一起清掉，
     # 模型也清掉；重新算成績（bw-select 換了）時模型也清掉：模型要用看過成績的那一組重建（第⑤關重新轉換會經資料檢查清掉確認）
