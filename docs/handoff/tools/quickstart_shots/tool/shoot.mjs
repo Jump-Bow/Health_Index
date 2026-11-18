@@ -134,7 +134,9 @@ async function shot(name, spec) {
     return ${JSON.stringify(spec.keys || [])}.map(k => ({ from: typeof k === 'string' ? k : (k.id || k.text || k.selector),
       text: H.keyText(pick(k)).slice(0, ${spec.keyMax || 700}) }));`);
   const maskedIn = await ev(`return (H._masked || []).map(d => { const el = d.node ? d.node.parentElement : d.input; if (!el || !H.vis(el)) return null; const r = el.getBoundingClientRect(); const top = r.top + scrollY; return (top < ${clip.y + clip.height} && top + r.height > ${clip.y}) ? (d.node ? d.node.nodeValue : d.input.value).slice(0, 160) : null; }).filter(Boolean);`);
-  const entry = { file: null, core: spec.core !== false, step: spec.step, title: spec.title, actions: pending, region: { top: clip.y, height: clip.height }, masked_on_page: masked, masked_in_shot: maskedIn,
+  // 2026-11-18（F2）：記下範圍本身有多高、有沒有被 maxH 截掉（重拍後核對用；有意只截開頭的圖例外）
+  const entry = { file: null, core: spec.core !== false, step: spec.step, title: spec.title, actions: pending, region: { top: clip.y, height: clip.height },
+    want_height: reg.bottom - reg.top, cut_by_maxH: reg.bottom - reg.top > (spec.maxH || 1400), masked_on_page: masked, masked_in_shot: maskedIn,
     privacy_hits: privacy, idle_wait_sec: idle, loading_at_capture: loading, key_text: keys };
   pending = [];
   if (privacy.length) {
@@ -360,13 +362,13 @@ async function flow() {
      H.click('bw-sel-rescore'); await H.sleep(800);
      ${W(`(H.text('bw-sel-scores')||'').includes('專家（你調的）') && !(H.text('bw-sel-scores')||'').includes('還沒評分') && H.props('bw-sel-poll','disabled') === true && !H.busy()`, 300000)} ${IDLE(1300)}
      return { note: '勾選清單是虛擬捲動的長清單，用程式設值（等同捲到那一列點勾）' };`);
-  await shot('w7_scores', { step: '精靈 第⑦關 成績（依時間考）與推薦', title: '三組＋專家那一組並列；推薦句',
+  await shot('w7_scores', { step: '精靈 第⑦關 成績（依時間考）與推薦', title: '五組＋專家那一組並列；推薦句',
     top: { text: '成績（依時間考）', tag: 'h5' }, bottom: { text: '推薦規則（暫定）', within: 'bw-sel-scores' }, padBottom: 10, maxH: 1300, footer: true,
-    keys: ['bw-sel-scores'], keyMax: 1200 });
-  await act('「採用哪一組建模」維持預設（推薦的「逐步迴歸」），按「建立模型」', `H.click('bw-fit'); await H.sleep(800);
+    keys: ['bw-sel-scores'], keyMax: 1600 });
+  await act('「採用哪一組建模」維持預設（推薦的「成分迴歸（看化驗值）」），按「建立模型」', `H.click('bw-fit'); await H.sleep(800);
      ${W(`(H.text('bw-fit-out')||'').includes('模型建立完成') && !H.busy()`)} ${IDLE(1200)} return {};`);
-  await shot('w7_build', { step: '精靈 第⑦關 專家勾選、採用哪一組、建立模型', title: '專家清單（目前勾了幾個）、採用哪一組、建立模型',
-    top: { text: '專家調整：勾選要用的指標', tag: 'h5' }, bottom: 'bw-fit-out', padBottom: 10, maxH: 1450, footer: true,
+  await shot('w7_build', { step: '精靈 第⑦關 專家勾選、採用哪一組、建立模型', title: '候選清單（可選）、專家清單（目前勾了幾個）、採用哪一組、建立模型',
+    top: { text: '專家調整：勾選要用的指標', tag: 'h5' }, bottom: 'bw-fit-out', padBottom: 10, maxH: 1900, footer: true,
     keys: ['bw-sel-count', 'bw-sel-group', 'bw-fit-out'], keyMax: 600 });
 
   await act('按「下一步」到第⑧關，按「驗證（用驗證用的批考一次）」', `${next(8)} H.click('bw-val-run'); await H.sleep(800);
@@ -384,7 +386,7 @@ async function flow() {
   await act('按頁尾「保存模型」（自動跳到「歷史分析」）', `H.click('bw-next'); await H.sleep(900);
      ${W(`(H.text('batch-saved-message')||'').includes('已保存模型') && !H.busy()`)} ${IDLE(1500)} return {};`);
   await shot('ha_saved', { step: '歷史分析｜已保存的模型', title: '「已保存模型 v1」與下一步；報告裡的「這個模型的做法」',
-    top: { selector: '.pg-analysis-tools' }, bottom: { text: '建模區間：1 段', within: 'batch-history-report' }, padTop: 16, padBottom: 14, maxH: 1450,
+    top: { selector: '.pg-analysis-tools' }, bottom: { text: '建模區間：1 段', within: 'batch-history-report' }, padTop: 16, padBottom: 14, maxH: 1560,
     keys: ['batch-saved-message', 'batch-history-report'], keyMax: 1600 });
 
   // 2026-11-11 加拍：保存後再進精靈，第⑨關的綠字（同一個分頁會落在上一次的第⑨關）

@@ -313,12 +313,16 @@
   ],
   "w7_scores": [
     {
-      "text": "推薦：逐步迴歸",
+      "text": "推薦：成分迴歸（看化驗值）",
       "within": "bw-sel-scores",
       "n": 1
     }
   ],
   "w7_build": [
+    {
+      "id": "bw-sel-import",
+      "note": "可選：貼上候選清單後按這顆（練習不按）"
+    },
     {
       "id": "bw-sel-from",
       "n": 1,
