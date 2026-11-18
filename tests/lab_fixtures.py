@@ -297,3 +297,20 @@ def predictable_batches(seed, *, n=300, p=30, coef=(1.0, 0.8, 0.6), noise=0.7):
     X = rng.normal(size=(n, p))
     y = X[:, :len(coef)] @ np.asarray(coef, dtype=float) + rng.normal(scale=noise, size=n)
     return X, y, np.zeros(n, dtype=int)
+
+
+def low_variance_signal_batches(seed, *, n=120, blocks=3, per_block=12, n_sig=3, noise_x=0.1, sig_sd=0.2, noise_y=0.5):
+    """報告 R-30 驗收「y 與少數低變異點位線性相關」的批層級版（F2）：前 blocks × per_block 欄＝blocks 個主要相關群（每群 per_block 個點位
+    跟著同一個共同因子走、彼此相關約 0.99，原單位乘 1～5 倍）；最後 n_sig 欄＝彼此獨立、不屬於任何相關群的點位（原單位標準差 sig_sd）。
+    化驗值＝最後 n_sig 欄**乘上 1/sig_sd 之前的訊號 S** 的線性組合（係數 1、0.8、0.6；等於最後 3 欄原值乘 5、4、3）＋雜訊 noise_y。
+    「低變異」指的是標準化之後：那 3 個點位各自只占全部指標變化的 1/39，3 個主要相關群合起來約 9 成——PCA 代表參數保留到累積變異
+    90% 就只挑 3 個群的代表，挑不到那 3 個點位（原單位的大小不是原因，前處理後每個指標都先標準化）。n_sig 要是 3（係數寫死 3 個）。
+    Returns: (X (n, blocks × per_block + n_sig), y (n,))。"""
+    rng = np.random.default_rng(seed)
+    F = rng.normal(size=(n, blocks))
+    scale = rng.uniform(1.0, 5.0, size=blocks * per_block)
+    Xb = (np.repeat(F, per_block, axis=1) + noise_x * rng.normal(size=(n, blocks * per_block))) * scale
+    S = rng.normal(size=(n, n_sig))
+    X = np.c_[Xb, sig_sd * S]
+    y = S @ np.array([1.0, 0.8, 0.6]) + noise_y * rng.normal(size=n)
+    return X, y

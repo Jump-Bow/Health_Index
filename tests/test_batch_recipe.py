@@ -394,10 +394,15 @@ def test_model_recipe_sections_round_trip_and_cannot_be_half_filled(monkeypatch)
         (lambda x: x['validation'].__setitem__('n_validations', 0), 'n_validations'),
         (lambda x: x['validation']['log'].__setitem__('entry_id', 'c' * 32), 'entry_id'),
         (lambda x: x.__setitem__('split', None), '分割點'),
+        # F2（施工圖 specs/F2.md §6 第 4 條）：認得的模型種類多一種（ridge），清單只能往後加；不認得的照樣擋
+        (lambda x: x['model'].__setitem__('mapping_kind', 'svm'), '模型種類'),
     ]
     for change, words in cases:
         with pytest.raises(ValueError, match=words):
             rc.recipe_from_dict(broken(change))
+    # F2：採用「係數縮小」存的模型，配方的 model.mapping_kind 是 ridge，要讀得回來（不然存好的模型打不開）
+    back = rc.recipe_from_dict(json.loads(json.dumps(broken(lambda x: x['model'].__setitem__('mapping_kind', 'ridge')))))
+    assert back.model == {**full.model, 'mapping_kind': 'ridge'} and back.selection == full.selection
     with pytest.raises(ValueError, match='五段'):
         rc.with_record(out, selection=None, gold=None, model=None, labels=_model_sections(out)['labels'],
                        validation=None)

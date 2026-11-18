@@ -143,9 +143,13 @@ class Config:
     select_step_remove_p: float = 0.10      # 逐步迴歸：p 值大於這個就拿掉
     select_step_max: int = 10               # 逐步迴歸最多 min(這個值, 建模批數 ÷ select_step_batches_per_feature) 個
     select_step_batches_per_feature: int = 10
+    select_pls_max: int = 10                # F2：第⑦關「成分迴歸（看化驗值）」那兩組（PLS）的成分數在 1～這個數裡挑（再限到指標數、會變的指標數、
+                                            # 內層最少的建模批數 − 1）；只用建模用的批、依時間 5 塊（暫定）。只從 DEFAULT 讀——存好的模型帶的 config 沒有這個欄位
     recommend_rmse_frac: float = 0.9        # 推薦 (a)：依時間的 RMSE ≤ 兩個基準中較好者的這個倍數（K4）
     recommend_overlap_min: float = 0.5      # 推薦 (b)：資料驅動的組前後半挑到的參數重疊度至少這麼多
     recommend_block_wins_min: int = 4       # 推薦 (b)：固定組依時間 5 塊裡至少這麼多塊贏過兩個基準中較好的那個
+    recommend_pls_default_max_ratio: float = 10.0   # F2（§12 第 1 題 (d)）：列入推薦的組裡沒有一組三條都符合時預設用「成分迴歸」；它依時間的
+                                                    # RMSE 超過照舊規則那一組（照舊不推薦時「全部」）的這個倍數就照舊（暫定；擋算壞的情況，§11 第 12 件）
     select_gap_days_warn: float = 7.0       # 第⑦關：只有一段建模區間、建模用的批中間空檔 ≥ 這麼多天就提醒分開框（AF5b 擇定）
     # --- 精靈第⑧關依時間驗證（2026-11 AF6；設計 §2.7、§2.11；施工圖 W3b；全部暫定，畫面標「暫定」）---
     # 「贏」（誤差至少小 10%）讀上面的 recommend_rmse_frac：驗證批的 RMSE ≤ 基準的這個倍數才算贏（W3b §1.3 第 27 點、§3.1：和 AF5b

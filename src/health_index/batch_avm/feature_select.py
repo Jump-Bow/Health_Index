@@ -13,6 +13,12 @@ T0（設計 §2.6「AF5b 擇定」）；PCA 代表參數（``select_pca``）、�
 F1（試點回報 R-26、R-30 第 2 點）：結論多一道 R² 門檻（``r2_passes``）與新結論 ``level_only``、F1 之前存的結論的換算
 （``current_status``、``upgrade_verdict``）、預測值的高低起伏與相關（``prediction_spread``）；``time_cv`` 多回「各塊自己比的 R²」
 （``r2_within``），第⑦關推薦 (a) 看它；和門檻比的 R² 的印法（``r2_side_text``）。
+F2（試點回報 R-30 第 1 點；施工圖 specs/F2.md 2.2 版）：第⑦關多兩組——「成分迴歸（看化驗值）」（PLS）與「係數縮小（全部一起用）」
+（Ridge），都用「全部」那一組的指標；成分數、縮小強度只用給的批、依時間 5 塊挑（``tune_model``），外層每一輪也只用那一輪建模用的批
+重挑（``_Tuned``、``score_tuned``，巢狀）；建模時用同一個工廠（``model_factory``）。候選清單（R-30 第 3 點）在精靈做：清單裡的指標
+照樣交給 ``score_groups``。推薦多三條規則：挑到最大縮小強度的係數縮小不列入推薦（``shrunk``）；列入推薦的組裡沒有一組三條都符合時
+預設用主表的成分迴歸（使用者 2026-11-18 裁決 §12 第 1 題 (d)；``kind``＝"pls_default"），它算不出成績、或依時間的誤差超過照舊那一組
+``config.recommend_pls_default_max_ratio`` 倍時照舊；``only_c``＝成績、穩定都符合、只差 (c)、不是這次推薦的組。
 
 **呼叫端只能給「建模用的批」**（設計 §2.6：前處理、關係表、評分都只用建模用的批；驗證批的化驗值流進任何一步，第⑧關的
 驗證就不公正）。本模組不知道哪些是驗證批，精靈（``frontend/batch_wizard.py``）負責只切出建模用的那幾列；列依取樣時間排序。
@@ -31,6 +37,8 @@ F1（試點回報 R-26、R-30 第 2 點）：結論多一道 R² 門檻（``r2_p
 
 from __future__ import annotations
 
+import dataclasses
+import math
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Callable
 
@@ -39,10 +47,11 @@ from scipy.stats import rankdata
 from scipy.stats import t as t_dist
 
 from ..config import DEFAULT, Config
-from ..detectors.soft_sensor import make_soft_sensor
+from ..detectors.soft_sensor import PLSSoftSensor, make_soft_sensor
 from ..validation.time_folds import time_block_folds
 from .applicability import _param_of
 from .lab_batches import shares_rows
+from .mapping import RidgeSensor, ridge_predictions
 
 NEAR_CONSTANT_STD = 1e-9  # 前處理：標準差小於這個值的指標當成幾乎不變（設計 §2.6）
 # 「穩定」的門檻比較容許的浮點誤差（AF5a 修正回合 F6）：批數少時等級相關常常剛好等於門檻（例如 5 批時 0.2），算出來卻是
@@ -54,8 +63,19 @@ K_FOLDS = 5               # 依時間 5 塊、交錯 5 折、依月份 5 組（�
 MIN_PER_FOLD = 2          # 每一塊至少幾批：依時間 5 塊時至少 10 批才算成績（實作者擇定，待主代理確認）
 # 逐步迴歸：候選指標和已選的指標幾乎共線（扣掉已選的之後剩下的平方和不到原本的這個比例）就不能進來（係數算不準；AF5b 實作者擇定）
 STEP_COLLINEAR = 1e-10
-GROUP_ORDER = ("pca", "stepwise", "expert", "all")  # 推薦同分時的順序（設計 §2.6 K4：PCA、逐步、專家、全部）
-SELECTED_GROUPS = ("pca", "stepwise")              # 資料驅動的組（巢狀評分、參數層級的穩定度）；其餘是固定組
+GROUP_ORDER = ("pca", "stepwise", "pls", "ridge", "cand_pca", "cand_stepwise", "cand_pls", "cand_ridge", "cand_all", "expert", "all")
+# 推薦同分時的順序（設計 §2.6 K4：挑參數的組在前、全部在最後；F2：PLS、Ridge 排在挑參數的組後面，候選清單的同名組接著，固定組最後）
+SELECTED_GROUPS = ("pca", "stepwise", "cand_pca", "cand_stepwise")   # 資料驅動挑指標的組（畫面列「…挑了：」）
+TUNED_KINDS = ("pls", "ridge")      # F2：第⑦關挑過值的模型種類（成分迴歸、係數縮小）
+TUNED_GROUPS = ("pls", "ridge", "cand_pls", "cand_ridge")            # F2：帶 tuned 的組（只有算得出成績時才能採用）
+RIDGE_GRID = tuple(float(10.0 ** e) for e in np.arange(-3.0, 3.0 + 1e-9, 0.5))   # F2：縮小強度 g 的候選（13 個，1e−3～1e3，
+                                                                                 # 半個 10 倍一格）；λ＝g × 建模批數（撰寫者擇定，§11 第 1 件）
+TUNED_FLAT_TEXT = ("依時間 5 塊裡，拿掉其中一塊後，這些指標在剩下的批裡全都幾乎不變，找不到成分，所以這一組不算成績、不能用來建模。")
+TUNED_FAILED_TEXT = "這一組這次算不出成績（計算時出錯；其他組不受影響）。"
+# F2 驗證者 2（主代理裁決）：成分迴歸的「離建模資料太遠」在成分上看、降維後照樣有效，只有它超限的批下鑽寫得出參數，所以寫「常常指不出」
+PLS_DEFAULT_REASON = ("列入推薦的組裡沒有一組三條都符合，預設先用成分迴歸：它用「全部」那一組的指標，找成分時會看化驗值。這不代表它"
+                      "有預測力，準不準以第⑧關為準；它的指標比建模用批數的一半多時，製程指標偏移檢查會先降維，下鑽時常常指不出是哪個參數。")
+PLS_DEFAULT_SKIP_TEXT = "成分迴歸這次依時間的誤差超過{ref}的 {k:g} 倍，所以預設不用它；"   # F2 (d)：擋下時接在照舊的理由前面
 
 Factory = Callable[[], Any]  # 無參數 → 還沒 fit 的模型（有 fit(X, y)、predict(X)），每一折一個新的
 Selector = Callable[[np.ndarray, np.ndarray], Any]  # (建模批的指標, 化驗值) → 挑到的欄位置（巢狀評分每一輪呼叫一次）
@@ -602,7 +622,7 @@ def score_feature_set(X, y, columns, *, spans=None, months=None, k: int = K_FOLD
 
     Returns:
         dict：features、n_features、n_params、n_batches、folds、model_kind（'pls'／'gpr'，和正式模型同一種；自帶 ``make`` 時
-        None）、reduce_warn、available、reason（算不出時的白話原因）；available 時另有 time（``time_cv``）、interleaved
+        None（``score_tuned`` 會改記 'pls'／'ridge'））、reduce_warn、available、reason（算不出時的白話原因）；available 時另有 time（``time_cv``）、interleaved
         （``interleaved_cv``）、month（``month_group_cv``）、gap（交錯 R² − 依時間 R²，算不出為 None）、gap_warn、stability
         （AF5b 固定組：``{"kind": "fixed", "wins": 5 塊裡贏過兩個基準中較好者的塊數, "blocks"}``）。
     """
@@ -914,14 +934,213 @@ def score_selection(X, y, columns, method: str, *, spans=None, months=None, k: i
     return out
 
 
-def score_groups(X, y, columns, *, auto=None, spans=None, months=None, k: int = K_FOLDS, config: Config = DEFAULT,
-                 progress=None) -> dict:
-    """第⑦關系統算的三組（設計 §2.6「AF5b 加的三組」）：「全部」（前處理後全部，疑似重複只留欄序在前的＝``auto``）、「PCA 代表
-    參數」、「逐步迴歸」（兩者只從 ``auto`` 裡挑）。全部只用呼叫端給的批（建模用）。``progress``：0～1，三組合計（依每組要建的模型數
-    分配；逐步迴歸沒挑出指標時那一段直接跳過）。
+# ---------------------------------------------------------------- F2：成分迴歸（PLS）、係數縮小（Ridge）（施工圖 specs/F2.md §3.4）
+
+
+def _varying(X) -> int:
+    """這幾批裡會變的指標有幾個（和前處理「幾乎不變」同一個門檻 ``NEAR_CONSTANT_STD``）。"""
+    return int((np.asarray(X, dtype=float).std(axis=0) >= NEAR_CONSTANT_STD).sum())
+
+
+def tune_model(kind: str, X, y, *, config: Config = DEFAULT) -> dict:
+    """F2：在**給的批**裡挑成分迴歸的成分數（``kind``＝"pls"）或係數縮小的縮小強度（"ridge"）。依時間 ``K_FOLDS`` 塊
+    （``time_block_folds``，和外層同一個切法；不拿共用製程列的批——每批的製程列範圍沒有傳進來，只影響挑哪個值，施工圖 §11 第 1 件），
+    每一塊輪流當考題、其他塊建模猜它；每個候選的誤差＝所有考題批合起來的 RMSE，取最小的，差不到 1e−12（相對）時取比較簡單的（PLS
+    成分少的、Ridge 縮得多的，就是 ``grid`` 的順序在前的）。
+
+    - PLS：候選 1～kmax，kmax＝max(1, min(``config.select_pls_max``, 指標數, r_min, 內層最少的建模批數 − 1))——r_min＝給的批與每一塊
+      拿掉後剩下的批裡「會變的指標數」的最小值（會變的指標比成分數少時 PLS 會丟錯）；每個候選用 ``PLSSoftSensor``（和之後建模同一個
+      類別，經模組名稱取）。某一塊的建模批裡指標全都不變時，那一塊每個候選都猜建模批的平均（和 ``_fold_predictions`` 挑不出指標時
+      同一個做法）。
+    - Ridge：候選＝``RIDGE_GRID`` 由大到小，每一塊一次 ``ridge_predictions``（經模組名稱取；指標全都不變時它本來就猜平均）。
+    - 保險：某個候選在某一塊 fit／predict 丟 ``ValueError``（numpy 的 ``LinAlgError`` 是它的子類）或算出非有限值，那個候選算「算不出
+      來」（誤差記 None）；全部都算不出來時取 ``grid[0]``。
+    - 批數 < ``MIN_PER_FOLD × K_FOLDS``（10）時不比：用最簡單的值（PLS 1、Ridge 最大的強度），``cv_rmse``＝None。
+
+    **內層的 5 份建模批，正好是採用時 CV+ 每一折的建模批**（建模用的批 ≥ ``cv_plus_min_obs``、``cv_plus_folds``＝``K_FOLDS``＝5、
+    ``fold_mode="time_block"`` 時；施工圖 §2.2），所以挑到的值在每一份都算得出來＝採用時 CV+ 每一折也算得出來；``cv_plus_folds``
+    日後改成不是 5，這個保證就沒有了（``fit_from_job`` 另有一道白話的保險）。
 
     Returns:
-        ``{"all": score_feature_set, "pca": score_selection, "stepwise": score_selection}``。
+        ``{"kind", "param": "n_components" | "penalty", "value", "grid": 照試的順序（簡單的在前）, "cv_rmse": 同順序（算不出來的是
+        None）或 None（沒有比）, "n": 批數, "r_min": 會變的指標數的最小值}``，全部 Python 純量／list（會存進配方）；PLS 的 value 是
+        int、Ridge 的是 float。
+
+    Raises:
+        ValueError: kind 不認得；X 不是 2 維、含非有限值；y 長度對不上或含非有限值（白話）。
+    """
+    if kind not in TUNED_KINDS:
+        raise ValueError(f"不認得的模型種類：{kind}")
+    Xa = np.asarray(X, dtype=float)
+    if Xa.ndim != 2 or Xa.shape[0] < 1 or Xa.shape[1] < 1:
+        raise ValueError(f"X 的形狀 {Xa.shape} 不對（要 批數 × 指標數）")
+    if not np.isfinite(Xa).all():
+        raise ValueError("指標含非有限值：先做前處理（preprocess）")
+    yv = np.asarray(y, dtype=float).ravel()
+    if yv.size != Xa.shape[0]:
+        raise ValueError(f"化驗值有 {yv.size} 筆，批有 {Xa.shape[0]} 批：對不上")
+    if not np.isfinite(yv).all():
+        raise ValueError("化驗值含非有限值：建模用的批應該都有量到的化驗值")
+    n, p = Xa.shape
+    param = "n_components" if kind == "pls" else "penalty"
+    if n < MIN_PER_FOLD * K_FOLDS:
+        simple: Any = 1 if kind == "pls" else float(max(RIDGE_GRID))
+        return {"kind": kind, "param": param, "value": simple, "grid": [simple], "cv_rmse": None, "n": int(n),
+                "r_min": _varying(Xa)}
+    folds = time_block_folds(n, K_FOLDS)
+    splits = [(np.flatnonzero(folds != f), np.flatnonzero(folds == f)) for f in range(K_FOLDS)]
+    r_min = min([_varying(Xa)] + [_varying(Xa[tr]) for tr, _te in splits])
+    grid: list
+    if kind == "pls":
+        kmax = max(1, min(int(config.select_pls_max), p, r_min, min(tr.size for tr, _te in splits) - 1))
+        grid = list(range(1, kmax + 1))
+    else:
+        grid = [float(v) for v in sorted(RIDGE_GRID, reverse=True)]
+    pred = np.full((len(grid), n), np.nan)
+    bad: np.ndarray = np.zeros(len(grid), dtype=bool)
+    for tr, te in splits:
+        if kind == "ridge":
+            try:
+                P = np.asarray(ridge_predictions(Xa[tr], yv[tr], Xa[te], grid), dtype=float)
+            except ValueError:
+                bad[:] = True
+                continue
+            for i in range(len(grid)):
+                if np.isfinite(P[i]).all():
+                    pred[i, te] = P[i]
+                else:
+                    bad[i] = True
+        elif _varying(Xa[tr]) == 0:
+            pred[:, te] = float(yv[tr].mean())
+        else:
+            for i, c in enumerate(grid):
+                try:
+                    model = PLSSoftSensor(dataclasses.replace(config, pls_components=int(c))).fit(Xa[tr], yv[tr])
+                    got = np.asarray(model.predict(Xa[te]), dtype=float).ravel()
+                except ValueError:
+                    bad[i] = True
+                    continue
+                if np.isfinite(got).all():
+                    pred[i, te] = got
+                else:
+                    bad[i] = True
+    errs: list = [None if bad[i] else float(np.sqrt(np.mean((yv - pred[i]) ** 2))) for i in range(len(grid))]
+    scored = [e for e in errs if e is not None]
+    pick = 0
+    if scored:
+        best = min(scored)
+        pick = next(i for i, e in enumerate(errs) if e is not None and e <= best * (1.0 + 1e-12))
+    value: Any = int(grid[pick]) if kind == "pls" else float(grid[pick])
+    return {"kind": kind, "param": param, "value": value, "grid": [int(v) if kind == "pls" else float(v) for v in grid],
+            "cv_rmse": errs, "n": int(n), "r_min": int(r_min)}
+
+
+def _tuned_usable(t: dict) -> bool:
+    """挑到的值在依時間 5 塊的每一塊都算得出來（``cv_rmse`` 不是 None、挑到的那個值的誤差不是 None），而且（PLS 時）每一塊拿掉後
+    剩下的批裡至少有 1 個會變的指標——否則採用時可信範圍那一折建不起來，這一組不算成績、不能採用（F2 2.0 版）。"""
+    errs = t.get("cv_rmse")
+    if errs is None:
+        return False
+    at = next((i for i, v in enumerate(t["grid"]) if v == t["value"]), None)
+    if at is None or errs[at] is None:
+        return False
+    return not (t["kind"] == "pls" and int(t["r_min"]) < 1)
+
+
+def model_factory(spec, *, config: Config = DEFAULT) -> Factory:
+    """F2：``spec``＝``{"kind", "value", …}`` → 無參數工廠（每呼叫一次一個還沒 fit 的模型）。"pls" 而 value 是 ≥ 1 的整數（int／
+    np.integer，不是 bool）→ ``PLSSoftSensor``（成分數＝value，經 ``dataclasses.replace(config, pls_components=…)``，不動偵測器）；
+    "ridge" 而 value 是有限的正數（不是 bool）→ ``mapping.RidgeSensor(value)``。第⑦關評分（``_Tuned``）與建模（``fit_from_job`` →
+    ``fit_batch_model(make=…)``）共用這一個，挑到的值和建的模型一定是同一個。
+
+    Raises:
+        ValueError: 其他（「不認得的模型設定：…（請回第⑦關重新評分）」）。
+    """
+    kind = spec.get("kind") if isinstance(spec, dict) else None
+    value = spec.get("value") if isinstance(spec, dict) else None
+    is_bool = isinstance(value, (bool, np.bool_))
+    if kind == "pls" and not is_bool and isinstance(value, (int, np.integer)) and int(value) >= 1:
+        cfg = dataclasses.replace(config, pls_components=int(value))
+        return lambda: PLSSoftSensor(cfg)
+    if (kind == "ridge" and not is_bool and isinstance(value, (int, float, np.integer, np.floating))
+            and math.isfinite(float(value)) and float(value) > 0):
+        penalty = float(value)
+        return lambda: RidgeSensor(penalty)
+    raise ValueError(f"不認得的模型設定：{spec!r}（請回第⑦關重新評分）")
+
+
+class _Tuned:
+    """F2：評分用（不存檔）的「挑值＋建模」模型。放進 ``time_cv`` 等的 ``make``：外層每一輪只拿到那一輪建模用的批（已拿掉共用製程列
+    的），``fit`` 先在這些批裡挑值（``tune_model``，經模組名稱呼叫）、再用挑到的值建模——考題那一塊不參與挑值（巢狀，和
+    ``score_selection`` 同一個意思）。某一輪建模用的批不到 10 批時，那一輪用最簡單的值（``tune_model`` 不比）；成分迴歸在那一輪的
+    建模批指標全都不變時不建模型、每一批猜建模批的平均。"""
+
+    def __init__(self, kind: str, config: Config) -> None:
+        self.kind = kind
+        self.config = config
+        self.method = kind
+
+    def fit(self, X, y) -> "_Tuned":
+        Xa = np.asarray(X, dtype=float)
+        yv = np.asarray(y, dtype=float).ravel()
+        t = tune_model(self.kind, Xa, yv, config=self.config)
+        self.value_ = t["value"]
+        self.model_: Any = None
+        self.const_ = float(yv.mean())
+        if not (self.kind == "pls" and _varying(Xa) == 0):
+            self.model_ = model_factory({"kind": self.kind, "value": t["value"]}, config=self.config)().fit(Xa, yv)
+        return self
+
+    def predict(self, X) -> np.ndarray:
+        if self.model_ is None:
+            return np.full(np.asarray(X).shape[0], self.const_, dtype=float)
+        return np.asarray(self.model_.predict(X), dtype=float).ravel()
+
+
+def score_tuned(X, y, columns, kind: str, *, spans=None, months=None, k: int = K_FOLDS, config: Config = DEFAULT,
+                progress=None) -> dict:
+    """F2：成分迴歸（``kind``＝"pls"）或係數縮小（"ridge"）那一組的成績表：先用 ``_Tuned`` 考（依時間 5 塊、交錯、依月份；每一輪只用
+    那一輪建模用的批重挑），**最後才**用全部建模用的批挑一次（``tuned``：建模時用它的 value）。順序固定（T-F2-2 (c) 靠它）。
+
+    Returns:
+        和 ``score_feature_set`` 相同的鍵（``stability`` 是 ``{"kind": "fixed", …}``），另有 method、model_kind（"pls"／"ridge"）、
+        tuned（``tune_model`` 的輸出）。算不出成績（批數不到 10）時 available False、reason 照 ``_few_text``，tuned 照樣有（cv_rmse None）；
+        挑到的值不是每一塊都算得出來（或成分迴歸某一塊指標全都不變）時 available False、reason＝``TUNED_FLAT_TEXT``／
+        ``TUNED_FAILED_TEXT``。available 是 False 的這兩組不能用來建模。
+    """
+    if kind not in TUNED_KINDS:
+        raise ValueError(f"不認得的模型種類：{kind}")
+    out = score_feature_set(X, y, columns, spans=spans, months=months, k=k, make=lambda: _Tuned(kind, config),
+                            config=config, progress=progress)          # 先考（依時間 5 塊、交錯、依月份；每一輪重挑）
+    Xa = _matrix(X, columns)
+    yv = _labs(y, Xa.shape[0])
+    t = tune_model(kind, Xa, yv, config=config)                           # 最後才用全部建模用的批挑一次
+    out.update(method=kind, model_kind=kind, tuned=t)
+    if out.get("available") and not _tuned_usable(t):                     # F2 2.0 版：挑到的值不是每一塊都算得出來
+        out.update(available=False, reason=TUNED_FLAT_TEXT if kind == "pls" and t["r_min"] == 0 else TUNED_FAILED_TEXT)
+    return out
+
+
+def _tuned_failed(columns, n: int, kind: str, error: Exception, *, config: Config, k: int = K_FOLDS) -> dict:
+    """``score_groups`` 接到成分迴歸／係數縮小那一組的 ``ValueError`` 時用的成績表：只那一組寫原因（``TUNED_FAILED_TEXT``，不帶技術字），
+    錯誤原文放 ``error``（只給工程細節印）；其他組照算（審查 A 建議修 14）。"""
+    cols = [str(c) for c in columns]
+    p = len(cols)
+    return {"features": cols, "n_features": int(p), "n_params": len({_param_of(c) for c in cols}), "n_batches": int(n),
+            "folds": int(k), "method": kind, "model_kind": kind, "reduce_warn": bool(n < config.hd_min_n_over_p * p),
+            "available": False, "reason": TUNED_FAILED_TEXT, "error": f"{type(error).__name__}: {error}"}
+
+
+def score_groups(X, y, columns, *, auto=None, spans=None, months=None, k: int = K_FOLDS, config: Config = DEFAULT,
+                 progress=None) -> dict:
+    """第⑦關系統算的五組（設計 §2.6「AF5b 加的三組」；F2 加兩組）：「全部」（前處理後全部，疑似重複只留欄序在前的＝``auto``）、「PCA
+    代表參數」、「逐步迴歸」（兩者只從 ``auto`` 裡挑）、「成分迴歸」「係數縮小」（F2：``score_tuned``，和「全部」同一份指標；兩組
+    各自接 ``ValueError``，接到時只那一組換成 ``_tuned_failed``、其他組照算）。全部只用呼叫端給的批（建模用）。精靈的候選清單也呼叫
+    這一個函式（清單裡的指標當 ``auto``）。``progress``：0～1，五組合計（依每組要建的模型數分配；逐步迴歸沒挑出指標時那一段直接跳過）。
+
+    Returns:
+        ``{"all": score_feature_set, "pca": score_selection, "stepwise": score_selection, "pls": score_tuned,
+        "ridge": score_tuned}``。
     """
     Xa = _matrix(X, columns)
     n = Xa.shape[0]
@@ -932,7 +1151,7 @@ def score_groups(X, y, columns, *, auto=None, spans=None, months=None, k: int = 
         raise ValueError("自動挑選用的指標是空的，或有不在清單裡的指標")
     Xu = Xa[:, [cols.index(c) for c in use]]
     each = _fits(n, months, k) if n >= MIN_PER_FOLD * k else 0
-    weights = [float(each)] * 3 if each else [1.0, 1.0, 1.0]
+    weights = [float(each)] * 5 if each else [1.0] * 5
     total = sum(weights)
     base = [0.0]
 
@@ -942,10 +1161,16 @@ def score_groups(X, y, columns, *, auto=None, spans=None, months=None, k: int = 
                 progress((base[0] + weights[i] * min(max(frac, 0.0), 1.0)) / total)
         return report
     groups: dict = {}
-    for i, name in enumerate(("all", "pca", "stepwise")):
+    for i, name in enumerate(("all", "pca", "stepwise", "pls", "ridge")):
         if name == "all":
             groups[name] = score_feature_set(Xu, yv, use, spans=spans, months=months, k=k, config=config,
                                              progress=part(i))
+        elif name in TUNED_KINDS:
+            try:   # F2：新的兩組用到第三方套件的數值計算，算不出來時只那一組寫原因（審查 A 建議修 14）
+                groups[name] = score_tuned(Xu, yv, use, name, spans=spans, months=months, k=k, config=config,
+                                           progress=part(i))
+            except ValueError as e:
+                groups[name] = _tuned_failed(use, n, name, e, config=config, k=k)
         else:
             groups[name] = score_selection(Xu, yv, use, name, spans=spans, months=months, k=k, config=config,
                                            progress=part(i))
@@ -980,56 +1205,17 @@ def r2_side_text(v, floor) -> str:
     return "0.00" if s == "-0.00" else s
 
 
-def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
-    """推薦哪一組（設計 §2.6「推薦規則」K4，暫定）。候選要同時符合三條：
-    (a) 依時間的 RMSE ≤ 兩個基準中較好者的 ``config.recommend_rmse_frac``（0.9）倍，而且 time.r2_within（各塊自己比的 R²）大於
-    ``batch_skill_r2_floor``（F1）；(b) 穩定（資料驅動的組參數層級重疊度
-    ≥ ``config.recommend_overlap_min``（0.5）；固定組 5 塊至少 ``config.recommend_block_wins_min``（4）塊贏兩個基準中較好的那個）；
-    (c) 建模批數 ≥ ``config.hd_min_n_over_p``（2）× 指標數（不必降維、下鑽指得出參數；注意 (c) 不保證 leverage 檢查有效）。
-    符合的裡面取 RMSE 最小的，同分取參數少的，再依「PCA、逐步、專家、全部」（RMSE 照 12 位有效數字比）。都不符合時在符合 (c) 的組裡推薦依時間
-    成績最好的，理由照那一組沒過的條件寫（沒過 (a)：「依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「…」）好 1 成以上，還不能
-    當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用」，AF5b 修正回合 F9）；
-    「全部」只在它本身不需要降維時才推薦（就是 (c)）。沒有一組符合 (c) 時不推薦。算不出成績的組不列入。
+def _shrunk(s: dict) -> bool:
+    """F2（主代理擇定）：係數縮小挑到的是**那一組存的** grid 的最大縮小強度（不讀現在的 ``RIDGE_GRID``）；沒有 tuned 的組一律 False。"""
+    t = (s or {}).get("tuned")
+    if not t or t.get("kind") != "ridge" or not t.get("grid"):
+        return False
+    return float(t["value"]) >= max(float(v) for v in t["grid"])
 
-    Args:
-        groups: ``{"all"|"pca"|"stepwise"|"expert": 成績表 或 None}``。
-        skip: 照樣算三條、但不列入推薦的組（實作者擇定：專家組從逐步迴歸挑的指標出發時，挑的時候看過全部建模用批的化驗值，固定
-            那一組考出來的成績會偏樂觀，不能拿它和每一輪重挑的組比）。
 
-    Returns:
-        ``{"group": 推薦的組或 None, "kind": "predictive" | "fallback" | "none", "checks": {組: {"a", "b", "c"}}, "skipped": [...],
-        "reason": 白話}``。
-    """
-    checks: dict = {}
-    parts: dict = {}   # F1：(a) 的兩半（誤差、各塊自己比的 R²），理由要分得出是哪一半沒過
-    for g in GROUP_ORDER:
-        s = groups.get(g)
-        if not s or not s.get("available"):
-            continue
-        t = s["time"]
-        best = min(float(t["last_value"]["rmse"]), float(t["mean"]["rmse"]))
-        rmse_ok = float(t["model"]["rmse"]) <= float(config.recommend_rmse_frac) * best * (1 + 1e-12)
-        r2_ok = r2_passes(t.get("r2_within"), config.batch_skill_r2_floor)
-        checks[g] = {"a": bool(rmse_ok and r2_ok), "b": _stable_group(s, config), "c": not bool(s["reduce_warn"])}
-        parts[g] = (bool(rmse_ok), bool(r2_ok))
-    skipped = [g for g in GROUP_ORDER if g in set(skip) and g in checks]
-    pool = {g: c for g, c in checks.items() if g not in set(skip)}
-
-    def key(g: str) -> tuple:
-        s = groups[g]
-        return (float(f"{float(s['time']['model']['rmse']):.12g}"), int(s["n_params"]), GROUP_ORDER.index(g))
-    base = {"checks": checks, "skipped": skipped}
-    if not pool:
-        # AF5b 修正回合 F14：句尾不寫「不推薦任何一組」——畫面前面已經加了「不推薦任何一組：」
-        return {**base, "group": None, "kind": "none",
-                "reason": "每一組都算不出依時間的成績（建模用的批太少，或沒有指標）。"}
-    cands = [g for g, c in pool.items() if c["a"] and c["b"] and c["c"]]
-    if cands:
-        g = min(cands, key=key)
-        floor = float(config.batch_skill_r2_floor)
-        return {**base, "group": g, "kind": "predictive",
-                "reason": (f"依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、各塊自己比的 R² 大於 {floor:g}、前後穩定、"
-                           "建模用的批至少是指標數的 2 倍（不必降維，下鑽指得出參數）；都符合的組裡誤差最小。")}
+def _fallback(groups: dict, pool: dict, parts: dict, base: dict, config: Config, key) -> dict:
+    """沒有一組三條都符合時「照舊的結果」（``8a9b324`` 的規則，判斷與字一字不改）：在 (c) 成立的組裡推薦依時間成績最好的
+    （kind "fallback"）；沒有這種組時不推薦（kind "none"）。"""
     usable = [g for g, c in pool.items() if c["c"]]
     if not usable:
         return {**base, "group": None, "kind": "none",
@@ -1059,6 +1245,87 @@ def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
     else:
         reason = "這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；" + tail
     return {**base, "group": g, "kind": "fallback", "reason": reason}
+
+
+def recommend(groups: dict, *, config: Config = DEFAULT, skip=()) -> dict:
+    """推薦哪一組（設計 §2.6「推薦規則」K4，暫定）。候選要同時符合三條：
+    (a) 依時間的 RMSE ≤ 兩個基準中較好者的 ``config.recommend_rmse_frac``（0.9）倍，而且 time.r2_within（各塊自己比的 R²）大於
+    ``batch_skill_r2_floor``（F1）；(b) 穩定（資料驅動的組參數層級重疊度
+    ≥ ``config.recommend_overlap_min``（0.5）；固定組 5 塊至少 ``config.recommend_block_wins_min``（4）塊贏兩個基準中較好的那個）；
+    (c) 建模批數 ≥ ``config.hd_min_n_over_p``（2）× 指標數（不必降維、下鑽指得出參數；注意 (c) 不保證 leverage 檢查有效）。
+    符合的裡面取 RMSE 最小的，同分取參數少的，再依 ``GROUP_ORDER``（RMSE 照 12 位有效數字比）。都不符合時在符合 (c) 的組裡推薦依時間
+    成績最好的，理由照那一組沒過的條件寫（沒過 (a)：「依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「…」）好 1 成以上，還不能
+    當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用」，AF5b 修正回合 F9）；
+    「全部」只在它本身不需要降維時才推薦（就是 (c)）。沒有一組符合 (c) 時不推薦。算不出成績的組不列入。
+
+    F2 的三條規則（施工圖 specs/F2.md 2.2 版 §3.4 第 12 點；定稿附註第 3、4 點）：
+    - ``shrunk``：挑到最大縮小強度的係數縮小（``_shrunk``，讀那一組存的 grid）兩支都不列入推薦（主代理擇定；仍可以自己選）。
+    - (d)（使用者 2026-11-18 裁決 §12 第 1 題）：列入推薦的組裡（被 skip 的專家組、縮到最大的係數縮小不算）沒有一組三條都符合時，預設
+      用主表的成分迴歸（``"pls"``，不看候選清單的；kind "pls_default"）。它算不出成績（不在推薦的組裡、誤差不是有限值）時照舊；它依
+      時間的誤差超過照舊那一組（照舊不推薦時「全部」）的 ``config.recommend_pls_default_max_ratio`` 倍時照舊，理由前面多一句
+      ``PLS_DEFAULT_SKIP_TEXT``；照舊不推薦、又沒有算得出成績的「全部」時照舊回原結果（不 KeyError）。
+    - ``only_c``：成績、穩定都符合、只差 (c)、不是這次回傳的組（每個 return 前扣掉回傳的組再算）。
+
+    Args:
+        groups: ``GROUP_ORDER`` 裡的組 → 成績表 或 None。
+        skip: 照樣算三條、但不列入推薦的組（實作者擇定：專家組從逐步迴歸或候選清單的逐步迴歸挑的指標出發時，挑的時候看過全部建模用批的
+            化驗值，固定那一組考出來的成績會偏樂觀，不能拿它和每一輪重挑的組比）。
+
+    Returns:
+        ``{"group": 推薦的組或 None, "kind": "predictive" | "fallback" | "pls_default" | "none", "checks": {組: {"a", "b", "c"}},
+        "skipped": [...], "shrunk": [...], "only_c": [...], "reason": 白話}``。
+    """
+    checks: dict = {}
+    parts: dict = {}   # F1：(a) 的兩半（誤差、各塊自己比的 R²），理由要分得出是哪一半沒過
+    for g in GROUP_ORDER:
+        s = groups.get(g)
+        if not s or not s.get("available"):
+            continue
+        t = s["time"]
+        best = min(float(t["last_value"]["rmse"]), float(t["mean"]["rmse"]))
+        rmse_ok = float(t["model"]["rmse"]) <= float(config.recommend_rmse_frac) * best * (1 + 1e-12)
+        r2_ok = r2_passes(t.get("r2_within"), config.batch_skill_r2_floor)
+        checks[g] = {"a": bool(rmse_ok and r2_ok), "b": _stable_group(s, config), "c": not bool(s["reduce_warn"])}
+        parts[g] = (bool(rmse_ok), bool(r2_ok))
+    skipped = [g for g in GROUP_ORDER if g in set(skip) and g in checks]
+    shrunk = [g for g in GROUP_ORDER if g in checks and g not in set(skip) and _shrunk(groups[g])]
+    pool = {g: c for g, c in checks.items() if g not in set(skip) and g not in set(shrunk)}
+    if "pls" in pool and not math.isfinite(float(groups["pls"]["time"]["model"]["rmse"])):
+        del pool["pls"]   # 定稿附註第 4 點：成分迴歸的誤差不是有限值＝算不出成績，照舊的結果也不看它（不然照舊會推薦它）
+
+    def key(g: str) -> tuple:
+        s = groups[g]
+        return (float(f"{float(s['time']['model']['rmse']):.12g}"), int(s["n_params"]), GROUP_ORDER.index(g))
+
+    def done(out: dict) -> dict:   # 定稿附註第 3 點：only_c 在每個 return 前、扣掉這次回傳的組再算
+        got = out.get("group")
+        out["only_c"] = [g for g in GROUP_ORDER if g in pool and pool[g]["a"] and pool[g]["b"] and not pool[g]["c"]
+                         and g != got]
+        return out
+    base = {"checks": checks, "skipped": skipped, "shrunk": shrunk}
+    if not pool:
+        # AF5b 修正回合 F14：句尾不寫「不推薦任何一組」——畫面前面已經加了「不推薦任何一組：」
+        return done({**base, "group": None, "kind": "none",
+                     "reason": "每一組都算不出依時間的成績（建模用的批太少，或沒有指標）。"})
+    cands = [g for g, c in pool.items() if c["a"] and c["b"] and c["c"]]
+    if cands:
+        g = min(cands, key=key)
+        floor = float(config.batch_skill_r2_floor)
+        return done({**base, "group": g, "kind": "predictive",
+                     "reason": (f"依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、各塊自己比的 R² 大於 {floor:g}、前後穩定、"
+                                "建模用的批至少是指標數的 2 倍（不必降維，下鑽指得出參數）；都符合的組裡誤差最小。")})
+    old = _fallback(groups, pool, parts, base, config, key)
+    if "pls" not in pool:   # (d) 只看主表的成分迴歸；算不出成績的（含誤差不是有限值的）不在推薦的組裡
+        return done(old)
+    rp = float(groups["pls"]["time"]["model"]["rmse"])
+    ref = old["group"] or "all"
+    if ref not in checks:   # 定稿附註第 4 點：照舊不推薦、又沒有可用的「全部」時照舊
+        return done(old)
+    rr = float(groups[ref]["time"]["model"]["rmse"])
+    k = float(config.recommend_pls_default_max_ratio)
+    if not rp > k * rr:          # 沒有超過 k 倍：預設用成分迴歸
+        return done({**base, "group": "pls", "kind": "pls_default", "reason": PLS_DEFAULT_REASON})
+    return done({**old, "reason": PLS_DEFAULT_SKIP_TEXT.format(ref="這一組" if old["group"] else "「全部」", k=k) + old["reason"]})
 
 
 # ---------------------------------------------------------------- AF6：第⑧關依時間驗證（施工圖 W3b §3.2）

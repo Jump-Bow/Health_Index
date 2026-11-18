@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -42,6 +42,87 @@ ALGORITHM = "batch-avm-v2"      # P2-B1；和 recipe.MODEL_ALGORITHM 同值（T-
 SPE_ZERO_TOL = 1e-9             # 和 frontend/batch_wizard.ZERO_LIMIT_TOL 同值（T-D18 鎖）：界限 ≤ 這個值＝只剩浮點誤差
 RBC_TIE_TOL = 1e-9              # 重建貢獻前兩名的相對差 ≤ 這個值＝分不出是哪個指標；和 batch_wizard.RBC_TIE_REL 同值（T-D26 鎖）
 EIG_FLOOR = 1e-12               # T² 的變異數下限（照 MSPCModel.fit 對特徵值的 clip）
+RIDGE_CONST_STD = 1e-9  # 和 feature_select.NEAR_CONSTANT_STD 同值（T-F2-3 (h) 鎖）：建模批裡標準差小於它的指標，Ridge 的係數是 0
+
+
+def _ridge_parts(X, y) -> tuple:
+    """脊迴歸共用的前置（F2）：``X``（n×p）、``y``（n，有限）→ (mean, sd〔ddof 0〕, ok〔sd ≥ RIDGE_CONST_STD〕, y_mean, u, s, vt)；
+    只在 ``ok`` 欄上標準化（``(X[:, ok] − mean[ok]) / (sd[ok] + 1e-9)``）後做 ``np.linalg.svd(…, full_matrices=False)``。``ok`` 全假時
+    u、s、vt 是 None（每一批都猜 y_mean）。"""
+    Xa = np.asarray(X, dtype=float)
+    yv = np.asarray(y, dtype=float).ravel()
+    mean = Xa.mean(axis=0)
+    sd = Xa.std(axis=0)
+    ok = sd >= RIDGE_CONST_STD
+    y_mean = float(yv.mean())
+    if not ok.any():
+        return mean, sd, ok, y_mean, None, None, None
+    Z = (Xa[:, ok] - mean[ok]) / (sd[ok] + 1e-9)
+    u, s, vt = np.linalg.svd(Z, full_matrices=False)
+    return mean, sd, ok, y_mean, u, s, vt
+
+
+def _ridge_coef(parts: tuple, y, penalty: float) -> np.ndarray:
+    """``ok`` 欄（標準化後）的係數：vt.T @ ((s / (s² + g × n)) * (u.T @ (y − y_mean)))。"""
+    _mean, _sd, _ok, y_mean, u, s, vt = parts
+    yc = np.asarray(y, dtype=float).ravel() - y_mean
+    n = yc.size
+    return vt.T @ ((s / (s ** 2 + float(penalty) * n)) * (u.T @ yc))
+
+
+def ridge_predictions(X_train, y_train, X_new, penalties) -> np.ndarray:
+    """F2（試點回報 R-30 第 1 點；第⑦關內層挑縮小強度用）：用 (X_train, y_train) 建脊迴歸、猜 X_new；回 (len(penalties), 新批數)，第 i 列
+    ＝縮小強度 ``penalties[i]`` 時的預測。指標先用建模批的平均、標準差標準化（建模批裡幾乎不變的指標不用、係數 0），所以「縮小強度 ×
+    建模批數」就是 λ：方向的相關矩陣特徵值 e 被縮成 e／(e＋g)；**一次 SVD 算全部強度**。和 ``RidgeSensor`` 同一組式子（共用
+    ``_ridge_parts``），挑到的強度就是建出來的模型的。y_train 要全部有限（呼叫端負責）。"""
+    parts = _ridge_parts(X_train, y_train)
+    mean, sd, ok, y_mean = parts[:4]
+    Xn = np.asarray(X_new, dtype=float)
+    out = np.full((len(penalties), Xn.shape[0]), y_mean, dtype=float)
+    if parts[4] is None:
+        return out
+    Zn = (Xn[:, ok] - mean[ok]) / (sd[ok] + 1e-9)
+    for i, g in enumerate(penalties):
+        out[i] = y_mean + Zn @ _ridge_coef(parts, y_train, g)
+    return out
+
+
+@dataclass
+class RidgeSensor:
+    """F2（試點回報 R-30 第 1 點）：脊迴歸軟測量，第⑦關「係數縮小（全部一起用）」那兩組採用時建的模型。和 detectors 的軟測量
+    同介面的部分（fit、predict、x_mean_、x_std_、method）讓 fit_batch_model、score_batches、適用範圍、下鑽、殘差監控照用；可信範圍
+    照舊由 CV+ 算（本類別沒有 calibrate_cp）。不放進 detectors/（偵測器數學不改；只有品質建模流程用）。確定性：SVD，無亂數。
+
+    **類別名、模組路徑與屬性名（penalty、method、x_mean_、x_std_、y_mean_、coef_）一經存檔就不得改**：model.joblib 靠它們讀回。"""
+    penalty: float          # 縮小強度 g：λ＝g × 建模批數（指標先標準化）
+    method: str = "ridge"   # 和 PLSSoftSensor.method 同一個用法：fit_batch_model 照它記 mapping_kind
+
+    def fit(self, X, y) -> "RidgeSensor":
+        """只用化驗值有限的列（不到 2 列 → ValueError，和軟測量同一句）；x_std_＝標準差＋1e−9（和 PLSSoftSensor 同一個寫法，適用範圍
+        與下鑽讀它）；coef_（長度 p，建模批裡幾乎不變的指標是 0）＝``ridge_predictions`` 同一組式子。"""
+        Xa = np.asarray(X, dtype=float)
+        ya = np.asarray(y, dtype=float).ravel()
+        obs = np.isfinite(ya)
+        if int(obs.sum()) < 2:
+            raise ValueError("有效 (X, y) 觀測不足（< 2），無法訓練軟測量")
+        Xo, yo = Xa[obs], ya[obs]
+        parts = _ridge_parts(Xo, yo)
+        mean, sd, ok, y_mean = parts[:4]
+        self.x_mean_ = mean
+        self.x_std_ = sd + 1e-9
+        self.y_mean_ = float(y_mean)
+        coef = np.zeros(Xo.shape[1], dtype=float)
+        if parts[4] is not None:
+            coef[ok] = _ridge_coef(parts, yo, self.penalty)
+        self.coef_ = coef
+        return self
+
+    def predict(self, X) -> np.ndarray:
+        """y_mean_ ＋ ((X − x_mean_) / x_std_) @ coef_（一維）。不收 return_std：批次流程沒有地方要（Rule 2）。"""
+        if not hasattr(self, "coef_"):
+            raise RuntimeError("須先呼叫 fit()")
+        Xs = (np.asarray(X, dtype=float) - self.x_mean_) / self.x_std_
+        return np.asarray(self.y_mean_ + Xs @ self.coef_, dtype=float).ravel()
 
 
 @dataclass
@@ -60,7 +141,7 @@ class BatchAvmModel:
     columns_: tuple = ()          # fit 時的全部欄名
     kept_idx_: tuple = ()         # 保留欄 index（非有限欄剔除後）
     dropped_columns: list = field(default_factory=list)
-    mapping_kind: str = "gpr"     # 'pls' | 'gpr'
+    mapping_kind: str = "gpr"     # 'pls' | 'gpr' | 'ridge'（F2）
     reduced_: bool = False        # X* MSPC 是否啟動 PCA-score 預投影
     r_: int = 0
     degraded_: bool = False
@@ -390,7 +471,7 @@ def _plain(value):
 
 
 def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFAULT,
-                    cv_fold_mode: str = "interleaved") -> BatchAvmModel:
+                    cv_fold_mode: str = "interleaved", make: Callable[[], Any] | None = None) -> BatchAvmModel:
     """以 golden 批的 (X*, y) 建映射模型 + CV+ 可信帶 + fresh X* MSPC（全部凍結）。
 
     Args:
@@ -405,6 +486,8 @@ def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFA
             逐位元不變）或 ``"time_block"``（依時間連續塊；列須依時間排序，新流程用，設計 §2.7）。
             G2 殘差監控的歷史基準（CV+ out-of-fold 殘差，``residual.py``）也跟著這個折法。P2-B1：兩項距離檢查的留出折也照它
             （``"time_block"`` 用依時間的連續塊，其他交錯）。
+        make: F2，第⑦關採用的組指定的模型（``feature_select.model_factory`` 給的無參數工廠，點預測與 CV+ 每一折都用它）；None＝照
+            批數與指標數選 PLS 或 GPR（和原本逐位相同）。
 
     P2-B1 另寫 ``algorithm_``、``spe_*``、``t2_*``、``golden_hint_``（見 ``BatchAvmModel``）：建模批 ≥
     ``config.batch_heldout_min_golden`` 時把建模批分 min(n, ``batch_heldout_folds``) 份輪流留出，降維時在原特徵空間（SPE）與保留的
@@ -427,10 +510,10 @@ def fit_batch_model(Xstar, y, *, columns=None, cells=None, config: Config = DEFA
     pk = Xk.shape[1]
 
     # 映射（點預測）＋ CV+ 可信帶（批次尺度小 n 唯一路徑；工廠每折 fresh 實例）
-    ss = make_soft_sensor(config, n_samples=n, n_features=pk).fit(Xk, y)
-    cv = CVPlusConformal(config, fold_mode=cv_fold_mode).fit(
-        lambda: make_soft_sensor(config, n_samples=n, n_features=pk), Xk, y
-    )
+    # F2：make 給了就用採用的那一組的模型（點預測與 CV+ 每一折同一個工廠）；None＝照規模選（同一個 lambda，逐位不變）
+    factory = make if make is not None else (lambda: make_soft_sensor(config, n_samples=n, n_features=pk))
+    ss = factory().fit(Xk, y)
+    cv = CVPlusConformal(config, fold_mode=cv_fold_mode).fit(factory, Xk, y)
 
     # X* MSPC：highdim 預投影決策（比照 DQIxGate._fit_reduction；SVD 恆良定義）
     mean = Xk.mean(axis=0)

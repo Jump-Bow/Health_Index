@@ -43,6 +43,7 @@ _STAT_TEXT = '平均、標準差、最小、最大、全距、中位數、筆數
 # 用到的成分上算、批數夠時另在全部指標上算（取聯集）；v1 模型照舊算法讀、照舊算法算
 MODEL_ALGORITHM = 'batch-avm-v2'                    # P2-B1（新存的模型；和 mapping.ALGORITHM 同值）
 MODEL_ALGORITHMS = ('batch-avm-v1', 'batch-avm-v2')  # 只能往後加（W3b §4.7）：v1＝AF6 存的、P2-B1 之前的算法
+MAPPING_KINDS = ('pls', 'gpr', 'ridge')  # 配方 model.mapping_kind 認得的模型種類；只能往後加（刪了，存過的模型就讀不回來）。ridge：F2
 RECORD_KEYS = ('selection', 'gold', 'model', 'labels', 'validation')   # 存成模型時填的五段（第三類，只是紀錄）
 _KEYS = ('recipe_version', 'algorithm', 'data', 'batch_rule', 'features', 'intervals', 'routine_used', 'split') + RECORD_KEYS
 _GOLD_KEYS = ('ids', 'excluded', 'basis', 'by')
@@ -293,8 +294,8 @@ def _check_record(sections: dict, *, data: dict, features: dict, split: Any, rou
     if not _text_len(gold['basis'], 1, 10**6) or not _text_len(gold['by'], 1, 10**6):
         raise ValueError('配方的 gold 要有確認依據與確認人。')
     _exact_keys(model, _MODEL_KEYS, '配方的 model')
-    if model['mapping_kind'] not in ('pls', 'gpr') or model['cv_fold_mode'] not in ('interleaved', 'time_block'):
-        raise ValueError('配方的 model：模型種類只能是 pls 或 gpr，折法只能是 interleaved 或 time_block。')
+    if model['mapping_kind'] not in MAPPING_KINDS or model['cv_fold_mode'] not in ('interleaved', 'time_block'):
+        raise ValueError('配方的 model：模型種類只能是 pls、gpr 或 ridge，折法只能是 interleaved 或 time_block。')
     if not (model['cv_folds'] is None or _whole_at_least(model['cv_folds'], 2)):
         raise ValueError('配方的 model.cv_folds 要是 2 以上的整數，或 null（沒有可信範圍）。')
     alpha = model['alpha']

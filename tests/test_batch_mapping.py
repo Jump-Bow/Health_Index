@@ -128,3 +128,106 @@ def test_deterministic():
     r1 = score_batches(fit_batch_model(X, y), X)
     r2 = score_batches(fit_batch_model(X, y), X)
     assert r1 == r2
+
+
+# ================================================================ F2：係數縮小（Ridge）與「採用時模型種類跟著組走」（施工圖 specs/F2.md §5.1）
+# 新東西（mapping.RidgeSensor、ridge_predictions、RIDGE_CONST_STD、feature_select.model_factory、fit_batch_model(make=…)）一律在
+# 測試函式裡經模組取：未改的程式上紅在 AttributeError／TypeError（不是 import 錯誤）。
+
+
+def test_ridge_sensor_is_least_squares_with_shrinkage_and_keeps_the_soft_sensor_interface():
+    """T-F2-3 WHY（試點回報 R-30 第 1 點）：Ridge 模型會存進 model.joblib 給驗證頁與之後的即時用，算法要和第⑦關挑強度用的同一套
+    （``ridge_predictions``；不然第⑦關挑到的強度不是建出來的那個模型的）；λ 要乘建模批數（建模批多寡不改變挑到的強度的意思：整份複製
+    一次，係數不變）；幾乎不變的欄不能被除以接近 0 的標準差放大（係數 0、動了它預測不變）；適用範圍與下鑽讀 ``x_mean_``、``x_std_``，
+    要和軟測量同一個寫法；沒量到的化驗值不用。既有測試沒有覆蓋（新類別）。"""
+    from health_index.batch_avm import feature_select as fs
+    from health_index.batch_avm import mapping as mp
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(80, 6)) * np.array([1, 2, 3, 4, 5, 6]) + 10
+    y = X @ np.array([0.5, -0.2, 0.1, 0.0, 0.3, 0.05]) + rng.normal(size=80)
+    Xn = np.random.default_rng(2).normal(size=(20, 6)) * np.array([1, 2, 3, 4, 5, 6]) + 10
+    # (a) 強度幾乎是 0：就是含截距的最小平方（標準化後）
+    Z = (X - X.mean(0)) / (X.std(0) + 1e-9)
+    A = np.c_[np.ones(80), Z]
+    ols = A @ np.linalg.lstsq(A, y, rcond=None)[0]
+    assert np.abs(mp.RidgeSensor(1e-9).fit(X, y).predict(X) - ols).max() < 1e-6          # 量到 3.5e−9
+    # (b) 縮得很多：接近每一批都猜平均
+    assert mp.RidgeSensor(1e3).fit(X, y).predict(X).std() / y.std() < 0.01               # 量到 0.0009
+    # (c) λ＝強度 × 建模批數：整份複製一次，係數不變（強度 0.1；λ 不乘批數的變異差 8.7e−4）
+    c1 = mp.RidgeSensor(0.1).fit(X, y).coef_
+    c2 = mp.RidgeSensor(0.1).fit(np.r_[X, X], np.r_[y, y]).coef_
+    assert np.abs(c1 - c2).max() < 1e-9, np.abs(c1 - c2).max()                           # 量到 8.9e−16
+    # (d) 幾乎不變的欄：係數 0、動了它預測不變（不擋的變異動 1.3e6）
+    X2 = X.copy()
+    X2[:, 2] = 7.0 + 1e-12 * np.random.default_rng(5).normal(size=80)
+    m = mp.RidgeSensor(0.1).fit(X2, y)
+    assert m.coef_[2] == 0.0
+    X3 = X2.copy()
+    X3[:5, 2] = 8.0
+    assert np.abs(m.predict(X3) - m.predict(X2)).max() < 1e-9
+    # (e) 和軟測量同介面的部分
+    m = mp.RidgeSensor(0.1).fit(X, y)
+    np.testing.assert_array_equal(m.x_mean_, X.mean(0))
+    np.testing.assert_array_equal(m.x_std_, X.std(0) + 1e-9)
+    assert m.method == 'ridge' and m.penalty == 0.1
+    # (f) 沒量到的化驗值不用；有限的不到 2 筆時白話 ValueError
+    yh = y.copy()
+    yh[[3, 7]] = np.nan
+    keep = np.setdiff1d(np.arange(80), [3, 7])
+    with_nan = mp.RidgeSensor(0.1).fit(X, yh).predict(Xn)
+    assert np.abs(with_nan - mp.RidgeSensor(0.1).fit(X[keep], y[keep]).predict(Xn)).max() < 1e-12
+    with pytest.raises(ValueError):
+        mp.RidgeSensor(0.1).fit(X[:3], np.array([1.0, np.nan, np.nan]))
+    # (g) 第⑦關挑強度用的 ridge_predictions 和建出來的模型同一套式子
+    for g in (0.001, 0.1, 10.0):
+        a = mp.ridge_predictions(X, y, Xn, [g])[0]
+        b = mp.RidgeSensor(g).fit(X, y).predict(Xn)
+        assert np.abs(a - b).max() < 1e-9, g                                             # 量到 ≤ 1.8e−15
+    # (h) 「幾乎不變」的門檻和前處理同一個
+    assert mp.RIDGE_CONST_STD == fs.NEAR_CONSTANT_STD
+
+
+def test_fit_batch_model_builds_the_model_it_is_given_and_keeps_the_size_rule_otherwise():
+    """T-F2-4 WHY（試點回報 R-30 第 1 點：「採用時模型種類跟著組走」）：建出來的點預測與可信範圍（CV+ 每一折）都要是採用的那一種，
+    下游（適用範圍、下鑽、殘差監控、存檔）照樣能用；不給時一點都不能變（照建模用的批數與指標數選 PLS 或 GPR）。只看點預測的測試，在
+    可信範圍仍用大小規則的模型時也會綠。既有測試沒有覆蓋（新參數）。"""
+    import io
+
+    import joblib
+
+    from health_index.batch_avm import feature_select as fs
+    from health_index.batch_avm import mapping as mp
+    from health_index.batch_avm.attribution import y_event_attribution
+    from health_index.batch_avm.residual import fit_residual_monitor
+    from health_index.detectors.soft_sensor import PLSSoftSensor
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(60, 8)) * np.arange(1, 9) + 5
+    y = X[:, 0] * 0.8 - 0.3 * X[:, 3] + rng.normal(scale=0.5, size=60)
+    cols = [f'P{j:02d}__mean' for j in range(8)]                                         # 照大小規則會是 GPR
+    # (a) 成分迴歸：點預測與 CV+ 每一折都是 2 個成分的 PLS；適用範圍在成分上看（秩 8＝指標數、3 × 9 ÷ 60 ≤ 1）
+    mpls = fit_batch_model(X, y, columns=cols, cv_fold_mode='time_block', make=fs.model_factory({'kind': 'pls', 'value': 2}))
+    assert mpls.mapping_kind == 'pls' and mpls.ss_.n_components_ == 2
+    assert mpls.cv_.models_ and all(isinstance(e, PLSSoftSensor) and e.n_components_ == 2 for e in mpls.cv_.models_)
+    assert mpls.ad_.space_ == 'both'
+    # (b) 係數縮小：點預測與 CV+ 每一折都是 RidgeSensor；下游照用
+    mr = fit_batch_model(X, y, columns=cols, cv_fold_mode='time_block', make=fs.model_factory({'kind': 'ridge', 'value': 0.1}))
+    assert mr.mapping_kind == 'ridge' and isinstance(mr.ss_, mp.RidgeSensor)
+    assert mr.cv_.models_ and all(isinstance(e, mp.RidgeSensor) for e in mr.cv_.models_)
+    assert mr.ad_.space_ == 'features'
+    sr = score_batches(mr, X)
+    assert all(np.isfinite(b['yhat']) and b['band_lo'] is not None for b in sr['batches'])
+    assert np.isfinite(y_event_attribution(mr, X[0])['delta_yhat'])
+    fit_residual_monitor(mr, X, y)
+    # (c) 存讀一次（model.joblib 靠類別名與模組路徑讀回），預測逐位相同
+    for m in (mpls, mr):
+        buf = io.BytesIO()
+        joblib.dump(m, buf)
+        buf.seek(0)
+        back = joblib.load(buf)
+        assert [b['yhat'] for b in score_batches(back, X)['batches']] == [b['yhat'] for b in score_batches(m, X)['batches']]
+    # (d) 不給 make：照大小規則（6～8 個指標 → GPR），和給 make=None 逐位相同
+    m0 = fit_batch_model(X, y, columns=cols, cv_fold_mode='time_block')
+    m1 = fit_batch_model(X, y, columns=cols, cv_fold_mode='time_block', make=None)
+    assert m0.mapping_kind == 'gpr' and m1.mapping_kind == 'gpr'
+    b0, b1 = score_batches(m0, X)['batches'], score_batches(m1, X)['batches']
+    assert [(b['yhat'], b['band_lo'], b['band_hi']) for b in b0] == [(b['yhat'], b['band_lo'], b['band_hi']) for b in b1]

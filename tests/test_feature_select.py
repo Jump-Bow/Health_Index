@@ -7,6 +7,9 @@ marquee WHY：「模型有沒有預測力」是拿模型和兩個最簡單的猜
 （AF5a 的關係表、依時間 5 塊評分等加在同一個檔的後半，見「AF5a」那一段的說明。）
 """
 
+import collections
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -15,6 +18,7 @@ from scipy.stats import spearmanr
 import lab_fixtures as fx
 from health_index.batch_avm import feature_select as fs
 from health_index.batch_avm.feature_select import baselines
+from health_index.config import DEFAULT
 
 
 def test_last_value_is_previous_batch_across_split_and_mean_uses_only_given_batches():
@@ -896,19 +900,27 @@ def test_on_predictable_data_stepwise_and_the_recommendation_find_the_real_param
     """WHY（設計 §2.6、§4.2「挑特徵：找得到真的參數」）：「可預測」多種子：逐步迴歸與推薦組至少含 3 個真參數中的 2 個；推薦組不是
     「全部」（審查 A N14）；推薦組依時間的成績贏過兩個基準 10% 以上。只測「排序有輸出」的測試，在永遠挑錯參數時也會綠（比照
     batch_avm_design.md:65 的 precision@1 教訓）。資料驅動的組：前後半各挑一次的參數重疊 ≥ 0.5、真參數 5 輪都被挑中。背景計算要
-    回報進度（設計 §2.6「成本」）。既有測試沒有覆蓋（新功能）。"""
+    回報進度（設計 §2.6「成本」）。既有測試沒有覆蓋（新功能）。
+    期望值改變（F2，施工圖 specs/F2.md §6 第 3 條；試點回報 R-30 第 1 點）：第⑦關多兩組——成分迴歸、係數縮小，都用「全部」那一組的
+    指標、是固定組（穩定度看 5 塊贏幾塊）。用全部指標的三組（全部、成分迴歸、係數縮小）被推薦時，「推薦組至少含 2 個真參數」一定
+    成立、等於沒檢查；這份資料上應該是會挑參數的組贏（修訂者試算 s4：逐步迴歸 RMSE 0.721／0.744／0.786，成分迴歸 0.745／0.768／0.815、
+    係數縮小 0.745／0.767／0.811）。"""
     true = {'P00__mean', 'P01__mean', 'P02__mean'}
     for seed in range(3):
         X, y, _seg = fx.predictable_batches(seed)
         cols = [f'P{j:02d}__mean' for j in range(X.shape[1])]
         seen: list = []
         groups = fs.score_groups(X, y, cols, months=[f'm{i // 30}' for i in range(len(y))], progress=seen.append)
+        assert set(groups) == {'all', 'pca', 'stepwise', 'pls', 'ridge'}, (seed, set(groups))
+        for g in ('pls', 'ridge'):  # F2：兩組都用「全部」的指標、模型種類是自己、固定組
+            assert groups[g]['features'] == groups['all']['features'] and groups[g]['model_kind'] == g, (seed, g)
+            assert groups[g]['stability']['kind'] == 'fixed', (seed, g)
         assert seen == sorted(seen) and seen[-1] == pytest.approx(1.0), seed
         step = groups['stepwise']
         assert len(true & set(step['features'])) >= 2, (seed, step['features'])
         assert step['stability']['overlap'] >= 0.5 and all(step['stability']['counts'][c[:3]] == 5 for c in true), seed
         rec = fs.recommend(groups)
-        assert rec['kind'] == 'predictive' and rec['group'] not in (None, 'all'), (seed, rec)
+        assert rec['kind'] == 'predictive' and rec['group'] not in (None, 'all', 'pls', 'ridge'), (seed, rec)
         best = groups[rec['group']]
         assert len(true & set(best['features'])) >= 2, (seed, rec['group'], best['features'])
         t = best['time']
@@ -919,7 +931,12 @@ def test_on_line_like_data_nothing_predicts_and_the_recommendation_keeps_drill_d
     """WHY（設計 §2.6「都預測不了時」、§4.2 同名列，K4）：化驗值和參數都跟著操作點換段、彼此無關時（「像這條線」），沒有一組依時間
     的成績贏得了兩個基準 10%；這時推薦的組要符合「建模批數 ≥ 2 × 指標數」（不必降維，製程指標偏移檢查與下鑽才指得出參數），理由寫
     「為了讓製程指標偏移檢查和下鑽能用」。推薦「全部」會讓下鑽指不出參數（K4）：指標多到要降維時（200 個指標、300 批）「全部」
-    不能被推薦。既有測試沒有覆蓋（新功能）。"""
+    不能被推薦。既有測試沒有覆蓋（新功能）。
+    期望值改變（F2，使用者 2026-11-18 裁決施工圖 specs/F2.md §12 第 1 題 (d)；§6 第 7 條）：都預測不了時預設改用成分迴歸，不再是 (c)
+    成立的組裡成績最好的；『讓下鑽能用』只在成分迴歸不能用時成立。修訂者 s21 在這三個種子上用原型算過：都是成分迴歸（照舊那一組的
+    1.01、1.00、1.06 倍，沒被擋）；拿掉成分迴歸時照舊推薦逐步迴歸、係數縮小、逐步迴歸，都不必降維。原本的斷言改對「拿掉成分迴歸」
+    的推薦（(d) 的退路：成分迴歸不能用時，照舊的規則照樣讓下鑽能用）。(d) 的預設要降維、下鑽指不出參數（200 個指標時），是使用者
+    2026-11-18 接受的代價。"""
     months = [f'm{i // 30}' for i in range(300)]
     for seed, p in ((0, 60), (1, 60), (2, 200)):
         X, y, _seg = fx.line_like_batches(seed, p=p)
@@ -930,11 +947,350 @@ def test_on_line_like_data_nothing_predicts_and_the_recommendation_keeps_drill_d
                 t = s['time']
                 assert t['model']['rmse'] > 0.9 * min(t['last_value']['rmse'], t['mean']['rmse']), (seed, g)
         rec = fs.recommend(groups)
-        best = groups[rec['group']]
-        assert rec['kind'] == 'fallback' and best['n_batches'] >= 2 * best['n_features'], (seed, rec)
-        assert '為了讓製程指標偏移檢查和下鑽能用' in rec['reason']
+        assert rec['group'] == 'pls' and rec['kind'] == 'pls_default' and rec['reason'] == fs.PLS_DEFAULT_REASON, (seed, rec)
+        assert groups['pls']['reduce_warn'] is (p == 200), (seed, p)
+        old = fs.recommend({g: s for g, s in groups.items() if g != 'pls'})
+        best = groups[old['group']]
+        assert old['kind'] == 'fallback' and best['n_batches'] >= 2 * best['n_features'], (seed, old)
+        assert '為了讓製程指標偏移檢查和下鑽能用' in old['reason']
         if p == 200:
-            assert groups['all']['reduce_warn'] is True and rec['group'] != 'all'
+            assert groups['all']['reduce_warn'] is True and old['group'] != 'all'
+
+
+# ================================================================ F2：第⑦關加成分迴歸、係數縮小（施工圖 specs/F2.md 2.2 版 §5.1）
+# 新東西（score_groups 的 'pls'／'ridge'、tune_model、score_tuned、model_factory、RIDGE_GRID、PLS_DEFAULT_REASON…）一律在測試函式裡
+# 經模組取：未改的程式上各條紅在 KeyError／AttributeError（不是 import 錯誤）。
+
+
+def test_pls_group_beats_pca_when_quality_follows_a_few_points_outside_the_main_groups():
+    """T-F2-1 WHY（試點回報 R-30 驗收「y 與少數低變異點位線性相關的合成資料上，PLS 組的成績優於 PCA 組」）：PCA 代表參數不看化驗值，
+    只挑主要相關群的代表；化驗值的訊號在不屬於主要相關群的點位（標準化後變化小的方向）時它挑不到，成分迴歸（PLS）看化驗值、用全部
+    指標，才猜得到（報告 R-30「和品質有關的訊號常常藏在變化小的方向」）。**這條只證明「比 PCA 代表參數好」**：同一份資料上「全部」
+    （39 個指標 > 30，本來就是 PLS 5 個成分）與逐步迴歸也一樣準（施工圖 §2.6 s1：成分迴歸／全部 1.00～1.11、成分迴歸／逐步 0.96～1.11），
+    不證明比現有每一組都好。成分迴歸組退化成和 PCA 一樣（例如只用 PCA 挑的指標）、或第⑦關根本沒有這一組時，這條會紅。既有測試沒有
+    覆蓋（新組）。"""
+    for seed in range(3):
+        X, y = fx.low_variance_signal_batches(seed)
+        cols = [f'P{j:02d}__mean' for j in range(X.shape[1])]
+        groups = fs.score_groups(X, y, cols, months=[f'm{i // 30}' for i in range(len(y))])
+        pca, pls = groups['pca'], groups['pls']
+        assert set(pca['features']) & set(cols[-3:]) == set(), (seed, pca['features'])      # 前提：PCA 挑不到那 3 個點位
+        assert pls['model_kind'] == 'pls' and pls['features'] == groups['all']['features'], seed
+        assert 1 <= pls['tuned']['value'] <= DEFAULT.select_pls_max, (seed, pls['tuned'])
+        assert pls['time']['model']['rmse'] <= 0.6 * pca['time']['model']['rmse'], seed      # 種子 0～2 量到最大 0.378
+        assert pls['time']['r2_within'] > 0.6, (seed, pls['time']['r2_within'])              # 最小 0.836
+        assert pca['time']['model']['r2'] < 0.1, (seed, pca['time']['model']['r2'])         # 最大 −0.022
+
+
+def _two_dir(seed, n=120):            # 要 2 個以上方向才猜得準：兩群各 5 個相關約 0.99 的指標；化驗值＝第一群的共同變化＋第一群兩個指標的差
+    rng = np.random.default_rng(seed)
+    F = rng.normal(size=(n, 2))
+    E = rng.normal(size=(n, 10))
+    X = np.repeat(F, 5, axis=1) + 0.1 * E
+    y = F[:, 0] + (E[:, 0] - E[:, 1]) / np.sqrt(2) + 0.3 * rng.normal(size=n)
+    return X, y
+
+
+def _flat_data(seed, n_vary, n_flat, n=60):   # n_vary 個一直會變的指標＋n_flat 個只在最後一塊（依時間 5 塊）會變的指標
+    rng = np.random.default_rng(seed)
+    V = rng.normal(size=(n, n_vary))
+    last = np.array_split(np.arange(n), 5)[4]
+    C = np.zeros((n, n_flat))
+    C[last] = rng.normal(size=(len(last), n_flat)) * np.arange(1, n_flat + 1)
+    y = (V[:, 0] if n_vary else C[:, 0]) + 0.5 * rng.normal(size=n)
+    return np.hstack([V, C]), y
+
+
+def test_tuning_picks_by_time_blocks_only_from_the_batches_it_is_given(monkeypatch):
+    """T-F2-2 WHY（試點回報 R-30 第 1 點：「成分數用**依時間的**交叉驗證選」）：挑的時候只能看那一輪建模用的批（考題那一塊、驗證批都
+    不能看）、裡面也要依時間分塊（畫面寫「依時間 5 塊…挑」），而且真的照誤差挑——永遠挑最簡單或最複雜的，都會讓成績看起來和挑法
+    無關；只看 (a)(b) 抓不到「內層改成交錯切」（施工圖 §2.6 s2），所以 (i) 直接攔內層每一次建模收到哪些批。指標少、某一段幾乎不變時，
+    只能讓那一組寫原因，不能讓整個第⑦關算不出來（1.0 版會，審查 A 必修 1、B 必修 3）；某一塊指標全都不變時那一塊是「猜建模批的
+    平均」算出來的（不是靠保險接住，(h2) 的 cv_rmse[0]）。上限設定要真的接上（(j)）。既有測試沒有覆蓋（新函式）。"""
+    from health_index.batch_avm import mapping as mp
+    # (a) 要 2 個以上方向才猜得準：挑到的成分數至少 2（量到 7、10、6）
+    for seed in range(3):
+        X, y = _two_dir(seed)
+        assert fs.tune_model('pls', X, y)['value'] >= 2, seed
+    # (b) 純雜訊：成分最少、係數縮得多；可預測：係數縮得少
+    for s in range(5):
+        Xn = np.random.default_rng(s).normal(size=(120, 20))
+        yn = np.random.default_rng(100 + s).normal(size=120)
+        assert fs.tune_model('pls', Xn, yn)['value'] <= 2, s                       # 量到都是 1
+        assert fs.tune_model('ridge', Xn, yn)['value'] >= 1.0, s                   # 量到 3.16、1000、1000、3.16、1000
+    for s in range(3):
+        Xp, yp = fx.predictable_batches(s)[:2]
+        assert fs.tune_model('ridge', Xp, yp)['value'] <= 0.1, s                   # 量到 0.01、0.0316、0.0316
+    # (c) 巢狀、只看給的批：外層每一輪的 _Tuned 只拿到那一輪建模用的批；最後才用全部建模用的批挑一次
+    rng = np.random.default_rng(0)
+    X = np.c_[np.arange(60.0), rng.normal(size=(60, 4))]
+    y = rng.normal(size=60)
+    cols = [f'P{j}__mean' for j in range(5)]
+    got: list = []
+    real_tune = fs.tune_model
+
+    def spy(kind, Xs, ys, **kw):
+        got.append([int(v) for v in np.asarray(Xs)[:, 0]])
+        return real_tune(kind, Xs, ys, **kw)
+    monkeypatch.setattr(fs, 'tune_model', spy)
+    out = fs.score_tuned(X, y, cols, 'ridge')
+    monkeypatch.setattr(fs, 'tune_model', real_tune)
+    blocks = np.array_split(np.arange(60), 5)
+    want = ([[i for i in range(60) if i not in set(blocks[f].tolist())] for f in range(5)]
+            + [[i for i in range(60) if i % 5 != f] for f in range(5)] + [list(range(60))])
+    assert got == want, [len(g) for g in got]
+    assert out['tuned']['n'] == 60 and out['model_kind'] == 'ridge' and out['method'] == 'ridge'
+    # (c2) 外層和考題共用製程列的批也不拿（和「全部」拿掉同樣的批）：不然這兩組的成績比「全部」樂觀，比法不公正（既有斷言沒有覆蓋（F2
+    #      驗證者 1 的變異 X28 存活）：每批的製程列範圍沒傳進這兩組時照樣綠）
+    gs = fs.score_groups(X, y, cols, spans=[(i * 10, i * 10 + 12) for i in range(60)])
+    assert gs['pls']['time']['purged'] == gs['ridge']['time']['purged'] == gs['all']['time']['purged'] > 0, {
+        k: gs[k]['time']['purged'] for k in ('all', 'pls', 'ridge')}
+    # (d) 化驗值全部一樣：誤差全是 0，平手取最簡單的
+    Xc = np.random.default_rng(0).normal(size=(60, 5))
+    flat = np.full(60, 3.0)
+    tr, tp = fs.tune_model('ridge', Xc, flat), fs.tune_model('pls', Xc, flat)
+    assert tr['value'] == max(fs.RIDGE_GRID) and tp['value'] == 1, (tr, tp)
+    assert all(v == 0.0 for v in tr['cv_rmse']) and all(v == 0.0 for v in tp['cv_rmse']), (tr, tp)
+    # (e) 8 批：不比，用最簡單的值
+    tp8, tr8 = fs.tune_model('pls', Xc[:8], Xc[:8, 0]), fs.tune_model('ridge', Xc[:8], Xc[:8, 0])
+    assert tp8['value'] == 1 and tp8['grid'] == [1] and tp8['cv_rmse'] is None, tp8
+    assert tr8['value'] == max(fs.RIDGE_GRID) and tr8['grid'] == [max(fs.RIDGE_GRID)] and tr8['cv_rmse'] is None, tr8
+    # (f) 輸入不合：白話 ValueError
+    bad_x = Xc.copy()
+    bad_x[3, 2] = np.nan
+    for args in (('svm', Xc, flat), ('pls', bad_x, flat), ('ridge', Xc, flat[:-1])):
+        with pytest.raises(ValueError):
+            fs.tune_model(*args)
+    # (g) 第⑦關評分與建模共用 model_factory：挑到的值就是建的模型
+    Xg = np.random.default_rng(3).normal(size=(40, 6))
+    yg = Xg[:, 0] + 0.1 * np.random.default_rng(4).normal(size=40)
+    assert fs.model_factory({'kind': 'pls', 'value': 3})().fit(Xg, yg).n_components_ == 3
+    rs = fs.model_factory({'kind': 'ridge', 'value': 0.5})()
+    assert isinstance(rs, mp.RidgeSensor) and rs.penalty == 0.5
+    for spec in ([{'kind': 'pls', 'value': v} for v in (0, -1, True, '3')]
+                 + [{'kind': 'ridge', 'value': v} for v in (float('nan'), float('inf'), 0.0, True)]
+                 + [{'kind': 'svm', 'value': 1}]):
+        with pytest.raises(ValueError):
+            fs.model_factory(spec)
+    # (h1) 某一塊以外指標全都不變（1 個一直會變＋2 個只在最後一塊會變）：五組都在、兩組都算得出；成分數上限是「會變的指標數」
+    for s in range(3):
+        Xf, yf = _flat_data(s, 1, 2)
+        g = fs.score_groups(Xf, yf, [f'c{j}__mean' for j in range(3)])
+        assert set(g) == {'all', 'pca', 'stepwise', 'pls', 'ridge'}, s
+        assert g['pls']['available'] and g['ridge']['available'], (s, g['pls'].get('reason'), g['ridge'].get('reason'))
+        assert g['pls']['tuned']['r_min'] == 1 and g['pls']['tuned']['grid'] == [1], (s, g['pls']['tuned'])
+        for k in ('pls', 'ridge'):
+            t = g[k]['time']
+            assert np.isfinite(t['model']['rmse']) and t['model']['rmse'] <= 2 * t['mean']['rmse'], (s, k)
+    # (h2) 指標只在最後一塊會變：成分迴歸那一組寫原因、不能採用；其他組照算、不丟例外
+    for s in range(3):
+        Xf, yf = _flat_data(s, 0, 2)
+        g = fs.score_groups(Xf, yf, [f'c{j}__mean' for j in range(2)])
+        assert g['pls']['available'] is False and g['pls']['reason'] == fs.TUNED_FLAT_TEXT and 'error' not in g['pls'], s
+        # 指標全都不變的那一塊是「猜建模批的平均」算出來的，不是靠保險接住（2.1 版，兩位審查第 2 輪必修，抓 M-F2-40）
+        assert g['pls']['tuned']['cv_rmse'][0] is not None, (s, g['pls']['tuned'])
+        assert g['ridge']['available'] and g['all']['available'], s
+    # (h3) 保險：某個候選在某一塊算不出來時當成誤差無限大（記 None），不拖垮整個挑值
+    real_fit = fs.PLSSoftSensor.fit
+
+    def fail_two(self, Xs, ys):
+        if self.config.pls_components >= 2:
+            raise ValueError('測試')
+        return real_fit(self, Xs, ys)
+    monkeypatch.setattr(fs.PLSSoftSensor, 'fit', fail_two)
+    t = fs.tune_model('pls', *_two_dir(0))
+    monkeypatch.setattr(fs.PLSSoftSensor, 'fit', real_fit)
+    assert t['value'] == 1 and t['cv_rmse'][0] is not None and all(v is None for v in t['cv_rmse'][1:]), t
+    # (i) 內層依時間 5 塊（審查 A 必修 2）：考題是 np.array_split 的第 f 塊、建模是其餘
+    seen: list = []
+    real_ridge = fs.ridge_predictions
+
+    def spy_ridge(Xt, yt, Xn, pens):
+        seen.append((tuple(int(v) for v in np.asarray(Xt)[:, 0]), tuple(int(v) for v in np.asarray(Xn)[:, 0])))
+        return real_ridge(Xt, yt, Xn, pens)
+    monkeypatch.setattr(fs, 'ridge_predictions', spy_ridge)
+    fs.tune_model('ridge', X, y)
+    monkeypatch.setattr(fs, 'ridge_predictions', real_ridge)
+    rest = [tuple(i for i in range(60) if i not in set(blocks[f].tolist())) for f in range(5)]
+    assert seen == [(rest[f], tuple(blocks[f].tolist())) for f in range(5)], [(len(a), len(b)) for a, b in seen]
+    fits: list = []
+
+    def spy_fit(self, Xs, ys):
+        fits.append(tuple(int(v) for v in np.asarray(Xs)[:, 0]))
+        return real_fit(self, Xs, ys)
+    monkeypatch.setattr(fs.PLSSoftSensor, 'fit', spy_fit)
+    t = fs.tune_model('pls', X, y)
+    monkeypatch.setattr(fs.PLSSoftSensor, 'fit', real_fit)
+    k = len(t['grid'])
+    assert k >= 2 and len(fits) == 5 * k, (k, len(fits))                            # 量到 grid＝[1..5]、25 次
+    assert collections.Counter(fits) == collections.Counter({r: k for r in rest}), t['grid']
+    # (j) 上限設定的接線（審查 A 建議修 9）：同一份資料不設上限時 7、10、6
+    for seed in range(3):
+        tj = fs.tune_model('pls', *_two_dir(seed), config=dataclasses.replace(DEFAULT, select_pls_max=2))
+        assert tj['value'] <= 2 and tj['grid'] == [1, 2], (seed, tj)
+    # (k) 每個候選的誤差＝五塊考題批合起來算一個 RMSE（不是各塊 RMSE 的平均）；某一塊的建模批指標全都不變時，那一塊猜的是那一塊建模批
+    #     的平均（不是給的全部批的平均——那樣看到了考題）。照同一個切法另算一次對照（既有斷言沒有覆蓋（F2 驗證者 1 的變異 X1、X43 存活））
+    Xk, yk = _two_dir(0, n=60)
+    tk = fs.tune_model('ridge', Xk, yk)
+    pk = np.empty((len(tk['grid']), 60))
+    for b in blocks:
+        a = np.setdiff1d(np.arange(60), b)
+        pk[:, b] = fs.ridge_predictions(Xk[a], yk[a], Xk[b], tk['grid'])
+    assert tk['cv_rmse'] == pytest.approx([float(np.sqrt(np.mean((yk - row) ** 2))) for row in pk], rel=1e-9), tk
+    Xf, yf = _flat_data(0, 0, 2)                                                    # 最後一塊以外指標全都不變（(h2) 那一份）
+    tf = fs.tune_model('pls', Xf, yf)
+    pf = np.empty(60)
+    for b in blocks[:4]:
+        a = np.setdiff1d(np.arange(60), b)
+        pf[b] = np.asarray(fs.PLSSoftSensor(dataclasses.replace(DEFAULT, pls_components=1)).fit(Xf[a], yf[a]).predict(Xf[b]),
+                           dtype=float).ravel()
+    pf[blocks[4]] = yf[:blocks[4][0]].mean()                                         # 拿掉最後一塊後指標全都不變：猜建模批的平均
+    assert tf['grid'] == [1] and tf['cv_rmse'] == pytest.approx([float(np.sqrt(np.mean((yf - pf) ** 2)))], rel=1e-9), tf
+
+
+def _tuned(g, kind, value):
+    grid = sorted(fs.RIDGE_GRID, reverse=True) if kind == 'ridge' else [1, 2, 3]
+    return {**g, 'tuned': {'kind': kind, 'value': value, 'grid': grid, 'cv_rmse': [1.0] * len(grid)}}
+
+
+def test_recommendation_skips_fully_shrunk_ridge_and_defaults_to_pls_only_when_nothing_passes_all_three():
+    """T-F2-10 WHY：主代理擇定「挑到最大縮小強度的係數縮小不當推薦的預設」：沒有訊號時它常縮到最大、誤差又常是最小的（施工圖 §2.6 s5：
+    1.0 版 20 次裡 2～9 次被推薦），會讓人以為推薦的組有用，所以兩支（有預測力、都不符合時）都不列。使用者 2026-11-18 裁決 §12 第 1 題
+    選 (d)：列入推薦的組裡沒有一組三條都符合時，預設用主表的成分迴歸——模擬資料上這樣建的模型到第⑧關比照舊規則常有預測力（§12 第 1
+    題的表，s20）；有一組三條都符合時照舊（第 (c) 條不放寬）；被 skip 的專家組成績偏樂觀，不能拿它擋 (d)；候選清單的成分迴歸不當預設、
+    成分迴歸算不出成績時照舊、誤差超過照舊那一組 10 倍時照舊（§11 第 12 件）；(d) 的預設不列進「只差第 (c) 條」那一句（不然畫面自相
+    矛盾）。既有的四種理由原文一字不改。既有測試沒有覆蓋（新規則）。"""
+    top = max(fs.RIDGE_GRID)
+    # (a) 縮到最大不列入推薦，兩支都是（這四個例子沒有成分迴歸，(d) 不生效）
+    base = {'all': _group(1.1, wins=0), 'pca': _group(1.2, overlap=0.2)}
+    r1 = fs.recommend({**base, 'ridge': _tuned(_group(1.0, wins=0), 'ridge', top)})
+    assert r1['kind'] == 'fallback' and r1['group'] == 'all' and r1['shrunk'] == ['ridge'] and 'ridge' in r1['checks'], r1
+    r2 = fs.recommend({**base, 'ridge': _tuned(_group(0.5, wins=5), 'ridge', top)})       # 三條都過也一樣
+    assert r2['group'] == 'all' and r2['kind'] == 'fallback' and r2['shrunk'] == ['ridge'], r2
+    # 「只差第 (c) 條」那一句只寫列入推薦的組（施工圖 §3.5 第 3 點：沒被 skip 或 shrunk；既有斷言沒有覆蓋（F2 驗證者 1 的變異 X6 存活））：
+    # 被 skip 的專家組成績偏樂觀、縮到最大的係數縮小幾乎是每一批猜平均，寫它們「成績與穩定都符合」會讓人去選它們
+    r2c = fs.recommend({**base, 'ridge': _tuned(_group(0.5, wins=5, reduce=True), 'ridge', top),
+                        'expert': _group(0.5, wins=5, reduce=True)}, skip=('expert',))
+    assert r2c['only_c'] == [] and r2c['shrunk'] == ['ridge'] and r2c['skipped'] == ['expert'], r2c
+    second = sorted(fs.RIDGE_GRID)[-2]
+    r3 = fs.recommend({**base, 'ridge': _tuned(_group(1.0, wins=0), 'ridge', second)})    # 第二大：不算縮到最大
+    assert r3['shrunk'] == [] and r3['group'] == 'ridge', r3
+    own = _tuned(_group(1.0, wins=0), 'ridge', 10.0)
+    own['tuned']['grid'] = [10.0, 1.0]                                                  # 讀存的 grid，不讀現在的 RIDGE_GRID
+    assert fs.recommend({**base, 'ridge': own})['shrunk'] == ['ridge']
+    # (b) 選 (d)
+    pca = _group(1.2, overlap=0.2)
+    pls = _tuned(_group(0.5, wins=5, reduce=True), 'pls', 3)
+    d1 = fs.recommend({'pca': pca, 'pls': pls})                                         # D1：成分迴歸只差 (c)
+    assert d1['group'] == 'pls' and d1['kind'] == 'pls_default' and d1['reason'] == fs.PLS_DEFAULT_REASON, d1
+    assert d1['checks']['pls'] == {'a': True, 'b': True, 'c': False} and d1['only_c'] == [], d1   # 抓 M-F2-48
+    d2 = fs.recommend({'pca': pca, 'pls': _tuned(_group(1.0, wins=5, reduce=True), 'pls', 3)})   # D2：(a) 也不過
+    assert d2['group'] == 'pls' and d2['kind'] == 'pls_default' and d2['checks']['pls']['a'] is False, d2
+    d3 = fs.recommend({'pca': pca, 'all': _group(0.5, wins=5, reduce=True)})            # D3：沒有成分迴歸（照舊）
+    old_pca = '依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「前一批化驗值」）'
+    assert d3['group'] == 'pca' and d3['kind'] == 'fallback' and d3['only_c'] == ['all'], d3
+    assert d3['reason'].startswith(old_pca), d3['reason']
+    d4 = fs.recommend({'cand_ridge': _tuned(_group(0.801, wins=5), 'ridge', 0.1),       # D4：有一組三條都符合（抓 M-F2-63）
+                       'ridge': _tuned(_group(0.800, wins=5, reduce=True), 'ridge', 0.1),
+                       'pls': _tuned(_group(0.79, wins=5, reduce=True), 'pls', 3)})
+    assert d4['group'] == 'cand_ridge' and d4['kind'] == 'predictive' and d4['only_c'] == ['pls', 'ridge'], d4
+    assert '建模用的批至少是指標數的 2 倍' in d4['reason'], d4['reason']
+    g5 = {'pca': pca, 'pls': pls, 'expert': _group(0.6, wins=5)}                         # D5：被 skip 的專家組不算（抓 M-F2-68）
+    d5 = fs.recommend(g5, skip=('expert',))
+    assert d5['group'] == 'pls' and d5['kind'] == 'pls_default' and d5['skipped'] == ['expert'], d5
+    assert d5['checks']['expert'] == {'a': True, 'b': True, 'c': True} and '列入推薦的組裡沒有一組三條都符合' in d5['reason']
+    d5b = fs.recommend(g5)
+    assert d5b['group'] == 'expert' and d5b['kind'] == 'predictive', d5b
+    for bad in ({**pls, 'available': False, 'reason': fs.TUNED_FLAT_TEXT},             # D6：成分迴歸算不出成績時照舊（抓 M-F2-65）
+                {**pls, 'available': False, 'reason': fs._few_text(8, 5)},
+                {**pls, 'available': False, 'reason': fs.TUNED_FAILED_TEXT, 'error': 'ValueError: 測試'}, None):
+        d6 = fs.recommend({'pca': pca, 'pls': bad})
+        assert d6['group'] == 'pca' and d6['kind'] == 'fallback' and 'pls' not in d6['checks'], d6
+        assert '成分迴歸' not in d6['reason'], d6['reason']
+    d7 = fs.recommend({'pca': pca, 'cand_pls': pls})                                    # D7：只看主表的成分迴歸（抓 M-F2-64）
+    assert d7['group'] == 'pca' and d7['kind'] == 'fallback' and d7['only_c'] == ['cand_pls'], d7
+    d7b = fs.recommend({'pca': pca, 'pls': _tuned(_group(0.95, wins=0, reduce=True), 'pls', 3), 'cand_pls': pls})
+    assert d7b['group'] == 'pls' and d7b['kind'] == 'pls_default' and d7b['only_c'] == ['cand_pls'], d7b
+    big = _tuned(_group(12.5, wins=0, reduce=True), 'pls', 3)                           # D8：超過照舊那一組 10 倍（12.5 > 12）
+    d8 = fs.recommend({'pca': pca, 'pls': big})
+    assert d8['group'] == 'pca' and d8['kind'] == 'fallback', d8                        # 抓 M-F2-66
+    assert d8['reason'] == fs.PLS_DEFAULT_SKIP_TEXT.format(ref='這一組', k=10.0) + fs.recommend({'pca': pca})['reason']
+    assert d8['reason'] == fs.PLS_DEFAULT_SKIP_TEXT.format(ref='這一組', k=10.0) + d3['reason']
+    near = fs.recommend({'pca': pca, 'pls': _tuned(_group(11.5, wins=0, reduce=True), 'pls', 3)})
+    assert near['group'] == 'pls' and near['kind'] == 'pls_default', near
+    wide = fs.recommend({'pca': pca, 'pls': big}, config=dataclasses.replace(DEFAULT, recommend_pls_default_max_ratio=20.0))
+    assert wide['group'] == 'pls', wide                                                 # 讀設定（抓 M-F2-67）
+    g9 = {'pca': _group(0.5, overlap=1.0, reduce=True), 'all': _group(0.5, wins=5, reduce=True),
+          'pls': _tuned(_group(0.6, wins=5, reduce=True), 'pls', 3)}                     # D9：照舊不推薦任何一組（抓 M-F2-69）
+    d9 = fs.recommend(g9)
+    assert d9['group'] == 'pls' and d9['kind'] == 'pls_default' and d9['only_c'] == ['pca', 'all'], d9
+    d9b = fs.recommend({**g9, 'pls': _tuned(_group(5.5, wins=0, reduce=True), 'pls', 3)})   # 超過 10 × 0.5，和「全部」比
+    plain9 = fs.recommend({'pca': g9['pca'], 'all': g9['all']})['reason']
+    assert d9b['group'] is None and d9b['kind'] == 'none', d9b
+    assert d9b['reason'] == fs.PLS_DEFAULT_SKIP_TEXT.format(ref='「全部」', k=10.0) + plain9, d9b['reason']
+    assert plain9.startswith('每一組的指標數都超過建模用批數的一半'), plain9
+    # 定稿附註第 4 點：照舊不推薦、又沒有可用的「全部」時不得 KeyError（照舊回原結果）；成分迴歸的誤差不是有限值時當成算不出成績
+    no_all = fs.recommend({'pca': g9['pca'], 'pls': g9['pls']})
+    assert no_all['group'] is None and no_all['kind'] == 'none' and no_all['reason'] == fs.recommend(
+        {'pca': g9['pca']})['reason'], no_all
+    nan_pls = fs.recommend({'pca': pca, 'pls': {**pls, 'time': {**pls['time'], 'model': {'rmse': float('nan')}}}})
+    assert nan_pls['group'] == 'pca' and nan_pls['kind'] == 'fallback', nan_pls
+    # 照舊的結果也不看它（F2 驗證者 1 建議修 7）：第 (c) 條成立的成分迴歸誤差是 NaN 時，照舊那一支原本會推薦它；只剩它一組時和一組都沒有
+    # 一樣
+    for bad in (float('nan'), float('inf')):
+        odd = _tuned(_group(bad, wins=0), 'pls', 3)
+        r_odd = fs.recommend({'pls': odd, 'all': _group(0.5, wins=3)})
+        assert r_odd['group'] == 'all' and r_odd['reason'] == fs.recommend({'all': _group(0.5, wins=3)})['reason'], r_odd
+        alone = fs.recommend({'pls': odd})
+        assert alone['group'] is None and alone['kind'] == 'none' and alone['reason'] == fs.recommend({})['reason'], alone
+    # (c) 既有的四種理由原文不變（那幾個例子沒有成分迴歸）
+    assert fs.recommend({'all': _group(0.80, wins=5), 'pca': _group(0.85, overlap=0.6)})['reason'] == (
+        '依時間的成績比兩個最簡單的猜法中較好的那個還好 1 成以上、各塊自己比的 R² 大於 0、前後穩定、建模用的批至少是指標數的 2 倍'
+        '（不必降維，下鑽指得出參數）；都符合的組裡誤差最小。')
+    assert fs.recommend({'all': _group(0.5, wins=5, reduce=True), 'pca': _group(1.3, overlap=0.2),
+                         'stepwise': _group(1.1, overlap=0.0)})['reason'] == (
+        '依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「前一批化驗值」）好 1 成以上，還不能當成有預測力；選這組是為了讓製程'
+        '指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。')
+    assert fs.recommend({'all': _group(0.5, wins=3)})['reason'] == (
+        '這組依時間的成績比兩個最簡單的猜法好 1 成以上，但前後不穩定，還不能當成有預測力；選這組是為了讓製程指標偏移檢查和下鑽能用'
+        '（建模用的批至少是指標數的 2 倍，不必降維）。')
+    assert fs.recommend({'all': _group(0.5, wins=5, reduce=True), 'pca': _group(0.5, overlap=1.0, reduce=True)})['reason'] == (
+        '每一組的指標數都超過建模用批數的一半，製程指標偏移檢查都會先降維、下鑽指不出參數：請少勾一些指標（例如只留每個參數的平均），'
+        '或增加建模用的批。')
+    # (d) 裁決的那一個：暫定值 10；理由句以「。」切開每一句最多一個冒號、沒有全形括號、沒有技術名稱
+    assert DEFAULT.recommend_pls_default_max_ratio == 10.0
+    for text in (fs.PLS_DEFAULT_REASON, fs.PLS_DEFAULT_SKIP_TEXT.format(ref='這一組', k=10.0),
+                 fs.PLS_DEFAULT_SKIP_TEXT.format(ref='「全部」', k=10.0)):
+        assert all(part.count('：') <= 1 for part in text.split('。')), text
+        assert '（' not in text and '）' not in text and '{' not in text, text
+        assert not [w for w in ('PLS', 'GPR', 'Ridge', '脊迴歸', '偏最小平方', 'λ') if w in text], text
+
+
+def test_one_failing_tuned_group_does_not_take_the_other_groups_down(monkeypatch):
+    """T-F2-11 WHY：1.0 版任何一組丟例外，整個第⑦關都沒有成績（背景執行緒只記一個錯）；新的兩組用到第三方套件的數值計算，算不出來的
+    情況不一定都想得到，要只讓那一組寫原因（審查 A 建議修 14）。主畫面的原因不帶技術字，錯誤原文只放工程細節（``error``）。既有測試
+    沒有覆蓋（新組）。"""
+    X, y, _ = fx.predictable_batches(0, n=60, p=6)
+    cols = [f'P{j:02d}__mean' for j in range(6)]
+    real = fs.score_tuned
+
+    def broken_for(bad):
+        def broken(Xs, ys, columns, kind, **kw):
+            if kind == bad:
+                raise ValueError('測試：算不出來')
+            return real(Xs, ys, columns, kind, **kw)
+        return broken
+    # 兩組各自接（只接成分迴歸時，係數縮小出錯照樣拖垮整關；既有斷言沒有覆蓋（F2 驗證者 1 的變異 X20 存活））
+    for bad, other in (('pls', 'ridge'), ('ridge', 'pls')):
+        monkeypatch.setattr(fs, 'score_tuned', broken_for(bad))
+        g = fs.score_groups(X, y, cols)
+        p = g[bad]
+        assert p['available'] is False and p['reason'] == fs.TUNED_FAILED_TEXT and p['error'] == 'ValueError: 測試：算不出來', p
+        assert p['features'] == g['all']['features'] and p['n_features'] == 6 and 'reduce_warn' in p, p
+        assert all(g[k]['available'] for k in ('all', 'pca', 'stepwise', other)), {k: g[k].get('reason') for k in g}
+        rec = fs.recommend(g)
+        assert rec['group'] is not None and bad not in rec['checks'], rec
+    monkeypatch.setattr(fs, 'score_tuned', real)
 
 
 # ================================================================ AF6：第⑧關依時間驗證的判斷（施工圖 W3b §3.2、§5.1）

@@ -140,6 +140,11 @@ def test_score_fails_loud_on_stat_mismatch():
                            review_note="Synthetic fixture, not verified plant quality")
     with pytest.raises(ValueError, match="不一致"):
         bw.score_test_interval("tep_fleet", "A", None, None, 10, mtok, params, ["mean", "median"], 5.0)
+    # F2（施工圖 specs/F2.md §3.5 第 14 點）：固定時長切批不收第⑦關的模型種類——默默不理會時，會以為建的是指定的那一種（既有斷言沒有
+    # 覆蓋（F2 驗證者 1 的變異 X10 存活））
+    with pytest.raises(ValueError, match="只有以化驗切批的模型能指定模型種類"):
+        bw.fit_from_job(job, tok, golden, stable_batches=golden, qualified_batches=golden,
+                        review_note="Synthetic fixture, not verified plant quality", model={"kind": "pls", "value": 2})
 
 
 def test_overlay_figure_has_band_and_traces():
@@ -353,6 +358,10 @@ def test_wizard_callbacks_survive_an_entry_released_between_check_and_use(monkey
         monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id=button, triggered=[{'value': 1}]))
         started = _named('_bw_sel_start', _callback('_bw_sel_start')(*clicks, 5, 5, {'cut': 5}, ['a__mean'], 5))
         assert started['bw-select.data'] is no_update and 'pg-inline-feedback' in str(started['bw-sel-msg.children'])
+    # F2（施工圖 specs/F2.md §6 第 5 條）：新的「匯入候選清單並評分」也要涵蓋——快取被擠掉時寫白話紅字、不丟例外、不開計算
+    monkeypatch.setattr(bw, 'ctx', SimpleNamespace(triggered_id='bw-sel-import', triggered=[{'value': 1}]))
+    imported = _named('_bw_sel_import', _callback('_bw_sel_import')(1, 5, 5, {'cut': 5}, 'a', 5))
+    assert imported['bw-select.data'] is no_update and 'pg-inline-feedback' in str(imported['bw-sel-cands-msg.children'])
 
 
 def test_tokens_from_a_restarted_program_do_not_reuse_old_numbers(tmp_path):

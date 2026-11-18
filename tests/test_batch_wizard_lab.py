@@ -9,6 +9,7 @@ WHY 總述（Rule 9）：每一筆例行化驗值配它之前一段製程資料�
 新模組（frontend.batch_overview）與新函式只在測試裡取，未改的程式上每條各自紅在「沒有這個函式／callback」。
 callback 照 tests/test_batch_onboarding.py 的寫法從 demo_app 取本體直接呼叫。畫面互動與外觀另標 NOT VERIFIED-visual。
 """
+import hashlib
 import importlib
 import json
 import os
@@ -1954,8 +1955,16 @@ def test_step7_uses_only_modeling_batches_and_validation_lab_values_change_nothi
         # 修正回合 1（V1-M1）：兩種看法都畫（只有一段時兩種相同）；座標範圍一律不寫死（_pair_outputs）
         pairs = _pair_outputs(stok, job, tok, store, train)
         assert {f'{p}__{s}' for p, s, _m in pairs} == set(st['kept']) and 'P03' not in {p for p, _s, _m in pairs}
+        # F2（施工圖 specs/F2.md §6 第 6 條）：候選清單的五組也只能用建模用的批（報告：不得偷看驗證批）；系統的兩組（成分迴歸、
+        # 係數縮小）已自動在下面 groups 的比對裡
+        _press(monkeypatch, 'bw-sel-import')
+        ctok = callback('_bw_sel_import')(1, job, tok, store, 'P01\nP02', stok)[0]
+        cst = _wait_select(ctok)
+        assert cst['error'] is None and cst['candidates']['names'] == ['P01', 'P02'], (name, cst['error'])
+        cand = dict(groups={g: s for g, s in cst['groups'].items() if g.startswith('cand_')},
+                    candidates=cst['candidates'], recommend=cst['recommend'], text=_text(bw.scores_view(cst)))
         seen[name] = dict(pre=st['pre'], relation=st['relation'], scores=st['scores'], text=(_text(rel), _text(sc)),
-                          pair=pairs,
+                          pair=pairs, cand=cand,
                           opts=opts, value=value, cols=cols, gx=gx.tolist(), gy=gy.tolist(),
                           pred=np.asarray(m.ss_.predict(gx), dtype=float).tolist(), train=train,
                           groups=st['groups'], recommend=st['recommend'], group=group,
@@ -2155,7 +2164,8 @@ def test_step7_shows_four_groups_recommends_one_and_the_model_uses_the_adopted_g
     dup = st['pre']['duplicates']
     assert set(dup) == {'P03__mean', 'P03__std'} and dup['P03__mean']['of'] == 'P01__mean', dup
     groups = st['groups']
-    assert set(groups) == {'all', 'pca', 'stepwise', 'expert'} and groups['expert'] is None
+    # 期望值改變（F2，施工圖 specs/F2.md §6 第 1 條；試點回報 R-30 第 1 點）：第⑦關多兩組（成分迴歸、係數縮小）
+    assert set(groups) == {'all', 'pca', 'stepwise', 'pls', 'ridge', 'expert'} and groups['expert'] is None
     assert groups['all']['features'] == [c for c in st['kept'] if c not in dup] == value  # 勾選框預設「全部」那一組
     assert 'P03__mean' in [o['value'] for o in opts]                                     # 專家可以加回
     label = next(o['label'] for o in opts if o['value'] == 'P03__mean')
@@ -2166,10 +2176,13 @@ def test_step7_shows_four_groups_recommends_one_and_the_model_uses_the_adopted_g
     # AF5b 修正回合 1b 第 1 點：那一句說自動的組「每一對只用「和」後面那個」，順序要真的是這樣——P03 是 P01 的複本（自動的組拿掉它，
     # 見下面「全部」的指標），那一對寫成「P03 的平均和P01 的平均…」
     assert 'P03 的平均和P01 的平均（主進料流量）' in _text(rel)
-    for g in ('pca', 'stepwise'):
+    # F2：成分迴歸、係數縮小用的也是「全部」那一組的指標（拿掉幾乎一樣的），不是前處理留下的每一個（既有斷言沒有覆蓋（F2 驗證者 1 的
+    # 變異 X29 存活））
+    for g in ('pca', 'stepwise', 'pls', 'ridge'):
         assert not set(groups[g]['features']) & set(dup), g
+    assert groups['pls']['features'] == groups['ridge']['features'] == groups['all']['features']
     rec = st['recommend']
-    assert rec['reason'] and set(rec['checks']) <= {'all', 'pca', 'stepwise'}
+    assert rec['reason'] and set(rec['checks']) <= {'all', 'pca', 'stepwise', 'pls', 'ridge'}  # F2：多兩組
     text = _text(sc)
     assert '全部' in text and 'PCA 代表參數' in text and '逐步迴歸' in text and rec['reason'][:12] in text
     polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(2, stok))
@@ -2215,7 +2228,8 @@ def test_step7_shows_four_groups_recommends_one_and_the_model_uses_the_adopted_g
     assert cols == [c for c in st['kept'] if c in set(groups['pca']['features'])]
     fsel = bw._MODEL_META[model]['feature_select']
     assert fsel['adopted'] == 'pca' and fsel['selected'] == cols and fsel['recommend'] == st2['recommend']
-    assert set(fsel['groups']) == {'all', 'pca', 'stepwise', 'expert'} and fsel['groups']['expert'] == st2['groups']['expert']
+    assert set(fsel['groups']) == {'all', 'pca', 'stepwise', 'pls', 'ridge', 'expert'}  # F2：多兩組
+    assert fsel['groups']['expert'] == st2['groups']['expert']
     assert fsel['expert_changes'] == {'start': 'pca', 'added': ['P03__mean'], 'removed': [first_pca]}
     dirty = callback('_bw_sel_dirty')
     assert dirty(['P01__mean'], model) == ''  # 模型不是用勾選框那一組建的：改勾選不提示
@@ -2271,7 +2285,8 @@ def test_step7_shows_four_groups_recommends_one_and_the_model_uses_the_adopted_g
     # 規則就是用來擋「挑的時候看過全部化驗值、成績偏樂觀」的組，預設勾它等於把擋下來的又送回去。有推薦的組時預設推薦的那一組，那一句
     # 照舊寫「仍可以在…選它」
     rec3 = st3['recommend']['group']
-    assert rec3 in ('all', 'pca', 'stepwise'), st3['recommend']  # 前提：這份資料有推薦的組
+    # F2（§6 第 1 條）：前提的意思是「有推薦的組、不是專家組」；多兩組，(d) 時推薦可能是成分迴歸
+    assert rec3 in ('all', 'pca', 'stepwise', 'pls', 'ridge'), st3['recommend']  # 前提：這份資料有推薦的組
     assert bw.default_group(st3) == rec3
     assert _named('_bw_sel_poll', callback('_bw_sel_poll')(4, s3))['bw-sel-group.value'] == rec3
     assert '「採用哪一組建模」預設選的是它' not in view3
@@ -2455,7 +2470,8 @@ def test_step7_computes_in_the_background_with_progress_and_its_words_are_plain(
     assert _text(holder.children[0]) == '統計量：' and len(holder.children) == 2, holder
     assert holder.style.get('display') == 'inline-flex' and holder.style.get('flexWrap') == 'nowrap', holder.style
     assert bw.PAIR_TITLE in seventh and bw.PAIR_PROMPT in seventh and '一對一看' in bw._STEP_HELP[6]
-    assert '已經算過時不用再按：再按一次會清掉你的勾選、專家那一列與已建的模型。' in seventh
+    # 期望值改變（F2，施工圖 specs/F2.md §6 第 2 條）：再按一次也會清掉候選清單那幾列，原句少說了
+    assert '已經算過時不用再按：再按一次會清掉你的勾選、專家與候選清單那幾列，以及已建的模型。' in seventh
     assert not [w for w in bad_words + ('試用',) if w in seventh]
     # 建模用的批不到 20 批：可信範圍算不出來，要說是建模用的批不夠（原本寫「golden 批的有效 Y 不足 CV+ 門檻——Ŷ 無可信帶」）
     few = {'modeling': [[_bo().to_utc_iso('2025-01-01 00:00', TZ), _bo().to_utc_iso('2025-01-22 00:00', TZ)]],
@@ -2664,7 +2680,10 @@ def test_step7_views_pick_each_sentence_from_the_numbers():
     assert '差很多：模型可能只認得是哪一段期間' in warn and '小 50%' in warn and '大 25%' in warn and '0.05' in warn
     # F1（R-26 第 3 點；獨立驗證者 1 補，S3）：推薦規則多一個門檻，要照設定填好（漏了 .format 會把「{floor:g}」原樣印在畫面上）；成績表
     # 多一欄「各塊自己比的 R²」，表頭和每一列的格數要一樣（少一格時後面每一欄都對錯表頭）；沒有這個數的舊狀態寫「—」，有就照印
-    assert bw.RECOMMEND_RULE.format(floor=0.0) in warn and '{floor' not in warn
+    # 期望值改變（F2，施工圖 specs/F2.md §6 第 9 條；使用者 2026-11-18 裁決 (d)）：推薦規則多寫 10 倍那一道，也要照設定填（漏了會把
+    # 「{ratio:g}」原樣印在畫面上）
+    assert bw.RECOMMEND_RULE.format(floor=0.0, ratio=bw.DEFAULT.recommend_pls_default_max_ratio) in warn
+    assert '{floor' not in warn and '{ratio' not in warn
     table = next(c for c in _walk(bw.scores_view(state)) if c.__class__.__name__ == 'Table')
     head = [_text(th) for th in _walk(table) if th.__class__.__name__ == 'Th']
     rows = [[_text(td) for td in tr.children] for tr in _walk(table)
@@ -3130,7 +3149,12 @@ def test_step7_on_line_like_data_warns_that_interleaved_scores_flatter_and_finds
         assert r['within'] is True and r['beats_t0'] is False and '目前資料不足以指出哪些參數決定品質' in _text(rel)
         assert '這不代表參數都和品質無關' in _text(rel)
         recd = st['recommend']
-        assert recd['kind'] == 'fallback' and '為了讓製程指標偏移檢查和下鑽能用' in _text(sc), recd
+        # 期望值改變（F2，使用者 2026-11-18 裁決施工圖 specs/F2.md §12 第 1 題 (d)；§6 第 8 條）：都預測不了時預設改用成分迴歸，不再
+        # 是 (c) 成立的組裡成績最好的；『讓下鑽能用』只在成分迴歸不能用時成立——原本的意思（都預測不了時照規則選、理由寫出來）改對
+        # 「拿掉成分迴歸」的推薦守著。這份資料修訂者沒有算：成分迴歸算不出成績、或被 10 倍那一道擋下時這條會紅（不改成看情況的斷言）
+        assert recd['group'] == 'pls' and recd['kind'] == 'pls_default' and bw.fs.PLS_DEFAULT_REASON in _text(sc), recd
+        old = bw.fs.recommend({g: v for g, v in st['groups'].items() if g != 'pls'})
+        assert old['kind'] == 'fallback' and '為了讓製程指標偏移檢查和下鑽能用' in old['reason'], old
         month = s['month']['model']['r2']
         assert f'{month:.2f}' in _text(sc)  # 依月份分組的成績寫在成績表上（只當對照）
     finally:
@@ -5016,3 +5040,569 @@ def test_step8_shows_prediction_spread_constant_warning_and_why_it_is_not_predic
     assert '不算這 1 批時（共 10 批）：模型 R² 0.49，' in g and '；結論會是「有一點預測力」。' in g
     assert '模型 R² 0.50' not in g and '有一點預測力（驗證 R² ' not in g
     assert '模型 R² 0.01，' in shown(const11, kept=kept_with(None, status='some_skill', r2=0.004))
+
+
+# ================================================================ F2：第⑦關加成分迴歸、係數縮小，專家組可匯入候選清單（施工圖 specs/F2.md 2.2 版
+# §5.1 T-F2-5～T-F2-9；試點回報 R-30 第 1、3 點；使用者 2026-11-18 裁決 §12 第 1 題 (d)）。新函式、新常數、新 callback 一律在測試
+# 函式裡經 bw 取：未改的程式上各條紅在 AttributeError／StopIteration（callback 找不到），不是 import 錯誤。
+
+F2_TECH = ('PLS', 'GPR', 'Ridge', '脊迴歸', '偏最小平方', 'λ')   # 主畫面不得出現（技術名稱只放工程細節）
+
+
+def test_candidate_text_matches_parameter_names_line_by_line():
+    """T-F2-5 WHY（試點回報 R-30 第 3 點）：現場的清單常從 Excel 複製（一欄或連描述兩欄、前後有空白、大小寫不一）；對不上的要照列、
+    不能默默丟掉或猜成別的點位（不分大小寫對到兩個時不猜；全形英數不轉半形，照列出來）；重複貼的照參數名稱記一次。既有測試沒有覆蓋
+    （新函式）。"""
+    p = bw.parse_candidates('P01\n p02 \nP99\nP01\t真空\n\n　P03　', ['P01', 'P02', 'P03'])
+    assert p['matched'] == ['P01', 'P02', 'P03'] and p['case_fixed'] == ['p02'] and p['unmatched'] == ['P99'], p
+    assert p['repeated'] == ['P01'] and p['n_names'] == 5, p
+    assert bw.parse_candidates('ab', ['Ab', 'AB'])['unmatched'] == ['ab']          # 不分大小寫對到兩個：不猜
+    assert bw.parse_candidates('Ab', ['Ab', 'AB'])['matched'] == ['Ab']            # 完全相同優先
+    empty = bw.parse_candidates('', ['P01'])
+    assert (empty['matched'], empty['unmatched'], empty['case_fixed'], empty['repeated'], empty['n_names']) == ([], [], [], [], 0)
+    assert bw.parse_candidates('Ｐ０１', ['P01'])['unmatched'] == ['Ｐ０１']          # 不正規化，照列出來
+    twice = bw.parse_candidates('P01\np01', ['P01'])
+    assert twice['matched'] == ['P01'] and twice['repeated'] == ['P01'] and twice['case_fixed'] == [], twice
+
+
+def _f2_state():
+    """照 test_step7_views_pick_each_sentence_from_the_numbers 手組的 state（s、pca、step、rec 原樣），加 F2 的兩組、候選清單的成分迴歸
+    與候選清單（T-F2-6 (a)）。回 (state, s)。"""
+    model = {'rmse': 1.0, 'r2': 0.10, 'n': 29}
+    blocks = [{'n_eval': 5, 'model': 1.0, 'last_value': 2.0, 'mean': 0.8}] * 5
+    s = {'features': ['P01__mean'], 'n_features': 1, 'n_params': 1, 'n_batches': 30, 'folds': 5, 'model_kind': 'gpr',
+         'reduce_warn': False, 'available': True, 'reason': None,
+         'time': {'model': model, 'last_value': {'rmse': 2.0, 'r2': -1.0, 'n': 29}, 'mean': {'rmse': 0.8, 'r2': 0.0, 'n': 29},
+                  'n_eval': 29, 'purged': 0, 'folds': 5, 'blocks': blocks},
+         'interleaved': {'model': {'rmse': 0.5, 'r2': 0.35, 'n': 29}, 'n_eval': 29},
+         'month': {'model': {'rmse': 0.9, 'r2': 0.05, 'n': 29}, 'n_months': 2, 'n_groups': 2, 'n_eval': 29, 'purged': 0,
+                   'unavailable': None},
+         'gap': 0.25, 'gap_warn': True, 'stability': {'kind': 'fixed', 'wins': 0, 'blocks': 5}}
+    pca = {**s, 'method': 'pca', 'features': ['P02__mean'], 'gap': 0.1, 'gap_warn': False,
+           'detail': {'n_components': 1, 'explained': 0.93},
+           'stability': {'kind': 'selected', 'overlap': 0.6, 'first': ['P02'], 'second': ['P02', 'P05'],
+                         'counts': {'P02': 5, 'P05': 2}}}
+    step = {'method': 'stepwise', 'features': [], 'order': [], 'n_features': 0, 'n_params': 0, 'n_batches': 30, 'folds': 5,
+            'available': False, 'reason': '沒有一個指標明顯有幫助，逐步迴歸沒有挑出任何指標。',
+            'detail': {'p_values': {}, 'cap': 3}, 'reduce_warn': False}
+    rec = {'group': 'all', 'kind': 'fallback', 'checks': {'all': {'a': False, 'b': False, 'c': True}},
+           'reason': ('依時間的成績沒有比兩個最簡單的猜法中較好的那個（這次是「全期平均」）好 1 成以上，還不能當成有預測力；選這組是為了'
+                      '讓製程指標偏移檢查和下鑽能用（建模用的批至少是指標數的 2 倍，不必降維）。')}
+    pls = {**s, 'method': 'pls', 'model_kind': 'pls', 'gap_warn': False,
+           'tuned': {'kind': 'pls', 'param': 'n_components', 'value': 3, 'grid': [1, 2, 3, 4, 5], 'cv_rmse': [1.0] * 5,
+                     'n': 30, 'r_min': 1}}
+    ridge = {**s, 'method': 'ridge', 'model_kind': 'ridge', 'gap_warn': False,
+             'tuned': {'kind': 'ridge', 'param': 'penalty', 'value': 0.1, 'grid': sorted(bw.fs.RIDGE_GRID, reverse=True),
+                       'cv_rmse': [1.0] * 13, 'n': 30, 'r_min': 1}}
+    cand_pls = {**pls, 'features': ['P01__mean']}
+    cands = {'names': ['P01'], 'unmatched': ['P99'], 'case_fixed': ['p01'], 'dropped': [], 'repeated': [],
+             'features': ['P01__mean'], 'duplicates': {}, 'kept_checks': False, 'n_imports': 1}
+    groups = {'all': s, 'pca': pca, 'stepwise': step, 'pls': pls, 'ridge': ridge, 'cand_pls': cand_pls, 'expert': None}
+    return {'groups': groups, 'scores': s, 'recommend': rec, 'candidates': cands}, s
+
+
+def _score_table(view):
+    table = next(c for c in _walk(view) if c.__class__.__name__ == 'Table')
+    head = [_text(th) for th in _walk(table) if th.__class__.__name__ == 'Th']
+    rows = [[_text(td) for td in tr.children] for tr in _walk(table)
+            if tr.__class__.__name__ == 'Tr' and all(td.__class__.__name__ == 'Td' for td in tr.children)]
+    return head, rows
+
+
+def _details_text(view):
+    """摺起來的「工程細節」裡的字（每一段一行）。"""
+    from dash import html
+    return '\n'.join(s for d in _walk(view) if isinstance(d, html.Details) for s in _strings(d))
+
+
+def _rec_notice(view):
+    """推薦那一則（wb.notice）的 className 與字。"""
+    hit = next(c for c in _walk(view) if 'pg-notice' in str(getattr(c, 'className', '') or '')
+               and ('推薦：' in _text(c) or '不推薦任何一組' in _text(c)))
+    return hit.className, _text(hit)
+
+
+def test_step7_gains_two_plain_named_groups_and_every_new_sentence_holds_where_it_shows():
+    """T-F2-6 WHY：主畫面不出現技術名稱是既有規則（test_step7_computes_in_the_background…的 bad_words、test_batch_audit.py 的 JARGON）；
+    新組要看得懂（「成分迴歸（看化驗值）」「係數縮小（全部一起用）」）又找得到對應的技術名稱（工程細節）；組代碼一定要有名字，不然畫面
+    印出代碼；每一句新字只在它成立的條件下出現（F1 的標準：1.0 版有好幾句在建模用的批不到 10 批、匯入失敗時不成立，審查 A 必修 4、
+    B 必修 4、B 建議修 3）；(d) 的預設在推薦句、成績表、採用的選項與預設上要一致、是橘框，推薦規則要寫出 (d)（2.2 版、定稿附註第 9 點）。
+    既有測試沒有覆蓋（新畫面字）。"""
+    fs = bw.fs
+    state, s = _f2_state()
+    # (a) 新的兩組、候選清單的成分迴歸：列的順序、格數、白話名稱、各句的條件
+    view = bw.scores_view(state)
+    main, tech = _outside_details(view), _details_text(view)
+    head, rows = _score_table(view)
+    order = [g for g in bw.AUTO_GROUPS + bw.CAND_GROUPS + ('expert',) if (state['groups'].get(g) or {}).get('available')]
+    assert [r[0].replace('（推薦）', '') for r in rows] == [bw.GROUP_NAMES[g] for g in order], rows
+    assert head == list(bw.SCORE_HEAD) and all(len(r) == len(head) for r in rows), (head, rows)
+    for words in ('成分迴歸（看化驗值）', '係數縮小（全部一起用）', '候選清單的成分迴歸'):
+        assert words in main, words
+    line_pls = bw.TUNED_LINE['pls'].format(name='成分迴歸（看化驗值）', v=3, hi=5)
+    assert line_pls in main and '在 1～5 個裡挑' in line_pls
+    assert bw.TUNED_LINE['ridge'].format(name='係數縮小（全部一起用）') in main and bw.TUNED_NESTED_HELP in main
+    assert bw.CAND_ROWS_TEXT.format(k=1, m=1, names='P01') in main and bw.CAND_UNMATCHED_TEXT.format(names='P99') in main
+    assert bw.CAND_CASE_TEXT.format(names='p01') in main and bw.CAND_NOTE in main
+    assert not [w for w in F2_TECH if w in main], [w for w in F2_TECH if w in main]
+    assert 'PLS（偏最小平方迴歸，3 個成分；成分數在 1～5 裡' in tech and 'Ridge（脊迴歸，' in tech, tech
+    on_cand = bw.scores_view({**state, 'recommend': {**state['recommend'], 'group': 'cand_pls'}})
+    assert bw.CAND_REC_NOTE in _rec_notice(on_cand)[1]
+    assert bw.CAND_REC_NOTE not in _rec_notice(view)[1]                              # 推薦別組時不接
+    expert = {**s, 'features': ['P01__mean', 'P02__mean'], 'n_features': 2, 'n_params': 2, 'gap_warn': False}
+    skipped = {**state, 'groups': {**state['groups'], 'expert': expert}, 'expert_start': 'cand_stepwise',
+               'recommend': {**state['recommend'], 'skipped': ['expert']}}
+    sk = _text(bw.scores_view(skipped))
+    assert bw.EXPERT_SKIPPED_CAND in sk and bw.EXPERT_SKIPPED not in sk
+    # (b) 沒有新鍵的舊狀態：表與每列格數照舊、新句都不出現；推薦規則照新字、填好兩個格式欄
+    old = {'groups': {k: state['groups'][k] for k in ('all', 'pca', 'stepwise', 'expert')}, 'scores': s,
+           'recommend': state['recommend']}
+    old_view = bw.scores_view(old)
+    old_text = _text(old_view)
+    oh, orows = _score_table(old_view)
+    assert len(orows) == 2 and all(len(r) == len(oh) for r in orows), orows
+    for words in (bw.TUNED_NESTED_HELP, '個成分（', '：縮多少', bw.CAND_NOTE, '候選清單是你匯入的', '挑到的是最大的縮小強度',
+                  '只差第 (c) 條'):
+        assert words not in old_text, words
+    rule = bw.RECOMMEND_RULE.format(floor=bw.DEFAULT.batch_skill_r2_floor, ratio=bw.DEFAULT.recommend_pls_default_max_ratio)
+    assert rule in old_text and bw.NESTED_HELP in old_text and '{ratio' not in old_text and '{floor' not in old_text
+    assert '列入推薦的組裡沒有一組三條都符合時，預設用「成分迴歸（看化驗值）」' in rule and '的 10 倍時' in rule, rule
+    assert '成分迴歸（看化驗值）＝' in old_text and '係數縮小（全部一起用）＝' in old_text           # GROUPS_HELP 的新字
+    # (c) 組代碼都有名字；兩個 tuple 合起來就是推薦看的組
+    assert all(g in bw.GROUP_NAMES for g in fs.GROUP_ORDER + ('prev',))
+    assert set(bw.AUTO_GROUPS) | set(bw.CAND_GROUPS) | {'expert'} == set(fs.GROUP_ORDER)
+    assert set(fs.TUNED_GROUPS) == {'pls', 'ridge', 'cand_pls', 'cand_ridge'}
+    # (d) 新的畫面字：括號最多一層、不含「實際」（填好含括號的組名後也要過）
+    names = [bw.GROUP_NAMES[g] for g in fs.GROUP_ORDER]
+    texts = [bw.GROUPS_HELP, bw.TUNED_NESTED_HELP, rule, bw.SELECT_INTRO, bw.EXPERT_HELP, bw.REL_DUP, bw._STEP_HELP[6],
+             bw.SELECT_RERUN_NOTE, bw.EXPERT_SKIPPED_CAND, bw.EXPERT_SKIPPED_CAND_ALONE, bw.EXPERT_SKIPPED_OLD_CAND,
+             bw.EXPERT_SKIPPED_OLD_CAND_ALONE, bw.CAND_LABEL, bw.CAND_BUTTON,
+             bw.CAND_HELP, bw.CAND_EMPTY, bw.CAND_NO_TABLE, bw.CAND_NONE, bw.CAND_NONE_KEPT, bw.CAND_STARTED,
+             bw.CAND_ROWS_TEXT, bw.CAND_UNMATCHED_TEXT, bw.CAND_CASE_TEXT, bw.CAND_DROPPED_TEXT, bw.CAND_REPEATED_TEXT,
+             bw.CAND_KEPT_CHECKS, bw.CAND_TRIES, bw.CAND_NOTE, bw.CAND_REC_NOTE, bw.FIT_CANDS, bw.TUNED_TEXT_ONE,
+             bw.MODEL_KIND_TEXT['ridge'], bw.METHOD_MODEL, bw.FIT_TUNED_FAILED, fs.TUNED_FLAT_TEXT, fs.TUNED_FAILED_TEXT,
+             fs.PLS_DEFAULT_REASON, fs.PLS_DEFAULT_SKIP_TEXT.format(ref='這一組', k=10.0),
+             fs.PLS_DEFAULT_SKIP_TEXT.format(ref='「全部」', k=10.0), bw.CAND_DUP_TEXT.format(pairs='P02 的平均和P01 的平均'),
+             bw.TUNED_TEXT['ridge']]
+    for name in names:
+        texts += [bw.TUNED_LINE['pls'].format(name=name, v=3, hi=5), bw.TUNED_LINE['ridge'].format(name=name),
+                  bw.TUNED_LINE_ONE.format(name=name), bw.RIDGE_MAX_NOTE.format(name=name),
+                  bw.ONLY_C_TEXT.format(names='」「'.join([name, bw.GROUP_NAMES['all']]), it='它們'),
+                  bw.GROUP_UNSCORED.format(name=name), bw.TUNED_TEXT['pls'].format(v=3)]
+    for t in texts:
+        assert _paren_depth(t) <= 1 and '實際' not in t, t
+    # (e) 算不出成績的兩組：不能採用、沒有「挑」的字；拿掉候選清單的成分迴歸時也沒有 TUNED_NESTED_HELP
+    flat_pls = {**state['groups']['pls'], 'available': False, 'reason': fs.TUNED_FLAT_TEXT}
+    few_ridge = {**state['groups']['ridge'], 'available': False, 'reason': fs._few_text(8, 5), 'n_batches': 8,
+                 'tuned': {**state['groups']['ridge']['tuned'], 'cv_rmse': None, 'grid': [1000.0], 'value': 1000.0, 'n': 8}}
+    bad_groups = {k: v for k, v in state['groups'].items() if k != 'cand_pls'}
+    bad = {**state, 'groups': {**bad_groups, 'pls': flat_pls, 'ridge': few_ridge}}
+    bview = bw.scores_view(bad)
+    bmain, btech = _outside_details(bview), _details_text(bview)
+    opts = [o['value'] for o in bw.group_options(bad)]
+    assert 'pls' not in opts and 'ridge' not in opts and 'all' in opts, opts
+    assert '個成分（' not in bmain and '：縮多少' not in bmain and bw.TUNED_NESTED_HELP not in bmain, bmain
+    assert fs.TUNED_FLAT_TEXT in bmain and fs._few_text(8, 5) in bmain
+    assert '（每一輪也只用那一輪建模用的批決定' not in btech and bw.TUNED_TECH_FEW['ridge'] in btech, btech
+    back = {**bad, 'groups': {**bad['groups'], 'cand_pls': state['groups']['cand_pls']}}   # 反向（抓 M-F2-71）
+    assert bw.TUNED_NESTED_HELP in _outside_details(bw.scores_view(back))
+    # (e2) 計算時出錯的那一組（_tuned_failed，沒有 tuned）：主畫面只有白話原因、不能採用；工程細節那一行寫錯誤原文，不是「照建模用的批數
+    #      與指標數選」那一句（那一句對這一組不成立；既有斷言沒有覆蓋（F2 驗證者 1 的變異 X16 存活））
+    failed = {**state, 'groups': {**state['groups'], 'pls': fs._tuned_failed(
+        ['P01__mean'], 30, 'pls', ValueError('SVD did not converge'), config=bw.DEFAULT)}}
+    fview = bw.scores_view(failed)
+    fmain = _outside_details(fview)
+    fline = [p for p in _details_text(fview).split('\n') if p.startswith('成分迴歸（看化驗值）：')]
+    assert fs.TUNED_FAILED_TEXT in fmain and 'SVD' not in fmain and 'ValueError' not in fmain, fmain
+    assert len(fline) == 1 and '計算時的錯誤：ValueError: SVD did not converge' in fline[0], fline
+    assert '照建模用的批數與指標數選' not in fline[0], fline
+    assert 'pls' not in [o['value'] for o in bw.group_options(failed)]
+    # (f) 縮到最大：寫明、成績表那一格標「（不列入推薦）」
+    top = max(fs.RIDGE_GRID)
+    shrunk = {**state, 'groups': {**state['groups'], 'ridge': {**state['groups']['ridge'], 'tuned': {
+        **state['groups']['ridge']['tuned'], 'value': top}}},
+        'recommend': {**state['recommend'], 'shrunk': ['ridge'],
+                      'checks': {**state['recommend']['checks'], 'ridge': {'a': False, 'b': False, 'c': True}}}}
+    sview = bw.scores_view(shrunk)
+    assert bw.RIDGE_MAX_NOTE.format(name='係數縮小（全部一起用）') in _outside_details(sview)
+    srow = next(r for r in _score_table(sview)[1] if r[0].startswith('係數縮小'))
+    assert '（不列入推薦）' in srow[-1], srow
+    # (g) 只差 (c)：寫出是哪幾組、怎麼選（一組「它」、多組「它們」）
+    with_expert = {**state, 'groups': {**state['groups'], 'expert': expert}}
+    two = _outside_details(bw.scores_view({**with_expert, 'recommend': {**state['recommend'], 'only_c': ['all', 'expert']}}))
+    assert bw.ONLY_C_TEXT.format(names='全部」「專家（你調的）', it='它們') in two, two
+    one = _outside_details(bw.scores_view({**with_expert, 'recommend': {**state['recommend'], 'only_c': ['all']}}))
+    assert bw.ONLY_C_TEXT.format(names='全部', it='它') in one
+    # (h) 成分數上限只有 1：不寫「在 1～1 個裡挑」
+    one_pls = {**state['groups']['pls'], 'tuned': {**state['groups']['pls']['tuned'], 'grid': [1], 'value': 1, 'cv_rmse': [1.0]}}
+    hmain = _outside_details(bw.scores_view({**state, 'groups': {**state['groups'], 'pls': one_pls}}))
+    assert bw.TUNED_LINE_ONE.format(name='成分迴歸（看化驗值）') in hmain
+    assert bw.TUNED_LINE['pls'].format(name='成分迴歸（看化驗值）', v=1, hi=1) not in hmain
+    assert bw.model_kind_text('pls', {'kind': 'pls', 'value': 1, 'grid': [1]}) == bw.TUNED_TEXT_ONE
+    assert bw.model_kind_tech('pls', {'kind': 'pls', 'value': 1, 'grid': [1]}) == bw.TUNED_TECH_ONE
+    assert bw.model_kind_text('ridge', {'kind': 'ridge', 'value': 1000.0, 'grid': [1000.0]}) == bw.MODEL_KIND_TEXT['ridge']
+    assert bw.model_kind_tech('ridge', {'kind': 'ridge', 'value': 1000.0, 'grid': [1000.0], 'cv_rmse': None}) == (
+        bw.TUNED_TECH_FEW['ridge'])
+    # (i) 候選清單的 PCA、逐步也有工程細節
+    itech = _details_text(bw.scores_view({**state, 'groups': {**state['groups'], 'cand_pca': {**state['groups']['pca']}}}))
+    cand_line = next(p for p in itech.split('\n') if p.startswith('候選清單的 PCA 代表參數：'))
+    assert '用了 1 個主成分' in cand_line, itech
+    # (j) 降維提醒：批數、指標數一樣的組合成一則，依序列出
+    red = {**state, 'groups': {**state['groups'], **{k: {**state['groups'][k], 'reduce_warn': True}
+                                                     for k in ('all', 'pls', 'ridge')}}}
+    jmain = _outside_details(bw.scores_view(red))
+    assert jmain.count('指標太多') == 1 and '全部、成分迴歸（看化驗值）、係數縮小（全部一起用）：指標太多' in jmain, jmain
+    # (k) 候選清單那幾句的條件
+    no_rows = _outside_details(bw.scores_view({**state, 'groups': bad_groups}))
+    assert '候選清單是你匯入的' not in no_rows and bw.CAND_NOTE not in no_rows
+    kept = _outside_details(bw.scores_view({**state, 'candidates': {**state['candidates'], 'kept_checks': True,
+                                                                     'n_imports': 2}}))
+    assert bw.CAND_KEPT_CHECKS in kept and bw.CAND_TRIES.format(n=2) in kept
+    assert bw.CAND_KEPT_CHECKS not in main and '匯入的第 ' not in main
+    dup = _outside_details(bw.scores_view({**state, 'candidates': {
+        **state['candidates'], 'duplicates': {'P02__mean': {'of': 'P01__mean', 'r': 0.9995}}}}))
+    assert bw.CAND_DUP_TEXT.format(pairs='P02 的平均和P01 的平均') in dup, dup
+    # (l) (d) 的預設：推薦句、成績表、採用的選項、預設一致；橘框（定稿附註第 9 點）；「只差第 (c) 條」不列預設那一組
+    both = {k: {**state['groups'][k], 'reduce_warn': True} for k in ('pls', 'ridge')}
+    checks = {**state['recommend']['checks'], 'pls': {'a': True, 'b': True, 'c': False},
+              'ridge': {'a': True, 'b': True, 'c': False}}
+    dstate = {**state, 'groups': {**state['groups'], **both},
+              'recommend': {**state['recommend'], 'group': 'pls', 'kind': 'pls_default', 'reason': fs.PLS_DEFAULT_REASON,
+                            'shrunk': [], 'only_c': ['ridge'], 'checks': checks}}
+    dview = bw.scores_view(dstate)
+    dmain = _outside_details(dview)
+    cls, rec_text = _rec_notice(dview)
+    assert bw.RECOMMEND_TEXT.format(name='成分迴歸（看化驗值）', reason=fs.PLS_DEFAULT_REASON) in rec_text
+    assert 'warning' in cls and 'info' not in cls, cls
+    assert any(r[0] == '成分迴歸（看化驗值）（推薦）' for r in _score_table(dview)[1])
+    assert bw.ONLY_C_TEXT.format(names='係數縮小（全部一起用）', it='它') in dmain
+    assert '成分迴歸（看化驗值）」成績與穩定都符合' not in dmain
+    assert any(o['value'] == 'pls' and '← 推薦' in o['label'] for o in bw.group_options(dstate))
+    assert bw.default_group(dstate) == 'pls'
+    # (m) F2 獨立驗證者 2（主代理裁決）：成分迴歸的模型「離建模資料太遠」那一項在成分上看、降維後照樣有效，只有它超限的批下鑽寫得出
+    #     參數（push_param），所以這兩句只能說「常常指不出」，不能說一定指不出（舊句 REDUCE_TEXT 不在這一批改）
+    for t in (fs.PLS_DEFAULT_REASON, bw.ONLY_C_TEXT):
+        assert '下鑽時常常指不出是哪個參數' in t and '下鑽時指不出' not in t, t
+
+
+def test_step7_model_kind_follows_the_adopted_group_through_saving_and_reopening(pred_root, monkeypatch, val_logs, tmp_path):
+    """T-F2-7 WHY（試點回報 R-30 第 1 點：「採用時模型種類跟著組走」）：第⑧⑨關、歷史分析、驗證頁都是讀存下來的那個模型；存檔要記下
+    是哪一種、挑到的值，打開時照存的寫，不能印成大小規則的那種說法（「指標多於 30 個時用」）；建不起來時主畫面不能出現技術名稱（1.0 版
+    會印「…PLS 無法訓練軟測量」，審查 B 必修 3），原始錯誤只放工程細節（真的遇到時才有線索）；沒比過的值不能拿來建模（1.0 版 8 批時
+    採用係數縮小等於每一批猜平均，審查 B 必修 4）。既有測試沒有覆蓋（新功能）。"""
+    from frontend import batch_analysis as archive
+    rc = importlib.import_module('health_index.batch_avm.recipe')
+    folder = tmp_path / 'batch_analyses'
+    _to_folder(monkeypatch, folder)
+    q, _rec = _predictable_version(pred_root, 1)
+    params, stats = ['P01', 'P02', 'P03'], ['mean', 'std']
+    tok = _cut(q, _settings(q), params, EMPTY)[0]
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, params, stats, 0), 'done': True, 'error': None}
+    store = _confirm(monkeypatch, tok)[0]
+    stok, (_p, _o, _r, _sc, _opts, value) = _select(monkeypatch, job, tok, store)
+    st = bw._SELECT[stok]
+    g = st['groups']
+    # (a) 兩組都在、用「全部」的指標、模型種類是自己、挑值用的是全部建模用的批、算得出成績
+    for k in ('pls', 'ridge'):
+        assert g[k]['features'] == g['all']['features'] and g[k]['model_kind'] == k and g[k]['available'], k
+        assert g[k]['tuned']['n'] == st['scores']['n_batches'], k
+    # (b) 分別採用成分迴歸、係數縮小、全部建模
+    fit = callback('_bw_fit')
+    built = {}
+    for group, kind in (('pls', 'pls'), ('ridge', 'ridge'), ('all', 'gpr')):
+        model, msg = fit(1, job, tok, [], [], [], '', store, stok, value, group)
+        assert model in bw._MODELS, _text(msg)
+        m = bw._MODELS[model][0]
+        spec = bw._MODEL_META[model]['feature_select']['model']
+        assert m.mapping_kind == kind, (group, m.mapping_kind)
+        if group in ('pls', 'ridge'):
+            t = g[group]['tuned']
+            assert spec == {'kind': group, 'value': t['value'], 'grid': list(t['grid'])}, (group, spec)
+        else:
+            assert spec is None
+        head = _outside_details(msg)
+        assert bw.model_kind_text(m.mapping_kind, spec) in head and '指標多於 30 個' not in head, head
+        assert not [w for w in F2_TECH + ('golden', 'Ŷ', 'X*') if w in head], head
+        if group in ('pls', 'ridge'):
+            assert '是第⑦關用依時間的成績挑的' in head, head                                      # 照存的值寫，不是大小規則的說法
+            tech = _details_text(msg)
+            assert '用第⑦關決定的值' in tech and bw.model_kind_tech(m.mapping_kind, spec) in tech, tech
+        built[group] = (model, m, spec)
+    assert built['pls'][1].ss_.n_components_ == g['pls']['tuned']['value']
+    assert built['ridge'][1].ss_.penalty == g['ridge']['tuned']['value']
+    assert 'PLS（偏最小平方迴歸，' in _details_text(fit(1, job, tok, [], [], [], '', store, stok, value, 'pls')[1])
+    # (c) 係數縮小建的模型：驗證記下挑到的值；保存、讀回、打開都照存的寫
+    rmodel, rm, rspec = built['ridge']
+    vtok, shown = _validate(monkeypatch, rmodel, tok, job, store)
+    assert vtok is not None, _text(shown)
+    assert bw._SCORES[vtok]['model_info']['tuned'] == rspec
+    saved = _finish(monkeypatch, rmodel, vtok, _screen(q, tok, job, store), title='係數縮小')
+    assert saved[0] == 'analysis', saved
+    rid = saved[1]
+    report = archive.read_report(folder, rid)
+    recipe = report['recipe']
+    assert recipe['model']['mapping_kind'] == 'ridge' and recipe['selection']['model'] == rspec
+    assert recipe['selection']['adopted'] == 'ridge'
+    rc.recipe_from_dict(recipe)                                                              # 配方檢查認得 ridge
+    restored = archive.load_analysis(folder, rid)
+    xs = restored['results']['_xstar']
+    assert [b['yhat'] for b in bw.score_batches(restored['model'][0], xs)['batches']] == [
+        b['yhat'] for b in bw.score_batches(rm, xs)['batches']]
+    view, error = callback('_batch_open')(rid)
+    assert error == '', error
+    assert bw.model_kind_tech('ridge', rspec) in _details_text(view)
+    assert bw.method_lines(recipe)[-1] == bw.METHOD_MODEL.format(text=bw.model_kind_text('ridge', rspec))
+    jargon = ('T²', 'SPE', 'leverage', 'PLS', 'GPR', 'golden', 'Ŷ', 'G1', 'G2', 'G3', 'GSI', 'CV+', 'CP-band', '誠實最壞覆蓋',
+              '≥80%', 'batch-avm-v1', 'batch-avm-v2', 'P2-B1', 'Ridge', '脊迴歸')               # test_batch_audit.py:49 的 JARGON＋兩個
+    main = _outside_details(view)
+    assert not [w for w in jargon if w in main], [w for w in jargon if w in main]
+    # (d) 建模時的保險：建不起來時主畫面只有白話，原始錯誤放工程細節；其他組照樣建得起來
+    real_fit = bw.fit_batch_model
+
+    def no_tuned(*a, **k):
+        if k.get('make') is not None:
+            raise ValueError('X 全為常數（無變異），PLS 無法訓練軟測量')
+        return real_fit(*a, **k)
+    monkeypatch.setattr(bw, 'fit_batch_model', no_tuned)
+    failed, fmsg = fit(1, job, tok, [], [], [], '', store, stok, value, 'pls')
+    assert failed is None and bw.FIT_TUNED_FAILED in _outside_details(fmsg) and 'PLS' not in _outside_details(fmsg)
+    assert '建模時的錯誤：ValueError: X 全為常數' in _details_text(fmsg), _text(fmsg)
+    assert fit(1, job, tok, [], [], [], '', store, stok, value, 'all')[0] in bw._MODELS
+    monkeypatch.setattr(bw, 'fit_batch_model', real_fit)
+    # (e) 算不出成績的組不能採用（畫面不列；過期的選擇也白話擋下）
+    flat = {**st, 'groups': {**g, 'ridge': {**g['ridge'], 'available': False, 'reason': bw.fs.TUNED_FLAT_TEXT}}}
+    etok = next(bw._token)
+    bw._SELECT[etok] = flat
+    assert 'ridge' not in [o['value'] for o in bw.group_options(flat)]
+    efail, emsg = fit(1, job, tok, [], [], [], '', store, etok, value, 'ridge')
+    assert efail is None and bw.GROUP_UNSCORED.format(name='係數縮小（全部一起用）') in _text(emsg), _text(emsg)
+    assert 'KeyError' not in _text(emsg)
+
+
+def test_step8_counts_switching_the_model_kind_after_seeing_validation(pred_root, monkeypatch, val_logs):
+    """F2 獨立驗證者 2 必修 1 WHY（T-W3b-12 同一個意圖：看過成績再回頭改設定，驗證就變成挑設定）：F2 起「全部」「成分迴歸」「係數縮小」
+    指標相同、模型不同。指紋只有切批、合格基準、統計量、指標四項時，看過成績後只換模型種類再驗證，次數不加、畫面還寫「設定都相同」。
+    反過來，沒有挑過值的組（全部、PCA 代表參數、逐步迴歸、專家）與 F2 之前存的紀錄，指紋要和以前一字不差：多加一個空的鍵，舊資料下
+    一次驗證就平白多算一次改設定。既有測試沒有覆蓋。"""
+    q, _rec = _predictable_version(pred_root, 1)
+    params, stats = ['P01', 'P02', 'P03'], ['mean', 'std']
+    tok = _cut(q, _settings(q), params, EMPTY)[0]
+    job = next(bw._token)
+    bw._JOBS[job] = {**bw.convert_cells(tok, params, stats, 0), 'done': True, 'error': None}
+    store = _confirm(monkeypatch, tok)[0]
+    stok, (_p, _o, _r, _sc, _opts, value) = _select(monkeypatch, job, tok, store)
+    g = bw._SELECT[stok]['groups']
+    assert g['pls']['available'] and g['ridge']['available'], (g['pls'].get('reason'), g['ridge'].get('reason'))  # 前提
+
+    def run(group):
+        model, msg = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok, value, group)
+        assert model in bw._MODELS, _text(msg)
+        vtok, view = _validate(monkeypatch, model, tok, job, store)
+        assert vtok is not None, _text(view)
+        return bw._SCORES[vtok], _text(view)
+
+    def old_way(parts):   # F2 之前的算法（只有那四項）
+        four = {k: parts[k] for k in ('split', 'gold', 'stats', 'features')}
+        return hashlib.sha256(json.dumps(four, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    # (a) 成分迴歸：多一項模型種類（種類與挑到的值）
+    pres, _t = run('pls')
+    assert pres['fingerprint_parts']['model'] == {'kind': 'pls', 'value': g['pls']['tuned']['value']}
+    assert pres['_history']['n_changes'] == 0
+    # (b) 看過成績後改採係數縮小：指標一樣（前提），次數加 1，「改了：」列出模型種類這一項
+    rres, rtext = run('ridge')
+    assert rres['fingerprint_parts']['features'] == pres['fingerprint_parts']['features']
+    assert rres['fingerprint_parts']['model'] == {'kind': 'ridge', 'value': g['ridge']['tuned']['value']}
+    h = rres['_history']
+    assert h['n_changes'] == 1 and h['changes'][-1]['what'] == ['model'] and h['n_settings'] == 2, h
+    assert '看過驗證成績後改設定：1 次、試過 2 組不同設定。' in rtext and '設定都相同' not in rtext, rtext
+    assert f'改了：{bw.PART_ZH["model"]}；' in rtext, rtext
+    # (c) 再改回「全部」（沒有挑過值）：指紋只有四項、和 F2 之前的算法同一個值；和成分迴歸只差模型種類那一項
+    ares, atext = run('all')
+    assert set(ares['fingerprint_parts']) == {'split', 'gold', 'stats', 'features'}, ares['fingerprint_parts']
+    assert ares['fingerprint'] == old_way(ares['fingerprint_parts']) == old_way(pres['fingerprint_parts'])
+    assert ares['fingerprint'] != pres['fingerprint']
+    assert ares['_history']['n_changes'] == 2 and ares['_history']['changes'][-1]['what'] == ['model']
+    # (d) 沒有 model 這個鍵的模型（fit_from_job 直接建、F2 之前的狀態）：指紋也只有四項
+    model = bw.fit_from_job(job, tok, [], gold=store)
+    bw._MODEL_META[model]['feature_select'] = {'selected': list(bw._MODELS[model][1]), 'scores': None}
+    vtok, _v = _validate(monkeypatch, model, tok, job, store)
+    plain = bw._SCORES[vtok]
+    assert set(plain['fingerprint_parts']) == {'split', 'gold', 'stats', 'features'}
+    assert plain['fingerprint'] == old_way(plain['fingerprint_parts'])
+
+
+def test_step7_imports_a_candidate_list_and_scores_the_automatic_groups_inside_it(gold_ws, monkeypatch):
+    """T-F2-8 WHY（試點回報 R-30 第 3 點）：現場給的點位要能一次帶入，自動挑法要**只在清單裡**挑、和全部指標的組並列比；匯入不能改掉
+    專家組、系統的組與關係表（不然前後比不了），也不能把已經評過的專家組弄成按不下去（勾選框是系統換的卻被當成改過）；對不上的點位要
+    照列；換過清單後專家組的紀錄要照評分當時的起點；第 2 份清單算失敗時畫面不能印第 2 份的點位、組卻是第 1 份的。既有測試沒有覆蓋
+    （新功能）。"""
+    q = gold_ws('候選清單')
+    tok, job, store = _ready(monkeypatch, q)
+    stok, _first = _select(monkeypatch, job, tok, store)
+    st = bw._SELECT[stok]
+    imp = callback('_bw_sel_import')
+    # (a) 匯入前與輸入不合：紅字、不開計算
+    _press(monkeypatch, 'bw-sel-import')
+    n0 = len(bw._SELECT)
+    for sel, text, want in ((None, 'P01', bw.CAND_NO_TABLE), (stok, '', bw.CAND_EMPTY),
+                            (stok, 'P99', bw.CAND_NONE.format(n=1, names='P99'))):
+        out = _named('_bw_sel_import', imp(1, job, tok, store, text, sel))
+        assert out['bw-select.data'] is no_update and _red(out['bw-sel-cands-msg.children']), (text, out)
+        assert _text(out['bw-sel-cands-msg.children']) == want, _text(out['bw-sel-cands-msg.children'])
+    assert len(bw._SELECT) == n0
+    # (b) 匯入 P01、p02（大小寫不同）、P99（不存在）：只在 P01、P02 的指標裡另外算一次，系統的組與專家組不重算
+    want_cols = [c for c in st['kept'] if c.rpartition('__')[0] in ('P01', 'P02')]
+    calls: list = []
+    real = bw.fs.score_groups
+
+    def spy(X, y, columns, **kw):
+        calls.append((list(columns), kw.get('spans')))
+        return real(X, y, columns, **kw)
+    monkeypatch.setattr(bw.fs, 'score_groups', spy)
+    out = _named('_bw_sel_import', imp(1, job, tok, store, 'P01\np02\nP99', stok))
+    stok2 = out['bw-select.data']
+    st2 = _wait_select(stok2)
+    monkeypatch.setattr(bw.fs, 'score_groups', real)
+    assert st2['error'] is None, st2['error']
+    assert out['bw-sel-cands-msg.children'] == bw.CAND_STARTED.format(k=2, m=len(st2['candidates']['features']))
+    assert out['bw-fit-out.children'] == bw.FIT_CANDS
+    assert len(calls) == 1 and calls[0][0] == want_cols, calls
+    assert calls[0][1] == bw.select_inputs(job, tok, store)['spans']
+    assert st2['kind'] == 'candidates'
+    for c in bw.CAND_GROUPS:
+        assert c in st2['groups'] and set(st2['groups'][c]['features']) <= set(want_cols), c
+    for g in bw.AUTO_GROUPS + ('expert',):
+        assert st2['groups'][g] is st['groups'][g], g                                       # 同一個物件：沒重算
+    assert st2['relation'] == st['relation'] and st2['scores'] == st['scores']
+    cands = st2['candidates']
+    assert cands['names'] == ['P01', 'P02'] and cands['case_fixed'] == ['p02'] and cands['unmatched'] == ['P99'], cands
+    assert cands['kept_checks'] is False and cands['n_imports'] == 1
+    for c in bw.CAND_GROUPS:
+        if st2['groups'][c].get('available'):
+            assert c in st2['recommend']['checks'], c                                       # 候選清單的組也一起比推薦
+    # (c) 輪詢一次：還沒評過專家組，勾選框換成候選清單的全部、出發點跟著換；「一對一看」不重設
+    polled = _named('_bw_sel_poll', callback('_bw_sel_poll')(5, stok2))
+    # 「採用哪一組建模」也列出候選清單的組（有指標的；成分迴歸、係數縮小另要算得出成績）（既有斷言沒有覆蓋（F2 驗證者 1 的變異 X37 存活））
+    picks = [o['value'] for o in polled['bw-sel-group.options']]
+    assert 'cand_all' in picks and all(c in picks for c in bw.CAND_GROUPS if st2['groups'][c].get('features') and (
+        c not in bw.fs.TUNED_GROUPS or st2['groups'][c].get('available'))), picks
+    assert polled['bw-sel-features.value'] == st2['groups']['cand_all']['features']
+    starts = [o['value'] for o in polled['bw-sel-from.options']]
+    assert 'cand_all' in starts and ('cand_pca' in starts) == bool(st2['groups']['cand_pca']['features']), starts
+    assert polled['bw-sel-from.value'] == 'cand_all' and polled['bw-sel-start.data'] == 'cand_all'
+    assert polled['bw-sel-cands-msg.children'] == '' and polled['bw-sel-features.options'] is no_update
+    assert callback('_bw_pair_options')(bw.stat_options(st2), stok2, tok) == (no_update,) * 4
+    text2 = _text(polled['bw-sel-scores.children'])
+    for words in (bw.CAND_ROWS_TEXT.format(k=2, m=len(cands['features']), names='P01、P02'),
+                  bw.CAND_UNMATCHED_TEXT.format(names='P99'), bw.CAND_CASE_TEXT.format(names='p02'), bw.CAND_NOTE):
+        assert words in text2, words
+    # (d) 從候選清單的逐步迴歸出發：不列入推薦，句子照實寫；候選清單照留
+    _press(monkeypatch, 'bw-sel-rescore')
+    sd = callback('_bw_sel_start')(0, 1, job, tok, store, st2['groups']['cand_all']['features'], stok2, 'cand_stepwise')[0]
+    std = _wait_select(sd)
+    assert std['groups']['expert']['available'] and std['recommend']['group'], std['recommend']           # 前提
+    assert std['recommend']['skipped'] == ['expert'] and bw.EXPERT_SKIPPED_CAND in _text(bw.scores_view(std))
+    assert bw.EXPERT_SKIPPED_OLD_CAND not in _text(bw.scores_view(std))
+    assert all(std['groups'][c] is st2['groups'][c] for c in bw.CAND_GROUPS) and std['candidates'] == cands
+    assert std['expert_base'] == list(st2['groups']['cand_stepwise']['features'])
+    # 在這之後再匯入一份清單：專家組照樣不列入推薦（出發點沒變；既有斷言沒有覆蓋（F2 驗證者 1 的變異 X13 存活））
+    _press(monkeypatch, 'bw-sel-import')
+    sdi = _named('_bw_sel_import', imp(1, job, tok, store, 'P02\nP03', sd))['bw-select.data']
+    stdi = _wait_select(sdi)
+    assert stdi['error'] is None and stdi['recommend']['skipped'] == ['expert'], stdi['recommend']
+    # F2 獨立驗證者 2 建議修：「候選清單的逐步迴歸」那一列換成第 2 份清單的了，句子不能再叫人去看那一列（專家組是從第 1 份的出發的）
+    ti = _text(bw.scores_view(stdi))
+    want = bw.EXPERT_SKIPPED_OLD_CAND if stdi['recommend'].get('group') else bw.EXPERT_SKIPPED_OLD_CAND_ALONE
+    assert want in ti and bw.EXPERT_SKIPPED_CAND not in ti and bw.EXPERT_SKIPPED_CAND_ALONE not in ti, ti
+    # (e) 已經評過專家組時再匯入：勾選框不換，專家組照樣建得起來；專家組的紀錄照評分當時的起點
+    first = st2['groups']['cand_all']['features'][0]
+    checked = [c for c in st2['groups']['cand_all']['features'] if c != first]
+    _press(monkeypatch, 'bw-sel-rescore')
+    se = callback('_bw_sel_start')(0, 1, job, tok, store, checked, stok2, 'cand_all')[0]
+    ste = _wait_select(se)
+    assert ste['expert_base'] == st2['groups']['cand_all']['features']
+    _press(monkeypatch, 'bw-sel-import')
+    s3 = _named('_bw_sel_import', imp(1, job, tok, store, 'P02\nP03', se))['bw-select.data']
+    st3 = _wait_select(s3)
+    assert st3['error'] is None and st3['candidates']['kept_checks'] is True and st3['candidates']['n_imports'] == 2
+    p3 = _named('_bw_sel_poll', callback('_bw_sel_poll')(6, s3))
+    assert p3['bw-sel-features.value'] is no_update and p3['bw-sel-from.value'] is no_update
+    assert p3['bw-sel-start.data'] is no_update and p3['bw-sel-from.options'] is not no_update
+    t3 = _text(p3['bw-sel-scores.children'])
+    assert bw.CAND_KEPT_CHECKS in t3 and bw.CAND_TRIES.format(n=2) in t3
+    emodel, emsg = callback('_bw_fit')(1, job, tok, [], [], [], '', store, s3, checked, 'expert')
+    assert emodel in bw._MODELS and bw.SELECT_DIRTY not in _text(emsg), _text(emsg)
+    assert bw.select_summary(st3, adopted='expert')['expert_changes'] == {'start': 'cand_all', 'added': [],
+                                                                          'removed': [first]}
+    # (f) 採用候選清單的成分迴歸：模型種類與指標跟著組；配方記下候選清單。再用同一份建「全部」：勾選框是匯入換的，不提示勾選不同
+    cmodel, cmsg = callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok2, checked, 'cand_pls')
+    assert cmodel in bw._MODELS, _text(cmsg)
+    cm, ccols = bw._MODELS[cmodel][:2]
+    assert cm.mapping_kind == 'pls' and ccols == [c for c in want_cols if c in set(st2['groups']['cand_pls']['features'])]
+    cfs = bw._MODEL_META[cmodel]['feature_select']
+    assert cfs['adopted'] == 'cand_pls' and cfs['candidates'] == cands and cfs['model']['kind'] == 'pls'
+    # 記下與建出來的是候選清單那一組挑到的值，不是主表成分迴歸的（既有斷言沒有覆蓋（F2 驗證者 1 的變異 X22 存活））
+    tc = st2['groups']['cand_pls']['tuned']
+    assert tc['grid'] != st2['groups']['pls']['tuned']['grid'], tc                     # 前提：兩組挑的範圍不同，才分得出用的是哪一組的
+    assert cfs['model'] == {'kind': 'pls', 'value': tc['value'], 'grid': list(tc['grid'])}, cfs['model']
+    assert cm.ss_.n_components_ == tc['value']
+    amodel =callback('_bw_fit')(1, job, tok, [], [], [], '', store, stok2, checked, 'all')[0]
+    assert amodel in bw._MODELS
+    assert callback('_bw_sel_dirty')(st2['groups']['cand_all']['features'], amodel) == ''
+    # (h) 第 2 份清單在背景算失敗：候選清單與「候選清單的…」那幾組照留第 1 份（對得上）
+    def broken(*a, **k):
+        raise RuntimeError('測試')
+    monkeypatch.setattr(bw.fs, 'score_groups', broken)
+    _press(monkeypatch, 'bw-sel-import')
+    sf = _named('_bw_sel_import', imp(1, job, tok, store, 'P03', stok2))['bw-select.data']
+    stf = _wait_select(sf)
+    monkeypatch.setattr(bw.fs, 'score_groups', real)
+    assert stf['error'] and stf['candidates'] == cands and stf['groups']['cand_all'] is st2['groups']['cand_all']
+    assert bw.CAND_ROWS_TEXT.format(k=2, m=len(cands['features']), names='P01、P02') in _text(bw.scores_view(stf))
+    # 輪詢一次：紅字寫沒有算完；勾選框與出發點不換成（第 1 份的）候選清單，訊息清掉（既有斷言沒有覆蓋（F2 驗證者 1 的變異 X41 存活））
+    pf = _named('_bw_sel_poll', callback('_bw_sel_poll')(7, sf))
+    assert '沒有算完' in _text(pf['bw-sel-prog.children']), _text(pf['bw-sel-prog.children'])
+    assert pf['bw-sel-features.value'] is no_update and pf['bw-sel-from.value'] is no_update, pf
+    assert pf['bw-sel-start.data'] is no_update and pf['bw-sel-cands-msg.children'] == '', pf
+    # (g) 再按一次「計算關係表與成績」：候選清單那幾組清掉；框裡的字不清
+    sg, _sg = _select(monkeypatch, job, tok, store)
+    stg = bw._SELECT[sg]
+    assert not [c for c in stg['groups'] if c.startswith('cand_')] and not stg.get('candidates')
+    assert 'expert_base' not in stg
+    cleared = _cleared_by('bw-gold')
+    assert cleared['bw-sel-cands-msg'] == '' and 'bw-sel-cands' not in cleared
+
+
+def test_saved_models_without_the_new_keys_read_exactly_as_before(monkeypatch):
+    """T-F2-9 WHY：舊存檔一個位元組都不改、打開時要和以前一樣（沒有 selection.model、model_info.tuned 時退回原本的字、「這個模型的做法」
+    不多一句）；新存的照存的時候的值印——縮小強度的範圍印存的 grid，設定日後改了，舊模型照存的時候印（F1 §11 第 5 件同一個原則）。
+    既有測試沒有覆蓋（新函式）。"""
+    # (a) 沒有 spec、沒有 grid、種類對不上：退回原字
+    assert bw.model_kind_text('pls') == bw.MODEL_KIND_TEXT['pls'] and bw.model_kind_text('gpr', None) == bw.MODEL_KIND_TEXT['gpr']
+    assert bw.model_kind_tech('gpr', None) == bw.MODEL_KIND_TECH['gpr'] and bw.model_kind_tech('pls') == bw.MODEL_KIND_TECH['pls']
+    assert bw.model_kind_tech('pls', {'kind': 'pls', 'value': 3}) == bw.MODEL_KIND_TECH['pls']
+    assert bw.model_kind_text('gpr', {'kind': 'pls', 'value': 3, 'grid': [1, 2, 3]}) == bw.MODEL_KIND_TEXT['gpr']
+    # (b) 舊的驗證結果與配方：工程細節照原句、「這個模型的做法」照舊 4 句
+    res = _hand_res()
+    assert 'tuned' not in res['model_info']
+    tech = _details_text(_f1_view(res))
+    assert bw.MODEL_TECH.format(kind=bw.MODEL_KIND_TECH['gpr'], k='5 塊') in tech, tech
+    recipe_d = {'batch_rule': {'cadence_minutes': 1440, 'extent': 'fixed', 'window_minutes': 1440, 'delay_minutes': 0,
+                               'tol_frac': 1 / 6, 'per_param_min': 0.9, 'min_steady': 0.9},
+                'features': {'stats': ['mean'], 'selected': ['P01__mean'], 'params': ['P01']},
+                'intervals': {'modeling': [], 'excluded': []}, 'selection': {'adopted': 'all'},
+                'model': {'n_train': 40, 'mapping_kind': 'gpr'}, 'validation': {'current': {'n_valid': 6}}}
+    lines = bw.method_lines(recipe_d)
+    assert len(lines) == 4 and not [s for s in lines if s.startswith('模型：')], lines
+    new = {**recipe_d, 'selection': {'adopted': 'ridge', 'model': {'kind': 'ridge', 'value': 0.1, 'grid': [1000.0, 0.001]}},
+           'model': {'n_train': 40, 'mapping_kind': 'ridge'}}
+    new_lines = bw.method_lines(new)                                                        # 新存的：第 5 句放最後，前 4 句的位置不變
+    assert len(new_lines) == 5 and new_lines[:2] == lines[:2] and new_lines[3] == lines[3], new_lines
+    assert new_lines[4] == bw.METHOD_MODEL.format(text=bw.model_kind_text('ridge', new['selection']['model']))
+    # (c) 範圍印存的 grid，不印現在的設定
+    spec = {'kind': 'ridge', 'value': 0.0316, 'grid': [1000.0, 31.6, 1.0, 0.0316, 0.001]}
+    before = bw.model_kind_tech('ridge', spec)
+    assert '在 0.001～1000 裡' in before and '0.0316' in before, before
+    monkeypatch.setattr(bw.fs, 'RIDGE_GRID', (1.0, 2.0))
+    assert bw.model_kind_tech('ridge', spec) == before
